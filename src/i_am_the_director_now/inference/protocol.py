@@ -57,13 +57,14 @@ and a*/b* affine map per frame, weighted from 0 at the first frame to 1 at the l
 its ``complete`` carries an optional ``tone`` report (the map and the statistics before and after). Absent: the
 frames are written as decoded, and the request and ``complete`` are the ones they always were, byte for byte.
 
-With an optional last conditioning item (the end-frame hold) a held render is also guided toward the
-direction's end still: ``guide`` at the render's last pixel frame (``recipe.hold_guide_frame_idx``), strength
-``recipe.HOLD_GUIDE_STRENGTH``, after every other item (in a seeded opening after the upload, in a continuation after
-the anchor and, if present, the scene reference guide). The worker passes it to the pipeline like any other image
-input; it never becomes an anchor (the canonical next anchor is still the packaged action's exact last frame). It
-excludes ``reference_adapter`` (identity hold): the two holds are not combined. Absent: the
-request is the one it always was, byte for byte.
+With an optional last conditioning item (the end-frame hold, H1; since post-S13 W41 the direction's end keyframe)
+a render is also guided toward the direction's end picture: ``guide`` at the render's last pixel frame
+(``recipe.hold_guide_frame_idx``), strength ``recipe.HOLD_GUIDE_STRENGTH``, after every other item (in a seeded opening
+after the upload, in a continuation after the anchor and, if present, the scene reference guide). The worker passes it
+to the pipeline like any other image input; it never becomes an anchor (the canonical next anchor is still the packaged
+action's exact last frame). W41: it may go with ``reference_adapter`` (identity hold): the adapter's references are
+appended after the pipeline's own items, the guide among them, so the two compose (H1 kept them apart as a choice,
+never measured as a clash). Absent: the request is the one it always was, byte for byte.
 
 With the optional ``tail`` key (:class:`PinnedTail`, a body redo) the render is also end-conditioned on
 the old take's last ``recipe.REDO_TAIL_FRAMES`` published frames, each a ``guide`` at its own render frame (strength
@@ -563,8 +564,6 @@ class RenderRequest:
                 raise ProtocolError("with a reference_adapter the background reference is the last slot (MSR order)")
             if self.reference is not None:
                 raise ProtocolError("with a reference_adapter a continuation carries no scene reference guide")
-        if self.end_guide is not None and self.reference_adapter is not None:
-            raise ProtocolError("the end-frame hold is not combined with identity hold (reference_adapter)")
         if self.tone_hold is not None and not isinstance(self.tone_hold, ToneHold):
             raise ProtocolError("tone_hold must be a ToneHold")
         if self.tail is not None:

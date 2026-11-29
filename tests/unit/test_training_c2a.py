@@ -236,7 +236,7 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     rt = early_site.start()
     _stoppable(early_site)
     early_site.published(rt.submit_seed(early_site.image, SEED))
-    rt.prepare_next_scene(True, hold=True, size=(576, 320))  # klein preloaded for the next scene
+    rt.prepare_keyframe_edit((576, 320))  # klein preloaded for a keyframe edit
     rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)
     rt.pause_renders("Ada's LoRA trains")
@@ -244,8 +244,8 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     assert released["klein_released"] is True and released["early_work_idle"] is True
     assert not early_site.stills.resident and early_site.renderer.running is None
     mark = len(early_site.log)
-    # While it trains: the user opens the panel and chooses Hold.
-    rt.prepare_next_scene(True, hold=True, size=(768, 448))
+    # While it trains: the user opens a keyframe edit.
+    rt.prepare_keyframe_edit((768, 448))
     assert early_site.log[mark:] == []  # no klein, no worker start
     assert rt._prepare_blockers() == "paused"
     # The training ends: the models are selected again and rendering resumes. W18: no worker starts, so klein waits for

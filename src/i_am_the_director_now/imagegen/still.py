@@ -1,4 +1,10 @@
-"""The end-frame hold's end still: one image edit per held direction, made beside the idle LTX worker.
+"""Keyframe edits (post-S13 W41; before it the end-frame hold's end still): one image edit, made beside the idle LTX
+worker.
+
+W41: the Owner asks for an edit of a picture (the current keyframe, the previous segment's last frame or the starting
+image) from a short description; the edit uses :data:`KEYFRAME_PROMPT` (W40 phase 2's pose-following prompt: the person,
+face, hair, clothing, lighting, place and style are kept; pose and position follow the description) and a new seed each
+time (Redo). What follows describes the machinery as the end-frame hold built it; the hold's own still (H1) is gone.
 
 The image-edit backend is the one the starting images use (``imagegen/detect.py`` finds what the user installed,
 ``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
@@ -69,6 +75,12 @@ RECIPE_ID = "iatdn-end-still-v1"
 EDIT_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. Keep the same lighting, the same "
                "exposure and colours, the same framing and camera position, the same person, the same clothing, "
                "the same background and the same style as image 1.")  # fmt: skip
+# W41: the keyframe edit's prompt, W40 phase 2's POSE_PROMPT (dev/w40_hold_region/phase2.py): with it klein moved the
+# pose to the end state and kept her face, where EDIT_PROMPT kept the reference's framing and so its pose.
+KEYFRAME_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. The person's pose and position in the "
+                   "frame change to match this, and the whole person stays in view. Keep the same person with the same "
+                   "face, the same hair, the same clothing, the same lighting, the same exposure and colours, the same "
+                   "place and background, and the same style as image 1.")  # fmt: skip
 EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
 SIZE_MULTIPLE = 16
 # Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
@@ -109,9 +121,9 @@ RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"
 JOB_TIMEOUT_S = 600.0  # a ceiling on one still (load included), not an estimate
-NO_KLEIN = f"No image model that can preserve styling is installed. {detect.KLEIN_DOWNLOAD}."
+NO_KLEIN = f"No image model that can edit keyframes is installed. {detect.KLEIN_DOWNLOAD}."
 ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX worker, and swapping it in is a later "
-             f"slice. To preserve styling, install {detect.KLEIN_LABEL}: {detect.KLEIN_DOWNLOAD}.")  # fmt: skip
+             f"slice. To edit keyframes, install {detect.KLEIN_LABEL}: {detect.KLEIN_DOWNLOAD}.")  # fmt: skip
 
 
 class StillUnavailable(Exception):
@@ -134,8 +146,14 @@ def edit_size(width: int, height: int) -> tuple[int, int]:
             max(SIZE_MULTIPLE, round(height * scale / SIZE_MULTIPLE) * SIZE_MULTIPLE))  # fmt: skip
 
 
-def edit_prompt(clause: str) -> str:
-    return EDIT_PROMPT.format(end=clause)
+def edit_prompt(clause: str, template: str = EDIT_PROMPT) -> str:
+    return template.format(end=clause)
+
+
+def description_clause(text: str) -> str:
+    """The Owner's description as the edit prompt's clause (lower-case start, no final period; one line)."""
+    t = " ".join((text or "").split()).strip().rstrip(".").strip()
+    return t[:1].lower() + t[1:] if t else t
 
 
 def ltx_render_gib(width: int, height: int) -> float:
@@ -144,12 +162,13 @@ def ltx_render_gib(width: int, height: int) -> float:
 
 
 def plan(reference: str, clause: str, seed: int, width: int, height: int, output: str,
-         sample: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
-    """The driver's view of one end still (the klein family recipe, no pose guide; ``sample``: the
-    sampling with the job's fast-sampling LoRA, default the family's own)."""
+         sample: Mapping[str, Any] | None = None, template: str = EDIT_PROMPT) -> dict[str, Any]:  # fmt: skip
+    """The driver's view of one edit (the klein family recipe, no pose guide; ``sample``: the
+    sampling with the job's fast-sampling LoRA, default the family's own; ``template``: the prompt)."""
     sample = sample or recipe.sampling(FAMILY)
     w, h = edit_size(width, height)
-    return {"kind": "end_still", "seed": int(seed) % 2**63, "prompt": edit_prompt(clause), "width": w, "height": h,
+    return {"kind": "end_still", "seed": int(seed) % 2**63, "prompt": edit_prompt(clause, template), "width": w,
+            "height": h,
             "steps": sample["steps"], "true_cfg": sample["true_cfg"], "guidance": sample["guidance"],
             "negative": sample["negative"], "images": [reference], "output": output}  # fmt: skip
 
@@ -204,24 +223,25 @@ def host_available_gib() -> float | None:
 
 def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[detect.Chosen | None, str]:
     """The first klein found (override models first; the image-model pick is the starting images') and its
-    LoRAs on for the use *Hold stills*, or None and why there is none."""
+    LoRAs on for the use *Keyframe edits* (``detect.STILLS``), or None and why there is none."""
     klein = replace(found, models=tuple(m for m in found.models if m.family == FAMILY))
     picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
     chosen = klein.choose((FAMILY,), recipe.FAST_STEPS, picks, detect.STILLS)
     if chosen is not None:
-        return chosen, f"{detect.FAMILIES[FAMILY].label} ({chosen.model.id}) makes the end pictures."
+        return chosen, f"{detect.FAMILIES[FAMILY].label} ({chosen.model.id}) makes the keyframe edits."
     return None, ONLY_QWEN if any(m.family == "qwen-image-edit" for m in found.models) else NO_KLEIN
 
 
 @dataclass(frozen=True)
 class StillJob:
     job_id: str
-    reference: str  # the hold reference image (verified by the caller)
-    clause: str  # the end-state clause
+    reference: str  # the picture edited (verified by the caller)
+    clause: str  # what the edit shows (the Owner's description as a clause)
     seed: int
     width: int  # the scene's render size
     height: int
     work_dir: Path  # where the job file, events and the raw output go (emptied by the caller)
+    template: str = KEYFRAME_PROMPT  # the edit prompt (W41: the keyframe edit's)
 
 
 @dataclass
@@ -369,7 +389,7 @@ class KleinStills:
         with self._lock:
             output = job.work_dir / "edit.png"
             sample = recipe.sampling(FAMILY, None if chosen.fast is None else chosen.fast.steps)
-            view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output), sample)
+            view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output), sample, job.template)
             outcome = self._run(chosen, [view], job.width, job.height, job.work_dir, keep_resident)
             outcome.output = output
             if not output.is_file():
@@ -412,7 +432,7 @@ class KleinStills:
         if self._child is not None and not loaded:
             self._stop("the image model had exited")
         if loaded and self._fused != signature:
-            self._stop("the LoRAs on for hold stills changed: klein is loaded again with them")
+            self._stop("the LoRAs on for keyframe edits changed: klein is loaded again with them")
             loaded = False
         avail = self._host_available()
         need = round(HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB + lora_host_gib(loras)), 1)

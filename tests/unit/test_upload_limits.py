@@ -117,7 +117,8 @@ def test_every_image_picker_offers_the_server_s_formats_and_the_converted_ones_o
             if 'type="file"' in line or "accept=" in line:
                 pickers.append((path.name, line.strip()))
     accepts = [line for _, line in pickers if "accept=" in line]
-    assert len([line for _, line in pickers if 'type="file"' in line]) == len(accepts) == 6, pickers
+    # W41: the end keyframe's Upload is the seventh picker.
+    assert len([line for _, line in pickers if 'type="file"' in line]) == len(accepts) == 7, pickers
     assert all(line in ("accept={ACCEPT}", "accept={PICKER_ACCEPT}") for line in accepts), accepts
     for name in ("castShared.ts", "References.tsx"):
         assert "const ACCEPT = PICKER_ACCEPT;" in (web / name).read_text(encoding="utf-8")

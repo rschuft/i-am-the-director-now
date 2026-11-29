@@ -105,7 +105,7 @@ def test_a_per_use_switch_turns_one_use_on_or_off_and_leaves_the_others(tmp_path
     assert [x.id for x in fit.extra] == ["t2i"]
     off_for_stills = {detect.use_key(t2i, detect.STILLS): "off"}
     held, _ = stills.choose_for(found, off_for_stills)
-    assert held.extra == () and held.skipped == (("t2i", "switched off for Hold stills"),)
+    assert held.extra == () and held.skipped == (("t2i", "switched off for Keyframe edits"),)
     assert [x.id for x in start_jobs.choose_for(found, detect.GENERATE, off_for_stills)[0].extra] == ["t2i"]
     lightning = lora(found, L8)
     no_fast_fit = {detect.use_key(lightning, detect.FIT): "off"}
@@ -231,8 +231,8 @@ def test_hold_stills_fuse_the_loras_on_for_them_and_load_again_when_the_switches
     third = rig.maker.make(rig.job(3), keep_resident=True)
     assert not rig.children[0].alive and len(rig.children) == 2  # never a stale fusion: a new child, no LoRA
     assert rig.children[1].jobs[0]["loras"] == [] and third.loras == []
-    assert third.loras_skipped == [{"id": "t2i", "reason": "switched off for Hold stills"}]
-    assert rig.maker.released == "the LoRAs on for hold stills changed: klein is loaded again with them"
+    assert third.loras_skipped == [{"id": "t2i", "reason": "switched off for Keyframe edits"}]
+    assert rig.maker.released == "the LoRAs on for keyframe edits changed: klein is loaded again with them"
     assert third.figures["host_need_gib"] == stills.HOST_FLOOR_GIB + stills.KLEIN_HOST_LOAD_GIB  # a load again
     del rig.prefs[detect.use_key(t2i, detect.STILLS)]
     rig.results.put(_ok(13.3))

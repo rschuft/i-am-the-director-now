@@ -5,6 +5,7 @@ import { call } from "./apiCore";
 import type { QueueView } from "./apiScene";
 import type { GpuView, IdentityHold, ToneHold } from "./apiSettings";
 import type { ModelsOfferLike } from "./downloadRules";
+import type { KeyframesView, RevisionKeyframe } from "./apiKeyframes";
 
 export interface MediaView {
   bundle_id: string;
@@ -46,8 +47,9 @@ export interface RevisionView {
   size?: Size;
   prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
   references?: RevisionReferences | null; // its effective reference set; null: an earlier build's
-  hold_requested?: boolean | null; // the direction's hold toggle as submitted (null: the scene's switch)
-  hold?: RenderHold | null; // what its render did (held, or released and why); null: no render
+  hold_requested?: boolean | null; // an earlier build's Preserve styling toggle (H1), as recorded
+  hold?: RenderHold | null; // what an earlier build's render did about it (held, or released and why)
+  keyframe?: RevisionKeyframe | null; // W41: the end keyframe it was sent with (its thumbnail once rendered)
   slot?: number; // the segment slot it belongs to (its own revision unless it is a redo)
   redo?: RedoRecord | null; // how a redo made this take (null: not a redo)
   gpu_bundle_id?: string | null; // the GPU bundle it rendered with (name@hash)
@@ -169,7 +171,7 @@ export interface RedoInfo {
   tail_frames: number;
 }
 
-/** What one render did about the end-frame hold. */
+/** What one render of an earlier build did about the end-frame hold (H1, superseded by W41's keyframes). */
 export interface RenderHold {
   requested: boolean;
   held: boolean;
@@ -179,19 +181,6 @@ export interface RenderHold {
   end_state?: string | null; // the director's end-state sentence
   reference?: { source: "start" | "anchor"; revision: number | null; note: string } | null;
   residency?: "resident" | "unload" | null;
-}
-
-/** The current scene's "Hold" switch and the image model that makes the end pictures. */
-export interface SceneHold {
-  label: string;
-  experimental: boolean;
-  enabled: boolean; // the scene's switch (the direction toggle's default)
-  epoch: number | null;
-  default: boolean;
-  available: boolean; // a hold-capable image model is installed
-  note: string;
-  model_note: string;
-  resident: boolean;
 }
 
 /** A revision's effective reference set, as its session record keeps it. */
@@ -328,7 +317,7 @@ export interface StateSnapshot {
   split?: SplitSetting | null; // whether directions are split into parts
   queued_revisions?: number[]; // every waiting revision behind the pending one
   queue?: QueueView; // the waiting directions in order, the held one, the last clear
-  hold?: SceneHold | null; // the end-frame hold's scene switch
+  keyframes?: KeyframesView | null; // W41: what the end keyframe's menu can do now
   renders_paused?: string | null; // new segments wait while an actor's LoRA trains
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;

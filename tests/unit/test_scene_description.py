@@ -218,7 +218,7 @@ def test_the_count_survives_a_restart_per_context_and_revision(tmp_path, roots) 
 
 
 def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_path, roots) -> None:  # noqa: F811
-    from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20
+    from .schema_undo import UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20
 
     db = tmp_path / "state.sqlite3"
     store = SqliteSceneStore.open(db, roots)
@@ -227,7 +227,7 @@ def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_
     finally:
         store.close()
     conn = sqlite3.connect(db)
-    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20):
+    for statement in (*UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20):
         conn.execute(statement)
     conn.commit()
     conn.row_factory = sqlite3.Row
@@ -236,8 +236,8 @@ def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_
     assert before["contexts"] and before["scenes"] and "appearance_people" not in before["scenes"][0]
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.schema_version() == SCHEMA_VERSION == 24 == MIGRATIONS[-1].version
-        assert store.migration.applied == (20, 21, 22, 23, 24) and Path(store.migration.backup).is_file()
+        assert store.schema_version() == SCHEMA_VERSION == 25 == MIGRATIONS[-1].version
+        assert store.migration.applied == (20, 21, 22, 23, 24, 25) and Path(store.migration.backup).is_file()
         assert store.scene_context(1).appearance_people is None and store.load_record(2).appearance_people is None
     finally:
         store.close()
@@ -245,7 +245,7 @@ def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_
     conn.row_factory = sqlite3.Row
     for table, rows in before.items():
         after = [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
-        assert [{k: v for k, v in r.items() if k not in ("appearance_people", "queue_json", "reference_set_json")} for r in after] == rows
+        assert [{k: v for k, v in r.items() if k not in ("appearance_people", "queue_json", "reference_set_json", "keyframe_json")} for r in after] == rows
         assert all(r["appearance_people"] is None for r in after)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE contexts SET appearance_people = -1")

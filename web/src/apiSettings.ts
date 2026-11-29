@@ -1,7 +1,7 @@
-// Preferences and settings: sizes, holds, splitting, the next scene, the editable prompts and storage.
+// Preferences and settings: sizes, holds, splitting, the editable prompts and storage.
 
 import { call, JSON_HEADERS } from "./apiCore";
-import type { Profile, SceneHold, SegmentLengthSetting, Size, SplitSetting } from "./apiState";
+import type { Profile, SegmentLengthSetting, Size, SplitSetting } from "./apiState";
 import type { DeleteReport } from "./apiTimeline";
 
 // --- Settings > Storage (W7) -----------------------------------------------------------------------------------
@@ -129,7 +129,6 @@ export interface SettingsView {
   segment_length?: SegmentLengthSetting | null;
 }
 
-/** The current scene's "Hold" switch. */
 /** The GPU lane's early work: the indicator the status bar shows, the bundle the worker serves, the last action. */
 export interface GpuView {
   indicator: "loading_image_model" | "restarting" | null;
@@ -148,23 +147,6 @@ export interface GpuRecovery {
   ready_at: number | null;
   revision: number | null;
   rerun: number | null;
-}
-
-/** The starting-image panel opened or closed, with its Hold choice (the GPU prepares the next scene). */
-export function putNextScene(preparing: boolean, hold: boolean, download: boolean | null = null): Promise<{ gpu: GpuView | null }> {
-  return call<{ gpu: GpuView | null }>("/api/next-scene", {
-    method: "PUT",
-    body: JSON.stringify(download === null ? { preparing, hold } : { preparing, hold, download }),
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-export function putSceneHold(enabled: boolean, download: boolean | null = null): Promise<{ hold: SceneHold }> {
-  return call<{ hold: SceneHold }>("/api/scene/hold", {
-    method: "PUT",
-    body: JSON.stringify(download === null ? { enabled } : { enabled, download }),
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 export function putSplitDirections(enabled: boolean): Promise<{ split: SplitSetting }> {

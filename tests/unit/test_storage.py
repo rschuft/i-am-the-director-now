@@ -61,6 +61,8 @@ def site(tmp_path: Path):  # noqa: ANN201
     put(p.results / "wren-0002" / "result.json", 30)
     put(p.lora_references / "other-lora" / "reference.png", 70)
     put(p.previews / "start_0123456789abcdef" / "image.png", 80)
+    put(p.keyframes / "e0001-r000002-action" / "keyframe.png", 100)  # W41: a segment's end keyframe
+    put(p.keyframes / "drafts" / "k_0123456789ab" / "keyframe.png", 10)
     put(p.sheets / "k1.png", 90)
     put(p.sheets / "k2.png", 90)
     put(p.logs / "app.log", 15)
@@ -85,11 +87,14 @@ def by_id(categories: list[dict]) -> dict[str, dict]:
 def test_every_category_is_measured_with_its_size_and_count(site) -> None:
     p, _, _ = site
     got = by_id(storage.measure(p, scenes=1))
-    assert list(got) == ["scenes", "uploads", "exports", "history-records", "database-backups", "cast",
+    assert list(got) == ["scenes", "keyframes", "uploads", "exports", "history-records", "database-backups", "cast",
                          "actor-records", "trained-loras", "orphan-loras", "retired-loras", "training-results",
                          "lora-references", "logs", "training-leftovers", "previews", "caches"]  # fmt: skip
     # W26: each category sits on its sub-tab, in tab order.
-    assert [c["tab"] for c in got.values()] == ["history"] * 5 + ["actors"] * 7 + ["logs"] + ["caches"] * 3
+    assert [c["tab"] for c in got.values()] == ["history"] * 6 + ["actors"] * 7 + ["logs"] + ["caches"] * 3
+    # W41: the end keyframes, one folder per segment (drafts, previews and work folders count in bytes only).
+    assert (got["keyframes"]["bytes"], got["keyframes"]["count"], got["keyframes"]["unit"]) == (110, 1, "segments")
+    assert got["keyframes"]["action"] == storage.DELETE_HISTORY
     assert (got["scenes"]["bytes"], got["scenes"]["count"], got["scenes"]["unit"]) == (1000, 1, "scenes")
     # W28: the uploaded pictures are a category of their own; the database file is not one (settings are not
     # storage): its history and actor records count from its usage, here none was given.

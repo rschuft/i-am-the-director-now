@@ -29,13 +29,15 @@ _SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
 _REFERENCE_IMAGE_RE = re.compile(r"^/api/references(?:/upload_[0-9a-f]{16}/image)?$")
 _CAST_PHOTO_RE = re.compile(r"^/api/cast/actors/actor_[0-9a-f]{16}/photos$")
 START_JOB_RE = re.compile(r"^start_[0-9a-f]{16}$")  # a starting image's job id
+KEYFRAME_RE = re.compile(r"^k_[0-9a-f]{12}$")  # a keyframe (draft) id (W41)
 
 
 def body_limit(path: str) -> int:
     if path == "/api/seed":
         return SEED_BODY_LIMIT
-    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path) or path in ("/api/seed/frame",
-                                                                                  "/api/seed/start-image"):  # one image
+    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path) or path in (
+            "/api/seed/frame", "/api/seed/start-image", "/api/keyframes/upload", "/api/keyframes/edit",
+            "/api/keyframes/preview"):  # one image (W41: a keyframe, or the starting picture of a scene about to start)
         return REFERENCE_BODY_LIMIT
     return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 
@@ -224,8 +226,8 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     ``cast_face_only`` part (those of them with Face & hair on, ``request.state.seed_cast_face_only``);
     a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references", "cast", "cast_face_only", "hold",
-                                         "frame", "start_image", "download"),
+                                 fields=("seed_prompt", "direct", "references", "cast", "cast_face_only",
+                                         "keyframe", "frame", "start_image", "download"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
@@ -258,7 +260,12 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
         raise HTTPException(422, "a reference image is empty")
     references = [FormReference(data, m["label"], m.get("role", "subject"), m.get("face_only", False))
                   for data, m in zip(images, meta)]  # fmt: skip
-    request.state.seed_hold = _flag(fields, "hold")  # the new scene's "Hold" switch (absent: off)
+    request.state.seed_keyframe = None  # W41: the opening's end keyframe (a draft id; absent: none)
+    if "keyframe" in fields:
+        keyframe = _text_field(fields["keyframe"], "keyframe").strip()
+        if not KEYFRAME_RE.match(keyframe):
+            raise HTTPException(422, "'keyframe' must be a keyframe's id")
+        request.state.seed_keyframe = keyframe
     request.state.seed_download = _flag(fields, "download")  # W16: the answer to downloading models (absent: ask)
     request.state.seed_frame = _frame_part(fields.get("frame"))  # the dragged crop window
     cast = _cast_part(fields.get("cast"))

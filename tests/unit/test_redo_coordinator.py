@@ -99,7 +99,7 @@ def test_body_redo_keeps_the_head_and_publishes_only_on_the_segments_own_anchor(
     r = redo(sim, s, "set the plates down slower", direct=True).revision
     render = sim.last(RenderAction)
     assert render.job.redo == s and render.job.conditioning_sha256 == s.base.sha256
-    assert render.job.hold_requested is None  # the hold does not apply: the end is pinned
+    assert render.job.keyframe is None  # the take had no end keyframe
     pkg = run_to_package(sim, render)
     step = sim.package(pkg, anchor_sha=s.end_anchor.sha256)
     (pub,) = [e for e in step.effects if isinstance(e, PublishBundle)]

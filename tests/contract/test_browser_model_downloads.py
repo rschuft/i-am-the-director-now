@@ -4,9 +4,9 @@ it, verifies it and goes ahead; a no means that operation does not happen. Headl
 The cast contract's app (``test_browser_cast.py``: the real runtime, API and built page, fake services) with the app's
 shared download service over the fixture models of ``tests/unit/download_fakes.py`` (one small model per operation,
 served by a local fake HTTP server: no Hugging Face, no token, no GPU). A model counts as installed when its fixture file
-is at its place: the renderer predicts lengths with the length model, Preserve styling finds its image model, the models
-are selected again with the downloaded adapter (the app's reload path, no restart), the cast's detector is built once the
-face detector is there. Covers (1) automatic lengths at a scene start, (2) the scene's Preserve styling switch, (5)
+is at its place: the renderer predicts lengths with the length model, a keyframe edit finds its image model (W41), the
+models are selected again with the downloaded adapter (the app's reload path, no restart), the cast's detector is built
+once the face detector is there. Covers (1) automatic lengths at a scene start, (2) a keyframe edit's image model, (5)
 identity hold in Settings and (7) face detection in the Cast, each through the same question component and the one
 download bar.
 
@@ -69,7 +69,7 @@ class LengthClipRenderer(player.ClipRenderer):
 
 
 class Stills:
-    """Preserve styling's image model: there once the klein fixture is on disk (nothing is made in these tests)."""
+    """The keyframe edits' image model: there once the klein fixture is on disk (an edit writes a plain picture)."""
 
     def __init__(self, installed) -> None:  # noqa: ANN001
         self.installed = installed
@@ -88,6 +88,16 @@ class Stills:
 
     def release(self, reason: str) -> None:
         pass
+
+    def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
+        from PIL import Image
+
+        from i_am_the_director_now.imagegen import still
+
+        job.work_dir.mkdir(parents=True, exist_ok=True)
+        out = job.work_dir / "edit.png"
+        Image.new("RGB", still.edit_size(job.width, job.height), (60, 90, 120)).save(out)
+        return still.StillOutcome(out, still.UNLOAD, 1.0, 0.0, 1.0, {"id": "klein-fixture"}, {})
 
     def preload(self, width, height, work_dir):  # noqa: ANN001, ANN201
         from i_am_the_director_now.imagegen.still import StillUnavailable
@@ -250,29 +260,36 @@ def test_a_scene_start_asks_for_the_length_model_and_starts_after_the_download(e
         page.close()
 
 
-def test_the_scenes_preserve_styling_switch_asks_no_stays_off_yes_turns_on(edge, clips, tmp_path) -> None:
+def test_a_keyframe_edit_asks_for_the_image_model_no_makes_none_yes_downloads(edge, clips, tmp_path) -> None:
+    """W41 (before it, the scene's Preserve styling switch asked here): an edit with the image model asks for it; No
+    makes no edit (the other ways to set a keyframe still work), Download installs it and the edit goes ahead."""
     with Hub() as hub, App(tmp_path / "app", clips, hub, preinstall=("duration-head",)) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1280, "height": 900})
         page.goto(app.base + "/")
         player._upload(page, "she smiles")
         app.published(app.record(lambda r: r.kind == "seeded_opening").revision)
-        switch = page.get_by_test_id("scene-hold")
-        expect(switch).to_have_attribute("aria-checked", "false")
-        switch.click()
+        page.get_by_test_id("keyframe-add").click()
+        page.get_by_test_id("keyframe-source-edit").click()
+        page.get_by_test_id("keyframe-description").fill("she stands up")
+        page.get_by_test_id("keyframe-edit-go").click()
         question = _question(page, "hold")
-        expect(question.get_by_test_id("models-question-text")).to_contain_text("Preserve styling needs a model")
-        _shot(page, "w16-04-hold-question")
-        question.get_by_test_id("models-question-cancel").click()  # No: the switch stays off
+        expect(question.get_by_test_id("models-question-text")).to_contain_text("Keyframe edits needs a model")
+        _shot(page, "w16-04-keyframe-edit-question")
+        question.get_by_test_id("models-question-cancel").click()  # No: no edit is made
         expect(page.get_by_test_id("models-gate")).to_have_count(0)
-        expect(switch).to_have_attribute("aria-checked", "false")
+        expect(page.get_by_test_id("keyframe-result")).to_have_count(0)
         assert app.runtime.downloads.view() is None and hub.requests == []
-        switch.click()
+        page.get_by_test_id("keyframe-edit-go").click()
         _question(page, "hold").get_by_test_id("models-question-download").click()
+        deadline = time.monotonic() + TIMEOUT
+        while app.runtime.stills.model()[0] is None:  # the download started, ran and verified
+            assert time.monotonic() < deadline, "the image model was not installed"
+            threading.Event().wait(0.05)
         _wait_idle(app)
-        expect(switch).to_have_attribute("aria-checked", "true")  # on once the image model verified
-        assert app.runtime.hold_view()["enabled"] is True
-        _shot(page, "w16-05-hold-on-after-download")
+        page.get_by_test_id("keyframe-edit-go").click()  # the image model is there: the edit is made
+        expect(page.get_by_test_id("keyframe-result")).to_be_visible()
+        _shot(page, "w16-05-keyframe-edit-after-download")
         page.close()
 
 

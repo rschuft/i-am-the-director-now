@@ -1,7 +1,9 @@
-"""The end-frame hold (post-S13 H1): switches, reference re-base, release reasons, the guide item, storage, klein.
+"""What stays of the end-frame hold (post-S13 H1, superseded by W41's keyframe directions): an earlier build's
+records and stills, the last-frame guide item (now the end keyframe's), klein beside the LTX worker and the room
+the GPU lane checks before video work. Keyframe directions themselves: ``test_keyframes.py``.
 
 The runtime tests drive the real coordinator and :class:`SceneRuntime` with the fake director/renderer/media of
-``test_scene_runtime`` plus a fake end-still maker (no GPU, no image model). Waits use the runtime's own signal.
+``test_scene_runtime`` plus a fake image editor (no GPU, no image model). Waits use the runtime's own signal.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
 
-from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
 
 REPO = Path(__file__).resolve().parents[2]
@@ -159,249 +161,27 @@ def _hold(record) -> dict:  # noqa: ANN001
     return record.recipe[end_hold.RECORD_KEY]
 
 
-# --- the reference re-base rule (pure) --------------------------------------------------------------------------
-
-
-START = ("C:\\m\\uploads\\upload_1.png", "a" * 64)
-ANCHOR = ("C:\\m\\published\\e1-r3\\anchor.png", "b" * 64)
-
-
-def _ref(**kw):  # noqa: ANN003, ANN202
-    args = {"opening": False, "starting": START, "anchor": ANCHOR, "previous_kind": "continuation",
-            "previous_revision": 3, "previous_hold": None}  # fmt: skip
-    args.update(kw)
-    return end_hold.reference_for(**args)
-
-
-def test_the_reference_is_the_starting_image_until_a_segment_renders_unheld() -> None:
-    assert _ref(opening=True, anchor=None).to_json()["source"] == end_hold.SOURCE_START
-    assert _ref(previous_kind="literal_anchor").path == START[0]  # an image-only scene's A0 is the upload
-    held = {"held": True, "reference": {"path": START[0], "sha256": START[1], "source": "start", "revision": None}}
-    kept = _ref(previous_hold=held)
-    assert (kept.path, kept.source) == (START[0], end_hold.SOURCE_START)
-    # The previous segment rendered unheld (toggled off or released): its committed anchor is the new reference.
-    for unheld in ({"held": False, "reason": end_hold.NOT_HELD}, {"held": False, "reason": end_hold.MEMORY}, None):
-        rebased = _ref(previous_hold=unheld)
-        assert (rebased.path, rebased.sha256, rebased.source, rebased.revision) == (*ANCHOR, end_hold.SOURCE_ANCHOR, 3)
-    # Later held segments keep the re-based reference (carried by the held record), never an image-model output.
-    carried = _ref(previous_hold={"held": True, "reference": rebased.to_json(), "still": {"path": "C:\\x\\end.png"}})
-    assert (carried.path, carried.source, carried.revision) == (ANCHOR[0], end_hold.SOURCE_ANCHOR, 3)
-    assert _ref(previous_revision=None, previous_kind=None).path == START[0]
-    assert _ref(opening=True, starting=None) is None
-
-
-def test_the_end_state_must_not_name_a_garment_the_direction_does_not_change() -> None:
-    assert end_hold.garment_conflict("she smiles with her hood up", "she smiles at the camera") == "hood"
-    assert end_hold.garment_conflict("she has pulled her hood down", "she pulls her hood down") is None
-    assert end_hold.garment_conflict("he takes off his glasses and smiles", "he removes his glasses") is None
-    assert end_hold.garment_conflict("she watches the camera, hands on the table", "she looks up") is None
-    assert end_hold.garment_conflict("her jackets are on the chair", "she sits") == "jacket"
-    assert end_hold.end_state_clause("  She smiles at the camera. ") == "she smiles at the camera"
 
 
 # --- the runtime: held, unheld, re-base ---------------------------------------------------------------------------
 
 
-def test_a_held_scene_guides_each_render_and_an_unheld_direction_re_bases_the_reference(hrig: HoldRig) -> None:
-    rt = hrig.runtime
-    opening = hrig.published(rt.submit_seed(hrig.image, SEED, hold=True))
-    upload = rt.snapshot().preview
-    first = hrig.request(opening.revision)
-    guide = first.end_guide
-    assert guide is not None and guide == first.conditioning[-1] and len(first.conditioning) == 2
-    assert (guide.binding, guide.frame_idx, guide.strength) == ("guide", recipe.OPENING_RENDER_FRAMES - 1, 1.0)
-    rec = _hold(opening)
-    assert rec["held"] is True and rec["requested"] is True and rec["toggle"] is True and rec["reason"] is None
-    assert rec["reference"]["source"] == "start" and rec["reference"]["sha256"] == upload.sha256
-    assert rec["end_state"] == END_STATE and rec["still"]["residency"] == stills.RESIDENT
-    assert Path(guide.path) == Path(rec["still"]["path"]) and _sha(Path(guide.path)) == rec["still"]["sha256"]
-    folder = hrig.media.uploads_root.parent / "holds" / first.job_id
-    assert Path(guide.path).parent == folder.resolve() and (folder / RECORD_FILE).is_file()
-    assert not (folder / "work").exists()  # the raw edit and the job files are not kept
-    with Image.open(guide.path) as img:
-        assert img.size == (first.width, first.height)  # normalized like an upload to the scene's size
-    assert json.loads((folder / RECORD_FILE).read_text(encoding="utf-8"))["end_state"] == END_STATE
-    job, keep = hrig.stills.jobs[0]
-    assert job.reference == os.path.realpath(upload.path) and keep is True and job.seed == first.seed
-    assert job.clause == END_STATE  # lower-case start, no period: the edit prompt's clause
-    assert hrig.director.end_states[0] == (Path(os.path.realpath(upload.path)), f"She {SEED}.")
-    assert hrig.director.families == [stills.FAMILY]  # the detected image model's family picks its guide (PE)
-    assert "end_state_guides" not in rec  # no guides composed: the record is the pre-PE one
-    # The canonical anchor is untouched: the bundle's anchor is the packaged last frame, never the still.
-    assert opening.result.next_anchor_sha256 != rec["still"]["sha256"]
-
-    second = hrig.published(rt.submit_instruction("pours the wine"))  # follows the scene's switch
-    assert second.hold_requested is None and _hold(second)["held"] is True
-    assert _hold(second)["reference"]["source"] == "start"
-    cont = hrig.request(second.revision)
-    assert cont.end_guide.frame_idx == cont.frames - 1 and cont.reference is not None  # the D5c guide stays
-
-    # Post-S13 P2: a held render reports its two steps as progress phases before the render itself.
-    held_phases = [e.data.get("phase") for e in rt.events_after(0)
-                   if e.kind == "job.progress" and e.revision == second.revision]  # fmt: skip
-    assert held_phases[:2] == [runtime_mod.END_STATE_PHASE, runtime_mod.END_STILL_PHASE]
-
-    unheld = hrig.published(rt.submit_instruction("stands up", hold=False))
-    assert unheld.hold_requested is False and _hold(unheld)["held"] is False
-    unheld_phases = [e.data.get("phase") for e in rt.events_after(0)
-                   if e.kind == "job.progress" and e.revision == unheld.revision]  # fmt: skip
-    assert runtime_mod.END_STATE_PHASE not in unheld_phases and runtime_mod.END_STILL_PHASE not in unheld_phases
-    assert _hold(unheld)["reason"] == end_hold.NOT_HELD and hrig.request(unheld.revision).end_guide is None
-
-    rebased = hrig.published(rt.submit_instruction("waves", hold=True))
-    ref = _hold(rebased)["reference"]
-    assert (ref["source"], ref["revision"], ref["sha256"]) == ("anchor", unheld.revision, unheld.result.next_anchor_sha256)
-    assert hrig.stills.jobs[-1][0].reference == ref["path"]
-    later = hrig.published(rt.submit_instruction("sits down again"))
-    assert _hold(later)["reference"]["revision"] == unheld.revision  # carried forward, not the held still
-    assert len(hrig.stills.jobs) == 4 and hrig.renderer.overlaps == 0
-
-
-def test_every_release_reason_renders_unheld_and_is_recorded(tmp_path) -> None:
-    def run(rig: HoldRig, *, direct: bool = False, instruction: str = "pours the wine") -> tuple:
-        rt = rig.runtime
-        if rt.snapshot().epoch == 0:
-            hrig_open = rig.published(rt.submit_seed(rig.image, SEED, hold=False))
-            assert _hold(hrig_open)["reason"] == end_hold.NOT_HELD and rig.request(hrig_open.revision).end_guide is None
-        record = rig.published(rt.submit_instruction(instruction, direct=direct, hold=True))
-        return _hold(record), rig.request(record.revision)
-
-    rig = HoldRig(tmp_path / "a")
-    rig.start()
-    try:
-        rec, req = run(rig, direct=True)
-        assert rec["reason"] == end_hold.DIRECT_PROMPT and req.end_guide is None
-        rig.director.sentence = None
-        rec, req = run(rig)
-        assert rec["reason"] == end_hold.NO_END_STATE and rec["detail"] == "guard: markup" and req.end_guide is None
-        rig.director.sentence = "she smiles with her hood up"
-        rec, req = run(rig)
-        assert rec["reason"] == end_hold.NO_END_STATE and "hood" in rec["detail"] and req.end_guide is None
-        rig.director.sentence = END_STATE
-        rig.stills.raise_ = stills.StillUnavailable(end_hold.MEMORY, "host RAM: 9.0 GiB available, 17.0 GiB needed")
-        rec, req = run(rig)
-        assert rec["reason"] == end_hold.MEMORY and "host RAM" in rec["detail"] and req.end_guide is None
-        rig.stills.raise_ = stills.StillFailed("the image model stopped (exit 1)")
-        rec, req = run(rig)
-        assert rec["reason"] == end_hold.STILL_FAILED and req.end_guide is None
-        assert not (rig.media.uploads_root.parent / "holds" / req.job_id).exists()  # nothing left of a failed still
-        rig.stills.raise_ = None
-        rig.stills.has_model = False
-        rec, req = run(rig)
-        assert rec["reason"] == end_hold.NO_IMAGE_MODEL and rec["detail"] == stills.ONLY_QWEN and req.end_guide is None
-        for rec_reason in end_hold.REASONS:
-            assert end_hold.REASONS[rec_reason].startswith("Styling not preserved")
-    finally:
-        rig.runtime.close()
-    fallback = HoldRig(tmp_path / "b")
-    fallback.director.fallback = True
-    fallback.start()
-    try:
-        rec, req = run(fallback)
-        assert rec["reason"] == end_hold.DIRECTOR_FALLBACK and req.end_guide is None
-    finally:
-        fallback.runtime.close()
-    none = HoldRig(tmp_path / "c")
-    none.start()
-    none.runtime.stills = None
-    try:
-        rec, req = run(none)
-        assert rec["reason"] == end_hold.NO_IMAGE_MODEL and req.end_guide is None
-    finally:
-        none.runtime.close()
-    # Post-S13 W1e: a scene whose description counts nobody never asks for a person's end pose.
-    empty = HoldRig(tmp_path / "d")
-    real_result = empty.director._result
-    empty.director._result = lambda *a: dataclasses.replace(real_result(*a), appearance="An empty room.",
-                                                            appearance_people=0)  # fmt: skip
-    empty.start()
-    try:
-        rec, req = run(empty)
-        assert rec["reason"] == end_hold.NO_PERSON and req.end_guide is None and rec["reason_text"]
-        assert empty.director.end_states == [] and empty.stills.jobs == []
-    finally:
-        empty.runtime.close()
-    counted = HoldRig(tmp_path / "e")  # a scene of one person holds as before
-    real_one = counted.director._result
-    counted.director._result = lambda *a: dataclasses.replace(real_one(*a), appearance="A man.", appearance_people=1)
-    counted.start()
-    try:
-        rec, req = run(counted)
-        assert rec["held"] and req.end_guide is not None
-    finally:
-        counted.runtime.close()
-
-
-def test_identity_hold_releases_the_end_frame_hold(hrig: HoldRig) -> None:
-    rt = hrig.runtime
-    opening = hrig.published(rt.submit_seed(hrig.image, SEED, hold=True))
-    upload = rt.snapshot().preview
-    rt._directions[99] = hrig.director._result("continuation", "waves", hrig.image, None, 1, None, "p")
-    job = JobSpec("e0001-r000099-action", opening.epoch, 99, RevisionKind.CONTINUATION, "continuation", "p",
-                  hrig.image.as_posix(), _sha(hrig.image), opening.result.next_anchor_id, 7, GPU,
-                  RenderProfile(768, 448, 24, 288), starting_image=UploadRef(upload.path, upload.sha256),
-                  hold_requested=True)  # fmt: skip
-    still, rec = rt._end_hold_plan(job, identity_active=True)
-    assert still is None and rec["reason"] == end_hold.IDENTITY_HOLD and rec["requested"] is True
-    still, rec = rt._end_hold_plan(dataclasses.replace(job, hold_requested=False), identity_active=False)
-    assert still is None and rec["reason"] == end_hold.NOT_HELD
-
-
-def test_the_image_model_is_released_when_the_scene_ends_holds_go_off_or_the_gpu_is_needed(hrig: HoldRig) -> None:
-    rt = hrig.runtime
-    hrig.published(rt.submit_seed(hrig.image, SEED, hold=True))
-    rt.set_scene_hold(False)
-    assert hrig.stills.released[-1] == "holds were switched off"
-    rt.submit_seed(hrig.image, None)
-    assert hrig.stills.released[-1].startswith("the scene ended")
-    rt.stop_renderer()
-    assert "paused" in hrig.stills.released[-1]
-
-
 # --- switches persist -------------------------------------------------------------------------------------------
-
-
-def test_the_scene_switch_and_the_direction_toggle_persist_across_a_restart(tmp_path) -> None:
-    rig = HoldRig(tmp_path, persistent=True)
-    rt = rig.start()
-    with pytest.raises(SubmissionRejected):
-        rt.set_scene_hold(True)  # no scene yet
-    assert rt.hold_view()["enabled"] is end_hold.SCENE_DEFAULT is False
-    opening = rig.published(rt.submit_seed(rig.image, SEED))  # off by default
-    assert _hold(opening)["held"] is False and opening.hold_requested is False
-    assert rt.set_scene_hold(True)["enabled"] is True
-    off = rig.published(rt.submit_instruction("pours the wine", hold=False))
-    with pytest.raises(SubmissionRejected):
-        rt.submit_instruction("waves", hold="yes")  # type: ignore[arg-type]
-    epoch = rt.snapshot().epoch
-    rt.close()
-    rt = rig.start()
-    try:
-        assert rt.hold_view()["enabled"] is True and rt.store.session(epoch).hold is True
-        assert rt.store_record(off.revision).hold_requested is False
-        assert rt.store_record(opening.revision).hold_requested is False
-        held = rig.published(rt.submit_instruction("waves"))
-        assert rt.store_record(held.revision).hold_requested is None and _hold(held)["held"] is True
-        assert _hold(held)["reference"]["revision"] == off.revision  # the re-base survives a restart
-        new_scene = rig.published(rt.submit_seed(rig.image, SEED, hold=False))
-        assert rt.hold_view()["enabled"] is False and rt.store.session(new_scene.epoch).hold is False
-    finally:
-        rt.close()
 
 
 def test_migration_13_adds_the_hold_columns_and_earlier_scenes_are_off(tmp_path) -> None:
     rig = HoldRig(tmp_path, persistent=True)
     rt = rig.start()
-    opening = rig.published(rt.submit_seed(rig.image, SEED, hold=True))
+    opening = rig.published(rt.submit_seed(rig.image, SEED))
     rt.close()
-    assert SCHEMA_VERSION == 24
+    assert SCHEMA_VERSION == 25
     conn = sqlite3.connect(rig.db, isolation_level=None)
-    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13):
+    for statement in (*UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13):
         conn.execute(statement)
     conn.close()
     store = SqliteSceneStore.open(rig.db, MediaRoots.of(rig.media))
     try:
-        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24)
+        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)
         assert store.session(opening.epoch).hold is False  # a scene of an earlier build: off
         assert store.load_record(opening.revision).hold_requested is None
     finally:
@@ -434,11 +214,11 @@ def _golden_requests(end_still: str | None = None) -> list[RenderRequest]:
     ]  # fmt: skip
 
 
-def test_with_hold_off_the_requests_are_byte_for_byte_the_pre_hold_ones(hrig: HoldRig) -> None:
+def test_without_a_keyframe_the_requests_are_byte_for_byte_the_pre_hold_ones(hrig: HoldRig) -> None:
     for request, golden in zip(_golden_requests(), GOLDEN, strict=True):
         assert encode(request) == golden.encode("utf-8")
         assert request.end_guide is None and decode_server_message(golden) == request
-    # Through the runtime with the switch off: no end guide, no extra key, nothing made, the director not asked.
+    # Through the runtime without a keyframe (W41): no end guide, no extra key, nothing made, no keyframe record.
     rt = hrig.runtime
     hrig.published(rt.submit_seed(hrig.image, SEED))
     hrig.published(rt.submit_instruction("pours the wine"))
@@ -453,6 +233,7 @@ def test_with_hold_off_the_requests_are_byte_for_byte_the_pre_hold_ones(hrig: Ho
         assert encode(rebuilt) == encode(request)
     assert hrig.stills.jobs == [] and hrig.director.end_states == []
     assert not (hrig.media.uploads_root.parent / "holds").exists()
+    assert all("keyframe" not in r.recipe and "hold" not in r.recipe for r in rt.snapshot().records if r.recipe)
 
 
 def _kw(r: RenderRequest) -> dict:
@@ -460,8 +241,8 @@ def _kw(r: RenderRequest) -> dict:
             "seed": r.seed, "output_dir": r.output_dir, "width": r.width, "height": r.height}  # fmt: skip
 
 
-def test_the_hold_guide_is_the_last_item_at_the_last_render_frame_and_recipe_locked() -> None:
-    still = r"C:\m\holds\e0001-r000002-action\end-still.png"
+def test_the_end_guide_is_the_last_item_at_the_last_render_frame_and_recipe_locked() -> None:
+    still = r"C:\m\keyframes\e0001-r000002-action\keyframe.png"
     opening, prefixed, plain = _golden_requests(still)
     assert opening.conditioning[-1] == Conditioning(still, recipe.OPENING_RENDER_FRAMES - 1, "guide", 1.0)
     assert prefixed.conditioning[-1] == Conditioning(still, recipe.CONTINUATION_RENDER_FRAMES - 1, "guide", 1.0)
@@ -472,17 +253,20 @@ def test_the_hold_guide_is_the_last_item_at_the_last_render_frame_and_recipe_loc
         data = json.loads(encode(request))
         assert set(data) == set(json.loads(encode(dataclasses.replace(request, conditioning=request.conditioning[:-1]))))
         assert RenderRequest.from_json(data) == request
-    # Only the recipe's frame and strength are accepted, and never beside identity hold.
+    # Only the recipe's frame and strength are accepted. W41: beside identity hold too (the adapter's references
+    # are appended after the pipeline's items; H1 kept the two apart as a choice, never measured as a clash).
     for frame_idx, strength in ((recipe.OPENING_RENDER_FRAMES - 2, 1.0), (recipe.OPENING_RENDER_FRAMES - 1, 0.5)):
         data = json.loads(encode(opening))
         data["conditioning"][-1].update(frame_idx=frame_idx, strength=strength)
         with pytest.raises(ProtocolError):
             RenderRequest.from_json(data)
-    with pytest.raises(ProtocolError, match="identity hold"):
-        RenderRequest.continuation(anchor_path=r"C:\m\a.png", end_still_path=still, job_id="j", revision=1,
-                                   model_bundle_id="ltx25-distilled@0123456789ab", prompt="p", seed=1,
-                                   output_dir=r"C:\m\o", references=(ReferenceInput(r"C:\m\r.png", "subject", "A", 1),),
-                                   reference_adapter=ReferenceAdapterRef("msr", "c" * 64))  # fmt: skip
+    both = RenderRequest.continuation(anchor_path=r"C:\m\a.png", end_still_path=still, job_id="j", revision=1,
+                                      model_bundle_id="ltx25-distilled@0123456789ab", prompt="p", seed=1,
+                                      output_dir=r"C:\m\o",
+                                      references=(ReferenceInput(r"C:\m\r.png", "subject", "A", 1),),
+                                      reference_adapter=ReferenceAdapterRef("msr", "c" * 64))  # fmt: skip
+    assert both.end_guide is not None and both.end_guide.path == still and both.reference_adapter is not None
+    assert RenderRequest.from_json(json.loads(encode(both))) == both
 
 
 # --- the end-state prompt -----------------------------------------------------------------------------------------
@@ -542,20 +326,21 @@ def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_
 # --- storage ----------------------------------------------------------------------------------------------------
 
 
-def test_a_still_lives_as_long_as_its_segments_media(tmp_path) -> None:
+def test_an_earlier_builds_still_lives_as_long_as_its_segments_media(tmp_path) -> None:
     media = tmp_path / "media"
     for area in ("published", "staging", "uploads"):
         (media / area).mkdir(parents=True)
     holds = HoldStills(media)
-    edit = tmp_path / "edit.png"
-    Image.new("RGB", (1344, 784), (1, 2, 3)).save(edit)
-    for job in ("e0001-r000002-action", "e0001-r000003-action", "e0001-r000004-action", "e0001-r000005-action"):
-        path, sha = holds.store(job, edit, 768, 448, {"end_state": "x"})
-        assert path.name == STILL_FILE and _sha(path) == sha
+    for job in ("e0001-r000002-action", "e0001-r000003-action", "e0001-r000004-action", "e0001-r000005-action",
+                "preload_0123456789ab"):  # the last: a klein load's folder an earlier build left there
+        folder = media / "holds" / job
+        folder.mkdir(parents=True)
+        Image.new("RGB", (768, 448), (1, 2, 3)).save(folder / STILL_FILE)
+        (folder / RECORD_FILE).write_text("{}", encoding="utf-8")
     (media / "published" / "e0001-r000002-action").mkdir()  # its bundle exists (maybe leased): kept
     (media / "staging" / "e0001-r000003-action").mkdir()  # in flight or not yet reclaimed: kept
     removed = holds.prune({"e0001-r000004-action"})  # the active job: kept
-    assert removed == ["e0001-r000005-action"]
+    assert sorted(removed) == ["e0001-r000005-action", "preload_0123456789ab"]
     assert sorted(p.name for p in (media / "holds").iterdir()) == [
         "e0001-r000002-action", "e0001-r000003-action", "e0001-r000004-action"]  # fmt: skip
 
@@ -644,9 +429,10 @@ def _ok(idle_free: float, load_s: float = 19.0) -> dict:
             "idle": {"allocated_gib": 14.9, "reserved_gib": 15.2, "free_gib": idle_free}}  # fmt: skip
 
 
-def test_klein_stays_resident_while_the_switch_is_on_and_the_lane_decides_the_room(tmp_path) -> None:
-    """W18: klein no longer predicts an LTX render's room after a still (the GPU lane checks the device right before
-    the video work, ``test_a_held_opening_...`` below): it stays resident while the scene's switch is on."""
+def test_klein_stays_resident_after_an_edit_and_the_lane_decides_the_room(tmp_path) -> None:
+    """W18: klein does not predict an LTX render's room after an edit (the GPU lane checks the device right before
+    the video work, ``test_a_held_opening_...`` below): it stays resident when asked to (W41: after a keyframe
+    edit, for the Redo that may follow)."""
     rig = KleinRig(tmp_path)
     rig.results.put(_ok(13.3))
     first = rig.maker.make(rig.job(1), keep_resident=True)
@@ -655,7 +441,8 @@ def test_klein_stays_resident_while_the_switch_is_on_and_the_lane_decides_the_ro
     assert job["fit"] == {"headroom_gib": stills.HEADROOM_GIB, "load_peak_gib": stills.KLEIN_LOAD_PEAK_GIB}
     view = job["views"][0]
     assert (view["width"], view["height"], view["steps"], view["guidance"]) == (1344, 784, 4, 1.0)
-    assert view["prompt"] == stills.edit_prompt(END_STATE) and view["images"] == [str(tmp_path / "ref.png")]
+    assert view["prompt"] == stills.edit_prompt(END_STATE, stills.KEYFRAME_PROMPT)  # W41: the pose follows
+    assert view["images"] == [str(tmp_path / "ref.png")]
     assert first.figures["host_need_gib"] == stills.HOST_FLOOR_GIB + stills.KLEIN_HOST_LOAD_GIB
     rig.results.put(_ok(13.3, load_s=0.0))
     second = rig.maker.make(rig.job(2), keep_resident=True)  # the resident child: no new process, no load need
@@ -730,64 +517,24 @@ def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path) -> No
 # --- the API ---------------------------------------------------------------------------------------------------------
 
 
-def test_the_api_switches_the_scene_hold_and_carries_the_direction_toggle(tmp_path) -> None:
-    from .test_api import BASE, Rig, _seed
-
-    class ApiRig(Rig):
-        def factory(self, settings):  # noqa: ANN001, ANN202
-            runtime = super().factory(settings)
-            runtime.stills = FakeStills()
-            return runtime
-
-    rig = ApiRig(tmp_path)
-    rig.director = HoldDirector()
-    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
-        assert c.get("/").status_code == 200
-        assert c.get("/api/state").json()["hold"]["enabled"] is False
-        assert c.put("/api/scene/hold", json={"enabled": True}).status_code == 409  # no scene yet
-        files = {"image": ("photo.jpg", _jpeg_bytes(), "image/jpeg")}
-        seeded = c.post("/api/seed", files=files, data={"seed_prompt": SEED, "hold": "true"}).json()
-        opening = rig.wait_published(seeded["revision"])
-        assert _hold(opening)["held"] is True
-        state = c.get("/api/state").json()
-        assert state["hold"]["enabled"] is True and state["hold"]["experimental"] is True
-        view = next(r for r in state["revisions"] if r["revision"] == opening.revision)["hold"]
-        assert view["held"] is True and view["end_state"] == END_STATE and "path" not in json.dumps(view)
-        unheld = c.post("/api/scene", json={"instruction": "pours the wine", "hold": False}).json()
-        assert unheld["hold"] is False and rig.wait_published(unheld["revision"]).hold_requested is False
-        assert c.put("/api/scene/hold", json={"enabled": False}).json()["hold"]["enabled"] is False
-        assert c.put("/api/scene/hold", json={"enabled": "yes"}).status_code == 422
-        assert c.post("/api/scene", json={"instruction": "waves", "hold": "on"}).status_code == 422
-        bad = c.post("/api/seed", files={"image": ("p.jpg", _jpeg_bytes(), "image/jpeg")}, data={"hold": "maybe"})
-        assert bad.status_code == 422
-        assert _seed(c).status_code == 202  # no hold field: off
-        assert c.get("/api/state").json()["hold"]["enabled"] is False
-
-
 def _jpeg_bytes() -> bytes:
     from .test_api import _jpeg
 
     return _jpeg()
 
 
-def test_holds_never_overlap_two_gpu_jobs(hrig: HoldRig) -> None:
-    gate = threading.Event()
-    hrig.renderer.gates["continuation"] = gate
-    rt = hrig.runtime
-    hrig.published(rt.submit_seed(hrig.image, SEED, hold=True))
-    first = rt.submit_instruction("pours the wine")
-    rt.wait_until(lambda s: s.active is not None and s.active.revision == first, TIMEOUT)
-    second = rt.submit_instruction("waves")
-    gate.set()
-    hrig.published(first)
-    hrig.published(second)
-    assert hrig.renderer.overlaps == 0 and len(hrig.stills.jobs) == 3
-
-
-def test_the_end_still_keeps_the_pictures_own_style() -> None:
-    """Post-S13 W1e: the product accepts artwork as a starting image; the edit asks for image 1's style."""
-    prompt = stills.edit_prompt("she sits down")
-    assert "photorealistic" not in prompt.lower() and prompt.endswith("the same style as image 1.")
+def test_the_edits_keep_the_pictures_own_style_and_the_keyframe_edit_lets_the_pose_follow() -> None:
+    """Post-S13 W1e: the product accepts artwork as a starting image; the edit asks for image 1's style. W41: the
+    keyframe edit's prompt is W40 phase 2's pose-following one (dev/w40_hold_region/phase2.py POSE_PROMPT)."""
+    for template in (stills.EDIT_PROMPT, stills.KEYFRAME_PROMPT):
+        prompt = stills.edit_prompt("she sits down", template)
+        assert "photorealistic" not in prompt.lower() and prompt.endswith("the same style as image 1.")
+    keyframe = stills.edit_prompt(stills.description_clause("She stands up."), stills.KEYFRAME_PROMPT)
+    assert keyframe.startswith("Show the same scene as in image 1 a few seconds later: she stands up. The person's "
+                               "pose and position in the frame change to match this")
+    for kept in ("same face", "same hair", "same clothing", "same lighting", "same place and background"):
+        assert kept in keyframe
+    assert stills.StillJob("j", "r", "c", 1, 768, 448, Path("w")).template == stills.KEYFRAME_PROMPT
 
 
 # --- W18: room on demand at the GPU lane's hand-over ------------------------------------------------------------------
@@ -839,6 +586,8 @@ def _until_render(log: list) -> list[str]:
 
 
 def _held_opening(tmp_path: Path, size: tuple[int, int], klein_gib: float):  # noqa: ANN202
+    """An opening sent with an end keyframe klein edited first (W41): klein is resident after the edit; the render's
+    hand-over decides whether it stays."""
     log: list = []
     (tmp_path / "klein").mkdir()
     klein = KleinRig(tmp_path / "klein")
@@ -855,7 +604,10 @@ def _held_opening(tmp_path: Path, size: tuple[int, int], klein_gib: float):  # n
     rt = rig.start()
     rt.device_free_gib = device.free_gib
     try:
-        opening = rig.published(rt.submit_seed(rig.image, SEED, size=size, hold=True))
+        job = rt.start_keyframe_edit("start", "she stands up", opening=True, size=size, image=rig.image)
+        made = rt.wait_keyframe_job(job["id"], TIMEOUT)
+        assert made["state"] == "done", made
+        opening = rig.published(rt.submit_seed(rig.image, SEED, size=size, keyframe=made["result"]["id"]))
         resident = klein.maker.resident()
     finally:
         rt.close()
@@ -863,16 +615,16 @@ def _held_opening(tmp_path: Path, size: tuple[int, int], klein_gib: float):  # n
 
 
 def test_a_held_opening_without_a_worker_releases_klein_when_the_render_has_no_room(tmp_path) -> None:
-    """No worker at launch (W18): the held opening makes its end still first (klein loads, resident for the switch);
-    at the hand-over the device has no room for the worker and its render beside klein, so klein is released, then
-    the render starts the worker: strictly one after the other."""
+    """No worker at launch (W18): the opening's keyframe edit loads klein (resident after it); at the hand-over the
+    device has no room for the worker and its render beside klein, so klein is released, then the render starts the
+    worker: strictly one after the other."""
     log, recipe_rec, resident = _held_opening(tmp_path, (768, 448), klein_gib=16.0)
     assert _until_render(log) == ["still", "klein-released", "render-worker-start", "render"]
     assert log[0] == ("still", None)  # no worker while klein made the still
     room = recipe_rec["gpu_room"]
     need = stills.LTX_RENDER_GIB_768 + stills.LTX_WORKER_GIB + stills.HEADROOM_GIB
     assert room["klein"] == "released" and room["need_gib"] == round(need, 2) and room["free_gib"] == 14.14
-    assert room["worker_running"] is False and recipe_rec[end_hold.RECORD_KEY]["held"] is True and not resident
+    assert room["worker_running"] is False and recipe_rec["keyframe"]["guided"] is True and not resident
 
 
 def test_klein_stays_when_the_render_fits_beside_it(tmp_path) -> None:

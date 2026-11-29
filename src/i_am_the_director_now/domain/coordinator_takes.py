@@ -83,8 +83,9 @@ class TakesMixin:
         kind = RevisionKind.SEEDED_OPENING if spec.base is None else RevisionKind.CONTINUATION
         rec = _Revision(revision, self._epoch, kind, text, Phase.RECEIVED, self._profile, ev.at)
         rec.slot, rec.redo, rec.redo_spec = spec.slot, spec.record(), spec
-        if spec.mode is RedoMode.LATEST:  # the hold applies as to a new direction; a pinned end needs none
-            rec.hold_requested = None if ev.hold is None else bool(ev.hold)
+        # W41: a redo keeps its take's end keyframe (a latest redo renders toward it again; a body redo's pinned end
+        # already ends on it, so it is recorded, never guided twice).
+        rec.keyframe = None if ev.keyframe is None else dict(ev.keyframe)
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED, redo=str(spec.mode), slot=spec.slot, replaces=spec.replaces)

@@ -52,8 +52,6 @@ PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes th
 # (the first render of a run, a switch), or the worker serving it has not rendered yet (the eager restart after a
 # crash, an early I8 switch: it loads nothing until a render needs it).
 LOADING_MODEL_PHASE = "loading_model"
-END_STATE_PHASE = "end_state"  # the end-frame hold: the director writes the end state (CPU)
-END_STILL_PHASE = "end_still"  # ... and the image model makes the end still
 SPLIT_DEFAULT = False
 EVENT_LOG_LIMIT = 2048
 # The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
@@ -241,7 +239,7 @@ GPU_LOADING_IMAGE = "loading_image_model"
 GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
 GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a klein load)
 GPU_LABELS = {
-    GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
+    GPU_LOADING_IMAGE: "The image model is working on a keyframe…",
     GPU_RESTARTING: "Restarting the video worker…",
 }
 

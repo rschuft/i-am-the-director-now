@@ -235,7 +235,7 @@ def test_the_video_image_and_language_sections_list_every_model_with_its_parts_a
         view = c.get("/api/settings/models").json()["models"]
         titles = [g["title"] for g in view["groups"]]
         assert titles[:3] == ["Video", "Language (the director, on the CPU)",
-                              "Image (starting images, end-frame hold)"]  # fmt: skip
+                              "Image (starting images, keyframe edits)"]  # fmt: skip
         ltx = _component(view, "video", "video-model:ltx-2.5")
         assert ltx["state"] == "in use" and ltx["source"] == "override"  # the old overrides\video_vae overlays it
         assert ltx["used_by"] == ["scenes"] and ltx["parts"] == []  # post-S13 S1: its parts are the slot rows
@@ -385,13 +385,14 @@ def test_one_image_model_used_for_starting_images_and_the_end_frame_hold_is_one_
     rows = {c["id"]: c for c in both["components"]}
     assert "stills-model" not in rows
     image = rows["image-model"]
-    assert image["path"] == klein.where and image["label"] == "Image-edit model (starting images, end-frame hold)"
-    assert "hold stills" in image["used_by"] and "reference sheets" not in image["used_by"]
-    assert "end-frame hold: the first FLUX.2 [klein] model found" in image["notes"]
-    assert any(n.startswith("end-frame hold: LoRAs fused: ") for n in image["notes"])
+    assert image["path"] == klein.where and image["label"] == "Image-edit model (starting images, keyframe edits)"
+    assert "keyframe edits" in image["used_by"] and "reference sheets" not in image["used_by"]
+    assert "keyframe edits: the first FLUX.2 [klein] model found" in image["notes"]
+    assert any(n.startswith("keyframe edits: LoRAs fused: ") for n in image["notes"])
     paths = _listed_paths(both)
     assert len(paths) == len(set(paths)), paths
     apart = {c["id"]: c for c in miu.image_group(ctx, found, {}, klein)["components"]}
     assert apart["image-model"]["path"] != klein.where and apart["stills-model"]["path"] == klein.where
-    assert "hold stills" in apart["stills-model"]["used_by"] and "hold stills" not in apart["image-model"]["used_by"]
+    assert "keyframe edits" in apart["stills-model"]["used_by"]
+    assert "keyframe edits" not in apart["image-model"]["used_by"]
     assert apart["stills-model"]["notes"][0] == "the first FLUX.2 [klein] model found"

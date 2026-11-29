@@ -21,7 +21,7 @@ from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import USER_DELETED_NOTE, MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V17
+from .schema_undo import UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V17
 from .test_api import BASE, SEED as API_SEED, Rig, _seed
 from .test_redo_runtime import TAIL_DIRECTION, TailMedia
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, Site
@@ -349,9 +349,12 @@ def test_a_crash_after_the_commit_leaves_the_removal_to_the_next_start(site) -> 
     try:
         old = scene(rt, site.portrait, 2)
         scene(rt, site.image, 1, seed=None)
-        stills = HoldStills.for_media(site.media).folder(old[1].result.bundle_id)
+        stills = HoldStills.for_media(site.media).root / old[1].result.bundle_id  # an earlier build's end still
         stills.mkdir(parents=True)
         (stills / "end-still.png").write_bytes(PNG_MAGIC)
+        keyframe = site.media.uploads_root.parent / "keyframes" / old[1].result.bundle_id  # W41: its end keyframe
+        keyframe.mkdir(parents=True)
+        (keyframe / "keyframe.png").write_bytes(PNG_MAGIC)
         rt._collect = lambda *a, **k: None  # noqa: SLF001 - the app stops right after the delete's commit
         rt.delete("scene", epoch=old[0].epoch)
         assert all(_bundle(site, r).is_dir() for r in old)  # committed, not removed yet
@@ -360,7 +363,7 @@ def test_a_crash_after_the_commit_leaves_the_removal_to_the_next_start(site) -> 
         rt.close()
     rt = site.start()
     try:
-        assert not any(_bundle(site, r).exists() for r in old) and not stills.exists()
+        assert not any(_bundle(site, r).exists() for r in old) and not stills.exists() and not keyframe.exists()
         assert {r["state"] for r in rt.store.assets() if r["epoch"] == old[0].epoch} == {"deleted"}
         assert rt.store.session(old[0].epoch) is None
     finally:
@@ -401,16 +404,16 @@ def test_migration_17_adds_the_deletions_journal(tmp_path) -> None:
     db = tmp_path / "data" / "state.sqlite3"
     roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
     store = SqliteSceneStore.open(db, roots)
-    assert store.schema_version() == SCHEMA_VERSION == 24
+    assert store.schema_version() == SCHEMA_VERSION == 25
     store.close()
     conn = sqlite3.connect(db)
-    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17):
+    for statement in (*UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17):
         conn.execute(statement)
     conn.commit()
     conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.from_version == 16 and store.migration.applied == (17, 18, 19, 20, 21, 22, 23, 24)
+        assert store.migration.from_version == 16 and store.migration.applied == (17, 18, 19, 20, 21, 22, 23, 24, 25)
         assert store.deletions() == [] and store.live_epoch() is None and store.load_state().max_epoch == 0
     finally:
         store.close()

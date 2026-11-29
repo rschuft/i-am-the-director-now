@@ -90,6 +90,7 @@ from i_am_the_director_now import childproc
 
 from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR as PREVIEWS_DIR
 from i_am_the_director_now.media.export import EXPORT_DIR
+from i_am_the_director_now.media.keyframes import KEYFRAMES_DIR
 from i_am_the_director_now.media.reference_sheet import SHEETS_DIR
 from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.models import layout
@@ -159,6 +160,10 @@ class Places:
     @property
     def sheets(self) -> Path:
         return self.media / SHEETS_DIR
+
+    @property
+    def keyframes(self) -> Path:
+        return self.media / KEYFRAMES_DIR
 
     @property
     def remux(self) -> Path:
@@ -281,8 +286,14 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
     sheets, remux = walk(p.sheets), walk(p.remux)
     found = [
         _category("scenes", "Scenes", "The scenes' videos, images and end pictures.",
-                  walk(p.media, skip=(UPLOADS_DIR, EXPORT_DIR, PREVIEWS_DIR, SHEETS_DIR, REMUX_DIR)), scenes,
-                  "scenes", DELETE_HISTORY, note="Removed with the scenes (Delete history, or a scene's own Delete)."),
+                  walk(p.media, skip=(UPLOADS_DIR, EXPORT_DIR, PREVIEWS_DIR, SHEETS_DIR, REMUX_DIR, KEYFRAMES_DIR)),
+                  scenes, "scenes", DELETE_HISTORY,
+                  note="Removed with the scenes (Delete history, or a scene's own Delete)."),
+        # W41: the end keyframes the directions were sent with, the pictures made for them and the video previews.
+        _category("keyframes", "End keyframes", "The pictures directions ended on, and the keyframes and video "
+                  "previews being set for a direction.", walk(p.keyframes),
+                  len(_dirs(p.keyframes, skip=("drafts", "previews", "work"))), "segments", DELETE_HISTORY,
+                  note="Each goes with its segment; Delete history removes them all."),
         _category("uploads", "Uploaded pictures", "The starting images and reference pictures you uploaded, and the "
                   "parts cut from them.", uploads, uploads[1], "pictures", DELETE_HISTORY,
                   note="Delete history removes them all, used by a scene or not."),
@@ -332,7 +343,8 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
 
 
 CATEGORY_TABS = {
-    "scenes": HISTORY_TAB, "uploads": HISTORY_TAB, "exports": HISTORY_TAB, "history-records": HISTORY_TAB,
+    "scenes": HISTORY_TAB, "keyframes": HISTORY_TAB, "uploads": HISTORY_TAB, "exports": HISTORY_TAB,
+    "history-records": HISTORY_TAB,
     "database-backups": HISTORY_TAB,
     "cast": ACTORS_TAB, "actor-records": ACTORS_TAB, "trained-loras": ACTORS_TAB, "orphan-loras": ACTORS_TAB,
     RETIRED_LORAS: ACTORS_TAB, "training-results": ACTORS_TAB, "lora-references": ACTORS_TAB,

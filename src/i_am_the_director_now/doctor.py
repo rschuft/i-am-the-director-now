@@ -530,7 +530,7 @@ def check_image_models(ctx: Context) -> Check:
     refused = [r for r in found.rejected if r.state != detect.REPLACED]
     if chosen is None:
         detail = ("no usable image-edit model: the app downloads FLUX.2 [klein] 4B, after asking, when Generate, Fit's "
-                  "outpaint or Preserve styling first needs it")  # fmt: skip
+                  "outpaint or a keyframe edit first needs it")  # fmt: skip
         if refused:
             detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in refused[:3])
         return Check(name, WARN, detail, f"put a supported image-edit model (diffusers folder) in {where}\\<name>")

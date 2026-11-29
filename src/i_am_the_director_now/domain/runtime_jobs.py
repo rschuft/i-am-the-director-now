@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
@@ -50,6 +49,7 @@ from i_am_the_director_now.domain.types import (
     StartDirectionSplit,
     StartOpeningDirection,
 )
+from i_am_the_director_now.domain.runtime_keyframes import RECORD_KEY, _KeyframeGpu
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import WorkerCrashed
 from i_am_the_director_now.inference.protocol import (
@@ -64,6 +64,18 @@ from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.media.reference import choose_reference, no_reference
 from i_am_the_director_now.steering.director import AnchorRef
 from i_am_the_director_now.steering.split import SplitResult
+
+
+def _takes_keyword(fn: Callable[..., Any], name: str) -> bool:
+    """Whether ``fn`` accepts the keyword ``name`` (by name or through ``**kwargs``): a director port without W41's
+    keyframe keyword is called exactly as before."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
 
 
 class JobsMixin:
@@ -106,6 +118,11 @@ class JobsMixin:
             extra: dict[str, Any] = {}
             if effect.references:
                 extra = {"references": director_references(effect.references), "descriptions": self._descriptions}
+            keyframe = self._director_keyframe(effect.keyframe)
+            resolve = (self.director.resolve_opening if isinstance(effect, StartOpeningDirection)
+                       else self.director.resolve_direction)  # fmt: skip
+            if keyframe is not None and _takes_keyword(resolve, "keyframe"):
+                extra["keyframe"] = keyframe  # W41: the director sees the end keyframe with the start
             if isinstance(effect, StartOpeningDirection):
                 image = Path(effect.image_path)
                 result = self.director.resolve_opening(image, effect.seed_prompt, effect.prompt_sha256, **extra)
@@ -142,10 +159,20 @@ class JobsMixin:
     def _staging_dir(self, job_id: str) -> Path:
         return self.media.staging_root / job_id
 
-    def _segment_length(self, effect_id: int, job: Any, prompt: str, *,
-                        prefix: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
+    def _director_keyframe(self, request: dict[str, Any] | None) -> Path | None:
+        """The end keyframe a director call sees (W41): the request's picture when it verifies, else None."""
+        if not request:
+            return None
+        try:
+            return self._keyframes.verify(request)
+        except Exception:  # noqa: BLE001 - the render records what became of it; the director goes on without
+            return None
+
+    def _segment_length(self, effect_id: int | None, job: Any, prompt: str, *,
+                        prefix: bool = False, quiet: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """The published length of this render and its record (``recipe_json["length"]``). ``prefix``: the render
-        carries a motion prefix (W38c: it then publishes at most ``recipe.max_published(prefix=True)``, 19 s)."""
+        carries a motion prefix (W38c: it then publishes at most ``recipe.max_published(prefix=True)``, 19 s).
+        ``quiet``: no progress to the coordinator (a keyframe preview, W41: no revision of its own)."""
         fps = job.profile.fps
         redo = job.redo
         limit = recipe.max_published(prefix=prefix)
@@ -187,7 +214,7 @@ class JobsMixin:
         # render reuses that encoding. It is most of the time between a render's start and the worker's first phase
         # (C2f: 10.2 of 10.1 s in an opening, 4.6 of 4.5 s in a direction), so the page names it; without a worker
         # serving the bundle yet, the prediction starts it and loads the models first, and the page says that instead.
-        if not self._loading_model(effect_id, job):
+        if not quiet and not self._loading_model(effect_id, job):
             self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, PROMPT_PHASE))
         try:
             result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
@@ -248,6 +275,13 @@ class JobsMixin:
         if isinstance(effect, _RestartGpu):  # after a crash
             self._run_restart()
             return
+        if isinstance(effect, _KeyframeGpu):  # W41: a keyframe edit or a preview, not a coordinator effect
+            try:
+                self._run_keyframe_gpu(effect)
+            finally:
+                with self._changed:
+                    self._changed.notify_all()  # wait_keyframe_job
+            return
         started = self._clock()
         stage = {RenderAction: "render", PackageAction: "package", StageAnchor: "anchor"}[type(effect)]
         crashed = False
@@ -289,14 +323,14 @@ class JobsMixin:
             if looks.anchor is not None:
                 common["tone_hold"] = ToneHold(looks.anchor)
             recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
-            # The end-frame hold (its still made now, inside this GPU turn; the record either way).
-            reporter = self._progress_reporter(effect.effect_id, job.job_id, "action")
-            end_still, hold_rec = self._end_hold_plan(job, identity_active=hold is not None,
-                                                      report=lambda phase: reporter(Progress(job.job_id, phase)))
-            recipe_rec[end_hold.RECORD_KEY] = hold_rec
+            # W41: the direction's end keyframe guides the render's last frame (copied into the job's folder first;
+            # identity hold may be on too). Recorded only for a direction that has one.
+            end_still, keyframe_rec = self._keyframe_plan(job)
+            if keyframe_rec is not None:
+                recipe_rec[RECORD_KEY] = keyframe_rec
             if end_still is not None:
                 common["end_still_path"] = end_still
-            # The hand-over to the video work: klein (resident for the hold) stays only if the render fits beside it.
+            # The hand-over to the video work: klein (resident after a keyframe edit) stays only if the render fits.
             room = self._make_room(job.gpu_bundle_id, job.profile.width, job.profile.height, "this render")
             if room is not None:
                 recipe_rec["gpu_room"] = room
@@ -361,6 +395,11 @@ class JobsMixin:
                     "sent": [{"slot": item.slot, "ref_id": r.ref_id, "sha256": r.sha256} for item, r in zip(sent, kept)],
                     "dropped": dropped,
                 }}  # fmt: skip
+            if keyframe_rec is not None and keyframe_rec.get("guided"):
+                guide = request.end_guide
+                assert guide is not None
+                keyframe_rec["guide"] = {"binding": guide.binding, "frame_idx": guide.frame_idx,
+                                         "strength": guide.strength}  # fmt: skip
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
             self._loading_model(effect.effect_id, job)  # no length prediction said it: the render loads the model
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s,

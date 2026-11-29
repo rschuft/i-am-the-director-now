@@ -1,36 +1,27 @@
-"""Where the end-frame hold keeps each segment's end still and end-state sentence.
+"""Where an earlier build's end-frame hold kept each segment's end still (post-S13 H1; superseded by W41).
 
-``<media root>\\holds\\<job id>\\`` holds, for one held render:
-
-* ``end-still.png`` - the image model's edit normalized like an upload to the scene's size (``media/anchors.py``
-  ``normalize_upload``: metadata-free, cover-cropped, Lanczos): the file the render's end guide names;
-* ``end-state.json`` - the director's sentence, the edit's prompt, seed, model and timings, the reference it was
-  edited from (by SHA-256) and the still's SHA-256, so a later redo of the segment can reuse it.
-
-The still is never an anchor, never published (it is not part of the bundle) and never served. It lives exactly as
-long as its segment's media (the S12 lease/GC rules decide those): :meth:`HoldStills.prune` removes a folder whose
-job has neither a published bundle nor staging any more, and never one of a job in flight, so a leased or held
-bundle always keeps its still. The image model's raw output and the job files are working files, removed when the
-still is stored.
+``<media root>\\holds\\<job id>\\`` holds, for one render an earlier build held, ``end-still.png`` (the image model's
+edit normalized to the scene's size) and ``end-state.json`` (the director's sentence, the edit's prompt, seed, model and
+timings). W41's keyframe directions write nothing here (their keyframes live under ``<media root>\\keyframes``,
+``media/keyframes.py``); an earlier build's stills live exactly as long as their segment's media (the S12 lease/GC
+rules decide those): :meth:`HoldStills.prune` removes a folder whose job has neither a published bundle nor staging any
+more, and never one of a job in flight. A folder that is not a job's (a klein load's working folder an earlier build
+left there) is removed too: nothing works under ``holds`` now (W40 found the runtime's collector deleting such a
+folder mid-load, ``FileNotFoundError`` on its ``events.jsonl``; the load's folder lives under ``keyframes\\work`` now).
+The stills are never anchors, never published and never served.
 """
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import shutil
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
-
-from i_am_the_director_now.media.anchors import normalize_upload
 
 HOLDS_DIR = "holds"
 STILL_FILE = "end-still.png"
 RECORD_FILE = "end-state.json"
-WORK_DIR = "work"
-_JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class HoldStills:
@@ -41,40 +32,6 @@ class HoldStills:
     @classmethod
     def for_media(cls, media: Any) -> HoldStills:
         return cls(Path(media.uploads_root).parent)
-
-    def folder(self, job_id: str) -> Path:
-        if not _JOB_RE.match(job_id):
-            raise ValueError(f"not a job id: {job_id!r}")
-        return self.root / job_id
-
-    def work_dir(self, job_id: str) -> Path:
-        """An empty working folder for the image model's job (removed when the still is stored)."""
-        work = self.folder(job_id) / WORK_DIR
-        shutil.rmtree(work, ignore_errors=True)
-        return work
-
-    def store(self, job_id: str, edit: Path, width: int, height: int, record: Mapping[str, Any]) -> tuple[Path, str]:
-        """Normalize ``edit`` into the job's ``end-still.png``, write its record; return (path, SHA-256)."""
-        folder = self.folder(job_id)
-        folder.mkdir(parents=True, exist_ok=True)
-        still = folder / STILL_FILE
-        if still.exists():  # a retried job (same id): the still is made again
-            still.unlink()
-        image = normalize_upload(edit, still, width=width, height=height)
-        data = {**record, "still": {"file": STILL_FILE, "sha256": image.sha256, "width": width, "height": height}}
-        tmp = folder / (RECORD_FILE + ".tmp")
-        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, folder / RECORD_FILE)
-        shutil.rmtree(folder / WORK_DIR, ignore_errors=True)
-        return Path(os.path.realpath(still)), image.sha256
-
-    def discard_work(self, job_id: str) -> None:
-        folder = self.folder(job_id)
-        shutil.rmtree(folder / WORK_DIR, ignore_errors=True)
-        try:
-            folder.rmdir()  # only when nothing else is in it
-        except OSError:
-            pass
 
     def prune(self, live: Iterable[str]) -> list[str]:
         """Remove the folders of jobs whose media is gone (``live``: job ids to keep); return what was removed."""
@@ -87,7 +44,7 @@ class HoldStills:
         for entry in entries:
             if entry.name in keep or entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
                 continue
-            if not entry.is_dir() or not _JOB_RE.match(entry.name):
+            if not entry.is_dir(follow_symlinks=False):
                 continue
             if (self.media_root / "published" / entry.name).is_dir() or (self.media_root / "staging" / entry.name).is_dir():
                 continue

@@ -26,7 +26,7 @@ export function postSeed(
   direct = false,
   references: DraftReference[] = [],
   cast: string[] = [],
-  hold = false,
+  keyframe: string | null = null, // W41: the opening's end keyframe (a seed prompt's)
   frame: FrameBox | null = null,
   startImage: string | null = null, // a Fit or Generate result instead of the image
   download: boolean | null = null, // the Owner's answer to downloading the models the scene needs (null: ask)
@@ -45,7 +45,7 @@ export function postSeed(
   if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // actors after the references
   const faceOnly = castFaceOnly.filter((id) => cast.includes(id));
   if (faceOnly.length > 0) form.append("cast_face_only", JSON.stringify(faceOnly));
-  if (hold) form.append("hold", "true"); // the new scene's "Hold" switch
+  if (keyframe) form.append("keyframe", keyframe); // approved with the opening action
   if (frame) form.append("frame", JSON.stringify(frame)); // the crop window the Owner moved
   if (download !== null) form.append("download", download ? "true" : "false");
   return call<SeedAccepted>("/api/seed", {
@@ -68,9 +68,11 @@ export function postStartImage(
   attempt: number,
   input: { image?: File | null; text?: string; cast?: string[]; fitMode?: FitMode },
   download: boolean | null = null, // the answer to downloading the models it needs (null: ask)
+  purpose: "start" | "keyframe" | "opening-keyframe" = "start", // W41: a keyframe's picture (the scene's size)
 ): Promise<StartView> {
   const form = new FormData();
   form.append("mode", mode);
+  if (purpose !== "start") form.append("for", purpose);
   form.append("attempt", String(attempt));
   if (mode === "fit" && input.image) form.append("image", input.image, input.image.name || "image");
   if (mode === "fit" && input.fitMode) form.append("fit_mode", input.fitMode);
@@ -182,12 +184,12 @@ export function clearQueue(reason: QueueClearReason): Promise<{ cleared: number;
 export function postScene(
   instruction: string,
   direct = false,
-  hold: boolean | null = null,
+  keyframe: string | null = null, // W41: the end keyframe sent with the words
   download: boolean | null = null, // the answer to downloading the models it needs (null: ask)
 ): Promise<SceneAccepted> {
   return call<SceneAccepted>("/api/scene", {
     method: "POST",
-    body: JSON.stringify({ instruction, direct, ...(hold === null ? {} : { hold }), ...(download === null ? {} : { download }) }),
+    body: JSON.stringify({ instruction, direct, ...(keyframe === null ? {} : { keyframe }), ...(download === null ? {} : { download }) }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
   });
 }
@@ -207,10 +209,9 @@ export function postRedo(
   slot: number,
   instruction: string,
   direct = false,
-  hold: boolean | null = null,
   download: boolean | null = null,
 ): Promise<RedoAccepted> {
-  const body = { slot, instruction, direct, ...(hold === null ? {} : { hold }), ...(download === null ? {} : { download }) };
+  const body = { slot, instruction, direct, ...(download === null ? {} : { download }) };
   return call<RedoAccepted>("/api/scene/redo", {
     method: "POST",
     body: JSON.stringify(body),

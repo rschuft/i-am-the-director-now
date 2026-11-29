@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+
+import { editBases, frameAt, frameChoices, historyKeyframeText, jobFinished, keyframeCaption, SOURCES, timeOf } from "./keyframeRules";
+
+describe("the end keyframe's slot", () => {
+  it("offers the four sources in one small menu", () => {
+    expect(SOURCES.map((s) => s.id)).toEqual(["edit", "generate", "upload", "frame"]);
+  });
+
+  it("edits the current keyframe, the last frame or the starting image (an opening has no last frame)", () => {
+    expect(editBases(false, true).map((b) => b.id)).toEqual(["keyframe", "last", "start"]);
+    expect(editBases(false, false).map((b) => b.id)).toEqual(["last", "start"]);
+    expect(editBases(true, false).map((b) => b.id)).toEqual(["start"]);
+  });
+
+  it("says how a keyframe was made", () => {
+    expect(keyframeCaption({ source_label: "edited with the image model", made: { description: "she stands" } })).toBe(
+      "edited with the image model: “she stands”",
+    );
+    expect(keyframeCaption({ source_label: "a frame of a segment", made: { frame: 0 } })).toBe("a frame of a segment (frame 1)");
+    expect(keyframeCaption({ source_label: "uploaded", made: {} })).toBe("uploaded");
+    expect(keyframeCaption(null)).toBe("");
+  });
+});
+
+describe("the frame picker", () => {
+  it("maps a time to a frame inside the video, and back to the frame's middle", () => {
+    expect(frameAt(0, 24, 240)).toBe(0);
+    expect(frameAt(1, 24, 240)).toBe(24);
+    expect(frameAt(99, 24, 240)).toBe(239);
+    expect(frameAt(-1, 24, 240)).toBe(0);
+    expect(frameAt(Number.NaN, 24, 240)).toBe(0);
+    for (const f of [0, 1, 23, 239]) expect(frameAt(timeOf(f, 24), 24, 240)).toBe(f);
+  });
+
+  it("lists the scene's segments by their place", () => {
+    const segs = [
+      { bundle_id: "e0001-r000001-opening", revision: 1, frames: 240, fps: 24 },
+      { bundle_id: "e0001-r000002-action", revision: 2, frames: 120, fps: 24 },
+    ];
+    expect(frameChoices(segs).map((c) => [c.id, c.label, c.frames])).toEqual([
+      ["e0001-r000001-opening", "Segment 1", 240],
+      ["e0001-r000002-action", "Segment 2", 120],
+    ]);
+  });
+});
+
+describe("the history's keyframe", () => {
+  it("names the source, and why it was not used", () => {
+    expect(historyKeyframeText(null)).toBeNull();
+    expect(historyKeyframeText({ source_label: "uploaded", guided: true, reason: null })).toBe("End keyframe (uploaded)");
+    expect(historyKeyframeText({ source_label: "uploaded", guided: false, reason: "the keyframe's picture is missing" })).toBe(
+      "End keyframe (uploaded): not used (the keyframe's picture is missing)",
+    );
+  });
+
+  it("knows when a job has finished", () => {
+    expect(jobFinished("done") && jobFinished("failed")).toBe(true);
+    expect(jobFinished("rendering") || jobFinished(undefined)).toBe(false);
+  });
+});

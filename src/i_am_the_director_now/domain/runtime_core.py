@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.runtime_support as support
 import i_am_the_director_now.domain.scene_model as scene_models
@@ -22,6 +21,7 @@ from i_am_the_director_now.domain.runtime_gpu import GpuMixin
 from i_am_the_director_now.domain.runtime_history import HistoryMixin
 from i_am_the_director_now.domain.runtime_holds import HoldsMixin
 from i_am_the_director_now.domain.runtime_jobs import JobsMixin
+from i_am_the_director_now.domain.runtime_keyframes import KeyframesMixin
 from i_am_the_director_now.domain.runtime_media import MediaMixin
 from i_am_the_director_now.domain.runtime_models import ModelsMixin
 from i_am_the_director_now.domain.runtime_ports import DirectorPort, MediaPort, RendererPort
@@ -74,6 +74,7 @@ class SceneRuntime(
     DirectionsMixin,
     ModelsMixin,
     HoldsMixin,
+    KeyframesMixin,
     MediaMixin,
     HistoryMixin,
     GpuMixin,
@@ -109,7 +110,7 @@ class SceneRuntime(
         self.director = director
         # Every new segment at this published length (tests and harnesses; None: the duration head).
         self.fixed_length = None if fixed_length is None else recipe.check_segment_frames(fixed_length)
-        # The end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
+        # The image editor (imagegen.still.KleinStills, or a test fake) the keyframe edits use (W41); None: none.
         self.stills = stills
         self.renderer = renderer
         self.media = media
@@ -218,11 +219,10 @@ class SceneRuntime(
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
         self._tell_director_length()  # W38: the director writes for the longest segment (context)
-        # The current scene's "Hold" switch (persisted per scene) and where the stills are kept.
+        # Where an earlier build's end-frame hold kept its stills (H1; read and pruned only) and where keyframe
+        # directions keep their keyframes, edits and previews (W41).
         self._hold_stills = HoldStills.for_media(media)
-        restored_epoch = self._coordinator.snapshot().epoch
-        row = self.store.session(restored_epoch) if restored_epoch else None
-        self._scene_hold = bool(row.hold) if row is not None else end_hold.SCENE_DEFAULT
+        self._init_keyframes(media)
         self._jobs: dict[str, _JobState] = {}
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
@@ -269,7 +269,6 @@ class SceneRuntime(
         # released): ``runtime_support.device_free_gib``, looked up at each call.
         self.device_free_gib: Callable[[], float | None] = lambda: support.device_free_gib()
         self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
-        self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
         self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault, self._effect_done)
         self._gc_stop = threading.Event()

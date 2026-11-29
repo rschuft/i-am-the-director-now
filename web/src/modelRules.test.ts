@@ -73,7 +73,7 @@ describe("models in use", () => {
 
   it("says what uses a model", () => {
     expect(usedByLabel({ used_by: ["the director"] })).toBe("used by the director");
-    expect(usedByLabel({ used_by: ["Generate", "Fit", "hold stills"] })).toBe("used by Generate, Fit and hold stills");
+    expect(usedByLabel({ used_by: ["Generate", "Fit", "keyframe edits"] })).toBe("used by Generate, Fit and keyframe edits");
     expect(usedByLabel({ used_by: [] })).toBe("");
     expect(usedByLabel({})).toBe("");
   });
@@ -110,16 +110,16 @@ describe("models in use", () => {
     expect(useStateLabel(fit)).toBe("off"); // W39: no "(default)"
     expect(useStateLabel({ ...fit, on: true, set: true })).toBe("on");
     expect(useStateLabel({ ...fit, on: true, carried: true })).toBe("on (earlier switch)");
-    const stills: LoraUse = { ...fit, use: "stills", label: "Hold stills", available: false, reason: "klein only" };
+    const stills: LoraUse = { ...fit, use: "stills", label: "Keyframe edits", available: false, reason: "klein only" };
     expect(useStateLabel(stills)).toBe("n/a");
-    expect(useTitle(stills)).toBe("Hold stills: not available: klein only");
+    expect(useTitle(stills)).toBe("Keyframe edits: not available: klein only");
     expect(useTitle(fit)).toBe(
       "Fit: default off: Fit keeps the photo's look, so a LoRA that changes the look is off for Fit. " +
         "A change applies at the next starting image (Fit).",
     );
     const generate: LoraUse = { ...fit, use: "generate", label: "Generate", on: true, note: "on, but Generate uses klein-2" };
     expect(useNotes([fit, stills, generate, { ...generate, in_use: true }])).toEqual([
-      "Hold stills: not available: klein only",
+      "Keyframe edits: not available: klein only",
       "Generate: on, but Generate uses klein-2",
     ]);
   });

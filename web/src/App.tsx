@@ -28,14 +28,14 @@ import {
   discardStartImage,
   fetchPageRules,
   prepareImage,
-  putNextScene,
-  putSceneHold,
   removeQueued,
   retryDirection,
   type DeleteReport,
   type DeleteTarget,
   type DraftReference,
   type IdentityHold,
+  type KeyframesView,
+  type KeyframeView,
   type QueueClearReason,
   type QueueView,
   type SceneDetail,
@@ -58,15 +58,8 @@ import {
 } from "./queueRules";
 import { DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
-import {
-  DIRECTION_HOLD_LABEL,
-  directionHoldDefault,
-  HOLD_LABEL,
-  HOLD_TOOLTIP,
-  holdUnavailableHint,
-  NEW_SCENE_HOLD_LABEL,
-  SCENE_HOLD_LABEL,
-} from "./holdRules";
+import { KeyframeSlot } from "./KeyframeSlot";
+import { discardKeyframe } from "./apiKeyframes";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
@@ -85,7 +78,7 @@ import {
   START_AGAIN_TEXT,
   type FailedOpeningView,
 } from "./screenRules";
-import { gpuIndicator, INDICATOR_TITLE, nextSceneIntent } from "./gpuRules";
+import { gpuIndicator, INDICATOR_TITLE } from "./gpuRules";
 import { CastScreen } from "./Cast";
 import { elapsedText } from "./crashRules";
 import { refreshCastActors } from "./castStore";
@@ -100,7 +93,7 @@ import { FitModes, StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
-import { isWaiting, WAITING_DIRECTION, WAITING_HOLD, WAITING_SCENE } from "./downloadRules";
+import { isWaiting, WAITING_DIRECTION, WAITING_SCENE } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsAsk, useModelsGate } from "./ModelsGate";
 import { answerLengthQuestion } from "./apiDownloads";
 import { PICKER_ACCEPT } from "./uploadSizing";
@@ -158,45 +151,6 @@ function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: 
         <span className="switch-thumb" />
       </span>
       <span className="switch-label">Director {on ? "on" : "off"}</span>
-    </button>
-  );
-}
-
-// --- the end-frame hold: the scene's switch and each direction's toggle ---------------------
-
-function HoldSwitch({
-  on,
-  onChange,
-  testId,
-  label,
-  title,
-  disabled = false,
-}: {
-  on: boolean;
-  onChange: (on: boolean) => void;
-  testId: string;
-  label: string;
-  title: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      className={`director-switch hold-switch ${on ? "on" : "off"}`}
-      data-testid={testId}
-      title={title}
-      disabled={disabled}
-      onClick={() => onChange(!on)}
-    >
-      <span className="switch-track" aria-hidden="true">
-        <span className="switch-thumb" />
-      </span>
-      <span className="switch-label">
-        {label} {on ? "on" : "off"}
-      </span>
     </button>
   );
 }
@@ -481,7 +435,6 @@ export function App() {
             onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
               dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
             }
-            onHoldChanged={() => dispatch({ type: "resync" })}
           />
         )}
         {snapshot?.renders_paused && (
@@ -514,6 +467,7 @@ export function App() {
             onStarted={started}
             hold={snapshot?.references?.identity_hold ?? null}
             onHoldChanged={() => dispatch({ type: "resync" })}
+            keyframes={snapshot?.keyframes ?? null}
           />
         )}
         <ScenesPanel shownEpoch={shownEpoch} refreshKey={liveKey} onOpen={(epoch) => void openScene(epoch)} />
@@ -867,7 +821,6 @@ interface DirectionBarProps {
   draft: DirectionDraft; // the box's text (held by the page: the References panel adds lines too)
   onDraft: Dispatch<SetStateAction<DirectionDraft>>;
   onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string, direct: boolean) => void;
-  onHoldChanged: () => void;
 }
 
 function DirectionBar({
@@ -881,7 +834,6 @@ function DirectionBar({
   draft,
   onDraft,
   onSubmitted,
-  onHoldChanged,
 }: DirectionBarProps) {
   const text = draft.text;
   const setText = (value: string) => onDraft((d) => ({ ...d, text: value }));
@@ -907,29 +859,20 @@ function DirectionBar({
     el.setSelectionRange(el.value.length, el.value.length);
     el.scrollTop = el.scrollHeight;
   }, [draft.added]);
-  // The scene's "Hold" switch (persisted with the scene) and this direction's toggle (its default).
-  const sceneHold = model.snapshot?.hold ?? null;
-  const sceneHoldOn = directionHoldDefault(sceneHold);
-  const [holdOn, setHoldOn] = useState<boolean>(sceneHoldOn);
-  const [holdError, setHoldError] = useState<string | null>(null);
-  useEffect(() => setHoldOn(sceneHoldOn), [sceneHoldOn, model.snapshot?.epoch]);
-  const holdHint = enabled ? holdUnavailableHint(sceneHold, holdOn) : null;
+  // W41: the direction's optional end keyframe, sent with the words (one submit is the approval). A new scene lets it
+  // go (it was made at the earlier scene's size, from its frames).
+  const [keyframe, setKeyframe] = useState<KeyframeView | null>(null);
+  const epoch = model.snapshot?.epoch ?? 0;
+  const keyframeEpoch = useRef(epoch);
+  useEffect(() => {
+    if (keyframeEpoch.current === epoch) return;
+    keyframeEpoch.current = epoch;
+    setKeyframe((k) => {
+      if (k) void discardKeyframe(k.id).catch(() => undefined);
+      return null;
+    });
+  }, [epoch]);
   const gate = useModelsGate();
-  const switchScene = async (on: boolean) => {
-    setHoldError(null);
-    try {
-      const result = await gate((download) => putSceneHold(on, download));
-      if (result === null || (result as { declined?: boolean }).declined) return; // no: the switch stays off
-      if (isWaiting(result)) {
-        setHoldError(WAITING_HOLD);
-        return; // on when the image model is there (the scene is read again then)
-      }
-      setHoldOn(on);
-      onHoldChanged();
-    } catch (err) {
-      setHoldError(message(err));
-    }
-  };
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null; queued?: boolean } | null>(null);
   const initializing = model.snapshot?.epoch_status === "initializing";
@@ -949,17 +892,17 @@ function DirectionBar({
     setNote(null);
     const direct = !directorOn; // as set at the moment of submitting
     try {
-      const accepted = await gate((download) => postScene(instruction, direct, sceneHold ? holdOn : null, download), {
-        declineSends: true, // no: the longest segments for this scene, or the direction not held
+      const accepted = await gate((download) => postScene(instruction, direct, keyframe?.id ?? null, download), {
+        declineSends: true, // no: the longest segments for this scene
       });
       if (accepted === null) return;
+      setKeyframe(null); // it went with the words (the server keeps it with the direction)
       if (isWaiting(accepted)) {
         onDraft(sent);
         setNote({ text: WAITING_DIRECTION, error: false, revision: null });
         return;
       }
       onDraft(sent); // the lines the cast changes added went with it
-      setHoldOn(sceneHoldOn); // the next direction starts from the scene's switch again
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
         // Its place in the queue (first in, first out).
@@ -1036,46 +979,22 @@ function DirectionBar({
         >
           {NEW_SCENE_LABEL}
         </button>
-        {sceneHold && (
-          <HoldSwitch
-            on={holdOn}
-            onChange={setHoldOn}
-            testId="direction-hold"
-            label={DIRECTION_HOLD_LABEL}
-            disabled={!enabled}
-            title={`This direction only. ${HOLD_TOOLTIP} It starts as the whole scene's switch.`}
-          />
-        )}
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
         <button type="submit" className="primary" data-testid="direct-submit" disabled={!enabled || sending || !text.trim()}>
           Direct →
         </button>
       </div>
-      {sceneHold && (
-        <div className="hold-row" data-testid="scene-hold-row">
-          <HoldSwitch
-            on={sceneHoldOn}
-            onChange={(on) => void switchScene(on)}
-            testId="scene-hold"
-            label={SCENE_HOLD_LABEL}
-            disabled={!enabled}
-            title={`Every direction's default. ${HOLD_TOOLTIP}\n${sceneHold.note}\n${sceneHold.model_note}`}
-          />
-          <span className="pill pill-experimental" title={`${sceneHold.note}\n${sceneHold.model_note}`}>
-            experimental
-          </span>
-        </div>
-      )}
-      {holdError && (
-        <p className="field-error" data-testid="hold-error">
-          {holdError}
-        </p>
-      )}
-      {holdHint && (
-        <p className="field-note direction-hint" data-testid="hold-hint">
-          {holdHint}
-        </p>
-      )}
+      <KeyframeSlot
+        value={keyframe}
+        onChange={setKeyframe}
+        disabled={!enabled}
+        view={model.snapshot?.keyframes}
+        opening={null}
+        text={text}
+        direct={!directorOn}
+        segments={model.snapshot?.segments ?? []}
+        testId="keyframe"
+      />
       {note && showNote && !(note.queued && queueHasWork(model.snapshot?.queue)) && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
           {note.text}
@@ -1176,9 +1095,21 @@ interface SeedPanelProps {
   onStarted: (accepted: Started) => void;
   hold: IdentityHold | null; // identity hold (its switch sits with the new scene's references)
   onHoldChanged: () => void;
+  keyframes: KeyframesView | null; // W41: what the end keyframe's menu can do now
 }
 
-function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector, onCancel, onStarted, hold: identityHold, onHoldChanged }: SeedPanelProps) {
+function SeedPanel({
+  chooseRef,
+  replacing,
+  directorOn,
+  onDirector,
+  showDirector,
+  onCancel,
+  onStarted,
+  hold: identityHold,
+  onHoldChanged,
+  keyframes: keyframesView,
+}: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   // A big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
@@ -1192,34 +1123,17 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
   const [castFaceOnly, setCastFaceOnly] = useState<string[]>([]); // the chosen actors with Face & hair on
-  const [hold, setHold] = useState(false); // the new scene's "Hold" switch (off by default)
+  // W41: the opening's optional end keyframe, sent with the opening action (made at the new scene's size).
+  const [keyframe, setKeyframe] = useState<KeyframeView | null>(null);
+  const keyframeRef = useRef<KeyframeView | null>(null);
+  keyframeRef.current = keyframe;
+  useEffect(
+    () => () => {
+      if (keyframeRef.current) void discardKeyframe(keyframeRef.current.id).catch(() => undefined); // panel closed
+    },
+    [],
+  );
   const gate = useModelsGate();
-  const [holdWaiting, setHoldWaiting] = useState(false); // its image model downloads; on when it is there
-  useEffect(() => {
-    if (!holdWaiting) return;
-    const done = (event: Event) => {
-      if ((event as CustomEvent<{ operation?: string }>).detail?.operation !== "hold") return;
-      setHoldWaiting(false);
-      setHold(true);
-    };
-    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
-    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
-  }, [holdWaiting]);
-  // Turning the new scene's switch on asks for the image model first (no: it stays off).
-  const switchHold = async (on: boolean) => {
-    if (!on) {
-      setHold(false);
-      return;
-    }
-    try {
-      const result = await gate((download) => putNextScene(true, true, download));
-      if (result === null) return;
-      if (isWaiting(result)) setHoldWaiting(true);
-      else setHold(true);
-    } catch (err) {
-      setError(message(err));
-    }
-  };
   const [mode, setMode] = useState<StartMode>("fill"); // Fill (the cut), Fit or Generate
   const [jobMode, setJobMode] = useState<"fit" | "generate">("fit"); // the last of the two picked (kept mounted)
   const [startView, setStartView, startError] = useStartView();
@@ -1228,20 +1142,6 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null); // a start that waits for its models
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
-
-  // While this panel is open the GPU prepares the next scene (its bundle; the image model when Hold is
-  // on); closed, it prepares the current scene again. Display-only intent: a failure changes nothing on the page.
-  useEffect(() => {
-    const intent = nextSceneIntent(true, hold);
-    void putNextScene(intent.preparing, intent.hold).catch(() => undefined);
-  }, [hold]);
-  useEffect(
-    () => () => {
-      const intent = nextSceneIntent(false, false);
-      void putNextScene(intent.preparing, intent.hold).catch(() => undefined);
-    },
-    [],
-  );
 
   const startRunning = Boolean(startView?.running);
   const ready = canStart(mode, file, made, startRunning) && !preparing;
@@ -1276,17 +1176,19 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
+      const seedKeyframe = seedPrompt !== null ? (keyframe?.id ?? null) : null; // without an action: nothing renders
       const accepted = await gate(
         (download) =>
           mode === "fill" || !made
-            ? postSeed(file, prompt, direct, drafts, cast, hold, frame, null, download, castFaceOnly)
-            : postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id, download, castFaceOnly),
-        { declineSends: true }, // no: the longest segments, not held
+            ? postSeed(file, prompt, direct, drafts, cast, seedKeyframe, frame, null, download, castFaceOnly)
+            : postSeed(null, prompt, direct, drafts, cast, seedKeyframe, null, made.job_id, download, castFaceOnly),
+        { declineSends: true }, // no: the longest segments
       );
       if (accepted === null) return;
+      if (seedKeyframe) keyframeRef.current = null; // it went with the scene (the server keeps it)
+      setKeyframe(null);
       setFile(null);
       setFileNote(null);
-      setHold(false);
       setMode("fill");
       setJobMode("fit");
       setMade(null);
@@ -1367,6 +1269,17 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
         Blank: the image itself opens the scene. A prompt is the opening action; it cannot change the place or the look.
         {!directorOn && " Director off: sent to LTX exactly as typed."}
       </p>
+      <KeyframeSlot
+        value={keyframe}
+        onChange={setKeyframe}
+        disabled={!prompt.trim() || (mode === "fill" ? !file : !made)}
+        view={keyframesView}
+        opening={{ file: mode === "fill" ? file : null, frame: mode === "fill" ? frame : null, startImage: mode === "fill" ? null : (made?.job_id ?? null) }}
+        text={prompt}
+        direct={!directorOn}
+        segments={[]}
+        testId="seed-keyframe"
+      />
       <DraftReferences drafts={drafts} onChange={setDrafts} hold={identityHold} onHoldChanged={onHoldChanged} />
       <DraftActors chosen={cast} drafts={drafts} onChange={setCast} faceOnly={castFaceOnly} onFaceOnly={setCastFaceOnly} />
       <div className="seed-actions">
@@ -1385,13 +1298,6 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
           </button>
         )}
         {showDirector && <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />}
-        <HoldSwitch
-          on={hold}
-          onChange={(on) => void switchHold(on)}
-          testId="seed-hold"
-          label={replacing ? NEW_SCENE_HOLD_LABEL : HOLD_LABEL}
-          title={`The new scene's switch (experimental). ${HOLD_TOOLTIP}`}
-        />
         <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
         </button>

@@ -41,11 +41,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- submissions ---------------------------------------------------------------------
 
     def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
-                    actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
-                    start_image: str | None = None, download: bool | None = None,
+                    actors: list[str] | None = None, keyframe: str | None = None,
+                    frame: dict[str, float] | None = None, start_image: str | None = None,
+                    download: bool | None = None,
                     face_only_actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
-        """W16: a new scene asks first for the models it needs (the length model, the image model when it preserves
-        styling); a yes starts the scene after the download, a no starts it without (the longest segments; not held)."""
+        """W16: a new scene asks first for the models it needs (the length model); a yes starts the scene after the
+        download, a no starts it without (the longest segments). W41: ``keyframe``: the opening's end keyframe."""
         rt = runtime()
         gates = []
         if hasattr(rt, "length_gate"):
@@ -56,7 +57,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 # W17: an opening with words and the director on is directed.
                 directed = bool(prompt and prompt.strip()) and not direct
                 gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True),
-                         rt.hold_gate(hold), rt.detection_gate(faces)]  # fmt: skip
+                         rt.detection_gate(faces)]  # fmt: skip
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
         if download is False and gates:
@@ -67,15 +68,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 return 409, {"detail": dl.OPERATIONS[dl.VIDEO].no}
             if dl.LENGTH in ops:
                 rt.decline_length(None)
-            if dl.HOLD in ops:
-                hold = False
             if dl.DETECTION in ops:  # no: a centred crop (or the dragged one), boxes drawn by hand
                 rt.downloads.decline(dl.DETECTION)
             gates = []
         if gates and rt.needed_offer(gates) is not None:
             def start_later() -> None:  # after the download (the models are there now)
                 rt.rearm_detector()
-                status, body = start_seed(image, prompt, direct, references, actors, hold, frame, start_image,
+                status, body = start_seed(image, prompt, direct, references, actors, keyframe, frame, start_image,
                                           face_only_actors)  # fmt: skip
                 if status >= 400:
                     raise RuntimeError(body.get("detail") or f"refused ({status})")
@@ -86,10 +85,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 rt.models_gate(gates, None, lambda: None)
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
-        return start_seed(image, prompt, direct, references, actors, hold, frame, start_image, face_only_actors)
+        return start_seed(image, prompt, direct, references, actors, keyframe, frame, start_image, face_only_actors)
 
     def start_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
-                   actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
+                   actors: list[str] | None = None, keyframe: str | None = None,
+                   frame: dict[str, float] | None = None,
                    start_image: str | None = None,
                    face_only_actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
@@ -120,8 +120,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 extra["actors"] = actors
             if face_only_actors:  # those of them that start with Face & hair on
                 extra["face_only_actors"] = face_only_actors
-            if hold is not None:
-                extra["hold"] = hold
+            if keyframe is not None:
+                extra["keyframe"] = keyframe
             if frame is not None:
                 extra["frame"] = frame
             if start_record is not None:
@@ -157,7 +157,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         key = _idempotency_key(request)
         runtime()
         image, prompt, direct, references, actors = await read_seed_form(request)
-        hold, frame, start = request.state.seed_hold, request.state.seed_frame, request.state.seed_start
+        keyframe, frame, start = request.state.seed_keyframe, request.state.seed_frame, request.state.seed_start
         download = request.state.seed_download
         face_only_actors = request.state.seed_cast_face_only
         fingerprint = _fingerprint(image, *([] if start is None else [b"start=" + start.encode()]),
@@ -166,12 +166,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
                                    b"direct" if direct else b"director",
                                    *(part for r in references for part in (r.image, r.label.encode(), r.role.encode(),
                                                                            *([b"face_only"] if r.face_only else []))),
-                                   *(a.encode() for a in actors), *([] if hold is None else [b"hold=%d" % hold]),
+                                   *(a.encode() for a in actors),
+                                   *([] if keyframe is None else [b"keyframe=" + keyframe.encode()]),
                                    *(b"face_only=" + a.encode() for a in face_only_actors),
                                    *([] if frame is None else [json.dumps(frame, sort_keys=True).encode()]))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
             idempotency.run, "seed", key, fingerprint,
-            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame, start, download,
+            lambda: submit_seed(image, prompt, direct, references, actors, keyframe, frame, start, download,
                                 face_only_actors),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
@@ -231,9 +232,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     def start_image_job(mode: str, image: bytes | None, text: str | None, actors: list[str],
                         attempt: int, fit_mode: str | None = None,
-                        download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                        download: bool | None = None, scene_size: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """W16: Generate and Fit's outpaint ask first for the models they need; a yes makes the picture after the
-        download, a no makes none (Fit's Blurred sides needs no model)."""
+        download, a no makes none (Fit's Blurred sides needs no model). ``scene_size`` (W41): a picture for the current
+        scene's next keyframe, made at the scene's size."""
         from i_am_the_director_now.domain.runtime_downloads import Gate
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
@@ -241,6 +243,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         runner = start_runner()
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
+        if scene_size:
+            profile = rt.snapshot().profile
+            size = (profile.width, profile.height)
 
         def make() -> dict[str, Any]:
             incoming = None
@@ -281,7 +286,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         scene starts)."""
         runtime()
         parts = dict(await read_multipart(request, files={"image": 1},
-                                          fields=("mode", "text", "cast", "attempt", "fit_mode", "download"),
+                                          fields=("mode", "text", "cast", "attempt", "fit_mode", "download", "for"),
                                           route="POST /api/seed/start-image", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         mode = _text_field(parts.get("mode", b""), "mode").strip()
         if mode not in ("fit", "generate"):
@@ -301,8 +306,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
             if fit_mode not in ("blurred", "outpaint"):
                 raise HTTPException(422, "'fit_mode' must be blurred or outpaint")
         download = _flag(parts, "download")  # W16: the answer to downloading the models it needs (absent: ask)
+        purpose = _text_field(parts["for"], "for").strip() if "for" in parts else "start"
+        if purpose not in ("start", "keyframe", "opening-keyframe"):
+            raise HTTPException(422, "'for' must be start, keyframe or opening-keyframe")
         status, body = await run_in_threadpool(start_image_job, mode, image or None, text,
-                                               _cast_part(parts.get("cast")), int(raw_attempt), fit_mode, download)  # fmt: skip
+                                               _cast_part(parts.get("cast")), int(raw_attempt), fit_mode, download,
+                                               purpose == "keyframe")  # fmt: skip
         return _json(body, status)
 
     @app.put("/api/seed/start-image/fit-mode")

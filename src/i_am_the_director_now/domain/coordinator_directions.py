@@ -68,6 +68,9 @@ class DirectionsMixin:
             references = refs.check_set(ev.references)
         except refs.ReferenceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
+        if ev.keyframe is not None and seed is None:
+            raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is the "
+                                     "scene and nothing is rendered")  # fmt: skip
 
         self._supersede_epoch("superseded by a new starting image")
         self._epoch = self._next_epoch
@@ -89,8 +92,8 @@ class DirectionsMixin:
             context_revision=self._context.context_revision, width=profile.width, height=profile.height,
         )  # fmt: skip
         rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, profile, ev.at)
-        if seed is not None:  # the opening's hold toggle is the new scene's switch
-            rec.hold_requested = bool(ev.hold)
+        if seed is not None:  # the opening's end keyframe (W41)
+            rec.keyframe = None if ev.keyframe is None else dict(ev.keyframe)
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
@@ -107,7 +110,7 @@ class DirectionsMixin:
             # Seeded opening: the upload is only the literal first frame (and the preview).
             rec.boundary_anchor_sha256 = ev.image_sha256
         self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context, profile,
-                                       references, bool(ev.hold))  # fmt: skip
+                                       references)  # fmt: skip
         self._opening = revision
         self._set_phase(rec, Phase.QUEUED)
         if seed is not None and ev.direct:
@@ -280,7 +283,7 @@ class DirectionsMixin:
             source = self._revisions.get(record.revision)
             if source is None:
                 source = self._revisions[record.revision] = _Revision.restored(record)
-            again = self._again(record.instruction, record.direction_mode is DirectionMode.DIRECT, record.hold_requested,
+            again = self._again(record.instruction, record.direction_mode is DirectionMode.DIRECT, record.keyframe,
                                 record.part, waiting.entry.references, {"rerun_of": record.revision, "auto": "restart"},
                                 ev.at)  # fmt: skip
             source.queue = {**(source.queue or {}), "interrupted": "restart", "rerun_by": again.revision}
@@ -289,14 +292,15 @@ class DirectionsMixin:
 
     # -- interrupted renders and Retry -------------------------------------------------------
 
-    def _again(self, instruction: str | None, direct: bool, hold: bool | None, part: dict[str, Any] | None,
-               ref_set: tuple[ReferenceImage, ...], note: dict[str, Any], at: float | None) -> _Revision:
-        """A direction made again (a re-run or a Retry): a NEW revision with the same words, director setting, hold
-        toggle, part and reference set, first in line (what waits keeps its order behind it)."""
+    def _again(self, instruction: str | None, direct: bool, keyframe: dict[str, Any] | None,
+               part: dict[str, Any] | None, ref_set: tuple[ReferenceImage, ...], note: dict[str, Any],
+               at: float | None) -> _Revision:  # fmt: skip
+        """A direction made again (a re-run or a Retry): a NEW revision with the same words, director setting, end
+        keyframe, part and reference set, first in line (what waits keeps its order behind it)."""
         assert instruction is not None and self._preview is not None
         revision = self._take_revision()
         rec = _Revision(revision, self._epoch, RevisionKind.CONTINUATION, instruction, Phase.RECEIVED, self._profile, at)
-        rec.hold_requested = hold
+        rec.keyframe = None if keyframe is None else dict(keyframe)
         rec.part = None if part is None else dict(part)
         rec.queue = dict(note)
         rec.ref_set, rec.ref_images = tuple(ref_set), refs.used(tuple(ref_set))
@@ -330,7 +334,7 @@ class DirectionsMixin:
         rec.queue = {**(rec.queue or {}), "interrupted": cause}
         self._set_phase(rec, Phase.FAILED, stage="render", error=error, interrupted=cause)
         self._effects.append(DiscardStaging(self._effect_id(), active.job.job_id, f"render cut off ({cause})"))
-        again = self._again(rec.instruction, rec.direct, rec.hold_requested, rec.part, rec.ref_set,
+        again = self._again(rec.instruction, rec.direct, rec.keyframe, rec.part, rec.ref_set,
                             {"rerun_of": rec.revision, "auto": cause}, at)  # fmt: skip
         rec.queue["rerun_by"] = again.revision
         self._changed[rec.revision] = None
@@ -358,7 +362,7 @@ class DirectionsMixin:
             self._held = None
         if source is None:
             source = self._revisions[src.revision] = _Revision.restored(src)
-        again = self._again(src.instruction, src.direction_mode is DirectionMode.DIRECT, src.hold_requested, src.part,
+        again = self._again(src.instruction, src.direction_mode is DirectionMode.DIRECT, src.keyframe, src.part,
                             ev.references, {"retry_of": src.revision}, ev.at)  # fmt: skip
         source.queue = {**(source.queue or {}), "retried_by": again.revision}
         self._changed[src.revision] = None
@@ -397,7 +401,7 @@ class DirectionsMixin:
         rec = _Revision(
             revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
-        rec.hold_requested = None if ev.hold is None else bool(ev.hold)
+        rec.keyframe = None if ev.keyframe is None else dict(ev.keyframe)
         rec.split_wanted = bool(ev.split) and not ev.direct and self.config.max_parts > 1
         self._revisions[revision] = rec
         self._take_references(rec)

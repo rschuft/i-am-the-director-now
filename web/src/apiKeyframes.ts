@@ -1,0 +1,144 @@
+// End keyframes (post-S13 W41): the four ways to set one, the video-model preview and letting them go.
+
+import type { FrameBox } from "./framingRules";
+import { call, JSON_HEADERS } from "./apiCore";
+
+/** A keyframe the Owner set, at the scene's size (a draft until a direction is sent with it). */
+export interface KeyframeView {
+  id: string;
+  source: "edit" | "generate" | "upload" | "frame" | "preview-frame";
+  source_label: string;
+  sha256: string;
+  width: number;
+  height: number;
+  url: string;
+  made: {
+    description?: string;
+    seed?: number;
+    base?: { kind: string; label?: string };
+    segment?: string;
+    preview?: string;
+    frame?: number;
+  };
+}
+
+/** What a revision's render did with its keyframe (the history's thumbnail). */
+export interface RevisionKeyframe {
+  source: string | null;
+  source_label: string | null;
+  guided: boolean | null; // null: it waits (not rendered yet)
+  reason: string | null; // why it did not guide the render
+  url: string | null; // the keyframe as the render used it
+  description: string | null;
+  seed: number | null;
+}
+
+/** What the keyframe menu can do now. */
+export interface KeyframesView {
+  edit: { available: boolean; note: string; bases: string[]; base_labels: Record<string, string> };
+  generate: { available: boolean; note: string | null };
+  upload: { available: boolean };
+  frame: { available: boolean };
+  preview: { available: boolean; cost: string };
+  max_description_chars: number;
+}
+
+export interface PreviewResult {
+  id: string;
+  url: string;
+  frames: number;
+  fps: number;
+  width: number;
+  height: number;
+  prompt: string;
+  cost: string;
+}
+
+/** An edit or a preview while it runs, and what it made. */
+export interface KeyframeJob {
+  id: string;
+  kind: "edit" | "preview";
+  state: "waiting" | "directing" | "editing" | "rendering" | "done" | "failed";
+  error: string | null;
+  result: (KeyframeView & Partial<PreviewResult>) | null;
+  seed: number | null;
+}
+
+/** The starting picture of the scene about to start (an opening's keyframe is made from it). */
+export interface SceneToBe {
+  file: File | null;
+  frame: FrameBox | null;
+  startImage: string | null; // a Fit / Generate result instead of the file
+}
+
+function withSceneToBe(form: FormData, opening: SceneToBe | null): void {
+  if (!opening) return;
+  form.append("opening", "true");
+  if (opening.startImage) form.append("start_image", opening.startImage);
+  else if (opening.file) form.append("image", opening.file, opening.file.name || "image");
+  if (opening.frame && !opening.startImage) form.append("frame", JSON.stringify(opening.frame));
+}
+
+export function fetchKeyframes(): Promise<KeyframesView> {
+  return call<KeyframesView>("/api/keyframes");
+}
+
+export function uploadKeyframe(file: File, opening: boolean): Promise<KeyframeView> {
+  const form = new FormData();
+  form.append("image", file, file.name || "keyframe");
+  if (opening) form.append("opening", "true");
+  return call<KeyframeView>("/api/keyframes/upload", { method: "POST", body: form });
+}
+
+export function postKeyframeEdit(
+  base: string,
+  description: string,
+  keyframe: string | null,
+  opening: SceneToBe | null,
+  download: boolean | null = null,
+): Promise<KeyframeJob> {
+  const form = new FormData();
+  form.append("base", base);
+  form.append("description", description);
+  if (keyframe) form.append("keyframe", keyframe);
+  withSceneToBe(form, opening);
+  if (download !== null) form.append("download", download ? "true" : "false");
+  return call<KeyframeJob>("/api/keyframes/edit", { method: "POST", body: form });
+}
+
+export function postKeyframePreview(text: string, direct: boolean, opening: SceneToBe | null): Promise<KeyframeJob> {
+  const form = new FormData();
+  form.append("text", text);
+  if (direct) form.append("direct", "true");
+  withSceneToBe(form, opening);
+  return call<KeyframeJob>("/api/keyframes/preview", { method: "POST", body: form });
+}
+
+export function fetchKeyframeJob(id: string): Promise<KeyframeJob> {
+  return call<KeyframeJob>(`/api/keyframes/jobs/${encodeURIComponent(id)}`);
+}
+
+export function postKeyframeFrame(source: { bundleId?: string; previewId?: string }, frame: number): Promise<KeyframeView> {
+  const body = source.previewId ? { preview_id: source.previewId, frame } : { bundle_id: source.bundleId, frame };
+  return call<KeyframeView>("/api/keyframes/frame", { method: "POST", body: JSON.stringify(body), headers: JSON_HEADERS });
+}
+
+export function postKeyframeGenerated(jobId: string, opening: boolean): Promise<KeyframeView> {
+  return call<KeyframeView>("/api/keyframes/generated", {
+    method: "POST",
+    body: JSON.stringify({ job_id: jobId, opening }),
+    headers: JSON_HEADERS,
+  });
+}
+
+export function discardKeyframe(id: string): Promise<{ removed: boolean }> {
+  return call("/api/keyframes/discard", { method: "POST", body: JSON.stringify({ id }), headers: JSON_HEADERS });
+}
+
+export function discardPreview(id: string): Promise<{ removed: boolean }> {
+  return call("/api/keyframes/previews/discard", { method: "POST", body: JSON.stringify({ id }), headers: JSON_HEADERS });
+}
+
+export function putKeyframePrepare(opening: boolean): Promise<unknown> {
+  return call("/api/keyframes/prepare", { method: "PUT", body: JSON.stringify({ opening }), headers: JSON_HEADERS });
+}

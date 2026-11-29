@@ -1,0 +1,79 @@
+// End keyframes (post-S13 W41): the slot's words and the frame picker's arithmetic (pure).
+//
+// The Owner, 2026-11-29: "I would make any required keyframes, approve them along with the text for what should
+// happen between them, as a single action." The slot sits beside the direction's words; one submit sends both.
+
+export type KeyframeSource = "edit" | "generate" | "upload" | "frame";
+
+export const KEYFRAME_ADD = "End keyframe…";
+export const KEYFRAME_TITLE =
+  "Optional: the picture this segment ends on. It is sent with your words; the video model renders toward it.";
+
+/** The four ways to set a keyframe, in the menu's order. */
+export const SOURCES: { id: KeyframeSource; label: string }[] = [
+  { id: "edit", label: "Edit with the image model" },
+  { id: "generate", label: "Generate with the image model" },
+  { id: "upload", label: "Upload a picture" },
+  { id: "frame", label: "Pick a frame" },
+];
+
+/** What an edit can start from: the current keyframe (when there is one), the previous segment's last frame (not for a
+ * scene about to start), the starting image. */
+export function editBases(opening: boolean, hasKeyframe: boolean): { id: string; label: string }[] {
+  const out: { id: string; label: string }[] = [];
+  if (hasKeyframe) out.push({ id: "keyframe", label: "This keyframe" });
+  if (!opening) out.push({ id: "last", label: "The last frame so far" });
+  out.push({ id: "start", label: "The starting image" });
+  return out;
+}
+
+/** The frame (0-based) a video's time shows, inside 0..frames-1. */
+export function frameAt(timeS: number, fps: number, frames: number): number {
+  if (!Number.isFinite(timeS) || fps <= 0 || frames <= 0) return 0;
+  return Math.min(frames - 1, Math.max(0, Math.floor(timeS * fps + 1e-6)));
+}
+
+/** The time that shows frame ``frame`` (its middle, so a seek lands on it). */
+export function timeOf(frame: number, fps: number): number {
+  return fps > 0 ? (frame + 0.5) / fps : 0;
+}
+
+export interface FrameSourceLike {
+  bundle_id: string;
+  revision: number | null;
+  frames: number;
+  fps: number;
+}
+
+/** The segments a frame can be picked from (the scene's, oldest first), labelled by their place. */
+export function frameChoices(segments: FrameSourceLike[]): { id: string; label: string; frames: number; fps: number }[] {
+  return segments.map((s, i) => ({ id: s.bundle_id, label: `Segment ${i + 1}`, frames: s.frames, fps: s.fps }));
+}
+
+/** The slot's caption under its thumbnail: how the keyframe was made. */
+export function keyframeCaption(k: { source_label: string; made?: { description?: string; frame?: number } } | null): string {
+  if (!k) return "";
+  if (k.made?.description) return `${k.source_label}: “${k.made.description}”`;
+  if (k.made?.frame !== undefined) return `${k.source_label} (frame ${k.made.frame + 1})`;
+  return k.source_label;
+}
+
+/** The history's words for a revision's keyframe. */
+export function historyKeyframeText(k: { source_label: string | null; guided: boolean | null; reason: string | null } | null | undefined): string | null {
+  if (!k) return null;
+  const how = k.source_label ? `End keyframe (${k.source_label})` : "End keyframe";
+  if (k.guided === false) return `${how}: not used${k.reason ? ` (${k.reason})` : ""}`;
+  return how;
+}
+
+/** Whether an edit or preview job has finished (done or failed). */
+export function jobFinished(state: string | null | undefined): boolean {
+  return state === "done" || state === "failed";
+}
+
+export const JOB_WORDS: Record<string, string> = {
+  waiting: "Waiting for the GPU…",
+  directing: "The director is writing the prompt…",
+  editing: "The image model is editing…",
+  rendering: "The video model is rendering the preview…",
+};

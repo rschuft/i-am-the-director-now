@@ -23,7 +23,8 @@ import {
 import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
 import { entryDeleteAction } from "./deleteRules";
-import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
+import { holdNote, holdPill } from "./holdRules";
+import { historyKeyframeText } from "./keyframeRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
 import { historyReferencesText } from "./referenceRules";
 import { lengthText, partLabel } from "./partRules";
@@ -334,8 +335,6 @@ function RedoForm({
 }) {
   const [text, setText] = useState(instruction);
   const [directorOn, setDirectorOn] = useState(directorDefault);
-  const sceneHold = snapshot?.hold ?? null;
-  const [hold, setHold] = useState<boolean>(directionHoldDefault(sceneHold));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useModelsGate();
@@ -347,8 +346,8 @@ function RedoForm({
     setError(null);
     try {
       const done = await gate(
-        (download) => postRedo(slot.slot, text.trim(), !directorOn, slot.latest && sceneHold ? hold : null, download),
-        { declineSends: true }, // no: the longest segments for this scene, or the take not held
+        (download) => postRedo(slot.slot, text.trim(), !directorOn, download),
+        { declineSends: true }, // no: the longest segments for this scene
       );
       if (done === null) return;
       if (isWaiting(done)) {
@@ -400,24 +399,7 @@ function RedoForm({
           </span>
           <span className="switch-label">Director {directorOn ? "on" : "off"}</span>
         </button>
-        {slot.latest && sceneHold && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={hold}
-            className={`director-switch hold-switch ${hold ? "on" : "off"}`}
-            data-testid="redo-hold"
-            title={`This take. ${HOLD_TOOLTIP} (experimental)`}
-            onClick={() => setHold(!hold)}
-          >
-            <span className="switch-track" aria-hidden="true">
-              <span className="switch-thumb" />
-            </span>
-            <span className="switch-label">
-              {HOLD_LABEL} {hold ? "on" : "off"}
-            </span>
-          </button>
-        )}
+
         <button type="button" className="secondary small" onClick={onCancel}>
           Cancel
         </button>
@@ -593,6 +575,15 @@ function HistoryItem({
             title={holdNote(r.hold) ?? undefined}
           >
             {holdPill(r.hold)?.text}
+          </span>
+        )}
+        {r.keyframe && (
+          <span className="history-keyframe" data-testid="history-keyframe" title={historyKeyframeText(r.keyframe) ?? undefined}>
+            {r.keyframe.url ? (
+              <img src={r.keyframe.url} alt="The end keyframe" data-testid="history-keyframe-thumb" />
+            ) : (
+              <span className="pill">end keyframe</span>
+            )}
           </span>
         )}
         {r.segment && onPlayFrom && !inactive && (

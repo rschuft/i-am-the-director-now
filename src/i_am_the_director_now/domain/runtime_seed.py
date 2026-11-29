@@ -9,7 +9,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.runtime_ports import ReferenceUpload
@@ -42,7 +41,8 @@ class SeedMixin:
         references: Sequence[ReferenceUpload] = (),
         actors: Sequence[str] = (),
         face_only_actors: Sequence[str] = (),
-        hold: bool = end_hold.SCENE_DEFAULT,
+        keyframe: str | None = None,
+        keyframe_request: Mapping[str, Any] | None = None,
         frame: Mapping[str, Any] | None = None,
         start: Mapping[str, Any] | None = None,
         exact: bool = False,
@@ -72,7 +72,9 @@ class SeedMixin:
         to LTX as typed (no director). ``references``: the scene's reference images in slot order
         , each normalized into the managed uploads (with its Face & hair switch, ``ReferenceUpload.face_only``).
         ``actors``: cast actors filling subject slots after those; ``face_only_actors``: those of them that start
-        with the Face & hair switch on. ``hold``: the new scene's "Hold" switch (the opening follows it). Raises
+        with the Face & hair switch on. ``keyframe`` (W41): the id of the opening's end keyframe (a draft at the scene's
+        size; a seeded opening only); ``keyframe_request``: an earlier opening's keyframe as it was submitted
+        (:meth:`start_again`). Raises
         ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
@@ -129,8 +131,11 @@ class SeedMixin:
                 images = list(refs.check_set(refs.labelled(images)))  # blank names filled, persons
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
-            if not isinstance(hold, bool):
-                raise SubmissionRejected("the scene's Preserve styling switch is on or off")
+            request = dict(keyframe_request) if keyframe_request is not None else self._keyframe_request(
+                keyframe, width=width, height=height)
+            if request is not None and not (isinstance(seed_prompt, str) and seed_prompt.strip()):
+                raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is "
+                                         "the scene and nothing is rendered")  # fmt: skip
             applied = self._apply_model_picks()  # a video-model pick applies at the scene start
             chosen = self._with_parts(self._choose_scene_model())
             if not images and starting_faces and self._holds_identity_from_start(chosen):
@@ -151,12 +156,12 @@ class SeedMixin:
                         self._cast_bundles_now() if applied else None))  # fmt: skip
                 try:
                     step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
-                                                       self._clock(), (width, height), direct, tuple(images), hold))  # fmt: skip
+                                                       self._clock(), (width, height), direct, tuple(images),
+                                                       request))  # fmt: skip
                 except BaseException:
                     if switch is not None:  # the scene was refused: the current scene keeps its bundle
                         self._deliver(GpuBundleRequested(switch, "scene start refused", self._clock()))
                     raise
-                self._scene_hold = hold
                 epoch = self._coordinator.snapshot().epoch
                 self.store.set_scene_model(epoch, chosen.to_json())
                 if framing is not None:  # where the starting image was cut, and why
@@ -170,12 +175,12 @@ class SeedMixin:
             self._drop_files([upload.path, *files] if references or actors or carried else files)
             raise
         assert step.revision is not None
-        with self._lock:  # the next scene started; its render holds as before
-            preloaded_for_it = hold and self._next_scene_hold  # klein loaded early for this held scene stays
-            self._next_scene_hold = False
+        with self._lock:  # the next scene started
             self._prepare_klein = None
-        if not preloaded_for_it:
-            self._release_stills("the scene ended (a new starting image)")
+        self._keyframes_scene_changed()  # drafts made for the earlier scene and every preview go
+        self._sent(request)
+        # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
+        # whether it fits beside the video work (runtime_gpu._make_room).
         return step.revision
 
     def _holds_identity_from_start(self, chosen: Any) -> bool:
@@ -237,7 +242,7 @@ class SeedMixin:
     def start_again(self) -> int:
         """Start a scene whose opening failed again (W6; the supervisor's decision on W4: the failed scene stays failed
         and its opening revision never moves): a NEW scene (a new epoch) from the same starting image (its first frame
-        as it was cut), seed prompt, director setting, Preserve styling switch, size and references. Returns the new
+        as it was cut), seed prompt, director setting, end keyframe, size and references. Returns the new
         opening's revision. Raises ``SubmissionRejected`` (no failed opening, or its starting image is gone)."""
         self._check_open()
         with self._lock:
@@ -256,7 +261,8 @@ class SeedMixin:
         had_faces = any(slot.get("from_start") for slot in (record.references or {}).get("slots") or ())
         try:
             return self.submit_seed(image, session.seed_prompt, size=size,
-                                    direct=record.direction_mode == DirectionMode.DIRECT, hold=bool(session.hold),
+                                    direct=record.direction_mode == DirectionMode.DIRECT,
+                                    keyframe_request=record.keyframe,
                                     start=session.framing, exact=True, carried=self.store.references(snap.epoch),
                                     starting_faces=not had_faces)  # fmt: skip
         except AnchorError as exc:

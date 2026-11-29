@@ -6,7 +6,7 @@ but if they say no, no training will happen." and, for every other operation tha
 * **What can be downloaded** (:data:`APP_REQUIREMENTS`): every model an operation can need and the app can fetch, each
   with its plain name, the operations that need it, and whether it is needed now (missing, or not matching its pin):
   the LTX-2.5 dev transformer (training), BiRefNet (training, Generate with actors), the length model (automatic
-  segment lengths), FLUX.2 [klein] 4B (Preserve styling, Generate, Fit's outpaint), its outpaint LoRA (Fit's outpaint),
+  segment lengths), FLUX.2 [klein] 4B (keyframe edits, Generate, Fit's outpaint), its outpaint LoRA (Fit's outpaint),
   Licon MSR V2 (identity hold), the LTX-2.5 video model (a scene), the face detector (face boxes) and, since W17, the
   director's model (a
   direction, a scene start, a caption, a training's descriptions) and the training environment (training; built, not
@@ -71,7 +71,7 @@ CHILD_MODULE = "i_am_the_director_now.models.fetch_child"
 # The operations that ask (W16). Each id is what a route names; the page shows the texts.
 TRAINING = "training"
 LENGTH = "length"  # a segment's length predicted by the length model (the duration head)
-HOLD = "hold"  # Preserve styling: the end-frame hold's image model
+HOLD = "hold"  # keyframe edits' image model (post-S13 W41; the id is the end-frame hold's, H1)
 GENERATE = "generate"  # a starting image made from words
 FIT = "fit"  # Fit's outpaint
 IDENTITY = "identity"  # identity hold's reference adapter
@@ -107,10 +107,10 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
               "No: this scene renders every segment at the longest length (Settings), and its notes say so.",
               " Nothing was installed and what was waiting did not start.", "what was waiting did not start",
               plural=True),
-    Operation(HOLD, "Preserve styling", ("Preserve styling turns on when it's ready.",
-                                         "Preserve styling turns on when they're ready."),
-              "No: Preserve styling stays off and nothing is held.",
-              " Nothing was installed and Preserve styling stays off.", "Preserve styling did not turn on"),
+    Operation(HOLD, "Keyframe edits", ("Edit the keyframe again when it's ready.",
+                                       "Edit the keyframe again when they're ready."),
+              "No: no edit is made (the other ways to set a keyframe still work).",
+              " Nothing was installed and no edit was made.", "no edit was made"),
     Operation(GENERATE, "Generate", ("The picture is made when it's ready.", "The picture is made when they're ready."),
               "No: no picture is made.", " Nothing was installed and no picture was made.", "the picture was not made"),
     Operation(FIT, "Fit with outpaint", ("The picture is made when it's ready.",

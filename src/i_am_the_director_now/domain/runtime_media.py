@@ -129,10 +129,12 @@ class MediaMixin:
                 self._server_holds = tuple(server)
             report = self.reclaimer.run(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup)
             report["scene"] = self._scene_media()
-            # A segment's end still lives as long as its media (bundle or staging), or its job runs.
+            # A segment's end still (an earlier build's) and its keyframe live as long as its media (bundle or
+            # staging), or its job runs; W41's drafts, previews and work folders by their own rules.
             active = self._coordinator.snapshot().active
-            report["hold_stills_removed"] = len(self._hold_stills.prune(
-                {*staging, *([] if active is None else [active.job_id])}))  # fmt: skip
+            live = {*staging, *([] if active is None else [active.job_id])}
+            report["hold_stills_removed"] = len(self._hold_stills.prune(live))
+            report["keyframes_removed"] = self._prune_keyframes(live)
         except Exception as exc:  # noqa: BLE001 - a reclaimer defect never stops the scene; surfaced
             self.faults.append(f"media reclaimer ({trigger}): {type(exc).__name__}: {exc}"[:1000])
             return None

@@ -1,0 +1,731 @@
+"""Keyframe directions (post-S13 W41): the end keyframe each direction and the opening may carry.
+
+The Owner, 2026-11-29: "offer start and end images each time, or in the case of non-opening segments just the end
+image" and "I would make any required keyframes, approve them along with the text for what should happen between
+them, as a single action." A direction (or an opening) is sent with an optional **end keyframe**: one submit carries
+the words and the keyframe (the approval). The render is then guided toward it at its last frame (the guide item the
+end-frame hold used: ``binding: guide`` at ``frames - 1``, strength 1.0) and the director sees both pictures, the start
+and the keyframe, with the words. Nothing makes a keyframe automatically (the end-frame hold, H1, is superseded).
+
+A keyframe is set in one of four ways, each giving a picture normalized to the scene's size (a draft,
+``media/keyframes.py``):
+
+* **edit** (:meth:`KeyframesMixin.start_keyframe_edit`): FLUX.2 [klein] edits the current keyframe, the previous
+  segment's last frame or the starting image from a short description (``imagegen/still.py`` ``KEYFRAME_PROMPT``),
+  on the GPU lane beside the idle LTX worker; a new seed each time (Redo).
+* **generate** (:meth:`KeyframesMixin.keyframe_from_start_image`): the starting images' Generate job (its actors and
+  cut-out options) made at the scene's size, taken as the keyframe.
+* **upload** (:meth:`KeyframesMixin.keyframe_from_upload`).
+* **frame** (:meth:`KeyframesMixin.keyframe_from_frame`): a frame of any published segment of the scene; or a frame
+  of a **preview** (:meth:`KeyframesMixin.start_keyframe_preview`): an unheld render of the typed action from the real
+  start at the scene's size and the length the segment would get, never published, kept until the direction is
+  submitted or discarded.
+
+Lifetimes (the S12 rules, as the end-frame hold's stills): a draft is kept while the page holds it unsent (this
+launch) and while a revision of the live scene that names it waits, renders or failed (a Retry renders it again); a
+render copies its keyframe into ``keyframes\\<job id>\\`` (kept exactly as long as its segment's media); previews go
+when the direction is submitted or discarded, at a scene change and at the next launch.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import i_am_the_director_now.domain.references as refs
+from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
+from i_am_the_director_now.domain.runtime_support import (
+    GPU_LOADING_IMAGE,
+    _log,
+    clip_error,
+    director_references,
+)
+from i_am_the_director_now.domain.types import EpochStatus, JobSpec, Phase, RedoMode, RevisionKind
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.protocol import RenderRequest
+from i_am_the_director_now.media import keyframes as kf
+from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.cache_policy import tag
+from i_am_the_director_now.steering.director import AnchorRef
+
+RECORD_KEY = "keyframe"  # recipe_json["keyframe"]: what a render did with its keyframe
+EDIT_BASES = ("keyframe", "last", "start")  # what an edit starts from
+BASE_LABELS = {"keyframe": "the current keyframe", "last": "the previous segment's last frame",
+               "start": "the starting image"}  # fmt: skip
+MAX_DESCRIPTION_CHARS = 500
+PREVIEW_COST = ("A preview renders this action once on the video model, from the real start at the scene's size and "
+                "the length the segment would get. It takes about as long as making the segment, and it is never "
+                "published.")  # fmt: skip
+# Why a render's keyframe did not guide it (recipe_json["keyframe"]["reason"]).
+PINNED = "a body redo keeps the take's last frames, which already end on its keyframe"
+DONE, FAILED = "done", "failed"
+KEYFRAME_TIMEOUT_S = 1800.0  # a ceiling on one preview render (load included), not an estimate
+
+
+class _KeyframeGpu:
+    """A GPU-lane item: one keyframe edit, or the render of one preview (:meth:`KeyframesMixin._run_keyframe_gpu`)."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+
+
+@dataclass
+class _KeyframeJob:
+    id: str
+    kind: str  # "edit" | "preview"
+    epoch: int
+    opening: bool
+    width: int
+    height: int
+    state: str = "waiting"  # waiting | directing | editing | rendering | done | failed
+    error: str | None = None
+    result: dict[str, Any] | None = None  # edit: the draft's view; preview: the preview's view
+    # edit
+    base: str | None = None
+    base_path: str | None = None
+    base_sha256: str | None = None
+    description: str | None = None
+    seed: int | None = None
+    # preview
+    text: str | None = None
+    direct: bool = False
+    prompt: str | None = None
+    director: dict[str, Any] | None = None
+    preview_id: str | None = None
+    started: float = field(default_factory=time.time)
+    timings: dict[str, float] = field(default_factory=dict)
+
+    def view(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "state": self.state, "error": self.error, "result": self.result,
+                "base": self.base, "description": self.description, "seed": self.seed, "opening": self.opening,
+                "size": {"width": self.width, "height": self.height}, "timings": dict(self.timings)}  # fmt: skip
+
+
+def draft_url(record: Mapping[str, Any]) -> str:
+    return f"/api/keyframes/{record['id']}/keyframe.png?v={tag(str(record['sha256']))}"
+
+
+def job_url(job_id: str, sha256: str) -> str:
+    return f"/api/keyframes/job/{job_id}/keyframe.png?v={tag(sha256)}"
+
+
+def draft_view(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What the page shows of a draft (no paths)."""
+    source = record.get("source")
+    return {"id": record["id"], "source": source, "source_label": kf.SOURCE_LABELS.get(str(source), source),
+            "sha256": record["sha256"], "width": record.get("width"), "height": record.get("height"),
+            "made": dict(record.get("made") or {}), "url": draft_url(record)}  # fmt: skip
+
+
+def record_view(record: Mapping[str, Any] | None, job_id: str | None) -> dict[str, Any] | None:
+    """What the history shows of a revision's keyframe (``recipe_json["keyframe"]``, else its request)."""
+    if not record:
+        return None
+    source = record.get("source")
+    sha = record.get("sha256")
+    url = None
+    if record.get("bound") and job_id and isinstance(sha, str):
+        url = job_url(job_id, sha)
+    made = dict(record.get("made") or {})
+    return {"source": source, "source_label": kf.SOURCE_LABELS.get(str(source), source), "guided": record.get("guided"),
+            "reason": record.get("reason"), "url": url, "description": made.get("description"),
+            "seed": made.get("seed"), "guide": record.get("guide")}  # fmt: skip
+
+
+class KeyframesMixin:
+    """Makes and keeps end keyframes for :class:`~.runtime_core.SceneRuntime`."""
+
+    def _init_keyframes(self, media: Any) -> None:
+        self._keyframes = kf.KeyframeFiles.for_media(media)
+        self._unsent_keyframes: set[str] = set()  # drafts the page holds (this launch)
+        self._live_previews: set[str] = set()
+        self._keyframe_jobs: dict[str, _KeyframeJob] = {}
+
+    # -- the size and the start ------------------------------------------------------------------
+
+    def _keyframe_scene(self) -> Any:
+        """The current scene's snapshot, when keyframes can be made for its next direction (raises otherwise)."""
+        snap = self._coordinator.snapshot()
+        if not snap.epoch or snap.epoch_status is EpochStatus.NONE:
+            raise SubmissionRejected("no scene yet: add a starting image first")
+        if snap.epoch_status is EpochStatus.FAILED:
+            raise SubmissionRejected("the scene opening failed: start it again first")
+        return snap
+
+    def _keyframe_size(self, opening: bool, size: tuple[int, int] | None) -> tuple[int, int]:
+        if opening:
+            if size is None:
+                size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+            try:
+                return recipe.check_size(*size)
+            except (TypeError, ValueError) as exc:
+                raise SubmissionRejected(str(exc)) from None
+        profile = self._keyframe_scene().profile
+        return profile.width, profile.height
+
+    def _new_draft(self, picture: Path, width: int, height: int, source: str, made: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            record = self._keyframes.store_draft(picture, width, height, made, source=source)
+        except AnchorError as exc:
+            raise SubmissionRejected(f"unusable picture: {exc}") from None
+        with self._lock:
+            self._unsent_keyframes.add(record["id"])
+        return draft_view(record)
+
+    def _opening_base(self, image: Path | None, start_image: str | None, frame: Mapping[str, Any] | None,
+                      width: int, height: int, dest: Path) -> Path:  # fmt: skip
+        """The starting picture of a scene about to start, cut as its opening will be (an upload and its crop, or a
+        Fit / Generate result), written to ``dest``."""
+        if start_image is not None:
+            runner = getattr(self, "start_images", None)
+            if runner is None:
+                raise SubmissionRejected("starting images are not made in this runtime")
+            from i_am_the_director_now.imagegen.start_jobs import StartRejected
+
+            try:
+                made, _ = runner.take(start_image, (width, height))
+            except StartRejected as exc:
+                raise SubmissionRejected(str(exc)) from None
+            image = Path(made)
+            framing = None
+        else:
+            if image is None:
+                raise SubmissionRejected("the starting picture is needed")
+            framing = self._framing(Path(image), width, height, frame)
+        extra = {} if framing is None or (framing.reason == "center" and framing.centred) else {"framing": framing}
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.media.normalize_upload(Path(image), dest, width=width, height=height, **extra)
+        except AnchorError as exc:
+            raise SubmissionRejected(f"unusable image: {exc}") from None
+        return dest
+
+    # -- the four sources -----------------------------------------------------------------------------
+
+    def keyframe_from_upload(self, picture: Path, *, opening: bool = False,
+                             size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+        """(c) An uploaded picture as the keyframe (normalized to the scene's size, or the next scene's)."""
+        self._check_open()
+        width, height = self._keyframe_size(opening, size)
+        return self._new_draft(Path(picture), width, height, kf.UPLOAD, {})
+
+    def keyframe_from_start_image(self, job_id: str, *, opening: bool = False,
+                                  size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+        """(b) A Generate result (the starting images' job, made at this size) as the keyframe."""
+        self._check_open()
+        width, height = self._keyframe_size(opening, size)
+        runner = getattr(self, "start_images", None)
+        if runner is None:
+            raise SubmissionRejected("pictures are not generated in this runtime")
+        from i_am_the_director_now.imagegen.start_jobs import StartRejected
+
+        try:
+            made, record = runner.take(job_id, (width, height))
+        except StartRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        view = self._new_draft(Path(made), width, height, kf.GENERATE,
+                               {k: record.get(k) for k in ("mode", "text", "actors", "seed", "model", "attempt")
+                                if isinstance(record, Mapping) and record.get(k) is not None})  # fmt: skip
+        try:
+            runner.discard(job_id)  # the keyframe holds the picture now
+        except Exception as exc:  # noqa: BLE001 - a leftover preview is the Storage tab's to clear
+            _log.warning("generate result not discarded: %s: %s", type(exc).__name__, exc)
+        return view
+
+    def keyframe_from_frame(self, bundle_id: str, frame: int) -> dict[str, Any]:
+        """(d) Frame ``frame`` (0-based) of a published segment of the current scene as the keyframe."""
+        self._check_open()
+        snap = self._keyframe_scene()
+        if bundle_id not in set(self.store.epoch_take_bundles(snap.epoch)):
+            raise SubmissionRejected("that is not a published segment of this scene")
+        video = Path(self.media.published_root) / bundle_id / "action.mp4"
+        if not video.is_file():
+            raise SubmissionRejected("that segment has no video")
+        return self._frame_draft(video, frame, kf.FRAME, {"segment": bundle_id, "frame": int(frame)})
+
+    def keyframe_from_preview(self, preview_id: str, frame: int) -> dict[str, Any]:
+        """A frame of a video-model preview as the keyframe."""
+        self._check_open()
+        with self._lock:
+            live = preview_id in self._live_previews
+        video = self._keyframes.preview_dir(preview_id) / kf.PREVIEW_FILE
+        if not live or not video.is_file():
+            raise SubmissionRejected("that preview is gone: preview again")
+        job = next((j for j in self._keyframe_jobs.values() if j.preview_id == preview_id), None)
+        made = {"preview": preview_id, "frame": int(frame)}
+        if job is not None:
+            made.update(prompt=job.prompt, text=job.text)
+        return self._frame_draft(video, frame, kf.PREVIEW_FRAME, made, opening=bool(job and job.opening),
+                                 size=None if job is None else (job.width, job.height))  # fmt: skip
+
+    def _frame_draft(self, video: Path, frame: int, source: str, made: dict[str, Any], *, opening: bool = False,
+                     size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+        extract = getattr(self.media, "extract_frame", None)
+        if extract is None:
+            raise SubmissionRejected("frames cannot be taken from videos in this runtime")
+        if not isinstance(frame, int) or isinstance(frame, bool) or frame < 0:
+            raise SubmissionRejected("the frame is a whole number from 0")
+        width, height = self._keyframe_size(opening, size)
+        work_id = kf.new_id("w")
+        work = self._keyframes.work_dir(work_id)
+        try:
+            work.mkdir(parents=True, exist_ok=True)
+            try:
+                still = extract(video, frame, work / "frame.png")
+            except AnchorError as exc:
+                raise SubmissionRejected(f"that frame cannot be taken: {exc}") from None
+            return self._new_draft(Path(still), width, height, source, made)
+        finally:
+            self._keyframes.discard_work(work_id)
+
+    def discard_keyframe(self, draft_id: str) -> bool:
+        """The page let a keyframe go (Remove, Change, Redo, a discarded direction): it is removed now unless a waiting
+        direction still names it."""
+        self._check_open()
+        with self._lock:
+            self._unsent_keyframes.discard(draft_id)
+            named = draft_id in self._named_drafts()
+        if named:
+            return False
+        try:
+            return self._keyframes.discard_draft(draft_id)
+        except kf.KeyframeMissing as exc:
+            raise SubmissionRejected(str(exc)) from None
+
+    def keyframe(self, draft_id: str) -> dict[str, Any]:
+        try:
+            return draft_view(self._keyframes.draft(draft_id))
+        except kf.KeyframeMissing as exc:
+            raise KeyError(str(exc)) from None
+
+    def keyframe_file(self, draft_id: str) -> Path | None:
+        try:
+            record = self._keyframes.draft(draft_id)
+        except kf.KeyframeMissing:
+            return None
+        return self._keyframes.path(record["file"])
+
+    def keyframe_job_file(self, job_id: str) -> Path | None:
+        if not kf.is_job_id(job_id):
+            return None
+        return self._keyframes.job_file(job_id)
+
+    def preview_file(self, preview_id: str) -> Path | None:
+        with self._lock:
+            if preview_id not in self._live_previews:
+                return None
+        path = self._keyframes.preview_dir(preview_id) / kf.PREVIEW_FILE
+        return path if path.is_file() else None
+
+    def keyframes_view(self) -> dict[str, Any]:
+        """What the keyframe menu needs: whether each source can be used now, and the preview's cost note."""
+        model, note = (None, "This launch has no image-edit backend.") if self.stills is None else self.stills.model()
+        runner = getattr(self, "start_images", None)
+        generate = None
+        if runner is not None:
+            try:
+                generate = next((m for m in runner.view().get("modes", ()) if m.get("id") == "generate"), None)
+            except Exception:  # noqa: BLE001 - display only
+                generate = None
+        return {"edit": {"available": model is not None, "note": note, "bases": list(EDIT_BASES),
+                         "base_labels": dict(BASE_LABELS)},
+                "generate": {"available": bool(generate and generate.get("available")),
+                             "note": None if generate is None else generate.get("note")},
+                "upload": {"available": True}, "frame": {"available": hasattr(self.media, "extract_frame")},
+                "preview": {"available": True, "cost": PREVIEW_COST},
+                "max_description_chars": MAX_DESCRIPTION_CHARS}  # fmt: skip
+
+    # -- (a) an image-model edit ------------------------------------------------------------------------
+
+    def start_keyframe_edit(self, base: str, description: str, *, keyframe: str | None = None,
+                            opening: bool = False, size: tuple[int, int] | None = None, image: Path | None = None,
+                            start_image: str | None = None, frame: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+        """Edit ``base`` (the current keyframe ``keyframe``, the previous segment's last frame ``last`` or the starting
+        image ``start``) into ``description`` with the image model; returns the job's view (poll :meth:`keyframe_job`).
+        For a scene about to start (``opening``) the starting image is ``image`` (with its crop ``frame``) or the
+        Fit / Generate result ``start_image``. Each edit takes a new seed (Redo)."""
+        self._check_open()
+        if base not in EDIT_BASES:
+            raise SubmissionRejected(f"an edit starts from {', '.join(EDIT_BASES)}")
+        text = description if isinstance(description, str) else ""
+        if not text.strip():
+            raise SubmissionRejected("say what the picture should show")
+        if len(text) > MAX_DESCRIPTION_CHARS:
+            raise SubmissionRejected(f"the description is longer than {MAX_DESCRIPTION_CHARS} characters")
+        if self.stills is None:
+            raise SubmissionRejected("this launch has no image-edit backend")
+        model, note = self.stills.model()
+        if model is None:
+            raise SubmissionRejected(note)
+        width, height = self._keyframe_size(opening, size)
+        job = _KeyframeJob(kf.new_id("w"), "edit", 0 if opening else self._coordinator.snapshot().epoch, opening,
+                           width, height, base=base, description=text.strip(), seed=secrets.randbits(63))  # fmt: skip
+        work = self._keyframes.work_dir(job.id)
+        try:
+            if base == "keyframe":
+                if keyframe is None:
+                    raise SubmissionRejected("there is no keyframe to edit yet")
+                try:
+                    record = self._keyframes.draft(keyframe)
+                except kf.KeyframeMissing as exc:
+                    raise SubmissionRejected(str(exc)) from None
+                if (record.get("width"), record.get("height")) != (width, height):
+                    raise SubmissionRejected("that keyframe is for another size")
+                job.base_path, job.base_sha256 = str(self._keyframes.path(record["file"])), record["sha256"]
+            elif base == "last":
+                if opening:
+                    raise SubmissionRejected("a scene about to start has no previous segment")
+                anchor = self._keyframe_scene().head_anchor
+                if anchor is None:
+                    raise SubmissionRejected("the scene has no committed last frame yet")
+                job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
+            elif opening:
+                path = self._opening_base(image, start_image, frame, width, height, work / "start.png")
+                job.base_path, job.base_sha256 = str(path), kf.sha256_file(path)
+            else:
+                preview = self._keyframe_scene().preview
+                if preview is None:
+                    raise SubmissionRejected("the scene's starting image is not stored")
+                job.base_path, job.base_sha256 = os.path.realpath(preview.path), preview.sha256
+            if kf.sha256_file(Path(job.base_path)) != job.base_sha256:
+                raise SubmissionRejected(f"{BASE_LABELS[base]} changed or is missing")
+        except BaseException:
+            self._keyframes.discard_work(job.id)
+            raise
+        with self._lock:
+            self._keyframe_jobs[job.id] = job
+            self._prune_keyframe_jobs()
+        self._gpu_lane.put(_KeyframeGpu(job.id))
+        return job.view()
+
+    def _run_keyframe_edit(self, job: _KeyframeJob) -> None:
+        from i_am_the_director_now.imagegen.still import StillJob, StillUnavailable, description_clause
+
+        work = self._keyframes.root / kf.WORK / job.id
+        job.state = "editing"
+        self._set_activity(GPU_LOADING_IMAGE)
+        started = self._clock()
+        try:
+            still = StillJob(job.id, str(job.base_path), description_clause(job.description or ""), int(job.seed or 0),
+                             job.width, job.height, work / "edit")  # fmt: skip
+            try:
+                made = self.stills.make(still, keep_resident=True)
+            except StillUnavailable as exc:
+                # The Owner's rule (W18): when it does not fit beside the video worker, the worker goes first and
+                # the next render starts it again (run sequentially).
+                stop = getattr(self.renderer, "stop", None)
+                if exc.code != "memory" or stop is None or getattr(self.renderer, "serving", lambda: None)() is None:
+                    raise
+                stop()
+                made = self.stills.make(still, keep_resident=True)
+            job.timings["edit_ms"] = self._elapsed(started)
+            out = made.output
+            if out is None:
+                raise RuntimeError("the image model wrote no picture")
+            base = {"kind": job.base, "sha256": job.base_sha256, "label": BASE_LABELS.get(str(job.base))}
+            job.result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, {
+                "description": job.description, "seed": job.seed, "base": base, "model": made.model,
+                "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
+                "load_s": made.load_s})  # fmt: skip
+            job.state = DONE
+        except Exception as exc:  # noqa: BLE001 - the page shows why
+            job.state, job.error = FAILED, clip_error(str(exc) if str(exc) else type(exc).__name__)
+            _log.warning("keyframe edit failed: %s", job.error)
+        finally:
+            self._keyframes.discard_work(job.id)
+            self._set_activity(None)
+
+    # -- the video-model preview -------------------------------------------------------------------------
+
+    def start_keyframe_preview(self, text: str, *, direct: bool = False, opening: bool = False,
+                               size: tuple[int, int] | None = None, image: Path | None = None,
+                               start_image: str | None = None, frame: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+        """Render the typed action once from the real start, unheld and never published, to pick a keyframe from;
+        returns the job's view (poll :meth:`keyframe_job`)."""
+        self._check_open()
+        self._check_renders()
+        words = text if isinstance(text, str) else ""
+        if not words.strip():
+            raise SubmissionRejected("type the action to preview first")
+        width, height = self._keyframe_size(opening, size)
+        preview_id = kf.new_id("p")
+        folder = self._keyframes.preview_dir(preview_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        job = _KeyframeJob(kf.new_id("w"), "preview", 0 if opening else self._coordinator.snapshot().epoch, opening,
+                           width, height, text=words, direct=bool(direct), preview_id=preview_id)  # fmt: skip
+        try:
+            if opening:
+                path = self._opening_base(image, start_image, frame, width, height, folder / "start.png")
+                job.base_path, job.base_sha256 = str(path), kf.sha256_file(path)
+            else:
+                anchor = self._keyframe_scene().head_anchor
+                if anchor is None:
+                    raise SubmissionRejected("the scene has no committed last frame yet")
+                job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
+        except BaseException:
+            self._keyframes.discard_preview(preview_id)
+            raise
+        with self._lock:
+            self._keyframe_jobs[job.id] = job
+            self._live_previews.add(preview_id)
+            self._prune_keyframe_jobs()
+        threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
+        return job.view()
+
+    def _direct_preview(self, job: _KeyframeJob) -> None:
+        """The preview's prompt (the director's, as the direction would get it; the words as typed when direct), then
+        its render on the GPU lane."""
+        try:
+            if job.direct:
+                job.prompt = " ".join(str(job.text).split())
+            else:
+                job.state = "directing"
+                job.prompt = self._preview_prompt(job)
+            job.state = "waiting"
+            self._gpu_lane.put(_KeyframeGpu(job.id))
+        except Exception as exc:  # noqa: BLE001 - the page shows why
+            job.state, job.error = FAILED, clip_error(f"the director: {type(exc).__name__}: {exc}")
+
+    def _preview_prompt(self, job: _KeyframeJob) -> str:
+        snap = self._coordinator.snapshot()
+        images = refs.used(snap.references) if not job.opening else ()
+        extra: dict[str, Any] = {}
+        if images:
+            extra = {"references": director_references(images), "descriptions": self._descriptions}
+        started = self._clock()
+        if job.opening:
+            result = self.director.resolve_opening(Path(str(job.base_path)), str(job.text),
+                                                   snap.director_prompt_sha256)  # fmt: skip
+        else:
+            anchor = snap.head_anchor
+            result = self.director.resolve_direction(AnchorRef(anchor.anchor_id, Path(anchor.path), anchor.revision),
+                                                     str(job.text), snap.context, snap.director_prompt_sha256, **extra)  # fmt: skip
+        job.timings["director_ms"] = self._elapsed(started)
+        job.director = {"enhanced": bool(result.enhanced), "failure": result.failure_reason}
+        return str(result.prompt)
+
+    def _preview_job(self, job: _KeyframeJob) -> JobSpec:
+        snap = self._coordinator.snapshot()
+        job_id = f"preview-{job.preview_id}"
+        opening = job.opening
+        bundle = self._render_target(scene=not opening)
+        images = () if opening else refs.used(snap.references)
+        return JobSpec(job_id, snap.epoch, 0, RevisionKind.SEEDED_OPENING if opening else RevisionKind.CONTINUATION,
+                       "seeded_opening" if opening else "continuation", job.prompt, str(job.base_path),
+                       str(job.base_sha256), None if opening or snap.head_anchor is None else snap.head_anchor.anchor_id,
+                       job_seed(job_id, job.prompt), bundle,
+                       snap.profile if not opening else type(snap.profile)(job.width, job.height, snap.profile.fps,
+                                                                           snap.profile.frames),
+                       None if opening else snap.reference_anchor, None, images,
+                       None if opening else snap.preview)  # fmt: skip
+
+    def _run_keyframe_preview(self, job: _KeyframeJob) -> None:
+        from i_am_the_director_now.media.reference import choose_reference
+
+        folder = self._keyframes.preview_dir(str(job.preview_id))
+        job.state = "rendering"
+        started = self._clock()
+        try:
+            spec = self._preview_job(job)
+            common: dict[str, Any] = dict(job_id=spec.job_id, revision=0, model_bundle_id=spec.gpu_bundle_id,
+                                          prompt=spec.prompt, seed=spec.seed, output_dir=os.path.realpath(folder),
+                                          width=job.width, height=job.height, fps=spec.profile.fps)  # fmt: skip
+            sent, dropped = self._verified_references(spec.references)
+            if sent:
+                common["references"] = sent
+            hold, _ = self._identity_hold_plan(spec, sent, dropped)
+            if hold is not None:
+                common.update(hold)
+            image = str(job.base_path)
+            choice = None if job.opening else self.media.motion_prefix(Path(image), str(job.base_sha256))
+            carries = choice is not None and choice.prefix is not None
+            frames, length = self._segment_length(None, spec, str(spec.prompt), prefix=carries, quiet=True)
+            common["output_frames"] = frames
+            self._make_room(spec.gpu_bundle_id, job.width, job.height, "a keyframe preview")
+            if job.opening:
+                request = RenderRequest.seeded_opening(image_path=image, **common)
+            elif hold is not None and "reference_adapter" in hold:
+                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
+            else:
+                ref = spec.reference
+                reference = choose_reference(None if ref is None else ref.path, None if ref is None else ref.sha256,
+                                             None if ref is None else ref.anchor_id,
+                                             None if ref is None else ref.revision, None)  # fmt: skip
+                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
+                                                     reference_path=reference.path, **common)  # fmt: skip
+            complete = self.renderer.render(request, timeout_s=self.render_timeout_s or KEYFRAME_TIMEOUT_S)
+            self._rendered_generation = self._worker_generation()
+            media = Path(complete.media_path)
+            target = folder / kf.PREVIEW_FILE
+            if media.resolve() != target.resolve():
+                os.replace(media, target)
+            job.timings["render_ms"] = self._elapsed(started)
+            job.result = {"id": job.preview_id, "url": f"/api/keyframes/previews/{job.preview_id}/preview.mp4",
+                          "frames": complete.frames, "fps": complete.fps, "width": complete.width,
+                          "height": complete.height, "prompt": job.prompt, "length": length,
+                          "director": job.director, "cost": PREVIEW_COST}  # fmt: skip
+            job.state = DONE
+        except Exception as exc:  # noqa: BLE001 - the page shows why
+            job.state, job.error = FAILED, clip_error(f"{type(exc).__name__}: {exc}")
+            _log.warning("keyframe preview failed: %s", job.error)
+
+    def discard_preview(self, preview_id: str) -> bool:
+        self._check_open()
+        with self._lock:
+            self._live_previews.discard(preview_id)
+            running = any(j.preview_id == preview_id and j.state not in (DONE, FAILED)
+                          for j in self._keyframe_jobs.values())  # fmt: skip
+        if running:
+            return False  # its render ends first; the collector removes it then
+        try:
+            return self._keyframes.discard_preview(preview_id)
+        except kf.KeyframeMissing as exc:
+            raise SubmissionRejected(str(exc)) from None
+
+    # -- jobs ------------------------------------------------------------------------------------------
+
+    def keyframe_job(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._keyframe_jobs.get(job_id)
+        if job is None:
+            raise KeyError("no such keyframe job")
+        return job.view()
+
+    def _prune_keyframe_jobs(self) -> None:
+        """Finished jobs older than the newest 20 are forgotten (inside the lock)."""
+        done = [j for j in self._keyframe_jobs.values() if j.state in (DONE, FAILED)]
+        for job in sorted(done, key=lambda j: j.started)[:-20]:
+            self._keyframe_jobs.pop(job.id, None)
+
+    def _run_keyframe_gpu(self, item: _KeyframeGpu) -> None:
+        with self._lock:
+            job = self._keyframe_jobs.get(item.job_id)
+        if job is None or self._closed:
+            return
+        if job.kind == "edit":
+            self._run_keyframe_edit(job)
+        else:
+            self._run_keyframe_preview(job)
+
+    def wait_keyframe_job(self, job_id: str, timeout_s: float) -> dict[str, Any]:
+        """Block until the job is done or failed (tests, harnesses)."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            view = self.keyframe_job(job_id)
+            if view["state"] in (DONE, FAILED):
+                return view
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"keyframe job {job_id} still {view['state']} after {timeout_s:g}s")
+            with self._changed:
+                self._changed.wait(min(left, 0.05))
+
+    # -- what a submission carries ------------------------------------------------------------------------
+
+    def _keyframe_request(self, draft_id: str | None, *, width: int, height: int) -> dict[str, Any] | None:
+        """The coordinator's copy of the keyframe a submission names (None: none); raises SubmissionRejected."""
+        if draft_id is None:
+            return None
+        try:
+            record = self._keyframes.draft(draft_id)
+        except kf.KeyframeMissing as exc:
+            raise SubmissionRejected(str(exc)) from None
+        if (record.get("width"), record.get("height")) != (width, height):
+            raise SubmissionRejected(f"the keyframe is {record.get('width')}x{record.get('height')}, not the scene's "
+                                     f"{width}x{height}: set it again")  # fmt: skip
+        return {"source": record["source"], "file": record["file"], "sha256": record["sha256"], "draft": record["id"],
+                "width": width, "height": height, "made": dict(record.get("made") or {})}  # fmt: skip
+
+    def _sent(self, request: Mapping[str, Any] | None) -> None:
+        """A submission took its keyframe: the page no longer holds it unsent; every preview goes."""
+        with self._lock:
+            if request is not None and request.get("draft"):
+                self._unsent_keyframes.discard(str(request["draft"]))
+            previews, self._live_previews = set(self._live_previews), set()
+        for preview_id in previews:
+            try:
+                self._keyframes.discard_preview(preview_id)
+            except kf.KeyframeMissing:
+                pass
+
+    def _take_keyframe(self, take: Any) -> dict[str, Any] | None:
+        """The keyframe a redo of ``take`` keeps: the one its render was guided by (its job's copy), else None."""
+        rec = (take.recipe or {}).get(RECORD_KEY) if take is not None else None
+        if not isinstance(rec, Mapping) or not rec.get("bound") or not take.job_id:
+            return None
+        path = self._keyframes.job_file(take.job_id)
+        if path is None:
+            return None
+        return {"source": rec.get("source"), "file": self._keyframes.rel(path), "sha256": rec.get("sha256"),
+                "from_job": take.job_id, "width": rec.get("width"), "height": rec.get("height"),
+                "made": dict(rec.get("made") or {})}  # fmt: skip
+
+    # -- a render's keyframe ------------------------------------------------------------------------------
+
+    def _keyframe_plan(self, job: Any) -> tuple[str | None, dict[str, Any] | None]:
+        """The render's keyframe: the file guiding its last frame (None: none) and its ``recipe_json["keyframe"]``
+        record (None: the direction had none). The picture is copied into the job's keyframe folder first, so it lives
+        as long as the segment."""
+        request = getattr(job, "keyframe", None)
+        if not request:
+            return None, None
+        rec: dict[str, Any] = {k: request.get(k) for k in ("source", "sha256", "draft", "from_job", "width", "height")}
+        rec["made"] = dict(request.get("made") or {})
+        try:
+            path, sha = self._keyframes.bind(job.job_id, request)
+        except (kf.KeyframeMissing, OSError, ValueError) as exc:
+            return None, {**rec, "bound": False, "guided": False, "reason": str(exc)[:300]}
+        rec.update(bound=True, file=self._keyframes.rel(path), sha256=sha)
+        if (request.get("width"), request.get("height")) != (job.profile.width, job.profile.height):
+            return None, {**rec, "guided": False, "reason": "the keyframe is for another size"}
+        if job.redo is not None and job.redo.mode is RedoMode.BODY:
+            return None, {**rec, "guided": False, "reason": PINNED}
+        return str(path), {**rec, "guided": True}
+
+    # -- what the collector keeps --------------------------------------------------------------------------
+
+    def _named_drafts(self) -> set[str]:
+        """Drafts a revision of the live scene names while it waits, renders or failed (a Retry renders it again)."""
+        snap = self._coordinator.snapshot()
+        if not snap.epoch:
+            return set()
+        names = set()
+        for rec in self.store.records(epoch=snap.epoch):
+            if rec.keyframe and rec.status not in (Phase.PUBLISHED, Phase.SUPERSEDED, Phase.REMOVED):
+                names.add(str(rec.keyframe.get("draft")))
+        for revision in (snap.pending_revision, *snap.queued_revisions,
+                         None if snap.active is None else snap.active.revision):  # fmt: skip
+            rec = None if revision is None else snap.record(revision)
+            if rec is not None and rec.keyframe:
+                names.add(str(rec.keyframe.get("draft")))
+        return names
+
+    def _prune_keyframes(self, live_jobs: set[str]) -> dict[str, int]:
+        """The keyframes collector (inside the reclaimer run): job folders by the S12 rule, drafts nothing holds,
+        previews no page holds, leftover work folders (never one in flight)."""
+        with self._lock:
+            keep_drafts = set(self._unsent_keyframes)
+            previews = set(self._live_previews)
+            for job in self._keyframe_jobs.values():
+                if job.state not in (DONE, FAILED):
+                    if job.preview_id:
+                        previews.add(job.preview_id)
+                    if job.base == "keyframe" and job.base_path:
+                        keep_drafts.add(Path(job.base_path).parent.name)
+        keep_drafts |= self._named_drafts()
+        return {"jobs": len(self._keyframes.prune_jobs(live_jobs)),
+                "drafts": len(self._keyframes.prune_drafts(keep_drafts)),
+                "previews": len(self._keyframes.prune_previews(previews)),
+                "work": len(self._keyframes.prune_work())}  # fmt: skip
+
+    def _keyframes_scene_changed(self) -> None:
+        """A new scene (or none): drafts made for the earlier one and every preview go (the next collector run)."""
+        with self._lock:
+            self._unsent_keyframes.clear()
+            self._live_previews.clear()

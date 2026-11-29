@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-import i_am_the_director_now.domain.end_hold as end_hold
 from i_am_the_director_now.domain.runtime import GPU_LOADING_IMAGE
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import still as stills
@@ -125,8 +124,6 @@ def test_msr_switches_stay_inside_the_render_as_before(early_site: EarlySite) ->
     rt = early_site.start()
     early_site.published(rt.submit_seed(early_site.image, SEED))
     rt.set_identity_hold(True)  # from the next segment: the client's own switch (I5b), never early
-    rt.prepare_next_scene(True)  # the starting-image panel opened: nothing switches early either (W37)
-    rt.prepare_next_scene(False)
     rt.wait_prepared(TIMEOUT)
     assert early_site.renderer.switches == [] and "bundle" not in rt.gpu_view()["outstanding"]
     looked = early_site.published(rt.submit_instruction("looks up"))
@@ -135,67 +132,47 @@ def test_msr_switches_stay_inside_the_render_as_before(early_site: EarlySite) ->
 
 def test_klein_never_loads_early_without_a_running_worker_and_never_starts_one(early_site: EarlySite) -> None:
     rt = early_site.start()
-    rt.prepare_next_scene(True, hold=True, size=(768, 448))  # the panel's Hold choice right after the launch
+    rt.prepare_keyframe_edit((768, 448))  # a keyframe edit opened right after the launch
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == [] and rt._prepare_blockers() == "no ready worker"
     assert early_site.renderer.running is None and early_site.log == []  # nothing started for it
     assert rt.gpu_view()["outstanding"]["klein"] is True  # it waits for a worker that a render starts
 
 
-def test_the_hold_switch_loads_klein_early_beside_the_ready_worker(early_site: EarlySite) -> None:
+def test_opening_a_keyframe_edit_loads_klein_early_beside_the_ready_worker(early_site: EarlySite) -> None:
+    """W41: the keyframe edit's panel opened: klein loads while the GPU is idle (its work folder under
+    ``keyframes\\work``, registered in flight), so the first edit finds it resident."""
     rt = early_site.start()
     early_site.published(rt.submit_seed(early_site.image, SEED))
-    rt.set_scene_hold(True)
+    rt.prepare_keyframe_edit()
     rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == [(768, 448)]  # the scene's size
     row = rt.prepared[-1]
     assert row["kind"] == "klein" and row["residency"] == stills.RESIDENT and row["load_s"] == 19.5
     assert GPU_LOADING_IMAGE in _gpu_events(rt) and _gpu_events(rt)[-1] == "ready"
-    held = early_site.published(rt.submit_instruction("pours the wine"))  # the held direction finds it loaded
-    assert held.recipe[end_hold.RECORD_KEY]["held"] is True
-    kinds = [kind for kind, _ in early_site.log]
-    assert kinds.index("preload") < kinds.index("still")
+    plain = early_site.published(rt.submit_instruction("pours the wine"))  # nothing is made for a direction
+    assert "hold" not in plain.recipe and "keyframe" not in plain.recipe
+    assert [kind for kind, _ in early_site.log].count("still") == 0
+    with pytest.raises(Exception):
+        rt.prepare_keyframe_edit((100, 100))  # not a recipe size
 
 
-def test_switching_hold_off_before_klein_loads_cancels_it_and_identity_hold_excludes_it(early_site: EarlySite) -> None:
+def test_a_keyframe_edits_preload_waits_for_a_starting_worker_and_identity_hold_no_longer_excludes_it(
+        early_site: EarlySite) -> None:  # fmt: skip
+    """W41: identity hold and an end keyframe go together (H1 kept the hold and MSR apart; nothing measured a clash)."""
     rt = early_site.start()
     early_site.published(rt.submit_seed(early_site.image, SEED))
     early_site.renderer.state = "starting"  # the worker is starting again (klein waits for it)
-    rt.set_scene_hold(True)
-    rt.set_scene_hold(False)  # changed its mind while the worker started
+    rt.prepare_keyframe_edit()
+    rt.wait_prepared(TIMEOUT)
+    assert early_site.stills.preloads == [] and rt.gpu_view()["outstanding"]["klein"] is True
     early_site.renderer.state = "ready"
+    rt.set_identity_hold(True)
     rt.resume_renders()  # what follows a worker start off the GPU lane
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.stills.preloads == [] and rt.gpu_view()["outstanding"]["klein"] is False
-    rt.set_identity_hold(True)  # identity hold active: the holds exclude each other, no preload
-    rt.set_scene_hold(True)
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.stills.preloads == []
-
-
-def test_the_panels_hold_choice_loads_klein_for_the_next_scene_and_withdrawing_it_releases_klein(
-        early_site: EarlySite) -> None:  # fmt: skip
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    rt.prepare_next_scene(True, hold=True, size=(576, 320))
     rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)
-    assert early_site.stills.preloads == [(576, 320)] and early_site.stills.resident
-    rt.prepare_next_scene(False)  # closed without starting; the current scene's Hold switch is off
-    assert ("release", "the new scene's Hold choice was withdrawn") in early_site.log and not early_site.stills.resident
-    rt.prepare_next_scene(True, hold=True, size=(576, 320))
-    rt.wait_until(lambda _snap: len(early_site.stills.preloads) == 2, TIMEOUT)
-    rt.wait_prepared(TIMEOUT)
-    rt.prepare_next_scene(True, hold=False, size=(576, 320))  # the panel's Hold choice switched off again
-    assert not early_site.stills.resident and rt.gpu_view()["outstanding"]["klein"] is False
-    rt.prepare_next_scene(True, hold=True, size=(768, 448))
-    rt.wait_until(lambda _snap: len(early_site.stills.preloads) == 3, TIMEOUT)
-    rt.wait_prepared(TIMEOUT)
-    held = early_site.published(rt.submit_seed(early_site.image, SEED, hold=True))  # started: klein stays for it
-    assert held.recipe[end_hold.RECORD_KEY]["held"] is True and early_site.stills.resident
-    with pytest.raises(Exception):
-        rt.prepare_next_scene(True, size=(100, 100))  # not a recipe size
+    assert early_site.stills.preloads == [(768, 448)] and rt.gpu_view()["outstanding"]["klein"] is False
 
 
 def test_a_runtime_without_the_ports_never_prepares(tmp_path: Path) -> None:

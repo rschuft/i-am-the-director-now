@@ -549,14 +549,25 @@ def _with_length(task: str, length: ShotLength | None) -> str:
     return task if length is None else f"{task} {length.text()}"
 
 
+# W41: a direction the Owner sent with an end keyframe: the second image of the user turn is the shot's last frame.
+KEYFRAME_NOTE = ("The second attached image is the last frame the user chose for this shot: the shot ends on it. The "
+                 "prompt tells how the shot gets from the first frame to that one.")  # fmt: skip
+SCENE_KEYFRAME_NOTE = "The second attached image is the shot's last frame, as the user chose it."
+
+
+def _with_keyframe(task: str, keyframe: bool, note: str = KEYFRAME_NOTE) -> str:
+    """A task's first paragraph, then the keyframe's sentence (W41; without one: the paragraph exactly as before)."""
+    return f"{task}\n{note}" if keyframe else task
+
+
 def opening_task_text(description: str | None, cast: CastContext | None = None,
-                      length: ShotLength | None = None) -> str:  # fmt: skip
-    """The opening task: the frame (and the shot's length), the description observed in it (when there is one), the
-    Cast, the reply form."""
+                      length: ShotLength | None = None, keyframe: bool = False) -> str:  # fmt: skip
+    """The opening task: the frame (and the shot's length; W41: the chosen last frame), the description observed in
+    it (when there is one), the Cast, the reply form."""
     parts = [
-        _with_length("## Current task: opening shot\nThe attached image is the uploaded image: the exact first frame of "
-                     "the opening shot. The seed prompt says what happens; it cannot change the place or the light.",
-                     length),
+        _with_keyframe(_with_length("## Current task: opening shot\nThe attached image is the uploaded image: the "
+                                    "exact first frame of the opening shot. The seed prompt says what happens; it "
+                                    "cannot change the place or the light.", length), keyframe),
         f"{OBSERVED_HEADER}\n{neutralize_markup(description)}" if description else NO_DESCRIPTION,
         cast_block(cast),
         REPLY_NOTE,
@@ -565,12 +576,12 @@ def opening_task_text(description: str | None, cast: CastContext | None = None,
 
 
 def continuation_task_text(context: SceneContext, cast: CastContext | None = None,
-                           length: ShotLength | None = None) -> str:  # fmt: skip
-    """The continuation task: the frame (and the shot's length), the scene context (the description and the recent
-    directions), the Cast."""
+                           length: ShotLength | None = None, keyframe: bool = False) -> str:  # fmt: skip
+    """The continuation task: the frame (and the shot's length; W41: the chosen last frame), the scene context (the
+    description and the recent directions), the Cast."""
     parts = [
-        _with_length("## Current task: next shot\nThe attached image is the last frame of the scene so far: the exact "
-                     "first frame of the next shot.", length),
+        _with_keyframe(_with_length("## Current task: next shot\nThe attached image is the last frame of the scene so "
+                                    "far: the exact first frame of the next shot.", length), keyframe),
         neutralize_markup(context.render()),
         "" if context.appearance else NO_DESCRIPTION,
         cast_block(cast),
@@ -579,13 +590,15 @@ def continuation_task_text(context: SceneContext, cast: CastContext | None = Non
     return "\n\n".join(part for part in parts if part)
 
 
-def scene_task_text(mode: str, previous: str | None, cast: CastContext | None = None) -> str:
-    """The scene description task (W24): the frame, the description before the shot (when there is one), the Cast.
-    The prompt the shot's first request wrote follows in the user turn (:data:`SCENE_USER_LABEL`)."""
+def scene_task_text(mode: str, previous: str | None, cast: CastContext | None = None, keyframe: bool = False) -> str:
+    """The scene description task (W24): the frame (W41: and the chosen last frame), the description before the shot
+    (when there is one), the Cast. The prompt the shot's first request wrote follows in the user turn
+    (:data:`SCENE_USER_LABEL`)."""
     header = OBSERVED_HEADER if mode == MODE_OPENING else PREVIOUS_HEADER
     parts = [
-        f"## Current task: scene description\nThe attached image is {SCENE_FRAME[mode]}. The prompt below is this shot. "
-        "Write the scene description as it stands at the end of that prompt.",
+        _with_keyframe(f"## Current task: scene description\nThe attached image is {SCENE_FRAME[mode]}. The prompt "
+                       "below is this shot. Write the scene description as it stands at the end of that prompt.",
+                       keyframe, SCENE_KEYFRAME_NOTE),
         f"{header}\n{neutralize_markup(previous)}" if previous else NO_PREVIOUS,
         cast_block(cast),
         SCENE_REPLY_NOTE,
@@ -676,20 +689,24 @@ def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
 
 
 def build_messages(system_prompt: str, task_text: str, image_url: str, user_label: str, user_text: str, *,
-                   image_first: bool = False) -> list[dict]:  # fmt: skip
+                   image_first: bool = False, keyframe_url: str | None = None) -> list[dict]:  # fmt: skip
     """System turn (stable prompt, then mode/context) before one image-first user turn.
 
     ``image_first``: the system turn holds the stable prompt alone and the user turn the image, then the
     task text and the user's words, so requests that share the image (an opening's description and action) share
     everything up to the end of the image and the server reuses it (prompt cache) instead of encoding it again.
+    ``keyframe_url`` (W41): the shot's chosen last frame, right after the first image (None: one image, as before).
     """
+    images = [{"type": "image_url", "image_url": {"url": image_url}}]
+    if keyframe_url is not None:
+        images.append({"type": "image_url", "image_url": {"url": keyframe_url}})
     if image_first:
         return [
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": [
-                    {"type": "image_url", "image_url": {"url": image_url}},
+                    *images,
                     {"type": "text", "text": f"{task_text}\n\n{user_label}: {neutralize_markup(user_text)}"},
                 ],
             },
@@ -699,7 +716,7 @@ def build_messages(system_prompt: str, task_text: str, image_url: str, user_labe
         {
             "role": "user",
             "content": [
-                {"type": "image_url", "image_url": {"url": image_url}},
+                *images,
                 {"type": "text", "text": f"{user_label}: {neutralize_markup(user_text)}"},
             ],
         },
@@ -1168,11 +1185,13 @@ class Director:
         timeout_s: float | None = None,
         references: Sequence[DirectorReference] | None = None,
         descriptions: DescriptionCache | None = None,
+        keyframe: Path | None = None,
     ) -> DirectorResult:
         """A new scene: the upload's observed description, then the opening's direction request (its updated
-        description and its prompt)."""
+        description and its prompt). ``keyframe`` (W41): the shot's chosen last frame, seen after the first."""
         seed = _user_text(seed_prompt, "seed prompt")
         data, mime = read_image(image)
+        keyframe_url = None if keyframe is None else image_data_url(*read_image(keyframe))
         revision = self._prompts.revision(system_prompt_sha)
         source = DirectorSource(
             "upload", str(image), hashlib.sha256(data).hexdigest(), None, None, 0, None, revision.sha256, self.bundle_id
@@ -1181,12 +1200,13 @@ class Director:
         started = self._clock()
         described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         cast = self._cast(revision.text, references or (), descriptions, timeout_s, image_area(data))
-        task = opening_task_text(described.stored or described.text, cast.context, self.shot_length)
+        task = opening_task_text(described.stored or described.text, cast.context, self.shot_length,
+                                 keyframe_url is not None)  # fmt: skip
         messages = build_messages(revision.text, task, url, "Seed prompt (the user's exact words)", seed,
-                                  image_first=True)  # fmt: skip
+                                  image_first=True, keyframe_url=keyframe_url)  # fmt: skip
         return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, started, described, cast,
                              previous=described.stored or described.text, system_prompt=revision.text,
-                             image_url=url)  # fmt: skip
+                             image_url=url, keyframe_url=keyframe_url)  # fmt: skip
 
     def resolve_direction(
         self,
@@ -1198,11 +1218,14 @@ class Director:
         timeout_s: float | None = None,
         references: Sequence[DirectorReference] | None = None,
         descriptions: DescriptionCache | None = None,
+        keyframe: Path | None = None,
     ) -> DirectorResult:
         """The next shot: the scene's description and context, the Cast (``references``: the revision's reference
-        set) and the user's words become the updated description and the prompt."""
+        set) and the user's words become the updated description and the prompt. ``keyframe`` (W41): the shot's
+        chosen last frame, seen after the first."""
         instruction = _user_text(original_instruction, "instruction")
         data, mime = read_image(anchor.path)
+        keyframe_url = None if keyframe is None else image_data_url(*read_image(keyframe))
         revision = self._prompts.revision(system_prompt_sha)
         source = DirectorSource(
             "anchor", str(anchor.path), hashlib.sha256(data).hexdigest(), anchor.anchor_id, anchor.revision,
@@ -1212,10 +1235,12 @@ class Director:
         started = self._clock()
         kept = _Described(context.appearance or None, APPEARANCE_KEPT, None, None, people=context.appearance_people)
         cast = self._cast(revision.text, references or (), descriptions, timeout_s, image_area(data))
-        messages = build_messages(revision.text, continuation_task_text(context, cast.context, self.shot_length), url,
-                                  "Direction (the user's exact words)", instruction)  # fmt: skip
+        task = continuation_task_text(context, cast.context, self.shot_length, keyframe_url is not None)
+        messages = build_messages(revision.text, task, url, "Direction (the user's exact words)", instruction,
+                                  keyframe_url=keyframe_url)  # fmt: skip
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, started, kept, cast,
-                             previous=context.appearance, system_prompt=revision.text, image_url=url)  # fmt: skip
+                             previous=context.appearance, system_prompt=revision.text, image_url=url,
+                             keyframe_url=keyframe_url)  # fmt: skip
 
     def prewarm(self, timeout_s: float = PREWARM_TIMEOUT_S) -> float | None:
         """One tiny request after the startup probe: the stable system prompt, a one-word user turn and
@@ -1391,7 +1416,8 @@ class Director:
 
     def _resolve(self, mode: str, original: str, messages: list[dict], source: DirectorSource,
                  timeout_s: float | None, started: float, described: _Described, cast: _Cast, *,
-                 previous: str | None, system_prompt: str, image_url: str) -> DirectorResult:  # fmt: skip
+                 previous: str | None, system_prompt: str, image_url: str,
+                 keyframe_url: str | None = None) -> DirectorResult:  # fmt: skip
         """The prompt request, then (when its Changes line names anything or there is no description yet) the scene
         description request, each retried once on a malformed reply, and their result. ``described``: the scene's
         description before it (the opening's observed one, or the context's, ``kept``), which a failure and a reply
@@ -1408,8 +1434,10 @@ class Director:
         if parsed is not None and (parsed.changes or not previous or mode == MODE_OPENING):
             # W24: the scene as that prompt leaves it, in its own short request (the prompt as LTX gets it).
             scene_started = self._clock()
-            scene_messages = build_messages(system_prompt, scene_task_text(mode, previous, cast.context), image_url,
-                                            SCENE_USER_LABEL, parsed.prompt, image_first=True)  # fmt: skip
+            scene_messages = build_messages(system_prompt,
+                                            scene_task_text(mode, previous, cast.context, keyframe_url is not None),
+                                            image_url, SCENE_USER_LABEL, parsed.prompt, image_first=True,
+                                            keyframe_url=keyframe_url)  # fmt: skip
             scene, _, scene_failure, scene_replies = self._ask(
                 build_payload(self.bundle_id, scene_messages, SCENE_MAX_TOKENS), timeout_s, parse_scene_reply)
             scene_ms = round((self._clock() - scene_started) * 1000.0, 1)

@@ -143,8 +143,10 @@ def extract_last_frame(
     height: int | None = None,
     color_space: str | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    index: int | None = None,
 ) -> AnchorImage:
-    """Extract the exact last presentation frame of ``video`` as the canonical next anchor.
+    """Extract the exact last presentation frame of ``video`` as the canonical next anchor (``index``: that frame
+    instead, 0-based; W41's keyframe picked from a segment or a preview).
 
     ``frames``/``width``/``height``/``color_space`` come from an ffprobe of this same file
     (the packaging validation already ran one); when omitted the file is probed here.
@@ -160,7 +162,9 @@ def extract_last_frame(
     assert frames is not None and width is not None and height is not None and color_space is not None
     if frames < 1 or width < 1 or height < 1:
         raise AnchorError(f"{video}: cannot take a last frame of {frames} frames at {width}x{height}")
-    last = frames - 1
+    last = frames - 1 if index is None else int(index)
+    if not 0 <= last < frames:
+        raise AnchorError(f"{video}: frame {last} is outside 0..{frames - 1}")
     raw = dest.with_name(dest.name + ".rgb.partial")
     vf = f"select=eq(n\\,{last}),{rgb24_filter(color_space)}"
     try:

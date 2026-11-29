@@ -157,9 +157,8 @@ def test_identity_hold_in_the_references_is_settings_switch(edge, clips, tmp_pat
         # The new scene's switch (while the scene runs) is the same preference too.
         page.get_by_test_id("seed-toggle").click()
         _checked(page, "seed-identity-hold-switch", True)
-        expect(page.get_by_test_id("seed-hold")).to_have_text("New scene: preserve styling off")
-        if page.get_by_test_id("direction-hold").count():
-            expect(page.get_by_test_id("direction-hold")).to_contain_text("Preserve styling o")
+        expect(page.get_by_test_id("seed-hold")).to_have_count(0)  # W41: Preserve styling's switches are gone
+        expect(page.get_by_test_id("direction-hold")).to_have_count(0)
         page.get_by_test_id("seed-identity-hold-switch").click()
         _checked(page, "seed-identity-hold-switch", False)
         _checked(page, "ref-identity-hold-switch", False)

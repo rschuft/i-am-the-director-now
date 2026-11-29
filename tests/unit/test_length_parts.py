@@ -435,8 +435,8 @@ class PartSim(Sim):
         self.c = Coordinator(CoordinatorConfig(GPU, DIRECTOR, PROMPT_1, RenderProfile(576, 320, 24, 288),
                                                segment_lengths=recipe.SEGMENT_LENGTHS, max_parts=max_parts))
 
-    def say(self, text: str, *, split: bool = True, direct: bool = False, hold: bool | None = None):
-        return self.send(InstructionSubmitted(text, self.tick(), direct, hold, split))
+    def say(self, text: str, *, split: bool = True, direct: bool = False, keyframe: dict | None = None):
+        return self.send(InstructionSubmitted(text, self.tick(), direct, keyframe=keyframe, split=split))
 
     def split(self, beats: tuple[str, ...], **record):
         eff = self.last(StartDirectionSplit)
@@ -464,7 +464,8 @@ BEATS = ("She stands.", "She walks to the window.", "She waves.")
 def test_a_split_direction_becomes_its_parts_directed_rendered_and_published_in_order() -> None:
     sim = PartSim()
     literal_ready(sim)
-    first = sim.say(TEXT, hold=True).revision
+    keyframe = {"source": "upload", "file": "keyframes/drafts/k_00000000000a/keyframe.png", "sha256": "a" * 64, "draft": "k_00000000000a"}
+    first = sim.say(TEXT, keyframe=keyframe).revision
     split = sim.last(StartDirectionSplit)
     assert (split.revision, split.text) == (first, TEXT) and split.lane.value == "director"
     step = sim.split(BEATS)
@@ -474,7 +475,8 @@ def test_a_split_direction_becomes_its_parts_directed_rendered_and_published_in_
     assert snap.pending_revision == first and snap.queued_revisions == tuple(parts[1:])
     for k, revision in enumerate(parts, 1):
         rec = sim.record(revision)
-        assert rec.instruction == BEATS[k - 1] and rec.hold_requested is True  # the toggle covers every part
+        # W41: the direction's end keyframe is its last part's end (the earlier parts end where their beat does).
+        assert rec.instruction == BEATS[k - 1] and rec.keyframe == (keyframe if k == len(parts) else None)
         assert (rec.part["direction"], rec.part["index"], rec.part["count"], rec.part["text"]) == (first, k, 3, TEXT)
     assert sim.record(first).part["split"]["count"] == 3 and sim.record(first).prompts["direction_split"] == "ab" * 32
     assert sim.record(first).timings_ms["split_ms"] == 900.0

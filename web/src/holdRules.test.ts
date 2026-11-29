@@ -1,26 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { directionHoldDefault, holdNote, holdPill, holdUnavailableHint } from "./holdRules";
+import { holdNote, holdPill } from "./holdRules";
 
-describe("end-frame hold switches", () => {
-  it("defaults the direction toggle to the scene's switch", () => {
-    expect(directionHoldDefault({ enabled: true })).toBe(true);
-    expect(directionHoldDefault({ enabled: false })).toBe(false);
-    expect(directionHoldDefault(null)).toBe(false);
-    expect(directionHoldDefault(undefined)).toBe(false);
-  });
-
-  it("warns only when a held direction cannot be held", () => {
-    const missing = { enabled: true, available: false, model_note: "No image model that can preserve styling is installed." };
-    expect(holdUnavailableHint(missing, true)).toBe(
-      "Preserve styling is on, but No image model that can preserve styling is installed. The direction renders without it.",
-    );
-    expect(holdUnavailableHint(missing, false)).toBeNull();
-    expect(holdUnavailableHint({ enabled: true, available: true }, true)).toBeNull();
-    expect(holdUnavailableHint(null, true)).toBeNull();
-  });
-});
-
-describe("end-frame hold history", () => {
+// W41: the switches are gone; an earlier build's held renders still read in the history.
+describe("end-frame hold history (an earlier build's renders)", () => {
   it("shows nothing for a direction that did not ask to be held", () => {
     expect(holdPill({ requested: false, held: false, reason_text: "Styling not preserved: Preserve styling was off for this direction." })).toBeNull();
     expect(holdNote({ requested: false, held: false })).toBeNull();

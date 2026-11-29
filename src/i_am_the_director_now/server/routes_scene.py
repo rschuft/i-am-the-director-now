@@ -28,7 +28,7 @@ from i_am_the_director_now.server.views import (
     identity_loras,
     queue_view,
     references_view,
-    scene_hold_view,
+    keyframes_view,
     scene_model_view,
     split_view,
     tone_hold_view,
@@ -57,16 +57,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
     library = context.library
 
-    def direction_gates(rt: Any, hold: bool | None, download: bool | None,
-                        direct: bool = False) -> tuple[list[Any], bool | None]:  # fmt: skip
-        """W16: a direction's models: the length model when this scene has not answered yet, the image model when it
-        asks to preserve styling; W17: the director's model when the direction is directed (``direct``: the words as
-        typed need no director). A No is applied here (the scene renders at the longest; the direction is not held;
-        without the director or the video model it is not sent) and leaves no gate. Returns (the gates, the hold toggle)."""
+    def direction_gates(rt: Any, download: bool | None, direct: bool = False) -> list[Any]:
+        """W16: a direction's models: the length model when this scene has not answered yet; W17: the director's model
+        when the direction is directed (``direct``: the words as typed need no director). A No is applied here (the
+        scene renders at the longest; without the director or the video model it is not sent) and leaves no gate."""
         if not hasattr(rt, "length_gate"):
-            return [], hold
-        gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False),
-                 rt.hold_gate(hold)]  # fmt: skip
+            return []
+        gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False)]
         if download is False:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.VIDEO in ops:
@@ -75,19 +72,17 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 raise SubmissionRejected(dl.DIRECTOR_DECLINED["direction"])
             if dl.LENGTH in ops:
                 rt.decline_length(rt.snapshot().epoch)
-            if dl.HOLD in ops:
-                hold = False
-            return [], hold
-        return gates, hold
+            return []
+        return gates
 
-    def submit_scene(text: str, direct: bool, hold: bool | None = None,
+    def submit_scene(text: str, direct: bool, keyframe: str | None = None,
                      download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         try:
-            gates, hold = direction_gates(rt, hold, download, direct)
+            gates = direction_gates(rt, download, direct)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
-        extra = {} if hold is None else {"hold": hold}
+        extra = {} if keyframe is None else {"keyframe": keyframe}
 
         def submit() -> int:
             return rt.submit_instruction(text, direct=direct, **extra)
@@ -95,7 +90,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         status, result = gated(lambda: rt.models_gate(gates, download, submit) if gates else submit(),
                                lambda r: (200, {"revision": r}))  # fmt: skip
         if status != 200:
-            return status, {**result, "instruction": text, "direct": direct, "hold": hold}
+            return status, {**result, "instruction": text, "direct": direct, "keyframe": keyframe}
         revision = result["revision"]
         snap = rt.snapshot()
         record = snap.record(revision)
@@ -107,7 +102,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             "status": None if record is None else str(record.status),
             "instruction": text,
             "direct": direct,
-            "hold": hold,
+            "keyframe": keyframe,
             # Its place in the queue (1: next; None: it already left the queue) and what waits before it.
             "queue_place": place,
             "queue": view,
@@ -156,10 +151,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if not body.instruction.strip():
             raise HTTPException(422, "the instruction is empty")
         fingerprint = _fingerprint(body.instruction.encode("utf-8"), b"direct" if body.direct else b"director",
-                                   *([] if body.hold is None else [b"hold=%d" % body.hold]),
+                                   *([] if body.keyframe is None else [b"keyframe=" + body.keyframe.encode()]),
                                    *([] if body.download is None else [b"download=%d" % body.download]))  # fmt: skip
         status, payload, replayed = idempotency.run(
-            "scene", key, fingerprint, lambda: submit_scene(body.instruction, body.direct, body.hold, body.download))
+            "scene", key, fingerprint, lambda: submit_scene(body.instruction, body.direct, body.keyframe,
+                                                            body.download))  # fmt: skip
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
     # -- redo a segment ------------------------------------------------------
@@ -167,12 +163,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def submit_redo(body: RedoBody) -> tuple[int, dict[str, Any]]:
         rt = runtime()
         try:
-            gates, hold = direction_gates(rt, body.hold, body.download, body.direct)
+            gates = direction_gates(rt, body.download, body.direct)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
 
         def submit() -> int:
-            return rt.submit_redo(body.slot, body.instruction, direct=body.direct, hold=hold)
+            return rt.submit_redo(body.slot, body.instruction, direct=body.direct)
 
         try:
             status, result = gated(lambda: rt.models_gate(gates, body.download, submit) if gates else submit(),
@@ -191,7 +187,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
             "mode": None if record is None or record.redo is None else record.redo.get("mode"),
             "instruction": body.instruction,
             "direct": body.direct,
-            "hold": hold,
         }
 
     @app.post("/api/scene/redo")
@@ -201,7 +196,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
             raise HTTPException(422, "the direction is empty")
         fingerprint = _fingerprint(b"redo:%d" % body.slot, body.instruction.encode("utf-8"),
                                    b"direct" if body.direct else b"director",
-                                   *([] if body.hold is None else [b"hold=%d" % body.hold]),
                                    *([] if body.download is None else [b"download=%d" % body.download]))  # fmt: skip
         status, payload, replayed = idempotency.run("redo", key, fingerprint, lambda: submit_redo(body))
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
@@ -249,7 +243,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "split": split_view(rt),  # whether directions are split into parts
                 "queued_revisions": list(snap.queued_revisions),  # every waiting revision behind
                 "queue": queue_view(snap),  # the waiting directions near the direction bar
-                "hold": scene_hold_view(rt),  # the scene's "Hold" switch and the image model
+                "keyframes": keyframes_view(rt),  # W41: what the end keyframe's menu can do now
                 # W16: the app's model download (running, or how the last one failed), or None.
                 "download": rt.download_view() if hasattr(rt, "download_view") else None,
                 # W16b: a restored queue held for the length question (the question), or None.

@@ -199,11 +199,6 @@ class ServiceDirector:
         """A direction's ordered beats, by the resident director."""
         return self._service(wait=True).director.split_direction(text)
 
-    def end_state(self, image: Path, action: str, family: str | None = None) -> Any:
-        """The end state of ``action`` from ``image`` (the end-frame hold), by the resident director;
-        ``family``: the image-edit model family that edits the still (its prompting guide)."""
-        return self._service(wait=True).director.end_state(image, action, family=family)
-
     def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None) -> Any:
         """A cast crop's training caption, drafted by the resident director; ``note``:
         what the image is when a training job describes the image it trains."""
@@ -264,6 +259,13 @@ class FFmpegMedia:
         from i_am_the_director_now.media.prefix import choose_motion_prefix
 
         return choose_motion_prefix(anchor, anchor_sha256)
+
+    def extract_frame(self, video: Path, index: int, dest: Path) -> Path:
+        """Frame ``index`` (0-based) of ``video`` as a PNG at ``dest`` (W41: a keyframe picked from a segment or a
+        preview); raises ``AnchorError`` for a frame the video does not have."""
+        from i_am_the_director_now.media.anchors import extract_last_frame
+
+        return extract_last_frame(self.tools, video, dest, index=index, timeout_s=self.timeout_s).path
 
     def publish(self, staging_dir: Path, bundle_id: str) -> Published:
         from i_am_the_director_now.media.bundle import publish_bundle

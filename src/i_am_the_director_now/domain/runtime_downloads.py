@@ -10,8 +10,9 @@ operation's question, yes and no are:
   restored). Yes: the start or the direction waits for the download and then runs, with a predicted length. No: this
   scene renders every segment at the longest segment length (W38: the setting, 20 s by default) and each record says
   :data:`LENGTH_DECLINED`; it is asked at most once per scene (the scenes that said no are kept with the preferences).
-* **Preserve styling** (:data:`~..models.downloads.HOLD`): the scene's switch turned on, the new-scene switch turned on,
-  or a direction (or a new scene) that asks for it, while no image model that can preserve styling is installed.
+* **Keyframe edits** (:data:`~..models.downloads.HOLD`; post-S13 W41, before it Preserve styling's switches): an end
+  keyframe edited with the image model while no FLUX.2 [klein] is installed. No: no edit is made (the other ways to set
+  a keyframe still work).
 * **Identity hold** (:data:`~..models.downloads.IDENTITY`): turned on while the MSR reference adapter is not
   installed. After the download the models are selected again (the trained-LoRA reload path,
   :meth:`~.runtime_models.ModelsMixin.reload_models`): no restart. (Post-S13 W37 removed the choice of mechanism and
@@ -279,16 +280,16 @@ class DownloadsMixin:
                 return Gate(dl.LENGTH, ())
         return Gate(dl.LENGTH, (HEAD_MODEL,))
 
-    # -- Preserve styling ---------------------------------------------------------------------------
+    # -- keyframe edits (W41) --------------------------------------------------------------------------
 
     def hold_gate(self, wanted: bool | None) -> Gate:
-        """The image model Preserve styling needs when it is ``wanted`` (switched on, or asked for by a direction)."""
+        """The image model a keyframe edit needs when it is ``wanted`` (the id is the end-frame hold's, H1)."""
         if not wanted or self.stills is None:
             return Gate(dl.HOLD, ())
         try:
             model, _ = self.stills.model()
-        except Exception as exc:  # noqa: BLE001 - a scan failure asks nothing; the hold then releases as before
-            _log.warning("the image models could not be read for Preserve styling: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - a scan failure asks nothing; the edit then says why it cannot run
+            _log.warning("the image models could not be read for a keyframe edit: %s", exc)
             return Gate(dl.HOLD, ())
         return Gate(dl.HOLD, () if model is not None else (HOLD_MODEL,))
 

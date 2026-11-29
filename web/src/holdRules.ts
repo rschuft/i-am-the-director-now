@@ -1,22 +1,5 @@
-// End-frame hold: the scene switch, the per-direction toggle and what the history says (pure).
-// The UI calls it "Preserve styling" (Owner decision 2026-11-23); the code and the API keep "hold".
-
-export const HOLD_LABEL = "Preserve styling";
-// W6b: with a scene, two switches: this direction's (a one-off) and the whole scene's (every direction's default).
-// W32 (the Owner, 2026-11-28): the direction's switch sits in the direction's own row, so it is plainly
-// "Preserve styling"; the scene's switches say which scene they are for (the new scene's only while a scene runs,
-// when the direction row is on screen beside it).
-export const DIRECTION_HOLD_LABEL = HOLD_LABEL;
-export const SCENE_HOLD_LABEL = "Whole scene: preserve styling";
-export const NEW_SCENE_HOLD_LABEL = "New scene: preserve styling";
-export const HOLD_TOOLTIP =
-  "Ends each segment on a picture matched to the scene's look, so light, faces and clothes drift less. Turn it off for a direction that should change them.";
-
-export interface SceneHoldLike {
-  enabled: boolean;
-  available?: boolean;
-  model_note?: string;
-}
+// End-frame hold (H1, "Preserve styling"): what the history says about an earlier build's held renders (pure).
+// Post-S13 W41 superseded it with end keyframes (keyframeRules.ts): its switches are gone; its records still read.
 
 export interface RenderHoldLike {
   requested: boolean;
@@ -24,17 +7,6 @@ export interface RenderHoldLike {
   reason_text?: string | null;
   detail?: string | null;
   end_state?: string | null;
-}
-
-/** The direction toggle's default: the scene's switch (off without a scene or an older server). */
-export function directionHoldDefault(scene: SceneHoldLike | null | undefined): boolean {
-  return Boolean(scene?.enabled);
-}
-
-/** The hint under the direction bar while a direction is to be held but nothing can hold it (null otherwise). */
-export function holdUnavailableHint(scene: SceneHoldLike | null | undefined, directionHold: boolean): string | null {
-  if (!scene || !directionHold || scene.available !== false) return null;
-  return `Preserve styling is on, but ${scene.model_note || "no image model that can preserve styling is installed."} The direction renders without it.`;
 }
 
 /** The history pill: "styling preserved", "not preserved" for a requested hold that was released, nothing for an

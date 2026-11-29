@@ -357,10 +357,11 @@ class JobSpec:
     # The scene's starting image (the normalized upload), the implicit reference 1 that
     # identity hold sends when the revision has no usable user-supplied reference.
     starting_image: UploadRef | None = None
-    # The direction's hold toggle as submitted (None: the scene's "Hold" switch decides).
-    hold_requested: bool | None = None
     # A redo's new take of an existing segment (None: a new segment).
     redo: RedoSpec | None = None
+    # The direction's end keyframe as the Owner approved it with the words (post-S13 W41; ``domain/keyframes.py``
+    # ``request``: source, file relative to the media root, SHA-256, how it was made); None: none, renders as before.
+    keyframe: dict[str, Any] | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -406,7 +407,7 @@ class SeedSubmitted:
     size: tuple[int, int] | None = None
     direct: bool = False
     references: tuple[ReferenceImage, ...] = ()  # supplied with the starting image (normalized)
-    hold: bool = False  # the new scene's "Hold" switch (the opening's toggle follows it)
+    keyframe: dict[str, Any] | None = None  # the opening's end keyframe (W41; a seeded opening only)
 
 
 @dataclass(frozen=True)
@@ -414,7 +415,7 @@ class InstructionSubmitted:
     text: str
     at: float | None = None
     direct: bool = False  # the text is the LTX prompt as typed (no director)
-    hold: bool | None = None  # the direction's hold toggle (None: the scene's switch decides)
+    keyframe: dict[str, Any] | None = None  # the direction's end keyframe (W41; its last part's when split)
     # Split the direction into its beats first (the "Split directions into parts" setting); a direct
     # prompt is never split.
     split: bool = False
@@ -423,13 +424,14 @@ class InstructionSubmitted:
 @dataclass(frozen=True)
 class RedoSubmitted:
     """Make a new take of an existing segment: ``text`` is its direction (editable), ``spec`` what the
-    runtime resolved from the stored scene. ``hold``: the direction's hold toggle (a latest redo only)."""
+    runtime resolved from the stored scene. ``keyframe``: the replaced take's end keyframe (W41: a redo keeps it; a
+    body redo's pinned end already ends on it)."""
 
     text: str
     spec: RedoSpec
     at: float | None = None
     direct: bool = False
-    hold: bool | None = None
+    keyframe: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -506,7 +508,7 @@ class QueueCleared:
 
 @dataclass(frozen=True)
 class DirectionRetried:
-    """The user retries a failed direction: the same words, director setting, hold toggle and reference
+    """The user retries a failed direction: the same words, director setting, end keyframe and reference
     set go back first in line as a NEW revision (the failed record stays as history). ``record``: the failed record;
     ``references``: the reference set it was typed with (the runtime keeps or rebuilds it). Allowed for the direction
     holding the queue, or for any failed direction of the current scene while nothing waits."""
@@ -748,6 +750,7 @@ class StartOpeningDirection:
     seed_prompt: str
     prompt_sha256: str
     references: tuple[ReferenceImage, ...] = ()  # described for the scene's appearance
+    keyframe: dict[str, Any] | None = None  # the opening's end keyframe: the director sees it as the last frame (W41)
     lane: ClassVar[Lane] = Lane.DIRECTOR
 
 
@@ -763,6 +766,7 @@ class StartContinuationDirection:
     context: SceneContext
     prompt_sha256: str
     references: tuple[ReferenceImage, ...] = ()  # the revision's user-supplied references (its Cast)
+    keyframe: dict[str, Any] | None = None  # the direction's end keyframe: the director sees it as the last frame (W41)
     lane: ClassVar[Lane] = Lane.DIRECTOR
 
 
@@ -896,9 +900,12 @@ class SessionRecord:
     # The render recipe record of its action render (RenderOutcome.recipe); None: no render, or
     # an earlier build's.
     recipe: dict[str, Any] | None = None
-    # The direction's hold toggle as the user submitted it (None: the scene's switch decided, or an
-    # earlier build's revision). What the render did is ``recipe["hold"]``.
+    # The direction's hold toggle as the user submitted it (post-S13 H1, superseded by W41: never written now; an
+    # earlier build's revision keeps it, read as it is). What the render did is ``recipe["hold"]``.
     hold_requested: bool | None = None
+    # The direction's end keyframe as submitted (W41, ``scenes.keyframe_json``; ``domain/keyframes.py`` ``request``);
+    # what the render did with it is ``recipe["keyframe"]``. None: none, or an earlier build's revision.
+    keyframe: dict[str, Any] | None = None
     # A redo revision is a new take of an existing segment: ``slot`` is that segment's first revision
     # (None: the revision is its own slot) and ``redo`` how it was made (RedoSpec.record()).
     slot: int | None = None
@@ -1022,7 +1029,6 @@ class EpochStart:
     context: SceneContext  # the epoch's first context revision
     profile: RenderProfile | None = None  # the scene's render profile (its size); None: the default
     references: tuple[ReferenceImage, ...] = ()  # supplied with the starting image
-    hold: bool = False  # the scene's "Hold" switch as it opened
 
 
 @dataclass(frozen=True)

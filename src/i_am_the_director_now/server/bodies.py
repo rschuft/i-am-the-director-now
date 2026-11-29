@@ -18,7 +18,7 @@ class SceneBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
-    hold: StrictBool | None = None  # the direction's hold toggle (None: the scene's "Hold" switch decides)
+    keyframe: str | None = Field(default=None, pattern=r"^k_[0-9a-f]{12}$")  # W41: the end keyframe sent with it
     download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
@@ -29,7 +29,6 @@ class RedoBody(BaseModel):
     slot: int = Field(ge=1)
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False
-    hold: StrictBool | None = None  # the latest segment only (an earlier one keeps its own end)
     download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
@@ -77,12 +76,6 @@ class TakeBody(BaseModel):
     revision: int = Field(ge=1)
 
 
-class HoldBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: StrictBool
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
-
-
 class DeleteBody(BaseModel):
     """A delete is sent only after the page's confirmation (``confirm`` must be true)."""
 
@@ -90,11 +83,42 @@ class DeleteBody(BaseModel):
     confirm: StrictBool
 
 
-class NextSceneBody(BaseModel):
+class KeyframeIdBody(BaseModel):
+    """A keyframe (draft) the page lets go (W41)."""
+
     model_config = ConfigDict(extra="forbid")
-    preparing: StrictBool
-    hold: StrictBool = False
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
+    id: str = Field(pattern=r"^k_[0-9a-f]{12}$")
+
+
+class PreviewIdBody(BaseModel):
+    """A video-model preview the page lets go (W41)."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^p_[0-9a-f]{12}$")
+
+
+class KeyframeFrameBody(BaseModel):
+    """A frame of a published segment of the scene (``bundle_id``) or of a preview (``preview_id``) as the keyframe."""
+
+    model_config = ConfigDict(extra="forbid")
+    bundle_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    preview_id: str | None = Field(default=None, pattern=r"^p_[0-9a-f]{12}$")
+    frame: int = Field(ge=0, le=10000)
+
+
+class KeyframeGeneratedBody(BaseModel):
+    """A Generate result (the starting images' job) as the keyframe; ``opening``: for the scene about to start."""
+
+    model_config = ConfigDict(extra="forbid")
+    job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
+    opening: StrictBool = False
+
+
+class KeyframePrepareBody(BaseModel):
+    """The page opened a keyframe edit: the image model may load early (``opening``: for the scene about to start)."""
+
+    model_config = ConfigDict(extra="forbid")
+    opening: StrictBool = False
 
 
 class PromptBody(BaseModel):

@@ -130,9 +130,10 @@ interface Props {
   file: File | null; // Fit's photo
   cast: string[]; // Generate's actors (the Cast row)
   onResult: (result: StartResultView | null) => void;
+  purpose?: "start" | "keyframe" | "opening-keyframe"; // W41: a picture for an end keyframe (the scene's size)
 }
 
-export function StartImage({ active, mode, view, setView, file, cast, onResult }: Props) {
+export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start" }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [madeFor, setMadeFor] = useState<Record<string, string>>({});
@@ -155,7 +156,9 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
       setError(null);
       try {
         // Generate and Fit's outpaint ask for the models they need first (no: no picture is made).
-        const next = await gate((download) => postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode }, download));
+        const next = await gate((download) =>
+          postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode }, download, purpose),
+        );
         if (next === null) return;
         if (isWaiting(next)) setError(WAITING_PICTURE);
         const job = next.running ?? next.last;
@@ -165,7 +168,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
         setError(message(err));
       }
     },
-    [key, mode, file, text, cast, fitMode, setView, gate],
+    [key, mode, file, text, cast, fitMode, setView, gate, purpose],
   );
 
   // Fit starts by itself for a newly chosen photo or Fit mode (once each); Generate waits for the words.
@@ -197,8 +200,12 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
           maxLength={view?.max_text_chars ?? 1000}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Describe the starting image: the place, the light, who is there and what they look like"
-          aria-label="Describe the starting image"
+          placeholder={
+            purpose === "start"
+              ? "Describe the starting image: the place, the light, who is there and what they look like"
+              : "Describe the end keyframe: the place, the light, who is there, how they look and where they are"
+          }
+          aria-label={purpose === "start" ? "Describe the starting image" : "Describe the end keyframe"}
         />
       )}
       {mode === "generate" && cast.length > 0 && (

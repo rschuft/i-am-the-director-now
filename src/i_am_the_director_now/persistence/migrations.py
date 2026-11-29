@@ -650,6 +650,16 @@ _V24 = (
     f"AND EXISTS (SELECT 1 FROM json_each(preferences.value) AS j WHERE {_DEAD_PICK})",
 )
 
+# --- migration 25: keyframe directions (post-S13 W41) ---------------------------------------------------------
+#
+# ``scenes.keyframe_json``: the end keyframe the Owner approved with the direction's words, as submitted (its source -
+# edit, generate, upload, frame or preview-frame - the file relative to the media root, its SHA-256 and how it was
+# made); what the render did with it is in ``recipe_json["keyframe"]``. NULL: none (every earlier build's row).
+# Preserve styling (migration 13) is gone as a switch: ``sessions.hold`` and ``scenes.hold_requested`` stay as earlier
+# builds wrote them and are read for the history only (never written or acted on now). Additive only.
+
+_V25 = ("ALTER TABLE scenes ADD COLUMN keyframe_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -675,6 +685,8 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(22, "the reference set each direction renders with (Retry and the re-run of an interrupted render)", _V22),
     Migration(23, "the person a scene reference picture is for (its pick and crops) and its Face only switch", _V23),
     Migration(24, "the reference sheet maker and Ingredients removed: the sheet tables and their preferences", _V24),
+    Migration(25, "keyframe directions: each direction's end keyframe as submitted (Preserve styling's switches unused)",
+              _V25),
 )
 
 RETIRED_SHEETS_FROM = 12  # the schema level that added the actors' reference sheets (migration 12)

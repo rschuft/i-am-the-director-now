@@ -2,6 +2,13 @@
 
 from i_am_the_director_now.persistence.migrations import _V12
 
+# Migration 25 (post-S13 W41: keyframe directions) undone; run it before undoing older ones.
+UNDO_V25 = (
+    "ALTER TABLE scenes DROP COLUMN keyframe_json",
+    "DELETE FROM schema_version WHERE version >= 25",
+    "PRAGMA user_version = 24",
+)
+
 # Migration 24 (post-S13 W37: the reference sheet maker and Ingredients removed) undone: the actors' sheet tables back,
 # empty (the preferences it dropped are not put back); run it before undoing older ones.
 UNDO_V24 = (

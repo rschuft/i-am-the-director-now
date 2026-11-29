@@ -122,7 +122,7 @@ export function finishedOperation(before: DownloadLike | null, after: DownloadLi
 // What a request that waits for its models says until they are there.
 export const WAITING_DIRECTION = "Downloading the model it needs; the direction is sent when it is ready.";
 export const WAITING_SCENE = "Downloading the models it needs; the scene starts when they are ready.";
-export const WAITING_HOLD = "Downloading the image model; Preserve styling turns on when it is ready.";
+export const WAITING_HOLD = "Downloading the image model; edit the keyframe again when it is ready.";
 export const WAITING_IDENTITY = "Downloading the LoRA identity hold needs; it turns on when it is ready, without a restart.";
 export const WAITING_PICTURE = "Downloading the models it needs; the picture is made when they are ready.";
 

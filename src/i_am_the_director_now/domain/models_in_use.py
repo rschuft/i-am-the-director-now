@@ -1099,7 +1099,7 @@ def uses_chosen(found: Any, picks: Mapping[str, str], stills: bool) -> dict[str,
     return out
 
 
-IMAGE_USED_BY = {"generate": "Generate", "fit": "Fit", "stills": "hold stills"}
+IMAGE_USED_BY = {"generate": "Generate", "fit": "Fit", "stills": "keyframe edits"}  # W41: the use key stays
 
 
 def image_uses(model: Any, per_use: Mapping[str, Any]) -> list[str]:
@@ -1118,7 +1118,8 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
     # fast-sampling LoRA: the row with the image-model picker.
     chosen = found.choose(detect.FAMILY_ORDER, recipe.FAST_STEPS, dict(picks), detect.FIT)
     components = []
-    # One row per model; the end-frame hold's model is its own row only when it is another model.
+    # One row per model; the keyframe edits' model (W41; the end-frame hold's before) is its own row only when it is
+    # another model.
     stills_shared = stills_model is not None and chosen is not None and stills_model.where == chosen.model.where
     stills_notes = []
     if stills_model is not None:
@@ -1135,8 +1136,8 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
         notes = [n for n in chosen.notes if "image model" in n]
         label = "Image-edit model (starting images)"
         if stills_shared:
-            label = "Image-edit model (starting images, end-frame hold)"
-            notes += [f"end-frame hold: {n}" for n in stills_notes]
+            label = "Image-edit model (starting images, keyframe edits)"
+            notes += [f"keyframe edits: {n}" for n in stills_notes]
         components.append(_component("image-model", label, model.where, model.source,
                                      loaded=None, notes=notes, move_to=model.move_to, picker=picker,
                                      parts=image_parts(model, _models(ctx)),
@@ -1148,7 +1149,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
                                              state="none", notes=notes))  # fmt: skip
     components += image_lora_components(found, per_use, picks)
     if stills_model is not None and not stills_shared:
-        components.append(_component("stills-model", "End-frame hold model (FLUX.2 [klein])", stills_model.where,
+        components.append(_component("stills-model", "Keyframe edits model (FLUX.2 [klein])", stills_model.where,
                                      stills_model.source, notes=stills_notes, move_to=stills_model.move_to,
                                      parts=image_parts(stills_model, _models(ctx)),
                                      used_by=image_uses(stills_model, per_use) or [IMAGE_USED_BY[detect.STILLS]]))  # fmt: skip
@@ -1157,7 +1158,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
             else layout.OVERRIDE  # fmt: skip
         components.append(_component(f"refused:{r.where or r.id}", f"Not used: {r.id}", r.where or r.id, source,
                                      state=r.state, notes=[r.reason]))  # fmt: skip
-    return {"id": "image", "title": "Image (starting images, end-frame hold)",
+    return {"id": "image", "title": "Image (starting images, keyframe edits)",
             "applies_to": NEXT_IMAGE_JOB, "components": components, "bundle": None}  # fmt: skip
 
 
@@ -1249,10 +1250,10 @@ def outpaint_component(x: Any, per_use: Mapping[str, Any], picks: Mapping[str, s
     fit = per_use.get(detect.FIT)
     in_use = fit is not None and fit.outpaint is not None and (fit.outpaint.base, fit.outpaint.id) == (x.base, x.id)
     if in_use:
-        note = "Fit's outpaint applies it automatically (green borders); never used by Generate or hold stills"
+        note = "Fit's outpaint applies it automatically (green borders); never used by Generate or keyframe edits"
     elif not start_jobs.FIT_GREEN:
         note = ("not used: Fit's outpaint stays on its earlier path (the green-border path did not pass its "
-                "measurement); never used by Generate or hold stills")  # fmt: skip
+                "measurement); never used by Generate or keyframe edits")  # fmt: skip
     else:
         note = "not used now: Fit's outpaint uses another FLUX.2 [klein] model's outpaint LoRA"
     control = image_strength_control(picks or {}, x, float(recipe.OUTPAINT_LORA_STRENGTH))

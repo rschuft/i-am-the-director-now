@@ -242,7 +242,7 @@ _RECORD_COLUMNS = (
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
     "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json", "part_json",
-    "appearance_people", "queue_json",
+    "appearance_people", "queue_json", "keyframe_json",
 )  # fmt: skip
 # A revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
 # own revision is). SQL fragments over ``scenes s LEFT JOIN takes t ON t.slot = <SLOT>``.
@@ -263,6 +263,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
         r.slot, None if r.redo is None else _json(r.redo), None if r.part is None else _json(r.part),
         r.appearance_people, None if r.queue is None else _json(r.queue),
+        None if r.keyframe is None else _json(r.keyframe),
     )  # fmt: skip
 
 
@@ -300,6 +301,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         redo=None if row["redo_json"] is None else json.loads(row["redo_json"]),
         part=None if row["part_json"] is None else json.loads(row["part_json"]),
         queue=_loads(row["queue_json"]),
+        keyframe=_loads(row["keyframe_json"]),
     )
 
 
@@ -653,7 +655,7 @@ class SqliteSceneStore:
             " upload_ref, upload_sha256, status, render_width, render_height, started_at, updated_at, hold)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (start.epoch, str(start.mode), start.seed_prompt, provenance, start.revision, upload_ref,
-             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now, int(bool(start.hold))),
+             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now, 0),
         )  # fmt: skip
         self._insert_context(db, start.context, now)
         name = PurePosixPath(upload_ref).stem
@@ -881,13 +883,6 @@ class SqliteSceneStore:
 
     def lease_rows(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._query("SELECT * FROM leases ORDER BY kind, holder, media")]
-
-    def set_scene_hold(self, epoch: int, enabled: bool) -> bool:
-        """The scene's "Hold" switch; False when there is no such epoch (nothing changed)."""
-        with self._transaction() as db:
-            changed = db.execute("UPDATE sessions SET hold = ?, updated_at = ? WHERE epoch = ?",
-                                 (int(bool(enabled)), self._now(), int(epoch))).rowcount  # fmt: skip
-        return changed == 1
 
     def set_scene_model(self, epoch: int, model: Mapping[str, Any]) -> bool:
         """The GPU bundle chosen for the scene when it started; False when there is no such epoch."""

@@ -133,7 +133,6 @@ class DirectorLaneMixin:
             for index, beat in enumerate(clean[1:], 2):
                 part = _Revision(self._take_revision(), rec.epoch, RevisionKind.CONTINUATION, beat, Phase.RECEIVED,
                                  rec.profile, rec.received_at)  # fmt: skip
-                part.hold_requested = rec.hold_requested  # the direction's hold toggle covers all its parts
                 part.part = {"direction": rec.revision, "index": index, "count": count, "text": text}
                 self._revisions[part.revision] = part
                 self._inherit_references(part, rec)
@@ -141,6 +140,9 @@ class DirectorLaneMixin:
                 self._set_phase(part, Phase.QUEUED, waiting_for="earlier part")
                 parts.append(part.revision)
                 revisions.append(part.revision)
+            # W41: the direction's end keyframe is the end of its last part (the direction ends there).
+            if rec.keyframe is not None:
+                self._revisions[parts[-1]].keyframe, rec.keyframe = rec.keyframe, None
             # Right behind the direction, before every direction typed after it.
             at = self._queue.index(rec.revision) + 1 if rec.revision in self._queue else 0
             self._queue[at:at] = parts
@@ -213,7 +215,7 @@ class DirectorLaneMixin:
             self._set_phase(opening, Phase.DIRECTING, image="upload")
             self._effects.append(
                 StartOpeningDirection(eid, self._epoch, opening.revision, self._preview.path, opening.instruction,
-                                      self._prompt_sha, _described(opening))  # fmt: skip
+                                      self._prompt_sha, _described(opening), opening.keyframe)  # fmt: skip
             )
             return True
         rec = self._rev(self._pending)
@@ -238,7 +240,7 @@ class DirectorLaneMixin:
         self._set_phase(rec, Phase.DIRECTING, anchor_id=self._head_anchor.anchor_id)
         self._effects.append(
             StartContinuationDirection(eid, self._epoch, rec.revision, self._head_anchor, rec.instruction,
-                                       self._context, self._prompt_sha, _described(rec))  # fmt: skip
+                                       self._context, self._prompt_sha, _described(rec), rec.keyframe)  # fmt: skip
         )
         return True
 
@@ -251,12 +253,13 @@ class DirectorLaneMixin:
         if spec.base is None:
             self._set_phase(rec, Phase.DIRECTING, image="upload")
             self._effects.append(StartOpeningDirection(eid, self._epoch, rec.revision, self._preview.path,
-                                                       rec.instruction, self._prompt_sha, _described(rec)))  # fmt: skip
+                                                       rec.instruction, self._prompt_sha, _described(rec),
+                                                       rec.keyframe))  # fmt: skip
             return True
         self._set_phase(rec, Phase.DIRECTING, anchor_id=spec.base.anchor_id)
         self._effects.append(
             StartContinuationDirection(eid, self._epoch, rec.revision, spec.base, rec.instruction, spec.base_context,
-                                       self._prompt_sha, _described(rec))  # fmt: skip
+                                       self._prompt_sha, _described(rec), rec.keyframe)  # fmt: skip
         )
         return True
 

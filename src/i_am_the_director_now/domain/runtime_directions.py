@@ -40,20 +40,22 @@ from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS
 class DirectionsMixin:
     """Takes directions, redos and take choices for :class:`~.runtime_core.SceneRuntime`."""
 
-    def submit_instruction(self, text: str, *, direct: bool = False, hold: bool | None = None) -> int:
+    def submit_instruction(self, text: str, *, direct: bool = False, keyframe: str | None = None) -> int:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
 
-        ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``hold``: the
-        direction's hold toggle (None: the scene's "Hold" switch decides when it renders).
+        ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``keyframe`` (W41):
+        the id of the direction's end keyframe (a draft at the scene's size), approved with the words: the render ends
+        on it (a split direction's last part does).
         """
         self._check_open()
         self._check_renders()
-        if hold is not None and not isinstance(hold, bool):
-            raise SubmissionRejected("a direction's Preserve styling toggle is on or off")
+        profile = self._coordinator.snapshot().profile
+        request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         with self._lock:  # only a director that can split is asked to
             split = self._split and callable(getattr(self.director, "split_direction", None))
-        step = self._deliver(InstructionSubmitted(text, self._clock(), direct, hold, split))
+        step = self._deliver(InstructionSubmitted(text, self._clock(), direct, keyframe=request, split=split))
         assert step.revision is not None
+        self._sent(request)
         return step.revision
 
     # -- the direction queue ---------------------------------------------------------------------
@@ -173,22 +175,21 @@ class DirectionsMixin:
 
     # -- redo a segment -----------------------------------------------------------------------
 
-    def submit_redo(self, slot: int, text: str, *, direct: bool = False, hold: bool | None = None) -> int:
+    def submit_redo(self, slot: int, text: str, *, direct: bool = False) -> int:
         """Queue a new take of segment ``slot`` of the current scene; return its revision.
 
-        The scene's latest segment is redone freely (``hold``: the direction's hold toggle, as for a new direction);
-        an earlier one keeps its start and its last frames (its hold does not apply). Raises ``KeyError`` for a slot
-        that is not a segment of the current scene and ``SubmissionRejected`` when the redo cannot be made now.
+        The scene's latest segment is redone freely; an earlier one keeps its start and its last frames. W41: either
+        keeps the take's end keyframe (the latest renders toward it again; an earlier one's kept last frames already
+        end on it). Raises ``KeyError`` for a slot that is not a segment of the current scene and
+        ``SubmissionRejected`` when the redo cannot be made now.
         """
         self._check_open()
         self._check_renders()
-        if hold is not None and not isinstance(hold, bool):
-            raise SubmissionRejected("a direction's Preserve styling toggle is on or off")
         with self._lock:
             spec = self._redo_spec(int(slot))
-            if spec.mode is RedoMode.BODY:
-                hold = None
-            step = self._deliver(RedoSubmitted(text, spec, self._clock(), direct, hold))
+            take = next((r for r in self._slots(self._coordinator.snapshot().epoch) if r.slot_id == int(slot)), None)
+            keyframe = self._take_keyframe(take)
+            step = self._deliver(RedoSubmitted(text, spec, self._clock(), direct, keyframe))
         assert step.revision is not None
         return step.revision
 

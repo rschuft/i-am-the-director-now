@@ -100,7 +100,7 @@ class GpuMixin:
             return None  # the same cast LoRAs: MSR's own switch
         self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
         started = self._clock()
-        self._release_stills("the video model is switching")  # klein out before the worker restarts (H1)
+        self._release_stills("the video model is switching")  # klein out before the worker restarts
         switch(job.gpu_bundle_id)
         return {"from": running, "to": job.gpu_bundle_id, "ms": self._elapsed(started)}
 
@@ -132,27 +132,15 @@ class GpuMixin:
 
     # -- early GPU work ------------------------------------------------------------------------------
 
-    def prepare_next_scene(self, preparing: bool, *, hold: bool = False, size: tuple[int, int] | None = None
-                           ) -> dict[str, Any]:  # fmt: skip
-        """The page opened (``preparing``) or closed the starting-image panel: while it is open klein loads when its
-        Hold choice is on; closed without starting, a klein loaded only for the next scene is released. Returns
-        :meth:`gpu_view`."""
+    def prepare_keyframe_edit(self, size: tuple[int, int] | None = None) -> dict[str, Any]:
+        """W41: the page opened a keyframe's edit: klein loads early while the GPU is idle (beside a ready worker, or
+        alone), so the first edit finds it resident. Returns :meth:`gpu_view`."""
         self._check_open()
-        if not isinstance(preparing, bool) or not isinstance(hold, bool):
-            raise SubmissionRejected("preparing and hold are on or off")
         snap = self._coordinator.snapshot()
         if size is None:
             size = (snap.profile.width, snap.profile.height)
         width, height = recipe.check_size(*size)
-        with self._lock:
-            was_for_next = self._next_scene_hold
-            self._next_scene_hold = preparing and hold
-            scene_hold = self._scene_hold and bool(snap.epoch)
-        if was_for_next and not (preparing and hold) and not scene_hold:  # a klein loaded only for the next scene
-            with self._lock:
-                self._prepare_klein = None
-            self._release_stills("the new scene's Hold choice was withdrawn")
-        self._intend(klein=(width, height, "the new scene's Hold choice is on") if preparing and hold else None)
+        self._intend(klein=(width, height, "a keyframe edit was opened"))
         return self.gpu_view()
 
     def _intend(self, *, klein: tuple[int, int, str] | None = None) -> None:
@@ -168,7 +156,8 @@ class GpuMixin:
         """Why the outstanding klein preload cannot run now (None: it can, or there is none).
 
         Never while a GPU transaction runs or other GPU work waits, nor while renders are paused. klein loads only
-        beside a ready worker (so its memory checks see the worker). Nothing here starts a worker that is not running:
+        beside a ready worker (so its memory checks see the worker; W41: without one, a keyframe edit loads it
+        itself). Nothing here starts a worker that is not running:
         the video model is never loaded ahead of need. (Post-S13 W37 removed the early bundle switch, which only I8's
         per-scene official transformer used.)"""
         with self._lock:
@@ -211,7 +200,7 @@ class GpuMixin:
     def _prepare_still(self, width: int, height: int, reason: str) -> None:
         from i_am_the_director_now.imagegen.still import StillUnavailable
 
-        if self.stills is None or self._klein_excluded():
+        if self.stills is None:
             return
         model, _ = self.stills.model()
         if model is None:
@@ -221,25 +210,21 @@ class GpuMixin:
         started = self._clock()
         self._set_activity(GPU_LOADING_IMAGE)
         try:
-            made = self.stills.preload(width, height, self._hold_stills.work_dir(job_id))
+            # W41: the load's work folder lives under keyframes\work, registered in flight: the collector never
+            # removes it mid-load (before, it sat under media\holds, where HoldStills.prune took it for a dead job).
+            made = self.stills.preload(width, height, self._keyframes.work_dir(job_id))
             row.update(residency=made.residency, load_s=made.load_s, figures=made.figures, ms=self._elapsed(started))
         except StillUnavailable as exc:
             row.update(released=exc.code, detail=str(exc), figures=exc.figures)
         except Exception as exc:  # noqa: BLE001 - the held direction loads it itself (or releases the hold)
             row["error"] = clip_error(f"{type(exc).__name__}: {exc}")
         finally:
-            self._hold_stills.discard_work(job_id)
+            self._keyframes.discard_work(job_id)
             self._set_activity(None)
         with self._lock:
             self.prepared.append(row)
         _startup_log.info("early image-model load (%s): %s", reason,
                           row.get("error") or row.get("released") or row.get("residency"))  # fmt: skip
-
-    def _klein_excluded(self) -> bool:
-        """True when the scene klein would load for cannot hold (identity hold active: the holds exclude each other)."""
-        with self._lock:
-            enabled = self._identity_hold
-        return enabled and self.reference_adapter is not None
 
     def _set_activity(self, activity: str | None) -> None:
         with self._lock:

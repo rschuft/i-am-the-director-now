@@ -70,7 +70,7 @@ describe("the model group sub-tabs", () => {
   const groups = [
     group("video", "Video"),
     group("director", "Language (the director, on the CPU)"),
-    group("image", "Image (starting images, end-frame hold)"),
+    group("image", "Image (starting images, keyframe edits)"),
     group("helpers", "Helper models"),
   ];
 
@@ -81,7 +81,7 @@ describe("the model group sub-tabs", () => {
     expect(groups.map(groupHint)).toEqual([
       null,
       "the director, on the CPU",
-      "starting images, end-frame hold",
+      "starting images, keyframe edits",
       null,
     ]);
     expect(groupLabel(group("x", "   "))).toBe("x");

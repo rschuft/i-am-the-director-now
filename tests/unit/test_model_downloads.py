@@ -21,7 +21,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import i_am_the_director_now.domain.end_hold as end_hold
 from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
@@ -301,61 +300,37 @@ def test_length_is_asked_at_a_direction_of_a_scene_that_never_answered(make_rig)
         assert r.status_code == 202, r.text
 
 
-# --- (2) Preserve styling -------------------------------------------------------------------------------------------
+# --- (2) keyframe edits (W41; Preserve styling's switches before) ------------------------------------------------------
 
 
-def test_preserve_styling_switch_yes_turns_on_after_the_download_and_no_stays_off(make_rig) -> None:
+def _edit(c, download: str | None = None, *, opening: bool = False):  # noqa: ANN001, ANN202
+    """An image-model edit of the scene's last frame (``opening``: of the next scene's starting picture) into an end
+    keyframe."""
+    files = {"description": (None, "she stands up"), "base": (None, "start" if opening else "last")}
+    if opening:
+        files.update(opening=(None, "true"), image=("photo.jpg", _jpeg(), "image/jpeg"))
+    if download is not None:
+        files["download"] = (None, download)
+    return c.post("/api/keyframes/edit", files=files)
+
+
+def test_a_keyframe_edit_asks_for_the_image_model_and_no_makes_no_edit(make_rig) -> None:
     rig = make_rig(preinstall=("duration-head",))
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
-        offer = _offer(c.put("/api/scene/hold", json={"enabled": True}))
+        offer = _offer(_edit(c))
         assert offer["operation"] == dl.HOLD and [m["name"] for m in offer["models"]] == ["flux2-klein-4b"]
-        assert c.get("/api/state").json()["hold"]["enabled"] is False
-        r = c.put("/api/scene/hold", json={"enabled": True, "download": False})  # no: the switch stays off
-        assert r.status_code == 200 and r.json()["hold"]["enabled"] is False and r.json()["declined"] is True
-        assert rig.requested() == []
-        r = c.put("/api/scene/hold", json={"enabled": True, "download": True})
-        assert r.status_code == 202 and r.json()["download"]["running"] is True and r.json()["hold"]["enabled"] is False
-        assert rig.wait_download() is None
-        assert c.get("/api/state").json()["hold"]["enabled"] is True  # on once the image model verified
-    assert installed(rig.settings, "flux2-klein-4b")
-
-
-def test_a_direction_asking_to_preserve_styling_asks_and_no_sends_it_unheld(make_rig) -> None:
-    rig = make_rig(preinstall=("duration-head",))
-    with _client(rig) as c:
-        assert c.get("/").status_code == 200
-        rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
-        offer = _offer(c.post("/api/scene", json={"instruction": "she waves", "hold": True}))
-        assert offer["operation"] == dl.HOLD
-        r = c.post("/api/scene", json={"instruction": "she waves", "hold": True, "download": False})
-        assert r.status_code == 202 and r.json()["hold"] is False, r.text
-        record = rig.wait_published(r.json()["revision"])
-        assert record.recipe[end_hold.RECORD_KEY]["requested"] is False  # the direction is not held
-        r = c.post("/api/scene", json={"instruction": "she sits", "hold": True, "download": True})
-        assert r.status_code == 202 and r.json()["waiting"] is True, r.text  # sent when the model is there
-        assert rig.wait_download() is None
-        deadline = time.monotonic() + TIMEOUT
-        while not any(x.instruction == "she sits" for x in rig.runtime.snapshot().records):
-            assert time.monotonic() < deadline
-            threading.Event().wait(0.02)
-        held = next(x for x in rig.runtime.snapshot().records if x.instruction == "she sits")
-        assert rig.wait_published(held.revision).recipe[end_hold.RECORD_KEY]["requested"] is True
-
-
-def test_the_new_scene_switch_asks_and_yes_downloads(make_rig) -> None:
-    rig = make_rig()
-    with _client(rig) as c:
-        assert c.get("/").status_code == 200
-        offer = _offer(c.put("/api/next-scene", json={"preparing": True, "hold": True}))
-        assert offer["operation"] == dl.HOLD
-        r = c.put("/api/next-scene", json={"preparing": True, "hold": True, "download": False})
-        assert r.status_code == 200 and rig.requested() == []
-        r = c.put("/api/next-scene", json={"preparing": True, "hold": True, "download": True})
-        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.HOLD
+        r = _edit(c, "false")  # no: no edit is made, nothing downloads
+        assert r.status_code == 409 and r.json()["detail"] == dl.OPERATIONS[dl.HOLD].no and rig.requested() == []
+        r = _edit(c, "true")
+        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.HOLD, r.text
         assert rig.wait_download() is None and installed(rig.settings, "flux2-klein-4b")
-        assert c.put("/api/next-scene", json={"preparing": True, "hold": True}).status_code == 200  # no question now
+        assert c.get("/api/keyframes").status_code == 200  # the page asks for the edit again: no question now
+        # A direction never asks for the image model (Preserve styling's toggle is gone).
+        r = c.post("/api/scene", json={"instruction": "she waves"})
+        assert r.status_code == 202, r.text
+        assert "hold" not in rig.wait_published(r.json()["revision"]).recipe
 
 
 # --- (3) the starting images -------------------------------------------------------------------------------------------
@@ -644,8 +619,8 @@ def test_restart_leaves_nothing_half_installed_and_starts_nothing(make_rig, hub)
     hub.hold_after = 1 << 16  # two of its chunks reach the child's 64 KiB reads, then it waits
     with _client(rig) as c:
         assert c.get("/").status_code == 200
-        r = c.put("/api/next-scene", json={"preparing": True, "hold": True, "download": True})
-        assert r.status_code == 202
+        r = _edit(c, "true", opening=True)  # before any scene: the next scene's opening keyframe
+        assert r.status_code == 202, r.text
         deadline = time.monotonic() + TIMEOUT
         while not (c.get("/api/downloads").json()["download"] or {}).get("done_bytes"):
             assert time.monotonic() < deadline

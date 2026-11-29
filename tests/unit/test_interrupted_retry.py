@@ -1,6 +1,6 @@
 """Post-S13 W3: a render cut off by a GPU worker crash or an app stop is re-run once, automatically, first in line, as
 a fresh render (a new revision; the cut-off one stays failed and is never resumed); a genuine failure holds the queue
-until Retry or Remove; Retry makes a failed direction again (same words, director setting, hold toggle and reference
+until Retry or Remove; Retry makes a failed direction again (same words, director setting, end keyframe and reference
 set); after a crash the runtime restarts the GPU worker at once and reports the recovery; the worker reports a cold
 model load as its own "loading" phase; migration 22 is additive.
 """
@@ -33,7 +33,7 @@ from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22
+from .schema_undo import UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22
 from .test_cast_loras import ANNA, CAST_BUNDLES, GPU_A, GPU_W, WREN
 from .test_coordinator import DIRECTOR, GPU, PROMPT_1, Sim, literal_ready
 from .test_direction_queue import _cast_ref, line, queue_events, ready_sim, run_next
@@ -61,9 +61,14 @@ def retry(sim: Sim, revision: int, references=()):
 # --- a crash re-runs the direction once, as a fresh render --------------------------------------------------------
 
 
+# W41: the re-run renders toward the same end keyframe (the coordinator carries the request as it was submitted).
+KEYFRAME = {"source": "upload", "file": "keyframes/drafts/k_00000000000a/keyframe.png", "sha256": "a" * 64, "draft": "k_00000000000a"}
+
+
 def test_a_crashed_render_runs_again_first_in_line_as_a_new_revision() -> None:
     sim = ready_sim()
-    a = sim.send(InstructionSubmitted("set the table", sim.tick(), direct=True, hold=True)).revision
+    keyframe = KEYFRAME
+    a = sim.send(InstructionSubmitted("set the table", sim.tick(), direct=True, keyframe=keyframe)).revision
     old_job = sim.last(RenderAction).job.job_id
     b = sim.instruct("pour the wine").revision
     step = crash(sim, a)
@@ -73,7 +78,7 @@ def test_a_crashed_render_runs_again_first_in_line_as_a_new_revision() -> None:
     assert record.status is Phase.FAILED and record.error == CRASH
     assert record.queue == {"interrupted": "crash", "rerun_by": again}
     rerun = snap.record(again)
-    assert (rerun.instruction, rerun.hold_requested, rerun.direction_mode.value) == ("set the table", True, "direct")
+    assert (rerun.instruction, rerun.keyframe, rerun.direction_mode.value) == ("set the table", keyframe, "direct")
     assert rerun.queue == {"rerun_of": a, "auto": "crash"}
     assert snap.held_revision is None and snap.active.revision == again and line(sim) == (b,)
     # A fresh render: a new job (the cut-off one's staging is discarded, never resumed or published).
@@ -151,7 +156,7 @@ def test_a_genuine_failure_still_holds_until_retry_or_remove() -> None:
 
 def test_retry_on_the_held_direction_puts_it_back_first_in_line() -> None:
     sim = ready_sim()
-    a = sim.send(InstructionSubmitted("set the table", sim.tick(), direct=True, hold=False)).revision
+    a = sim.send(InstructionSubmitted("set the table", sim.tick(), direct=True)).revision
     b = sim.instruct("pour the wine").revision
     fail(sim)
     with pytest.raises(SubmissionRejected, match="only a failed direction"):
@@ -161,7 +166,7 @@ def test_retry_on_the_held_direction_puts_it_back_first_in_line() -> None:
     snap = sim.c.snapshot()
     assert snap.held_revision is None and snap.active.revision == again and line(sim) == (b,)
     record = snap.record(again)
-    assert (record.instruction, record.hold_requested, record.direction_mode.value) == ("set the table", False, "direct")
+    assert (record.instruction, record.keyframe, record.direction_mode.value) == ("set the table", None, "direct")
     assert record.queue == {"retry_of": a}
     assert snap.record(a).status is Phase.FAILED and snap.record(a).queue == {"held": True, "retried_by": again}
     with pytest.raises(SubmissionRejected, match="already made again"):
@@ -347,7 +352,7 @@ def test_migration_22_is_additive(tmp_path) -> None:
     finally:
         rt.close()
     conn = sqlite3.connect(site.db)
-    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22):  # the database as W2 left it (schema 21)
+    for statement in (*UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22):  # the database as W2 left it (schema 21)
         conn.execute(statement)
     conn.commit()
     conn.row_factory = sqlite3.Row
@@ -355,7 +360,7 @@ def test_migration_22_is_additive(tmp_path) -> None:
     conn.close()
     store = SqliteSceneStore.open(site.db, MediaRoots.of(site.media))
     try:
-        assert store.schema_version() == SCHEMA_VERSION == 24 and store.migration.applied == (22, 23, 24)
+        assert store.schema_version() == SCHEMA_VERSION == 25 and store.migration.applied == (22, 23, 24, 25)
         assert store.reference_set(r2) is None  # NULL: none was kept
     finally:
         store.close()
@@ -363,5 +368,5 @@ def test_migration_22_is_additive(tmp_path) -> None:
     conn.row_factory = sqlite3.Row
     after = [dict(r) for r in conn.execute("SELECT * FROM scenes ORDER BY rowid")]
     conn.close()
-    assert [{k: v for k, v in r.items() if k != "reference_set_json"} for r in after] == before
+    assert [{k: v for k, v in r.items() if k not in ("reference_set_json", "keyframe_json")} for r in after] == before
     assert all(r["reference_set_json"] is None for r in after)

@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { IdentityHold } from "./api";
 import { IdentityHoldSwitch } from "./IdentityHold";
 import { DraftReferences } from "./References";
-import { DIRECTION_HOLD_LABEL, NEW_SCENE_HOLD_LABEL, SCENE_HOLD_LABEL } from "./holdRules";
 import { identityHoldNote } from "./referenceRules";
 
 // The Owner: "I should be able to enable identity hold from the references section on the main screen." One control,
@@ -55,9 +54,3 @@ describe("identity hold's switch", () => {
   });
 });
 
-describe("the Preserve styling switches", () => {
-  it("say just Preserve styling in the direction row, and which scene the scene switches are for", () => {
-    expect(DIRECTION_HOLD_LABEL).toBe("Preserve styling");
-    expect(new Set([DIRECTION_HOLD_LABEL, SCENE_HOLD_LABEL, NEW_SCENE_HOLD_LABEL]).size).toBe(3);
-  });
-});

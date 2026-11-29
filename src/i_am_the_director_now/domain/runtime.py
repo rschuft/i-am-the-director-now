@@ -79,15 +79,15 @@ the actor's name as the label, its crops as the slot's views (verified by SHA-25
 changed or is gone is left out) and its LoRA bound through the I6 binding when this
 launch loaded it. Without actors nothing differs from before.
 
-End-frame hold (``domain/end_hold.py``): a per-scene "Hold" switch (``sessions.hold``, off by default,
-experimental; :meth:`SceneRuntime.set_scene_hold`) and a per-direction toggle (``submit_instruction(hold=...)``,
-defaulting to the switch). Inside a held direction's GPU turn, before its render, the runtime finds the scene's hold
-reference (the starting image, re-based to the committed anchor of any segment that rendered unheld), asks the CPU
-director for the end state (``end_state``), has :attr:`SceneRuntime.stills` (``imagegen/still.py``: FLUX.2 [klein]
-beside the idle LTX worker, memory-checked) edit the reference into it, stores the still under ``<media>\\holds``
-(``media/hold_stills.py``) and names it in the request's last conditioning item. Any missing piece releases the hold:
-the render is exactly an unheld one and the reason is recorded under ``recipe_json["hold"]``. klein is released when
-the scene ends, the switch goes off, rendering is paused for a starting image or a training, and at close.
+Keyframe directions (post-S13 W41, ``domain/runtime_keyframes.py``; they supersede the end-frame hold, H1): a
+direction or an opening is sent with an optional end keyframe the Owner made (an image-model edit, Generate, an upload,
+or a frame of a segment or of a video-model preview), approved with the words in one submit. The director sees the
+start and the keyframe with the words; the render carries the keyframe as its last conditioning item (a guide at the
+last render frame, strength 1.0), copied into ``<media>\\keyframes\\<job id>`` so that it lives as long as its segment;
+``recipe_json["keyframe"]`` records what was done with it. A direction without one renders exactly as before. An
+earlier build's held segments keep their ``recipe_json["hold"]`` record and their stills under ``<media>\\holds``
+(read and pruned only). klein, resident after a keyframe edit, is released when the scene ends, when video work needs
+its room, rendering is paused for a starting image or a training, and at close.
 
 The scene's GPU bundle (``domain/scene_model.py``): recorded when a scene starts (:meth:`SceneRuntime
 .submit_seed`): the launch's bundle, or MSR's identity-hold bundle, and what it is made of (``sessions.model_json``).
@@ -142,8 +142,6 @@ from i_am_the_director_now.domain.runtime_startup import (
 )
 from i_am_the_director_now.domain.runtime_support import (
     DEFAULT_RENDER_TIMEOUT_S,
-    END_STATE_PHASE,
-    END_STILL_PHASE,
     EVENT_LOG_LIMIT,
     GC_INTERVAL_S,
     GPU_HANDOFF_WAIT_S,

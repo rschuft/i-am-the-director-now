@@ -85,9 +85,11 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
         "prompts": record.prompts,  # the fingerprint of every built-in prompt it used
         "references": record.references,  # its effective reference set; None: an earlier build's
-        # The direction's hold toggle as submitted, and what its render did (no paths).
+        # An earlier build's Preserve styling toggle and what its render did (H1; no paths), read as recorded.
         "hold_requested": record.hold_requested,
         "hold": end_hold.view_of((record.recipe or {}).get(end_hold.RECORD_KEY)),
+        # W41: the end keyframe it was sent with and what its render did with it (a thumbnail url once rendered).
+        "keyframe": keyframe_record_view(record),
         # The segment slot it belongs to, and how a redo made it (latest | body; no paths).
         "slot": record.slot_id,
         "redo": record.redo,
@@ -166,10 +168,21 @@ def gpu_view(rt: Any) -> dict[str, Any] | None:
     return None if view is None else view()
 
 
-def scene_hold_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's end-frame hold switch; None for a runtime without one."""
-    view = getattr(rt, "hold_view", None)
+def keyframes_view(rt: Any) -> dict[str, Any] | None:
+    """W41: what the end keyframe's menu can do now (each source, the preview's cost); None without keyframes."""
+    view = getattr(rt, "keyframes_view", None)
     return None if view is None else view()
+
+
+def keyframe_record_view(record: SessionRecord) -> dict[str, Any] | None:
+    """A revision's end keyframe as the history shows it: what its render did (``recipe["keyframe"]``), else what
+    was sent (a waiting direction); None: none (every earlier build's revision)."""
+    from i_am_the_director_now.domain.runtime_keyframes import RECORD_KEY, record_view
+
+    done = (record.recipe or {}).get(RECORD_KEY)
+    if done:
+        return record_view(done, record.job_id)
+    return record_view(record.keyframe, None)
 
 
 def tone_hold_view(rt: Any) -> dict[str, Any] | None:

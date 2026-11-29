@@ -38,6 +38,13 @@ object continuity unless the user explicitly changes them. Resolve short directi
 the recent directions and the user's words. Do not treat earlier directions as visually
 verified outcomes: the image wins.
 
+## A chosen last frame
+Sometimes the user also chose the shot's last frame: then a second image follows the first, and
+the shot moves from the first image to the second as one continuous shot. The prompt tells how
+the people and the camera get from the one to the other, and the shot ends as the second image
+shows them: their pose, where they are and the framing. The scene description still says how
+each person looks.
+
 ## The prompt
 One flowing paragraph of 4 to 8 present-tense sentences (about 80 to 160 words), in this order:
 1. Who is in the shot and how they look, and the place and the light, in the scene

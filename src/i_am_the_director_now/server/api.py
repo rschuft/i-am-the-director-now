@@ -90,16 +90,13 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          segment in whole seconds (20 by default) and whether each segment's length is predicted
                          from its prompt (on by default; off: every segment is the longest); persisted, applied from
                          the next segment. ``GET /api/settings`` ``segment_length``.
-``PUT /api/scene/hold``  ``{"enabled": bool}``: the current scene's "Hold" switch (experimental,
-                         off by default; persisted with the scene). ``POST /api/scene`` may carry ``"hold"``
-                         (the direction's toggle; absent: the switch decides) and ``POST /api/seed`` a ``hold``
-                         field (the new scene's switch). ``GET /api/state`` ``hold``: the switch and the image
-                         model; each revision's ``hold``: what its render did (held, or released and why).
-``PUT /api/next-scene``  ``{"preparing": bool, "hold": bool}``: the page opened (``preparing``) or
-                         closed the starting-image panel and its Hold choice: while it is open klein loads early for
-                         a held new scene; closed without starting, a klein loaded only for it is released.
-                         ``GET /api/state`` ``gpu``: what the GPU lane does ahead (``indicator``: loading_image_model |
-                         restarting | null, its words, the bundle the worker serves and the last early action).
+``/api/keyframes/...``   (post-S13 W41, ``routes_keyframes.py``) end keyframes: made by an image-model edit,
+                         Generate, an upload, a frame of a segment or of a video-model preview; ``POST /api/scene``
+                         ``"keyframe"`` and ``POST /api/seed`` ``keyframe`` send one with the words. Each revision's
+                         ``keyframe``: what its render did with it (its thumbnail). ``hold`` (H1, superseded) is read
+                         for an earlier build's revisions only. ``GET /api/state`` ``gpu``: what the GPU lane does
+                         ahead (``indicator``: loading_image_model | restarting | null, its words, the bundle the
+                         worker serves and the last early action).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{tag}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -184,6 +181,7 @@ from i_am_the_director_now.server import (
     routes_cast,
     routes_diagnostics,
     routes_downloads,
+    routes_keyframes,
     routes_media,
     routes_page,
     routes_queue,
@@ -202,12 +200,10 @@ from i_am_the_director_now.server.bodies import (
     BoxBody,
     DeleteBody,
     FitModeBody,
-    HoldBody,
     IdentityHoldBody,
     LoraReferenceBody,
     LoraStrengthBody,
     ModelPickBody,
-    NextSceneBody,
     PhotoEdit,
     PlaybackBody,
     PreferencesPatch,
@@ -266,7 +262,7 @@ from i_am_the_director_now.server.views import (
     queue_view,
     references_view,
     scene_context_view,
-    scene_hold_view,
+    keyframes_view,
     scene_media,
     scene_model_view,
     scene_models_of,
@@ -393,6 +389,7 @@ def create_app(
     )
     routes_page.register(app, context)
     routes_seed.register(app, context)
+    routes_keyframes.register(app, context)
     routes_queue.register(app, context)
     routes_storage.register(app, context)
     routes_scene.register(app, context)

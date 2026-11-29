@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.end_hold as end_hold
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import (
     DELETE_ALL,
@@ -198,8 +197,8 @@ class HistoryMixin:
             sheets = self._remove_sheets(deletion.sheet_keys)
             if deletion.ends_live:
                 self._scene_model = None
-                self._scene_hold = end_hold.SCENE_DEFAULT
                 self._prepare_klein = None
+                self._keyframes_scene_changed()
             snap = self._coordinator.snapshot()
         if deletion.ends_live:
             self._release_stills("the scene was deleted")
@@ -327,6 +326,7 @@ class HistoryMixin:
                 sizes[asset_id] = tree_bytes(path)
                 if asset_id.startswith("bundle:"):
                     sizes[asset_id] += tree_bytes(self._hold_stills.root / asset_id.partition(":")[2])
+                    sizes[asset_id] += tree_bytes(self._keyframes.root / asset_id.partition(":")[2])
         return sizes
 
     def _in_use(self, assets: Sequence[str]) -> set[str]:
