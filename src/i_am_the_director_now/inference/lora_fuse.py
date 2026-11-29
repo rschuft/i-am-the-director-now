@@ -29,6 +29,9 @@ Ours are only the two seams upstream offers for this:
 The recipe's quantization path is the same for the official BF16 checkpoint and a decoded
 override (``inference.weight_decode`` runs FIRST in the transformer builder's stages): both reach
 the fuse rule as the retained FP8 (block linears) or BF16 (other) weights.
+
+The factors are read block by block while the RAM fill visits the blocks (W35,
+:class:`StreamedFactorStateLoader`), not preloaded for the whole fill: see the note above it.
 """
 
 from __future__ import annotations
@@ -37,16 +40,34 @@ import dataclasses
 import hashlib
 import inspect
 import math
-from collections.abc import Mapping, Sequence
+import threading
+import weakref
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 import torch
-from ltx_core.loader.lora import LoRAFuser
+import ltx_core.loader.state_loader as _state_loader
+import ltx_core.loader.streaming_builder as _streaming_builder
+from ltx_core.loader.checkpoint import CheckpointReader
+from ltx_core.loader.lora import FLOAT_FUSE_RULE, LoRAFuser
 from ltx_core.loader.lora_request import LoraPathStrengthAndSDOps
+from ltx_core.loader.mapping import file_read_parts, fill_from_source
+from ltx_core.loader.placement import Placement
 from ltx_core.loader.sd_ops import KeyMatching, KeyReplacement, KeyValueOperation, SDOps
 from ltx_core.loader.simple_builder import SimpleBuilder
-from ltx_core.loader.units import MPS_HOST_FUSED_FP8, FuseRule, lora_target
+from ltx_core.loader.state_entry import SourceKey
+from ltx_core.loader.state_loader import StateLoader
+from ltx_core.loader.units import (
+    MPS_HOST_FUSED_FP8,
+    FuseRule,
+    LoRAUnitSpec,
+    MetadataUnit,
+    PatchedUnitSpec,
+    TensorsUnit,
+    lora_target,
+)
 from ltx_core.quantization.policy import QuantizationPolicy
 
 from i_am_the_director_now.inference import recipe
@@ -183,6 +204,149 @@ def policy(base: QuantizationPolicy, loras: Sequence[Any]) -> QuantizationPolicy
         return base
     check_upstream()
     return dataclasses.replace(base, fuse_rule=DITHER_RULE)
+
+
+# --- streamed factors (W35) -----------------------------------------------------------------------
+# Upstream (ltx-core 1.6.2) ``StreamingBuilder.build`` (streaming_builder.py:88-131) loads EVERY LoRA's factors once,
+# before the RAM fill, with ``StateLoader.load_factors`` (state_loader.py:211-247). A factor unit the placement
+# policy does not retain (ours retains active units only) goes to ``LoRAFuser.factor_loading_placement``: for a fuse
+# on CUDA page-locked host RAM. Those factors stay allocated until the build returns, i.e. across the whole fill,
+# while the retained FP8 transformer grows beside them. Measured (W35, the app's bundles): 11.4 GiB of page-locked
+# factors with identity hold off (two plain LoRAs, ranks 128 + 768), 13.4 GiB with the MSR reference adapter;
+# the worker's working set peaked at retained + factors (39.2 / 41.6 GiB) at the end of the fill.
+#
+# The fuser reads a bound weight's two factors only when it fuses that weight (``LoRAFuser._delta`` via ``_fused``),
+# and the RAM fill visits the transformer one streamed unit (block) at a time. The streaming builder's
+# ``StateLoader`` becomes :class:`StreamedFactorStateLoader`: for exactly the factor units upstream would load into
+# unretained storage it returns a :class:`StreamedFactors` mapping, which reads the factors binding ONE block's
+# weights from the LoRA file when the fuser first asks for one of them, with upstream's own reader, key stage and
+# storage (``file_read_parts`` + ``fill_from_source`` into ``_unit_storage``, as ``load_factors`` does, on the host
+# without pinning), and lets them go when the fuser asks for another block's. Same bytes, same key stage, same
+# dtypes and the same device arithmetic: the deltas, hence the fill, are bit for bit the preloaded ones; only the
+# factors' residency changes (one block's instead of all of them). Factor units the registry holds or the policy
+# retains keep upstream's path.
+_STREAMING_UPSTREAM_SHA256 = {
+    "StateLoader.load_factors": "8b26483a7041cd8a8812d87372417407094c5123b89799c089700c2e34f2bbdf",
+    "StreamingBuilder.build": "e9ad6740d00b6ce912ac0ad906b40eb3267cce3216349882fa46465812d4685c",
+    "state_loader._unit_storage": "195b2457ac6fc62f4685594ec832d290de153023a19ac04b465ab1f6efa7b346",
+    "LoRAFuser._fused": "f2d8779ca3a4294be9fc009d42a3eca21b0e9a3615a07b810e7408d83f8be093",
+}
+_HOST = Placement(torch.device("cpu"))
+
+
+def check_upstream_streaming() -> None:
+    """Fail loudly unless the upstream factor loading this module streams is the code it was written against."""
+    for name, obj in (("StateLoader.load_factors", StateLoader.load_factors),
+                      ("StreamingBuilder.build", _streaming_builder.StreamingBuilder.build),
+                      ("state_loader._unit_storage", _state_loader._unit_storage),
+                      ("LoRAFuser._fused", LoRAFuser._fused)):  # fmt: skip
+        got, want = _source_sha256(obj), _STREAMING_UPSTREAM_SHA256[name]
+        if got != want:
+            raise RuntimeError(
+                f"ltx-core {name} changed (source sha256 {got}); the streamed LoRA factors were written for {want}. "
+                "Re-review inference/lora_fuse.py."
+            )
+
+
+def factor_group(model_key: str) -> str:
+    """The streamed unit a model weight belongs to: its key up to the first block index ("" outside the blocks)."""
+    parts = model_key.split(".")
+    for index, part in enumerate(parts):
+        if part.isdecimal():
+            return ".".join(parts[: index + 1])
+    return ""
+
+
+class StreamedFactors(Mapping[str, torch.Tensor]):
+    """One LoRA's factor tensors, read from its file a block at a time when the fuser asks for them.
+
+    Keys and metadata are the adapter's selected factors (``adapter.unit``). Reading one key reads every factor
+    binding a weight of the same block (:func:`factor_group`) into fresh host storage and releases the block read
+    before; membership, iteration and length never read. The mapping owns its own checkpoint reader (closed when the
+    mapping is collected), so it stays usable outside the build that created it.
+    """
+
+    def __init__(self, adapter: LoRAUnitSpec) -> None:
+        self._adapter = adapter
+        self._metadata = adapter.unit.metadata
+        aliases = adapter.load_mapping.tensor_mapping.destination_aliases
+        if any(key in aliases for key in self._metadata):
+            raise ValueError(f"LoRA factors of {adapter.unit.unit_id!r} share storage; they cannot be streamed")
+        group_of: dict[str, str] = {}
+        for model_key, pair in adapter.bindings.items():
+            group = factor_group(model_key)
+            for key in (pair.a, pair.b):
+                group_of.setdefault(key, group)
+        self._group_of = {key: group_of.get(key, "") for key in self._metadata}
+        self._groups: dict[str, list[str]] = {}
+        for key, group in self._group_of.items():
+            self._groups.setdefault(group, []).append(key)
+        self._stack = ExitStack()
+        self._reader = CheckpointReader(adapter.load_mapping.paths, self._stack)
+        weakref.finalize(self, self._stack.close)
+        self._lock = threading.Lock()
+        self._current: tuple[str, dict[str, torch.Tensor]] | None = None
+        self.reads: list[str] = []  # the groups read, in order (evidence and tests)
+
+    def __getitem__(self, key: str) -> torch.Tensor:
+        group = self._group_of[key]
+        with self._lock:
+            if self._current is None or self._current[0] != group:
+                self._current = None  # the previous block's factors go before the next block's are read
+                self._current = (group, self._read(group))
+            return self._current[1][key]
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._metadata
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._metadata)
+
+    def __len__(self) -> int:
+        return len(self._metadata)
+
+    def _read(self, group: str) -> dict[str, torch.Tensor]:
+        adapter = self._adapter
+        unit = MetadataUnit(f"{adapter.unit.unit_id}@{group or 'rest'}",
+                            {key: self._metadata[key] for key in self._groups[group]})  # fmt: skip
+        selection = dataclasses.replace(adapter, unit=unit)
+        tensors = adapter.load_mapping.tensor_mapping
+        _, values, _ = _state_loader._unit_storage(unit.metadata, _HOST, tensors.destination_strides,
+                                                   tensors.destination_aliases)  # fmt: skip
+        fill_from_source(file_read_parts(PatchedUnitSpec(selection, FLOAT_FUSE_RULE)), self._reader,
+                         destination=values, device=_HOST.device)  # fmt: skip
+        self.reads.append(group)
+        return values
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class StreamedFactorStateLoader(StateLoader):
+    """Upstream ``StateLoader`` whose unretained LoRA factor units are :class:`StreamedFactors` (see the note above)."""
+
+    def load_factors(self, loras: Sequence[LoRAUnitSpec], device: torch.device, source: Any) -> tuple[TensorsUnit, ...]:
+        supplied: list[TensorsUnit] = []
+        loaded: dict[SourceKey, TensorsUnit] = {}
+        for adapter in loras:
+            key = SourceKey.from_unit_spec(adapter)
+            if key not in loaded:
+                if self.placement_policy.placement(adapter).device is None and self.registry.get_state(key) is None:
+                    loaded[key] = TensorsUnit(adapter.unit.unit_id, StreamedFactors(adapter))
+                else:  # held by the registry or retained by the policy: upstream's path, unchanged
+                    (loaded[key],) = StateLoader.load_factors(self, (adapter,), device, source)
+            supplied.append(loaded[key])
+        return tuple(supplied)
+
+
+def install_streamed_factors() -> bool:
+    """Make the streaming builder (the transformer's RAM fill) stream LoRA factors; True when (already) installed."""
+    bound = _streaming_builder.StateLoader
+    if bound is StreamedFactorStateLoader:
+        return True
+    check_upstream_streaming()
+    if bound is not StateLoader:
+        raise RuntimeError(f"streaming_builder.StateLoader is {bound!r}, not upstream's; re-review the streamed factors")
+    _streaming_builder.StateLoader = StreamedFactorStateLoader  # type: ignore[misc]
+    return True
 
 
 def load_extras(path: Path, names: Sequence[str]) -> dict[str, torch.Tensor]:

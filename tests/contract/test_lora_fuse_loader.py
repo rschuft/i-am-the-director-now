@@ -213,3 +213,108 @@ def test_the_policy_changes_only_with_a_fusing_lora() -> None:
 
 def test_the_upstream_lora_code_is_the_pinned_one() -> None:
     lora_fuse.check_upstream()
+
+
+# --- W35: LoRA factors streamed block by block during the RAM fill --------------------------------------------------
+
+from ltx_core.loader import streaming_builder  # noqa: E402
+from ltx_core.loader.checkpoint import CheckpointReader  # noqa: E402
+from ltx_core.loader.lora import LoRAFuser, whole_adapter_spec  # noqa: E402
+from ltx_core.loader.state_loader import StateLoader  # noqa: E402
+
+
+def _two_loras(tmp_path: Path, base: dict[str, torch.Tensor]) -> tuple[LoRARequest, ...]:
+    """Two adapters on the same weights: one A/B, one kohya-style with an alpha folded by the key stage."""
+    ab = write_lora(tmp_path / "ab.safetensors", base, 0.03)
+    kohya = write_lora(tmp_path / "kohya.safetensors", base, 0.02, style="kohya", seed=11)
+    return request(ab), request(kohya, 0.7)
+
+
+def _same(a: torch.Tensor, b: torch.Tensor) -> bool:
+    if a.dtype != b.dtype or a.shape != b.shape or a.is_meta != b.is_meta:
+        return False
+    return a.is_meta or torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8))  # meta: unbound
+
+
+@pytest.mark.parametrize("path_kind", ["official", "int8-decoded"])
+def test_streamed_factors_fill_bit_for_bit_what_the_preloaded_factors_fill(checkpoints, tmp_path, monkeypatch,
+                                                                            path_kind) -> None:
+    default, quantized, fmt, _ = checkpoints
+    path, f = (default, None) if path_kind == "official" else (quantized, fmt)
+    base = retained(path, f)
+    loras = _two_loras(tmp_path, base)
+    assert streaming_builder.StateLoader is StateLoader  # upstream's preload
+    preloaded = retained(path, f, loras)
+    monkeypatch.setattr(streaming_builder, "StateLoader", lora_fuse.StreamedFactorStateLoader)
+    streamed = retained(path, f, loras)
+    assert preloaded.keys() == streamed.keys()
+    for key in preloaded:
+        assert _same(preloaded[key], streamed[key]), key
+    for key in TARGETS:  # the LoRAs really fused (not two equally clean fills)
+        assert not _same(streamed[key], base[key]), key
+
+
+def test_the_fill_reads_each_blocks_factors_once_in_fill_order_and_never_preloads(checkpoints, tmp_path,
+                                                                                 monkeypatch) -> None:
+    default = checkpoints[0]
+    loras = _two_loras(tmp_path, retained(default))
+    made: list[lora_fuse.StreamedFactors] = []
+
+    class Recording(lora_fuse.StreamedFactors):
+        def __init__(self, adapter) -> None:  # noqa: ANN001
+            super().__init__(adapter)
+            made.append(self)
+
+        def _read(self, group: str) -> dict[str, torch.Tensor]:
+            assert self._current is None  # the previous block's factors are released before the next block's read
+            return super()._read(group)
+
+    def preload(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("LoRA factors were preloaded")
+
+    monkeypatch.setattr(lora_fuse, "StreamedFactors", Recording)
+    monkeypatch.setattr(StateLoader, "load_factors", preload)
+    monkeypatch.setattr(streaming_builder, "StateLoader", lora_fuse.StreamedFactorStateLoader)
+    retained(default, None, loras)
+    assert len(made) == 2
+    for factors in made:  # streamed blocks first (the RAM fill), then the residents (proj_out)
+        assert factors.reads == ["transformer_blocks.0", "transformer_blocks.1", ""], factors.reads
+
+
+def test_streamed_factors_are_upstreams_factors_and_read_nothing_until_asked(checkpoints, tmp_path) -> None:
+    default = checkpoints[0]
+    lora = write_lora(tmp_path / "kohya.safetensors", retained(default), 0.03, style="kohya")
+    registry = ModelRegistry()
+    model_metadata = registry.mapping((default,), (wd.RENAME,)).tensor_mapping.destination_metadata
+    mapping = registry.mapping((lora,), (lora_fuse.key_stage(),))
+    adapter = whole_adapter_spec(mapping, bind_lora_factors(mapping, model_metadata), "kohya", strength=1.0)
+    factors = lora_fuse.StreamedFactors(adapter)
+    assert len(factors) == 2 * len(TARGETS) and set(factors) == set(adapter.unit.metadata)
+    first = adapter.bindings["transformer_blocks.1.attn1.to_v.weight"].b
+    assert first in factors and "transformer_blocks.1.attn1.to_v.weight" not in factors
+    assert factors.reads == []  # membership, iteration and length never read
+    loader = StateLoader(LoRAFuser(), registry, RetentionPolicy())
+    with CheckpointReader.open(mapping.paths) as reader:
+        (upstream,) = loader.load_factors((adapter,), torch.device("cpu"), reader)
+    assert _same(factors[first], upstream.tensors[first])
+    assert factors.reads == ["transformer_blocks.1"]
+    for key in adapter.unit.metadata:
+        assert _same(factors[key], upstream.tensors[key]), key  # the folded alpha included
+    assert factors[first].dtype == torch.float32  # the key stage's alpha fold, exactly as upstream stores it
+
+
+def test_factor_groups_follow_the_streamed_blocks() -> None:
+    assert lora_fuse.factor_group("transformer_blocks.12.attn1.to_q.weight") == "transformer_blocks.12"
+    assert lora_fuse.factor_group("transformer_blocks.0.ff.net.0.proj.weight") == "transformer_blocks.0"
+    assert lora_fuse.factor_group("proj_out.weight") == ""
+
+
+def test_the_streamed_factors_install_only_over_the_pinned_upstream(monkeypatch) -> None:
+    lora_fuse.check_upstream_streaming()
+    monkeypatch.setattr(streaming_builder, "StateLoader", StateLoader)
+    assert lora_fuse.install_streamed_factors()
+    assert streaming_builder.StateLoader is lora_fuse.StreamedFactorStateLoader
+    assert lora_fuse.install_streamed_factors()  # idempotent
+    monkeypatch.setattr(streaming_builder, "StateLoader", type("Other", (), {}))
+    with pytest.raises(RuntimeError, match="not upstream"):
+        lora_fuse.install_streamed_factors()

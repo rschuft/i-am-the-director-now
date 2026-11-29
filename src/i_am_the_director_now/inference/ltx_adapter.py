@@ -10,8 +10,9 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   load for the transformer-block linears, upcast at use).
 * ``loras``: the bundle's launch-time LoRAs (I3, ``inference/lora_fuse.py``), fused by upstream
   once, at the transformer's RAM fill, into the retained weights; the policy's ``fuse_rule`` is
-  then the dithered rule (``lora_fuse.DITHER_RULE``). No LoRA (or only strength 0): ``loras=[]``
-  and the unchanged recipe policy, exactly as before.
+  then the dithered rule (``lora_fuse.DITHER_RULE``), and the fill reads each block's LoRA factors
+  as it fuses that block instead of preloading all of them (W35, ``lora_fuse.StreamedFactorStateLoader``).
+  No LoRA (or only strength 0): ``loras=[]`` and the unchanged recipe policy and loader, exactly as before.
 * ``offload_mode``: upstream ``OffloadMode.CPU`` (the prescribed 32 GiB mode): the
   transformer blocks are RAM-streamed through small reusable GPU slots
   (``DiffusionStage.from_checkpoint`` builds a ``StreamingBuilder``). The pipeline's
@@ -1053,6 +1054,9 @@ class LtxAdapter:
             log.info("LoRA %s (%s): %s, %d bytes, sha256 %s, strength %g, %s; fuse rule %s%s", lora.id, lora.kind,
                      lora.ref, lora.bytes, lora.sha256, lora.strength, lora.format.descriptor, lora_fuse.RULE_NAME,
                      "" if lora.strength else " (strength 0: loaded, nothing fused)")  # fmt: skip
+        if lora_fuse.active(loras) and lora_fuse.install_streamed_factors():
+            # W35: the RAM fill reads each block's LoRA factors as it fuses that block (none preloaded).
+            log.info("LoRA factors streamed block by block during the RAM fill (%s)", lora_fuse.__name__)
         pipeline = DistilledPipeline(
             model_paths=model_paths,
             spatial_upsampler_path=files[SPATIAL_UPSCALER],
