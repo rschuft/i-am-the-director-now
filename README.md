@@ -159,6 +159,7 @@ already made is kept; after a restart the scene plays again and the next directi
   ("she stands up, steps to the right of the rock and turns to the camera"): the video moves only as
   far as the words ask, and with little movement in them it stays put and the keyframe fades in over
   the last second. A keyframe picked from a preview of the same words ends naturally.
+- **Storyboard** plans several segments ahead (see [Storyboard](#storyboard) below).
 - **New scene** starts over with another image.
 
 **Under the picture**: Pause (or the space bar), Replay, the numbered segments, *Repeat scene* (the
@@ -237,14 +238,47 @@ use: yourself, people who agreed, or fictional characters.
   the model folders; see [docs/models.md](docs/models.md). A LoRA you add without a role (a style LoRA, say) is a
   plain video LoRA: every render uses it while its switch is on, and it is no actor's.
 
+## Storyboard
+
+A storyboard is a row of **beats** you plan before anything renders: each beat is what happens (the
+movement words) and, optionally, the picture it ends on (an end keyframe, made in any of the four ways
+above). Make the keyframes with the image model first, check the story, then render it.
+
+- **Where**: *Storyboard* on the direction bar plans the current scene; *Storyboard…* in the starting-image
+  panel plans a new scene: choose the image there, press *Use the picture above* on the first card, then
+  add beats. Beat 1 of a new scene is its opening.
+- **Beat cards** show the keyframe, the words and the state (Draft, Queued, Rendering, Done, Failed). *Add
+  beat*, *Edit*, *Duplicate*, *Delete* and the arrows (move earlier or later) change the plan. A storyboard
+  is kept when you close the app, until you *Clear* it (or delete its scene).
+- **Keyframes for later beats**: *Edit with the image model* starts from the previous beat's keyframe (or
+  the starting picture, or the scene's last frame for the first beat); you can pick another earlier
+  keyframe, the starting picture or a frame of a segment instead. *Preview with the video model* of a
+  beat whose earlier beats are not rendered yet starts from the previous keyframe, so it is marked
+  **approximate**.
+- **Suggest the movement** (in a beat's editor, once it has a keyframe): the director proposes words for
+  the movement from the picture before the beat to its keyframe. Edit them or use them as they are; nothing
+  changes until you save the beat.
+- **Render all** sends the beats, in order, into the direction queue (a new scene starts with its opening
+  and the other beats wait behind it, with the references and actors chosen in the starting-image panel).
+  **Render from here** sends one beat and the ones after it. Each beat starts from the real last frame of
+  the segment before it, and the director writes its prompt then. A beat is one segment: it is never split
+  into parts.
+- **While it renders** the cards follow along. A beat that waits can still be edited (it keeps its place in
+  line) or deleted (it leaves the queue); a beat being made cannot be changed, and a made one is
+  duplicated to change it. *Stop* and *Retry* are the queue's own buttons.
+- Rendered beats are segments in the History. Redoing an earlier segment makes a new take of that segment
+  only: the segments after it are not rendered again.
+
 ## Settings
 
 - **General**: the render size for the next new scene (768×448 by default; larger is sharper and
   slower); *Segment length*: the *Longest segment* (2-20 s, 20 s by default) and *Predict length from
   the prompt* (on by default: each segment is as long as its action, up to the longest; off: every segment
   is the longest), both from the next segment (a longer segment takes longer to make; the director is told
-  the length so it writes enough action); and *Split directions into parts* (one segment per action, off
-  by default).
+  the length so it writes enough action); *Split directions into parts* (one segment per action, off
+  by default); and **Show tips** (on by default): short hints under the controls on how to get the best
+  results, such as describing the movement that leads to a keyframe. Off hides them all; nothing else
+  changes.
 - **Identity and look**: *Identity hold* (condition renders on the reference images; the same switch
   is in the References panels) and *Hold opening look* (keep the opening's brightness and colour). Both
   are experimental and off: neither stopped faces drifting in its measurement.
@@ -362,6 +396,8 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
   Qwen image-edit and *Ingredients* model files it downloaded (only those, at their exact places and sizes), their
   download records and their folders, and says so in *Settings* → *Storage* (a folder holding a file of yours stays,
   named there).
+- With identity hold on, a beat with a keyframe ends on the keyframe's pose and expression but not always on its
+  exact framing (one GPU check: the last frame was close to the keyframe, reframed slightly).
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 
