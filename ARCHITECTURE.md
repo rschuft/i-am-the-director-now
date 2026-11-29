@@ -1,0 +1,275 @@
+# Architecture
+
+I Am the Director Now is a local Windows application: a starting image and short typed directions become one
+continuous movie, rendered on the user's own GPU and played in a browser page served on loopback.
+
+This file is the **structural map and the index of rules**. It says where things are and which rule governs them.
+
+* [`docs/architecture.html`](docs/architecture.html) stays the canonical text of requirements and contracts. This
+  file states no requirement of its own. Where the two disagree, `docs/architecture.html` governs and this file is the
+  one to repair.
+* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (22 records, linked below).
+* `docs/work-packages.json` and `docs/build-provenance.md` are the history of how it was built and measured.
+
+Keeping them from drifting: this file replaces the layout tree in `docs/architecture.html` ("Repository layout and
+module ownership" points here). **A change that adds a process, a package, a table, a folder under `.local\` or a rule
+updates this file in the same commit.** Section names of `docs/architecture.html` are quoted exactly so they can be
+searched.
+
+## 1. System context
+
+```
+ Browser page (React)                      the user's PC, one user
+   |  HTTP on 127.0.0.1:8765, SSE events, ranged media
+   v
+ App process  (FastAPI + scene runtime + SQLite; never imports torch)
+   |-- child: llama.cpp server, CPU only ........ the director (Gemma 4 E2B, vision)
+   |-- child: LTX GPU worker, NDJSON pipes ...... video (LTX-2.5 distilled), one job at a time
+   |-- child: image driver ...................... FLUX.2 [klein]: Fit, Generate, keyframe edits
+   |-- child: LoRA trainer (own venv) ........... actor LoRA training
+   |-- child: model download
+   `-- FFmpeg / ffprobe, one process per operation
+ Hugging Face Hub: model downloads only, when an operation needs a model and the user says yes
+```
+
+Nothing renders in the cloud, and the server is reachable from this PC only
+([ADR 0001](docs/adr/0001-local-only-loopback-single-user.md)). Everything installed or written lives in the clone's
+`.venv\` and ignored `.local\` ([ADR 0002](docs/adr/0002-clone-local-installation-and-state.md)).
+
+## 2. Processes and threads
+
+| Process | Started | Owns | Must not |
+|---|---|---|---|
+| App (`python -m i_am_the_director_now`) | by `scripts\start.ps1` | HTTP, the scene coordinator and runtime, SQLite, media lifecycle | import torch; render |
+| Director (llama.cpp, CPU) | at launch (after its model is downloaded) | one slot; scene work before background captions | use the GPU; write state |
+| GPU worker | by the first job that needs the video model; reused | CUDA context, the pinned pipeline, one render or length request at a time | read prompts' meaning; write SQLite; talk HTTP |
+| Image driver | per Fit or Generate job; resident for keyframe edits | the image model, with its own memory checks | run beside video work unless the room check passes |
+| Trainer | per training | the trainer's venv and job folder | run beside any other GPU work |
+
+Children start windowless in a kill-on-close job object with bounded output (`childproc.py`), so none outlives the
+app ([ADR 0005](docs/adr/0005-inference-in-child-processes.md)).
+
+Threads in the app process: the event loop; worker threads for routes and for each open event stream; two lane
+threads, `scene-director` and `scene-gpu` (`domain/runtime_support.py` `_Lane`), one effect at a time each; the media
+timer `scene-gc` (every 60 s, `GC_INTERVAL_S`); one reader per child; job threads for training, starting images,
+downloads and exports.
+
+Locks, in the order they may be taken: the storyboard lock (`_boards`), then the runtime lock (one `RLock` with its
+condition, `domain/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
+(`inference/client.py`) has its own lifecycle, start and job locks; the lanes call the renderer and the director
+outside the runtime lock.
+
+## 3. Module map
+
+`src/i_am_the_director_now/` (about 56,000 lines of Python):
+
+| Package | Responsibility | Imports today (other packages) |
+|---|---|---|
+| `domain/` pure core: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings` | The scene's state machine: events in, effects and records out. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only (tested: `tests/unit/test_scene_runtime.py::test_coordinator_is_pure`) |
+| `domain/` pure by their imports, not covered by that test: `storyboard`, `takes`, `scene_model`, `end_hold` | Pure rules beside the core | stdlib and `domain.types` |
+| `domain/` application layer: `runtime*`, `models_in_use`, `storage`, `tone_hold` | `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media, hosts GPU hand-offs; `runtime_startup` composes the launch | every package; never torch (tested: `::test_domain_never_imports_torch`) |
+| `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
+| `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4, the reference adapter (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
+| `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
+| `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, retired files, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `training` (two modules) and `imagegen` (one) |
+| `persistence/` | The SQLite store, migrations, startup recovery, cast and training rows | `domain`, `steering`; `inference.recipe` and `media.bundle` (in `recovery.py`) |
+| `server/` | The FastAPI app, the request guard, routes per area, request bodies and forms, JSON views, the media library, the event stream | the runtime and the packages whose views it serves; never torch (tested: `tests/unit/test_api.py::test_api_process_never_imports_torch`) |
+| `imagegen/` | The image model: detection, recipe, driver child, Fit and Generate jobs, keyframe edits | `models`, `media`, `childproc`, `training`, and one module each of `cast`, `domain`, `inference`, `persistence`, `steering`, `settings` |
+| `cast/` | Actors, photos, crops, face detection, trigger words, LoRA reference images | `media`, `models`, `persistence`, `training`, `domain` |
+| `training/` | Actor LoRA training: environment, dataset, driver child, results, backgrounds | `models`, `cast`, `inference` (recipe), `media`, `persistence`, `steering`, `childproc`, `vendored` |
+| `vendored/` | A reviewed copy of BiRefNet's inference code (MIT) | nothing of the app |
+| `settings.py`, `childproc.py`, `doctor.py`, `ops.py`, `__main__.py` | Paths and ports; child processes; diagnosis; the web stamp; the entry point | `settings.py` reads `models.layout` |
+
+The two tested import rules are the hard ones: the app process never imports torch, and the pure core imports nothing
+outside itself. Today packages also import each other in both directions in places (`domain` and `persistence`,
+`media` and `inference`, `models` and `training`, `imagegen` and `domain`), and two constants are copied into `media`
+from `domain` and `persistence` to avoid a cycle (`media/leases.py` `_UPLOAD_RE`, `media/gc.py` `USER_DELETED_NOTE`).
+New code should not add to that.
+
+`web/src/` (React, TypeScript, Vite, about 16,000 lines without tests; only the compiled `web/dist` is served):
+
+| Part | Responsibility |
+|---|---|
+| `feed.ts`, `model.ts` | The page model: one snapshot of `GET /api/state`, kept current by the event stream; events that do not carry everything trigger one coalesced re-read; a new server launch fetches the page's token again |
+| `playback/` | The gapless player: a pure machine that decides which segment plays next (`machine.ts`), the Media Source Extensions stream (`stream.ts`), playback leases (`leases.ts`) |
+| `api*.ts` | One typed client per API area; `apiCore.ts` holds the one JSON call |
+| `*Rules.ts` (with `*.test.ts`) | Pure rules the page applies before it sends or shows anything; limits come from `GET /api/page-rules` |
+| `App.tsx` and the screen components | The main screen, `Scenes`, `References`, `Storyboard`, `KeyframeSlot`, `Cast`, `Settings`, `Storage` |
+| `tipTexts.ts`, `Tip.tsx` | The hint lines, one switch to hide them |
+
+The page owns no scene authority, no model parameter and no file deletion.
+
+## 4. Key flows
+
+**A scene starts.** `POST /api/seed` -> the runtime cuts and normalizes the image into `media\uploads\`, applies
+stored model picks, and delivers `SeedSubmitted`. Image only: the upload is staged and published as anchor A0 (an
+anchor-only bundle). Image and seed prompt: the director writes the opening prompt from the upload, the worker
+renders with the upload as frame 0, and A0 is the render's last frame
+([ADR 0007](docs/adr/0007-two-ways-a-scene-starts.md)).
+
+**A direction becomes a segment.** `POST /api/scene` -> `InstructionSubmitted` -> the revision waits in the queue
+([ADR 0013](docs/adr/0013-directions-queue-first-in-first-out.md)). When it is first in line and nothing renders:
+
+1. Director lane: the prompt (and, when the scene changes, the scene description) from the committed anchor, the
+   bounded context and the user's words. With the director off the words are the prompt.
+2. The coordinator discards a proposal computed on an obsolete anchor, context, prompt or director, and asks again.
+3. GPU lane, one transaction: switch the worker if the cast's LoRAs differ; choose the motion prefix; predict the
+   length; render; package with FFmpeg into `media\staging\<job>\` (action, exact last frame, manifests).
+4. The coordinator checks the commit rules; the publish (verify, ready manifest, one rename into
+   `media\published\`) runs inside the critical section; the step, with the new head and context, is saved in one
+   transaction ([ADR 0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md)).
+5. `bundle.published` reaches the page; the player appends the segment behind the previous one
+   ([ADR 0012](docs/adr/0012-seamless-segments-on-one-gapless-timeline.md)).
+
+A failure at any step keeps the previous head. A crash of the worker ends the revision and runs the direction again
+once as a new revision.
+
+**A keyframe.** The page makes a draft under `media\keyframes\drafts\` (image-model edit, Generate, upload, or a
+frame of a segment or of a never-published preview). The direction's submit names it. At render time it is verified,
+copied to `media\keyframes\<job id>\` and sent as the last conditioning item, a guide at the last frame
+([ADR 0021](docs/adr/0021-keyframe-directions.md)). Edits and previews run on the GPU lane but are not coordinator
+transactions.
+
+**A storyboard.** Beats (words and an optional keyframe draft) are kept in the `storyboards` table. Render all sends
+them, in order, as keyframe directions into the same queue; the new scene's Render all is the scene start with beat 1
+as the opening ([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
+
+**References and identity hold.** A scene has up to five reference pictures (uploads or cast actors). Each revision
+takes the set as it was when it was typed. The director describes them; with identity hold on and a usable reference
+adapter the render carries them in slot order and the worker runs on the bundle with the adapter fused. An actor's
+LoRA is fused only into the segments that actor is in
+([ADR 0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md)).
+
+**Redo and takes.** A segment is a slot; a redo is a new revision of that slot, published only while the take it
+replaces is still the active one. See `docs/architecture.html` "Takes and redo (R1)".
+
+**The page across an app restart.** Each launch issues a new request token, set as a cookie with the page (`GET /`).
+An open page that sees a new launch (a new stream id in `GET /api/state`) fetches `/` again before it goes on; a
+request refused for the token in between says so plainly and the page recovers once (`web/src/apiCore.ts`).
+
+## 5. Persistence
+
+One file, `.local\data\state.sqlite3`: write-ahead log, full synchronous commits, one connection under a lock. The
+runtime is the only writer; each coordinator step is one transaction
+([ADR 0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md)). The filesystem owns media bytes; rows store
+paths relative to the managed roots.
+
+| Tables | Hold |
+|---|---|
+| `sessions`, `scenes`, `takes` | One row per scene (epoch) with its committed head, queue, model and framing records; one row per revision; the active take per slot |
+| `contexts`, `facts` | Each scene-context revision: summary, description with its origin, user constraints, observed facts |
+| `scene_references`, `reference_descriptions` | The current reference set; cached descriptions |
+| `assets`, `leases`, `deletions` | The media journal and its lifecycle states; browser leases and server holds; each confirmed delete with its id floors |
+| `storyboards` | The next scene's storyboard and each scene's |
+| `actors`, `actor_photos`, `crop_captions`, `lora_detections`, `training_jobs` | The cast and its trainings |
+| `preferences`, `model_launches`, `schema_version` | Settings and picks; each launch's model selection; applied migrations |
+
+Migrations are numbered (26 at this writing, `persistence/migrations.py` `MIGRATIONS`), run on open, each in one
+transaction, with a backup before the first one on an existing database; the backup is deleted once that start's
+checks pass. A new column is nullable and NULL means "as before", so earlier builds' rows keep reading. Startup
+recovery marks interrupted work non-publishable, restores the last committed head, context and queue, adopts or
+reports a bundle published without its commit, and reconciles staging and leases (`persistence/recovery.py`).
+
+## 6. Files under `.local\`
+
+```
+.local\
+  models\downloaded\<kind>\<model>\<part>\   what the app fetched (locked by models.lock.json)
+  models\overrides\<kind>\<model>\<part>\    what the user installed; overlays the same model part by part
+  models\overrides\video\<model>\trained\    LoRAs the app trained for actors
+  tools\        uv, llama.cpp, FFmpeg, the trainer's venv
+  upstream\     the pinned LTX checkout
+  cache\        download cache, model hash cache, the web build stamp, scratch of measurements
+  config\       user edits of prompts and guides (a missing file means the shipped default), ffmpeg.json
+  data\         state.sqlite3
+  media\        uploads\  staging\  published\  trash\      the reclaimer's managed areas
+                keyframes\{drafts,previews,work,<job id>}\  holds\  exports\  remux\  sheets\  start-images\
+  cast\<actor>\ photos and crops
+  training\     job folders
+  logs\
+```
+
+`IATDN_STATE_ROOT` moves `config`, `data`, `media`, `cast`, `training` and `logs` for tests (`ffmpeg.json` stays in the
+clone's `.local\config\`). The Hugging Face token is the one thing kept outside the clone, by the Hub library. Model
+files are laid out and chosen as [ADR 0014](docs/adr/0014-model-files-in-two-trees-with-an-overlay.md) describes.
+
+## 7. Rules
+
+Each rule, where the code enforces it, and where it is stated. "Arch" names a section of `docs/architecture.html`.
+
+| Rule | Enforced in | Stated in |
+|---|---|---|
+| The server binds loopback only; requests are checked for Host, Origin, fetch site and a per-launch token; no CORS | `settings.py`, `server/security.py` | Arch "Browser transport"; [0001](docs/adr/0001-local-only-loopback-single-user.md) |
+| All state under `.venv\` and `.local\`; the repository commits no binary or weight | `settings.py`, `.gitignore` | Arch "Repository layout and module ownership"; [0002](docs/adr/0002-clone-local-installation-and-state.md) |
+| Every fetched file is pinned and verified by size and SHA-256 before use | `models/downloader.py`, `models/resolver.py`, `media/ffmpeg_setup.py` | Arch "Resolved Windows dependency set"; [0003](docs/adr/0003-pinned-hash-verified-dependencies-and-models.md) |
+| The director runs on the CPU; the GPU is for video; the image model shares it only when the room check passes | `steering/llama_server.py`, `imagegen/still.py`, `domain/runtime_gpu.py` | Arch "CPU isolation, model context, and performance", "Resident inference services and GPU memory custody"; [0004](docs/adr/0004-cpu-only-director-gpu-reserved-for-video.md) |
+| The app process never imports torch; requests carry paths, never bytes | the tests named in ADR 0005; `inference/protocol.py` | Arch "Worker protocol (newline-delimited JSON, one persistent child)"; [0005](docs/adr/0005-inference-in-child-processes.md) |
+| One coordinator, pure, handled under one lock, in arrival order; one GPU transaction and one director call at a time | `domain/coordinator.py`, `domain/runtime_core.py` | Arch "Render transactions and concurrency"; [0006](docs/adr/0006-pure-single-writer-scene-coordinator.md) |
+| Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
+| Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
+| A request is never recorded as an observation | `steering/scene_context.py`, `persistence/store.py` | Arch "Grounded scene record and memory budget"; [0009](docs/adr/0009-requested-and-observed-stay-apart.md) |
+| SQLite owns metadata, the filesystem owns media; one writer; numbered transactional migrations | `persistence/` | Arch "SQLite tables (minimal)", "Recovery"; [0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md) |
+| Media is removed by references, never by age; nothing held or leased is removed; the current scene stays whole | `media/gc.py`, `domain/runtime_media.py` | Arch "Continuous playback and bounded storage"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
+| A continuation starts on the frame after the previous action's last frame; nothing idle is rendered | `media/prefix.py`, `inference/recipe.py` | Arch "Seamless segments (post-S13 E)"; [0012](docs/adr/0012-seamless-segments-on-one-gapless-timeline.md) |
+| Directions queue first in, first out, at most eight; a failed one holds the queue; playback never clears it | `domain/coordinator.py`, `domain/coordinator_records.py` | Arch "Direction queue (W2)"; [0013](docs/adr/0013-directions-queue-first-in-first-out.md) |
+| Model files: two trees, overlay part by part, picks with a fallback chain; a scene never changes its model | `models/` | Arch "Video and language models contained, overlaid part by part (post-S13 L7)"; [0014](docs/adr/0014-model-files-in-two-trees-with-an-overlay.md) |
+| A model file is what its header says; an ambiguous file never activates; nothing is converted | `models/weight_formats.py`, `models/overrides.py` | Arch "Drop-in replacement rules"; [0015](docs/adr/0015-model-files-identified-by-their-headers.md) |
+| FP8 is the default; NVFP4 is picked, kept 4-bit, never the default | `inference/nvfp4.py` | Arch "Compute"; [0016](docs/adr/0016-fp8-default-nvfp4-kept-four-bit.md) |
+| A model is downloaded only after asking and loaded only when a job needs it | `models/downloads.py`, `inference/client.py` | Arch "No video model ahead of need (W18)"; [0017](docs/adr/0017-models-fetched-and-loaded-only-when-needed.md) |
+| An actor's LoRA is fused only into that actor's segments | `domain/lora_bindings.py` | Arch "Cast LoRAs per segment (L1)"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
+| A video LoRA's switch belongs to one model file; the reference adapter has no switch; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Settings > Models > Video simplified (post-S13 W39)"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
+| A retired download's files go by exact path and size; nothing is listed or walked | `models/retired.py` | Arch "Ingredients, the reference sheet maker and the Qwen image-edit downloads removed (W37)"; [0020](docs/adr/0020-retired-downloads-removed-by-exact-path.md) |
+| A keyframe is made by the user and sent with the words; nothing makes one automatically | `domain/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
+| A storyboard beat is one keyframe direction in the ordinary queue, never split | `domain/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
+
+Rules that have a section in `docs/architecture.html` and no decision record yet: segment length and parts ("Segment
+length and parts (D6)"), takes and redo ("Takes and redo (R1)"), the director's two requests ("Two director requests
+per direction (W24)"), deletes ("Deleting scenes, segments and history (X1)"), content-tagged media URLs ("Browser
+transport"), and words on the page ("Plain words, the director’s slot and Models in use (W4)").
+
+Working rules for a change:
+
+* A new kind of GPU work must be excluded against renders, image jobs and trainings, and must hold the media it reads.
+* A new revision field is a nullable column; a missing value means the behaviour before it existed.
+* A request the worker accepts must be byte for byte the earlier request when the new option is off.
+* What the page checks before sending comes from the code that enforces it (`GET /api/page-rules`).
+* No user-facing text names a slice, a bundle id or an exception class (`tests/unit/test_plain_words.py`).
+* `docs/http-api.md` lists every registered route; a new route is added there in the same commit.
+
+## 8. Tests
+
+| Tier | Where | What it uses | Run |
+|---|---|---|---|
+| Unit | `tests/unit/` | In-memory state, fakes for the director, the worker and the media port | `pytest` (the default) |
+| Contract | `tests/contract/` | Real FFmpeg, real HTTP, the fake worker pipeline, the built page in the installed Edge through Playwright | `pytest` (the default); the browser timing tests are marked `serial` |
+| Real GPU | `tests/windows_gpu/` | The RTX 5090 and the real models | `pytest -m windows_gpu`, only after a change to inference or weights |
+| Live director | marked `director_live` | The real CPU director | `pytest -m director_live` |
+| Page rules | `web/src/*.test.ts(x)` | Pure functions and a few components | vitest in `web/` |
+
+A test run refuses to import another checkout's `src` (`tests/conftest.py`, `tests/checkout.py`). `pytest -n auto` is
+opt-in. Measurement harnesses live in `dev/<unit>/` with their predeclared rule and results; they are evidence, not
+tests.
+
+## 9. Known gaps (review of 2026-11-29)
+
+Current gaps found by the architecture review, scheduled for fixing. Recorded so that nobody mistakes them for
+intended design.
+
+* **F1.** Keyframe edits and previews are outside the GPU exclusion and the media holds: the busy check ignores them,
+  an edit does not check paused renders, and a preview's inputs are not held against deletes.
+* **F2.** `SceneRuntime` is one class across thirteen modules that also hosts training, image jobs and downloads; it
+  reaches its collaborators through `getattr` probes wider than the Protocols in `domain/runtime_ports.py`, and the
+  application layer lives in `domain/` beside the pure core.
+* **F3.** A failed store write after a coordinator step leaves the coordinator ahead of the database until a restart.
+* **F4.** Slow I/O runs inside locks every reader needs: the media reclaimer and the lease journal in the runtime lock,
+  the GPU client's stop wait in its lifecycle lock.
+* **F5.** Closed by W43: a page left open across an app restart now fetches the new request token.
+* **F6.** The coordinator is read without the runtime lock in about twenty places.
+* **F7.** The published-manifest cache is first in, first out at 256 entries, and a miss verifies a bundle's files
+  twice.
+* **F8.** Some tables and per-request reads grow without bound (deleted asset rows are never purged; the state view
+  reads every record of the scene).
+* **F9.** Nothing can cancel a render in flight; stopping the app waits for it.
+
+Release hardening (licence, test fixtures, attribution of format readers, public material) is tracked separately
+and is not part of this map.
