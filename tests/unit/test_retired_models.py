@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 
 import pytest
+from huggingface_hub._local_folder import CACHEDIR_TAG_CONTENT
 
 from i_am_the_director_now.models import retired
 
@@ -51,20 +52,23 @@ def _hub_records(root: Path, folder: str, name: str) -> tuple[Path, Path]:
                   data=f"{COMMIT}\n\"etag-of-{name}\"\n1763900000.123\n".encode())  # fmt: skip
     lock = _write(root, f"{folder}/.cache/huggingface/download/{name}.lock", data=b"")
     _write(root, f"{folder}/.cache/huggingface/.gitignore", data=b"*")
-    _write(root, f"{folder}/.cache/huggingface/CACHEDIR.TAG", data=retired.HUB_CACHEDIR_TAG[1])
+    _write(root, f"{folder}/.cache/huggingface/CACHEDIR.TAG", data=CACHEDIR_TAG_CONTENT.encode())
     return meta, lock
 
 
-@pytest.fixture
-def no_listing(monkeypatch):  # noqa: ANN201
-    """Every way to list a folder fails the test: the cleanup must never list, glob or walk."""
-
+def _forbid_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
         raise AssertionError(f"a folder was listed: {args!r}")
 
     for owner, name in ((os, "scandir"), (os, "listdir"), (os, "walk"), (glob, "glob"), (glob, "iglob"),
                         (Path, "iterdir"), (Path, "glob"), (Path, "rglob"), (Path, "walk")):  # fmt: skip
         monkeypatch.setattr(owner, name, refuse)
+
+
+@pytest.fixture
+def no_listing(monkeypatch):  # noqa: ANN201
+    """Every way to list a folder fails the test: the cleanup must never list, glob or walk."""
+    _forbid_listing(monkeypatch)
 
 
 @pytest.fixture
@@ -228,6 +232,141 @@ def test_a_later_start_finishes_what_an_earlier_one_left_and_then_says_nothing(t
     assert third.summary() == ""
 
 
+# --- W37c: every form the library writes, and a kept item named once ---------------------------------------------
+
+TAG_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+
+
+def _tree(files: tuple[tuple[str, int], ...]) -> dict:
+    """A tree listing as ``_tree_cache.write_tree_cache`` writes it (an LFS file has its sha256 and size too)."""
+    return {"format_version": 1, "files": {
+        name: ({"size": size, "blob_id": "0" * 40, "lfs_sha256": "a" * 64, "lfs_size": size} if size > 10**6
+               else {"size": size, "blob_id": "0" * 40}) for name, size in sorted(files)}}  # fmt: skip
+
+
+def test_the_records_the_installed_library_writes_go_and_their_folders_with_them(tmp_path, monkeypatch) -> None:
+    """The records written here by the pinned ``huggingface_hub`` itself (``_local_folder``, ``_tree_cache``), not
+    copies of its constants. On Windows the cache directory tag is written in text mode: CRLF, 195 bytes, which W37b
+    refused on the Owner's machine. A file lock (``filelock``, the library's ``WeakFileLock``) holds no bytes, so one
+    a stopped download leaves is empty."""
+    from filelock import FileLock
+    from huggingface_hub import _local_folder, _tree_cache
+
+    models = tmp_path / "models"
+    local = models / QWEN
+    for name in ("README.md", "processor/tokenizer.json"):
+        _local_folder.write_download_metadata(local, name, COMMIT, f'"etag-{len(name)}"')
+    hub = local / ".cache" / "huggingface"
+    expected = CACHEDIR_TAG_CONTENT.encode()
+    if os.name == "nt":
+        expected = expected.replace(b"\n", b"\r\n")
+    assert (hub / "CACHEDIR.TAG").read_bytes() == expected and (hub / ".gitignore").read_bytes() == b"*"
+    entries = {name: _tree_cache.TreeCacheEntry(**info) for name, info in _tree(retired.QWEN_REPO)["files"].items()}
+    _tree_cache.write_tree_cache(_tree_cache.tree_cache_folder_for_local_dir(str(local)),
+                                 retired.RETIRED_REVISIONS[QWEN], entries)  # fmt: skip
+    tree = hub / "trees" / f"{retired.RETIRED_REVISIONS[QWEN]}.json"
+    assert tree.is_file()
+    lock = FileLock(str(hub / "download" / "README.md.lock"))
+    with lock:
+        held = os.path.getsize(lock.lock_file)
+    assert held == 0
+    (hub / "download" / "README.md.lock").write_bytes(b"")  # what a stopped download leaves
+    _forbid_listing(monkeypatch)
+    done = retired.remove_retired(models)
+    assert not (models / QWEN).exists(), done
+    assert done.kept == [] and done.folders_kept == []
+    assert set(done.records) == {f"{QWEN}/.cache/huggingface/{p}" for p in (
+        "download/README.md.metadata", "download/README.md.lock", "download/processor/tokenizer.json.metadata",
+        ".gitignore", "CACHEDIR.TAG", f"trees/{retired.RETIRED_REVISIONS[QWEN]}.json")}  # fmt: skip
+    assert f"{QWEN}/.cache/huggingface/trees" in done.folders_removed
+
+
+@pytest.mark.parametrize(("data", "known"), [
+    (CACHEDIR_TAG_CONTENT.encode(), True),  # the library's constant (LF)
+    (CACHEDIR_TAG_CONTENT.encode().replace(b"\n", b"\r\n"), True),  # as the library writes it on Windows
+    (TAG_SIGNATURE, True),
+    (TAG_SIGNATURE + b"\n# This file is a cache directory tag created by another tool.\n", True),
+    (TAG_SIGNATURE + b" and more\n", False),
+    (b"# a comment first\n" + TAG_SIGNATURE + b"\n", False),
+    (TAG_SIGNATURE.lower() + b"\n", False),
+    (b"Signature: something else\n", False),
+    (b"", False),
+])  # fmt: skip
+def test_a_cache_directory_tag_is_known_by_its_signature_line(data: bytes, known: bool) -> None:
+    assert retired.is_cachedir_tag(data) is known
+
+
+def test_a_cache_directory_tag_goes_by_its_signature_within_the_size_bound(tmp_path, no_listing) -> None:
+    models = tmp_path / "models"
+    crlf = _write(models, f"{QWEN}/.cache/huggingface/CACHEDIR.TAG",
+                  data=CACHEDIR_TAG_CONTENT.encode().replace(b"\n", b"\r\n"))  # fmt: skip
+    big = _write(models, f"{ANGLES}/.cache/huggingface/CACHEDIR.TAG", data=TAG_SIGNATURE + b"\n" + b"#" * 5000)
+    done = retired.remove_retired(models)
+    assert not crlf.exists() and not (models / QWEN / ".cache").exists()
+    assert big.exists() and done.kept == [(f"{ANGLES}/.cache/huggingface/CACHEDIR.TAG",
+                                           "not the record the app knows by that name")]  # fmt: skip
+
+
+@pytest.mark.parametrize(("data", "known"), [
+    (b"*", True), (b"*\n", True), (b"*\r\n", True), (b"*\n!keep-me\n", False), (b"", False), (b"**", False),
+])  # fmt: skip
+def test_the_librarys_gitignore_is_known_with_or_without_a_line_end(data: bytes, known: bool) -> None:
+    assert retired.is_gitignore(data) is known
+
+
+def test_a_tree_listing_goes_only_in_the_librarys_form_for_that_repository(tmp_path, no_listing) -> None:
+    """``.cache/huggingface/trees/<revision>.json`` at the pinned revision: every entry a file of that repository with
+    its size; anything else is kept and named, and a listing under another name is never looked for."""
+    files = retired.ANGLES_REPO
+    good = json.dumps(_tree(files), indent=1).encode()
+    assert retired.is_tree_listing(good, files)
+    assert retired.is_tree_listing(json.dumps(_tree(files[:2])).encode(), files)  # a part of the repository
+    bad = [_tree((*files, ("my-notes.txt", 20))), _tree(((files[0][0], files[0][1] + 1),)),
+           {**_tree(files), "format_version": 2}, {**_tree(files), "format_version": True},
+           {**_tree(files), "mine": 1}, {"format_version": 1, "files": {}}]
+    with_key = _tree(files)
+    with_key["files"][files[0][0]]["note"] = "mine"
+    bad.append(with_key)
+    assert not any(retired.is_tree_listing(json.dumps(b).encode(), files) for b in bad)
+    assert not retired.is_tree_listing(b"{not json", files) and not retired.is_tree_listing(good, retired.QWEN_REPO)
+    models = tmp_path / "models"
+    tree = _write(models, f"{ANGLES}/.cache/huggingface/trees/{retired.RETIRED_REVISIONS[ANGLES]}.json", data=good)
+    mine = _write(models, f"{QWEN}/.cache/huggingface/trees/{retired.RETIRED_REVISIONS[QWEN]}.json",
+                  data=json.dumps(bad[0]).encode())  # fmt: skip
+    other = _write(models, f"{LIGHTNING}/.cache/huggingface/trees/{'1' * 40}.json", data=good)
+    done = retired.remove_retired(models)
+    assert not tree.exists() and not (models / ANGLES).exists() and mine.exists() and other.exists()
+    assert done.kept == [(f"{QWEN}/.cache/huggingface/trees/{retired.RETIRED_REVISIONS[QWEN]}.json",
+                          "not the record the app knows by that name")]  # fmt: skip
+    assert done.folders_kept == [QWEN]  # the lightning folder sits inside it, kept with it
+
+
+def test_a_kept_item_is_named_on_the_start_that_removes_and_not_on_the_next(tmp_path, monkeypatch, caplog) -> None:
+    """The Owner's run: the second start repeated the "kept ..." note. Now what is kept is named beside what a start
+    removed; a start that removes nothing says nothing (log and Settings > Storage), though the item is still there."""
+    from i_am_the_director_now import __main__ as main_module
+    from i_am_the_director_now.models import layout
+    from i_am_the_director_now.settings import Settings
+
+    settings = Settings(repo_root=tmp_path / "clone", port=8799)
+    models = layout.models_root(settings)
+    _write(models, README, _size(README))
+    mine = _write(models, f"{QWEN}/.cache/huggingface/CACHEDIR.TAG", data=b"my own tag\n")
+    monkeypatch.setattr(retired, "_last", [])
+    with caplog.at_level(logging.INFO, logger=main_module.log.name):
+        first = main_module.remove_retired_models(settings)
+    assert first.startswith("Ingredients and the Qwen image-edit models were removed from the app: removed 1 retired")
+    assert "kept .local\\models\\downloaded\\image\\qwen-image-edit-2511\\.cache\\huggingface\\CACHEDIR.TAG (not the " \
+           "record the app knows by that name)" in first and "kept the folder(s) " in first  # fmt: skip
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=main_module.log.name):
+        second = main_module.remove_retired_models(settings)
+    assert second == "" and "kept" not in caplog.text and retired.notices() == [first]
+    assert mine.exists()
+    again = retired.remove_retired(models)
+    assert again.kept and again.folders_kept and again.summary() == ""  # still kept, not named again
+
+
 # --- outside the folders: bundles.json and model-hashes.json ------------------------------------------------------
 
 
@@ -293,6 +432,8 @@ def test_the_tables_name_only_the_retired_repositories_and_none_of_the_kept_mode
     assert len(retired.LOCKED) == 40 and retired.LOCKED <= set(places)
     tops = [folder for folder, _ in retired.RETIRED_REPOS]
     assert all(any(p.startswith(t + "/") for t in tops) for p in places)
+    assert set(retired.RETIRED_REVISIONS) == set(tops)  # each folder's tree listing name: its pinned revision
+    assert all(len(rev) == 40 and int(rev, 16) >= 0 for rev in retired.RETIRED_REVISIONS.values())
     lock = json.loads((REPO / "models.lock.json").read_text(encoding="utf-8"))["bundles"]
     assert not set(retired.RETIRED_BUNDLES) & set(lock)
     kept = {f"downloaded/{e['target']}/{f['path']}" for e in lock.values() if "target" in e for f in e["files"]}

@@ -16,9 +16,13 @@ whole-repository download places, such as ``.gitattributes``). Beside them (W37b
   downloaded into the folder itself, before W11 put a staging folder in between): per file
   ``.cache/huggingface/download/<file>.metadata`` (``get_local_download_paths``: three lines, the commit, the etag,
   a time) and its ``.lock`` (``metadata_path.with_suffix(".lock")``, empty), and per folder
-  ``.cache/huggingface/.gitignore`` (``*``), ``.cache/huggingface/CACHEDIR.TAG`` (``CACHEDIR_TAG_CONTENT``) and
-  ``.cache/huggingface/.gitignore.lock`` (empty); the app's own staging folder ``.cache/staging`` (``downloader.
-  STAGING``, emptied by every download);
+  ``.cache/huggingface/.gitignore`` (``*``), ``.cache/huggingface/CACHEDIR.TAG`` (any file whose first line is the
+  cache directory tag signature: the library writes ``CACHEDIR_TAG_CONTENT`` in text mode, so on Windows with CRLF,
+  W37c), ``.cache/huggingface/.gitignore.lock`` (empty) and ``.cache/huggingface/trees/<revision>.json``
+  (``_tree_cache.py``, a ``snapshot_download`` there: the repository's tree listing at the pinned revision, W37c);
+  the app's own staging folder ``.cache/staging`` (``downloader.STAGING``, emptied by every download). Not known by
+  name, so kept (and their folder named): an interrupted download's ``<hash>.<etag>.<random>.incomplete``, the
+  library's ``tmp_<uuid>`` probe and a ``trees/tmp*.tmp``, all random names the library deletes itself;
 * the ``manifest.toml`` I7 wrote beside the Ingredients LoRA (``kind = "reference-sheet"``, ``base_model``,
   ``strength``): deleted only when it parses and declares that kind with no key but the LoRA manifest's;
 * outside the folders (:func:`forget_records`): the retired bundles' entries in ``.local\\models\\bundles.json``
@@ -33,11 +37,13 @@ when the folder is not empty: a folder holding something the app does not know i
 listed, globbed or walked, nothing else under ``.local\\models`` is touched, and a later start finishes what an
 earlier one left (the big files gone, the records still there).
 
-One log line at the start and a note in Settings > Storage (:func:`notices`) say what was removed and what was kept.
+One log line at the start and a note in Settings > Storage (:func:`notices`) say what was removed and what was kept;
+what is kept is named only on a start that removed something, so a later start with nothing to remove says nothing.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -58,18 +64,19 @@ RETIRED_BUNDLES = ("qwen-image-edit-2511", "qwen-image-edit-2511-multiple-angles
 
 HUB_DIR = ".cache/huggingface"  # huggingface_hub _local_folder._huggingface_dir
 HUB_DOWNLOAD = f"{HUB_DIR}/download"
-HUB_GITIGNORE = (f"{HUB_DIR}/.gitignore", b"*")
-HUB_CACHEDIR_TAG = (f"{HUB_DIR}/CACHEDIR.TAG", (b"Signature: 8a477f597d28d172789f06886806bc55\n"
-                                              b"# This file is a cache directory tag created by huggingface_hub.\n"
-                                              b"# For information about cache directory tags, see:\n"
-                                              b"#\thttps://bford.info/cachedir/\n"))  # fmt: skip
+HUB_GITIGNORE = f"{HUB_DIR}/.gitignore"  # _huggingface_dir: write_text("*")
+HUB_CACHEDIR_TAG = f"{HUB_DIR}/CACHEDIR.TAG"  # _create_cachedir_tag: write_text(CACHEDIR_TAG_CONTENT), text mode
+CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"  # the cache directory tagging spec's first line
+HUB_TREES = f"{HUB_DIR}/trees"  # _tree_cache._tree_cache_path: trees/<commit>.json (snapshot_download, W37c)
 HUB_EMPTY = (f"{HUB_DIR}/.gitignore.lock",)
 STAGING = ".cache/staging"  # models.downloader.STAGING
 LORA_MANIFEST = "manifest.toml"
 LORA_MANIFEST_KEYS = frozenset({"kind", "base_model", "strength", "trigger", "source", "notes"})
 RETIRED_KIND = "reference-sheet"
-_RECORD_MAX = 4096  # a download record or the I7 manifest is a few lines
+_RECORD_MAX = 4096  # a download record, a cache directory tag or the I7 manifest is a few lines
+_TREE_MAX = 256 * 1024  # a tree listing: one JSON entry per repository file (the Lightning repository's 72: ~25 KB)
 _METADATA = re.compile(rb"\A[0-9a-f]{40}\r?\n[^\r\n]+\r?\n[0-9]+(\.[0-9]+)?\r?\n?\Z")
+_TREE_KEYS = frozenset({"size", "blob_id", "lfs_sha256", "lfs_size", "xet_hash"})  # _tree_cache.TreeCacheEntry.to_json
 
 # The four repositories' files at their pinned revisions, with their sizes: the Hub's listing at that revision
 # (``/api/models/<repo>/revision/<sha>?blobs=true``, read 2026-11-29; the lock's files and sizes are among them).
@@ -211,6 +218,12 @@ RETIRED_REPOS: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = (
     (QWEN, QWEN_REPO), (QWEN_ANGLES, ANGLES_REPO), (QWEN_LIGHTNING, LIGHTNING_REPO), (INGREDIENTS, INGREDIENTS_REPO),
     (INGREDIENTS_I7, INGREDIENTS_REPO),
 )  # fmt: skip
+# Each folder's pinned revision (the tables' revisions above): the name of the library's tree listing there.
+RETIRED_REVISIONS: dict[str, str] = {
+    QWEN: "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9", QWEN_ANGLES: "e3066224ab74263f4a5b6179cd1a3b0a15577e44",
+    QWEN_LIGHTNING: "107d238d68b8387e32843d0b4a2e24ceb0d3ad86", INGREDIENTS: "5f83f6f7e5e6cd6eadfade02a57f03b9212d6434",
+    INGREDIENTS_I7: "5f83f6f7e5e6cd6eadfade02a57f03b9212d6434",
+}  # fmt: skip
 # The files models.lock.json had for the four bundles at e756056 (each one of the repositories' files above).
 LOCKED = frozenset({
     *(f"{QWEN}/{name}" for name, _ in QWEN_REPO if name != ".gitattributes"),
@@ -230,7 +243,8 @@ def _folders() -> tuple[str, ...]:
     lora\\``)."""
     found: set[str] = {f"{QWEN}/lora"}
     for folder, files in RETIRED_REPOS:
-        found |= {folder, f"{folder}/.cache", f"{folder}/{HUB_DIR}", f"{folder}/{HUB_DOWNLOAD}", f"{folder}/{STAGING}"}
+        found |= {folder, f"{folder}/.cache", f"{folder}/{HUB_DIR}", f"{folder}/{HUB_DOWNLOAD}",
+                  f"{folder}/{HUB_TREES}", f"{folder}/{STAGING}"}  # fmt: skip
         for name, _ in files:
             parts = name.split("/")[:-1]
             for i in range(1, len(parts) + 1):
@@ -256,9 +270,11 @@ class Removal:
         return sum(size for _, size in self.removed)
 
     def summary(self) -> str:
-        """The one plain line for the log and Settings > Storage; empty when there is nothing to say (every start
-        after the one that finished: a folder left over is named only with a removal, a kept file every time)."""
-        if not (self.removed or self.records or self.kept or self.folders_removed):
+        """The one plain line for the log and Settings > Storage; empty when this start removed nothing. What is kept
+        (a file, a record, a folder) is named only beside a removal: the start that first finds the retired
+        downloads names everything it left, and a later start that finds only the same kept items says nothing
+        (W37c; before, every start repeated them)."""
+        if not (self.removed or self.records or self.folders_removed):
             return ""
         parts = []
         if self.removed:
@@ -355,22 +371,23 @@ def _remove_file(root: Path, place: str, size: int, out: Removal) -> bool:
     return False
 
 
-def _read_small(root: Path, place: str) -> bytes | None:
+def _read_small(root: Path, place: str, bound: int = _RECORD_MAX) -> bytes | None:
     try:
         with open(root / place, "rb") as handle:
-            return handle.read(_RECORD_MAX + 1)
+            return handle.read(bound + 1)
     except OSError:
         return None
 
 
-def _remove_record(root: Path, place: str, out: Removal, accept) -> None:  # noqa: ANN001
-    """A record at ``place``: deleted when ``accept(its bytes)`` says it is the record named (else kept and named)."""
+def _remove_record(root: Path, place: str, out: Removal, accept, bound: int = _RECORD_MAX) -> None:  # noqa: ANN001
+    """A record at ``place``: deleted when it is at most ``bound`` bytes and ``accept(its bytes)`` says it is the
+    record named (else kept and named)."""
     info, why = _plain_file(root, place)
     if info is None:
         if why is not None:
             out.kept.append((place, why))
         return
-    data = _read_small(root, place) if info.st_size <= _RECORD_MAX else None
+    data = _read_small(root, place, bound) if info.st_size <= bound else None
     if data is None or not accept(data):
         out.kept.append((place, "not the record the app knows by that name"))
         return
@@ -384,6 +401,44 @@ def _is_metadata(data: bytes) -> bool:
 
 def _is_empty(data: bytes) -> bool:
     return data == b""
+
+
+def is_gitignore(data: bytes) -> bool:
+    """The library's ``.cache/huggingface/.gitignore``: ``*`` (``write_text("*")``), or that line with a line end."""
+    return data in (b"*", b"*\n", b"*\r\n")
+
+
+def is_cachedir_tag(data: bytes) -> bool:
+    """A cache directory tag (https://bford.info/cachedir/): its first line is the spec's signature, whatever
+    follows (the library writes it in text mode: on Windows with CRLF line ends, 195 bytes, not the constant's 191).
+    The size bound is :func:`_remove_record`'s."""
+    first = data.split(b"\n", 1)[0]
+    return first.removesuffix(b"\r") == CACHEDIR_SIGNATURE
+
+
+def is_tree_listing(data: bytes, files: Iterable[tuple[str, int]]) -> bool:
+    """The library's tree listing of a repository at a commit (``_tree_cache.write_tree_cache``, written by
+    ``snapshot_download`` into ``<local_dir>/.cache/huggingface/trees/<commit>.json``): JSON with exactly
+    ``format_version`` 1 and ``files``, at least one entry, each a file of ``files`` (that repository at its pinned
+    revision) with its size, and no key but a tree entry's."""
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(parsed, dict) or set(parsed) != {"format_version", "files"}:
+        return False
+    if type(parsed["format_version"]) is not int or parsed["format_version"] != 1:  # not True either
+        return False
+    entries, sizes = parsed["files"], dict(files)
+    if not isinstance(entries, dict) or not entries:
+        return False
+    for name, info in entries.items():
+        if not isinstance(info, dict) or not {"size", "blob_id"} <= set(info) <= _TREE_KEYS:
+            return False
+        size = info["size"]
+        if not isinstance(size, int) or isinstance(size, bool) or sizes.get(name) != size:
+            return False
+    return True
 
 
 def is_retired_manifest(data: bytes) -> bool:
@@ -406,10 +461,14 @@ def remove_retired(models_root: Path, elsewhere: Iterable[tuple[str, int]] = ())
             if _remove_file(root, f"{folder}/{name}", size, out):  # its record goes once the file is gone
                 _remove_record(root, f"{folder}/{HUB_DOWNLOAD}/{name}.metadata", out, _is_metadata)
                 _remove_record(root, f"{folder}/{HUB_DOWNLOAD}/{name}.lock", out, _is_empty)
-        _remove_record(root, f"{folder}/{HUB_GITIGNORE[0]}", out, lambda data: data == HUB_GITIGNORE[1])
-        _remove_record(root, f"{folder}/{HUB_CACHEDIR_TAG[0]}", out, lambda data: data == HUB_CACHEDIR_TAG[1])
+        _remove_record(root, f"{folder}/{HUB_GITIGNORE}", out, is_gitignore)
+        _remove_record(root, f"{folder}/{HUB_CACHEDIR_TAG}", out, is_cachedir_tag)
         for place in HUB_EMPTY:
             _remove_record(root, f"{folder}/{place}", out, _is_empty)
+        revision = RETIRED_REVISIONS.get(folder)
+        if revision is not None:
+            _remove_record(root, f"{folder}/{HUB_TREES}/{revision}.json", out,
+                           lambda data, files=files: is_tree_listing(data, files), _TREE_MAX)  # fmt: skip
     for folder in (INGREDIENTS, INGREDIENTS_I7):
         _remove_record(root, f"{folder}/{LORA_MANIFEST}", out, is_retired_manifest)
     known = {p for p, _ in RETIRED_FILES}

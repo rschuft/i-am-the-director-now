@@ -90,7 +90,7 @@ def _no_real_hugging_face_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
 def _retired_files_only_in_scratch(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """W37, W37b: no test deletes a retired model file or rewrites a model record outside pytest's scratch folder:
     ``models.retired.remove_retired`` and ``forget_records`` refuse any other place (such as the clone's real
-    ``.local\models``, or a junction to an Owner's models folder) before they look at anything. Compared as written
+    ``.local\\models``, or a junction to an Owner's models folder) before they look at anything. Compared as written
     (``abspath``), never resolved through a link."""
     import os
 
