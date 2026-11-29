@@ -1,7 +1,7 @@
 # I Am the Director Now
 
 A local video director for Windows. Give it a starting image, then type what happens next. Each
-direction becomes a short segment (2-10 s, as long as its action, with sound) that continues exactly
+direction becomes a short segment (2-20 s, as long as its action, with sound) that continues exactly
 where the last one ended, so the scene grows into one continuous movie while it plays.
 
 A small CPU director (Gemma 4 E2B via llama.cpp) turns your words into a detailed prompt; the official
@@ -87,12 +87,12 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 
 | When | Model | Yes | No |
 |---|---|---|---|
-| A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at 10 s, and its notes say so; asked again at the next scene |
+| A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at the longest length (Settings), and its notes say so; asked again at the next scene |
 | *Preserve styling* turned on (the scene's switch, the new scene's, or one direction's) | FLUX.2 [klein] 4B (16 GB) | the switch turns on (the direction is sent) after the download | the switch stays off (the direction is sent without it) |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
 | *Identity hold* turned on | Licon MSR V2 | it turns on after the download, without restarting the app | it stays off |
 | A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
-| The app restarted with directions waiting in a scene that never answered the length question | the length model (4 MB) | the waiting directions render after the download, with predicted lengths | they render at 10 s, and their notes say so |
+| The app restarted with directions waiting in a scene that never answered the length question | the length model (4 MB) | the waiting directions render after the download, with predicted lengths | they render at the longest length (Settings), and their notes say so |
 | *Train LoRA* | the dev transformer, the training environment (about 80 MB of Python packages and the LTX-2 trainer, built once) and, for most Photo backgrounds, BiRefNet and the director | the training starts after the download | no training |
 | A direction or a new scene with the director on, *Retry*, a Cast photo's caption (or *Draft again*) | the director's model (about 4 GB), when setup did not fetch it | the director starts on it (no restart) and what you asked for goes ahead; waiting captions are drafted | nothing that needs the director happens and the message says so; the director off still sends your words as typed |
 
@@ -233,7 +233,11 @@ use: yourself, people who agreed, or fictional characters.
 ## Settings
 
 - **General**: the render size for the next new scene (768×448 by default; larger is sharper and
-  slower), and *Split directions into parts* (one segment per action, off by default).
+  slower); *Segment length*: the *Longest segment* (2-20 s, 20 s by default) and *Predict length from
+  the prompt* (on by default: each segment is as long as its action, up to the longest; off: every segment
+  is the longest), both from the next segment (a longer segment takes longer to make; the director is told
+  the length so it writes enough action); and *Split directions into parts* (one segment per action, off
+  by default).
 - **Identity and look**: *Identity hold* (condition renders on the reference images; the same switch
   is in the References panels) and *Hold opening look* (keep the opening's brightness and colour). Both
   are experimental and off: neither stopped faces drifting in its measurement.

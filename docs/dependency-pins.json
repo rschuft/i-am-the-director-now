@@ -122,7 +122,7 @@
       "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
       "gated": true,
       "optional": true,
-      "note": "post-S13 D6: the official LTX-2.5 duration head (upstream ltx_core.duration_head), 3,843,690 bytes, LTX-2.x Community License; without it every segment renders the 10 s fallback length",
+      "note": "post-S13 D6: the official LTX-2.5 duration head (upstream ltx_core.duration_head), 3,843,690 bytes, LTX-2.x Community License; without it every segment renders the fallback length (10 s in D6; since post-S13 W38 the longest-segment setting, 20 s by default)",
       "files": [
         "model_patches/ltx-2.5-duration-head-bf16.safetensors"
       ]
