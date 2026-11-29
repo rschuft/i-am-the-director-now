@@ -98,7 +98,11 @@ def test_each_mode_accepts_only_a_render_that_publishes_a_valid_length() -> None
     prefix = MotionPrefix(ACTION, 263, 24, recipe.MOTION_PREFIX_STRENGTH)
     with pytest.raises(ProtocolError, match="513 frames"):
         RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=513, **_common())
-    assert RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=505, **_common()).output_frames == 480
+    # W38c: no render above 481 frames (the model's 20 s position range): a continuation with a prefix publishes 456.
+    assert RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=481, **_common()).output_frames == 456
+    for frames in (489, 505):
+        with pytest.raises(ProtocolError, match=f"{frames} frames"):
+            RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=frames, **_common())
     assert RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=73, **_common()).output_frames == 48
 
 

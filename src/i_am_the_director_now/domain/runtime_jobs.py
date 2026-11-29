@@ -142,25 +142,38 @@ class JobsMixin:
     def _staging_dir(self, job_id: str) -> Path:
         return self.media.staging_root / job_id
 
-    def _segment_length(self, effect_id: int, job: Any, prompt: str) -> tuple[int, dict[str, Any]]:
-        """The published length of this render and its record (``recipe_json["length"]``)."""
+    def _segment_length(self, effect_id: int, job: Any, prompt: str, *,
+                        prefix: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
+        """The published length of this render and its record (``recipe_json["length"]``). ``prefix``: the render
+        carries a motion prefix (W38c: it then publishes at most ``recipe.max_published(prefix=True)``, 19 s)."""
         fps = job.profile.fps
         redo = job.redo
+        limit = recipe.max_published(prefix=prefix)
 
         def chosen(frames: int, source: str, **extra: Any) -> tuple[int, dict[str, Any]]:
             return frames, {"frames": frames, "seconds": round(frames / fps, 3), "source": source, **extra}
 
+        def cap(frames: int) -> tuple[int, dict[str, Any]]:
+            """W38c: ``frames`` within the model's 20 s range, and the record of the cap when it applied."""
+            if frames <= limit:
+                return frames, {}
+            return limit, {"cap": {"frames": limit, "from": frames, "reason": recipe.CONTINUATION_CAP_REASON}}
+
         if redo is not None and redo.mode is RedoMode.BODY:
+            # Never capped: the body keeps its take's length to end where the take ended (a take longer than the cap
+            # with a motion prefix is refused when the redo is asked for, SceneRuntime._redo_spec).
             return chosen(redo.frames or recipe.SEGMENT_FRAMES, "take",
                           reason="a body redo keeps its take's length")  # fmt: skip
         if self.fixed_length is not None:
-            return chosen(self.fixed_length, "fixed", reason="a fixed length (test or harness)")
+            frames, note = cap(self.fixed_length)
+            return chosen(frames, "fixed", reason="a fixed length (test or harness)", **note)
         # W38: the longest segment (a setting) caps a prediction and is the length without one.
         longest, predicting = self._length_setting()
         longest_s = longest // fps
 
         def capped(frames: int, source: str, **extra: Any) -> tuple[int, dict[str, Any]]:
-            return chosen(frames, source, **extra, longest_s=longest_s)
+            frames, note = cap(frames)
+            return chosen(frames, source, **extra, longest_s=longest_s, **note)
 
         if not predicting:
             return capped(longest, LENGTH_LONGEST, reason=PREDICT_OFF)
@@ -288,7 +301,14 @@ class JobsMixin:
             if room is not None:
                 recipe_rec["gpu_room"] = room
             # The segment's length, predicted for the exact prompt this request renders.
-            frames, length_rec = self._segment_length(effect.effect_id, job, common.get("prompt", job.prompt))
+            # W38c: whether the render carries a motion prefix bounds its length, so the prefix is chosen first (the
+            # same choice the request below sends).
+            choice = None
+            if job.render_mode != "seeded_opening":
+                choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
+            carries = choice is not None and choice.prefix is not None
+            frames, length_rec = self._segment_length(effect.effect_id, job, common.get("prompt", job.prompt),
+                                                      prefix=carries)  # fmt: skip
             recipe_rec["length"] = length_rec
             common["output_frames"] = frames
             self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, "accepted"),
@@ -311,15 +331,15 @@ class JobsMixin:
                 record = choice.record
             elif hold is not None and "reference_adapter" in hold:
                 # The adapter's references replace the scene reference guide; the motion prefix stays.
-                choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
+                assert choice is not None
                 reference = no_reference("replaced by the reference adapter (identity hold)")
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
                 record = {**choice.record, "reference": reference.record}
                 recipe_rec["replaced_guide"] = job.reference is not None
             else:
                 # The previous action's tail, the frames that played just before this
-                # segment; without one (an image-only scene's first segment) the anchor alone.
-                choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
+                # segment; without one (an image-only scene's first segment) the anchor alone (chosen above).
+                assert choice is not None
                 # The scene's reference frame as an out-of-clip guide, when it verifies.
                 ref = job.reference
                 reference = choose_reference(

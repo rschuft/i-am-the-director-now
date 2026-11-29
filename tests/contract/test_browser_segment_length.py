@@ -66,9 +66,10 @@ def test_the_longest_segment_and_predicting_are_settings_in_plain_words(edge, cl
         _settled(page, switch, True)
         expect(switch).to_contain_text("Predict length from the prompt on")
         note = page.get_by_test_id("segment-length-note")
-        expect(note).to_have_text("On: each new segment is as long as its action, from 2 s up to 20 s; when its length "
-                                  "can't be predicted it is 20 s. From the next segment; a segment being made keeps "
-                                  "its length.")  # fmt: skip
+        # W38c: a continuing segment is at most 19 s, said in one clause.
+        expect(note).to_have_text("On: each new segment is as long as its action, from 2 s up to 20 s (a continuing "
+                                  "segment up to 19 s); when its length can't be predicted it is the longest. From "
+                                  "the next segment; a segment being made keeps its length.")  # fmt: skip
         expect(page.get_by_test_id("split-note")).to_contain_text("one segment of 2–20 s, as long as its action")
         _shot(page, "settings-default")
 

@@ -108,9 +108,17 @@ describe("parts of a direction", () => {
     expect(splitNote({ ...fixed, enabled: true })).toContain("up to 4 segments of 12 s, played in order");
     const setting = { longest_s: 20, predict: true, choices_s: [2, 20], min_s: 2 };
     expect(segmentLengthNote(setting)).toBe(
-      "On: each new segment is as long as its action, from 2 s up to 20 s; when its length can't be predicted it is 20 s.",
+      "On: each new segment is as long as its action, from 2 s up to 20 s; when its length can't be predicted it is the longest.",
     );
     expect(segmentLengthNote({ ...setting, longest_s: 8, predict: false })).toBe("Off: every new segment is 8 s.");
+    // W38c: a continuing segment is at most 19 s, said once the longest is above it.
+    const capped = { ...setting, continuation_max_s: 19 };
+    expect(segmentLengthNote(capped)).toBe(
+      "On: each new segment is as long as its action, from 2 s up to 20 s (a continuing segment up to 19 s); " +
+        "when its length can't be predicted it is the longest.",
+    );
+    expect(segmentLengthNote({ ...capped, predict: false })).toBe("Off: every new segment is 20 s (a continuing segment 19 s).");
+    expect(segmentLengthNote({ ...capped, longest_s: 19, predict: false })).toBe("Off: every new segment is 19 s.");
     expect(segmentLengthNote(null)).toBe("");
     const reason = "Predict length from the prompt is off (Settings), so every segment is the longest";
     const longest = { frames: 480, seconds: 20, source: "longest", reason, longest_s: 20 };

@@ -80,6 +80,22 @@ PREDICT_LENGTH_DEFAULT = True  # predict each segment's length from its prompt (
 LENGTHS: tuple[int, ...] = tuple(range(LENGTH_MIN_FRAMES, LENGTH_MAX_FRAMES + 1, LENGTH_STEP_FRAMES))
 SEGMENT_LENGTHS: tuple[int, ...] = LENGTHS  # every published length a request may carry (the pre-D6 288 among them)
 LENGTH_HEAD = "ltx-2.5-duration-head"  # the upstream head the prediction comes from (recorded per segment)
+# Post-S13 W38c (the supervisor's decision: stay inside the trained range, never extrapolate): no render exceeds 481
+# frames (8 * 60 + 1). LTX-2.5's temporal RoPE positions are seconds (pixel frame / fps, ltx_core/tools.py:168-173)
+# divided by ``positional_embedding_max_pos[0]`` = 20 (the checkpoint config; upstream's default,
+# ltx_core/model/transformer/model.py:101-102, rope.py:138-146 and 150-164): a 481-frame render's last latent sits at
+# 19.875 s, a 505-frame one at 20.875 s (beyond). Upstream's own longest shot is 20 s
+# (ltx_pipelines/utils/blocks/duration_predictor.py:74-75). An opening publishes up to 480 frames (481 - 1); a
+# continuation that carries the 24-frame motion prefix and its anchor publishes up to 456 (481 - 25, 19 s).
+MAX_RENDER_FRAMES = 481
+CONTINUATION_CAP_REASON = "the model's 20 s range includes the 1 s a continuation carries over"
+
+
+def max_published(*, prefix: bool, prefix_frames: int | None = None) -> int:
+    """The longest published length a render may have (W38c): :data:`MAX_RENDER_FRAMES` less what it drops (the
+    motion prefix and its anchor, or the frame an opening drops)."""
+    lead = (MOTION_PREFIX_FRAMES if prefix_frames is None else prefix_frames) + 1 if prefix else 1
+    return MAX_RENDER_FRAMES - lead
 
 
 def check_segment_frames(frames: int) -> int:
@@ -103,14 +119,21 @@ def longest_frames(seconds: int = LONGEST_DEFAULT_S, fps: int = FPS) -> int:
     return check_segment_frames(check_longest_s(seconds) * fps)
 
 
-def snap_length(seconds: float, fps: int = FPS, *, longest: int = LENGTH_MAX_FRAMES) -> int:
+def length_limit(longest: int = LENGTH_MAX_FRAMES, *, prefix: bool = False) -> int:
+    """The longest a new segment may publish: the longest-segment setting (``longest`` frames, a valid length),
+    capped at :func:`max_published` for a render with (``prefix``) or without a motion prefix (W38c)."""
+    return min(check_segment_frames(longest), max_published(prefix=prefix))
+
+
+def snap_length(seconds: float, fps: int = FPS, *, longest: int = LENGTH_MAX_FRAMES, prefix: bool = False) -> int:
     """The valid published length (:data:`LENGTHS`) nearest to ``seconds``, clamped to 2 s .. ``longest`` frames (a
-    valid length; the longest-segment setting); ties round up."""
+    valid length; the longest-segment setting) and, W38c, to what a render with (``prefix``) or without a motion
+    prefix may publish (:func:`length_limit`); ties round up."""
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds != seconds or seconds < 0:
         raise ValueError(f"a predicted length is a non-negative number of seconds, got {seconds!r}")
-    check_segment_frames(longest)
-    steps = int(seconds * fps / LENGTH_STEP_FRAMES + 0.5) if seconds != float("inf") else longest
-    return min(longest, max(LENGTH_MIN_FRAMES, steps * LENGTH_STEP_FRAMES))
+    limit = length_limit(longest, prefix=prefix)
+    steps = int(seconds * fps / LENGTH_STEP_FRAMES + 0.5) if seconds != float("inf") else limit
+    return min(limit, max(LENGTH_MIN_FRAMES, steps * LENGTH_STEP_FRAMES))
 
 
 def redo_tail_start(output_frames: int) -> int:
@@ -327,9 +350,14 @@ def check_size(width: int, height: int) -> tuple[int, int]:
 
 def render_frames(*, prefix: bool, output_frames: int = SEGMENT_FRAMES, prefix_frames: int = MOTION_PREFIX_FRAMES) -> int:
     """How many frames a segment of ``output_frames`` published frames renders: with a motion prefix (its frames and
-    the anchor are dropped), or without one (the last decoded frame is dropped). Per segment."""
+    the anchor are dropped), or without one (the last decoded frame is dropped). Per segment; never more than
+    :data:`MAX_RENDER_FRAMES` (W38c: ``ValueError``)."""
     check_segment_frames(output_frames)
-    return output_frames + (prefix_frames + 1 if prefix else 1)
+    frames = output_frames + (prefix_frames + 1 if prefix else 1)
+    if frames > MAX_RENDER_FRAMES:
+        raise ValueError(f"a {output_frames}-frame segment would render {frames} frames, more than the "
+                         f"{MAX_RENDER_FRAMES} the model's 20 s range holds")
+    return frames
 
 
 def output_frames_of(render: int, *, prefix: bool, prefix_frames: int = MOTION_PREFIX_FRAMES) -> int:
@@ -356,6 +384,9 @@ def assert_profile(mode: str, width: int, height: int, fps: int, frames: int, *,
     check_size(width, height)
     valid = isinstance(frames, int) and not isinstance(frames, bool)
     output = output_frames_of(frames, prefix=prefix, prefix_frames=prefix_frames) if valid else -1
+    if valid and frames > MAX_RENDER_FRAMES:  # W38c: inside the model's 20 s position range
+        raise ValueError(f"unsupported {mode} render of {frames} frames: at most {MAX_RENDER_FRAMES} (the model's "
+                         f"20 s range)")
     if output not in SEGMENT_LENGTHS or fps != FPS:
         raise ValueError(
             f"unsupported {mode} render profile {width}x{height} {fps} FPS {frames} frames; the locked recipe is "

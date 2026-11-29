@@ -836,7 +836,11 @@ def test_a_restored_queue_of_an_unanswered_scene_no_renders_at_the_longest_and_s
     finally:
         rt.close()
     assert [r.recipe["length"]["reason"] for r in records] == [LENGTH_DECLINED, LENGTH_DECLINED]
-    assert [r.recipe["length"]["frames"] for r in records] == [recipe.longest_frames()] * 2
+    # W38c: the first waiting direction continues an image-only scene (no motion prefix: 20 s); the next one carries
+    # the first one's prefix, so the longest is capped at 19 s.
+    assert [r.recipe["length"]["frames"] for r in records] == [
+        recipe.length_limit(recipe.longest_frames(), prefix=False),
+        recipe.length_limit(recipe.longest_frames(), prefix=True)]  # fmt: skip
     assert q.hub.requests == []
 
 

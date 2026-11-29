@@ -131,7 +131,9 @@ class DirectionsMixin:
             longest, predict = self._longest_s, self._predict_length
         return {"longest_s": longest, "predict": predict, "choices_s": list(recipe.LONGEST_CHOICES_S),
                 "default_longest_s": recipe.LONGEST_DEFAULT_S, "default_predict": recipe.PREDICT_LENGTH_DEFAULT,
-                "min_s": recipe.LENGTH_MIN_FRAMES / recipe.FPS, "applies_to": "the next segment"}  # fmt: skip
+                "min_s": recipe.LENGTH_MIN_FRAMES / recipe.FPS, "applies_to": "the next segment",
+                # W38c: a segment that continues the one before (carrying 1 s of it) is at most this long.
+                "continuation_max_s": recipe.max_published(prefix=True) / recipe.FPS}  # fmt: skip
 
     def set_segment_length(self, *, longest_s: int | None = None, predict: bool | None = None) -> dict[str, Any]:
         """Change the longest segment and/or whether lengths are predicted; from the next segment's render (a render
@@ -287,6 +289,15 @@ class DirectionsMixin:
         end = self._committed_anchor(take)
         tail = os.path.realpath(Path(self.media.published_root) / take.result.bundle_id / "action.mp4")
         frames = take_frames(take)  # the take's own length (288 for a take made before D6)
+        # W38c: a body redo renders its take's own length from the take's start, with the motion prefix that start
+        # gives it (the same choice its render makes); a take longer than a render with a prefix may publish (19 s)
+        # cannot be made again inside the model's 20 s range.
+        if base is not None and frames > recipe.max_published(prefix=True) \
+                and self.media.motion_prefix(Path(base.path), base.sha256).prefix is not None:  # fmt: skip
+            raise SubmissionRejected(
+                f"this segment is {frames / recipe.FPS:g} s long, longer than a continuing segment can be made "
+                f"({recipe.max_published(prefix=True) / recipe.FPS:g} s: {recipe.CONTINUATION_CAP_REASON}), so its "
+                "middle cannot be made again")  # fmt: skip
         check = getattr(self.media, "redo_tail_problem", None)
         problem = None if check is None else (check(Path(tail)) if frames == recipe.SEGMENT_FRAMES
                                               else check(Path(tail), frames))  # fmt: skip

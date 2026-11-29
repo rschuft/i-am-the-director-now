@@ -108,6 +108,7 @@ export interface SegmentLengthSetting {
   default_predict?: boolean;
   min_s?: number;
   applies_to?: string;
+  continuation_max_s?: number; // W38c: a continuing segment's longest (19 s: the model's 20 s range)
 }
 
 /** The GPU bundle a scene renders on, chosen when it starts. */

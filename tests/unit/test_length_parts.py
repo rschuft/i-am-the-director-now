@@ -70,7 +70,11 @@ def test_the_valid_lengths_are_2_to_20_s_in_steps_of_8_frames_with_the_pre_d6_12
     assert recipe.LENGTH_MAX_FRAMES == 480 == 20 * recipe.FPS == recipe.longest_frames()
     for n in recipe.SEGMENT_LENGTHS:  # every length renders on the causal grid, with or without the prefix
         assert (recipe.render_frames(prefix=False, output_frames=n) - 1) % 8 == 0
-        assert (recipe.render_frames(prefix=True, output_frames=n) - 1) % 8 == 0
+        if n <= recipe.max_published(prefix=True):  # W38c: a render never exceeds 481 frames
+            assert (recipe.render_frames(prefix=True, output_frames=n) - 1) % 8 == 0
+        else:
+            with pytest.raises(ValueError, match="481"):
+                recipe.render_frames(prefix=True, output_frames=n)
     for bad in (47, 50, 241, 289, 313, 481, 488, 0, True, 96.0):
         with pytest.raises(ValueError):
             recipe.check_segment_frames(bad)
@@ -224,7 +228,7 @@ def scene(tmp_path):
     (3.1, 72, "duration-head", None),
     (0.4, 48, "duration-head", None),
     (17.0, 408, "duration-head", None),
-    (25.0, 480, "duration-head", None),  # W38: capped at the longest (20 s by default)
+    (25.0, 480, "duration-head", None),  # W38: capped at the longest (20 s by default; a continuation 19 s, W38c)
     ("no duration head is installed", 480, "fallback", "no duration head is installed"),
     (RuntimeError("worker gone"), 480, "fallback", "the prediction failed (the log has the details)"),  # W4
 ])  # fmt: skip
@@ -234,13 +238,19 @@ def test_each_segment_renders_its_predicted_length_or_the_longest_as_fallback_wi
     rt, image = scene(renderer)
     opening = rt.wait_for_revision(rt.submit_seed(image, "she sits down"), TIMEOUT)
     cont = rt.wait_for_revision(rt.submit_instruction("she waves"), TIMEOUT)
-    for record, request in zip((opening, cont), renderer.requests, strict=True):
-        assert record.status is Phase.PUBLISHED and record.render_profile.frames == frames == request.output_frames
+    # W38c: the continuation carries the opening's motion prefix, so it publishes at most 456 frames (19 s).
+    for record, request, limit in zip((opening, cont), renderer.requests, (480, 456), strict=True):
+        made = min(frames, limit)
+        assert record.status is Phase.PUBLISHED and record.render_profile.frames == made == request.output_frames
+        assert request.frames <= recipe.MAX_RENDER_FRAMES
         length = record.recipe["length"]
-        assert (length["frames"], length["source"], length.get("reason")) == (frames, source, reason)
-        assert length["seconds"] == round(frames / 24, 3) and length["longest_s"] == 20
+        assert (length["frames"], length["source"], length.get("reason")) == (made, source, reason)
+        assert length["seconds"] == round(made / 24, 3) and length["longest_s"] == 20
+        assert length.get("cap") == (None if made == frames else {"frames": 456, "from": frames,
+                                                                    "reason": recipe.CONTINUATION_CAP_REASON})
         if source == "duration-head":
             assert length["predicted_s"] == answer
+    frames = min(frames, 456)
     # The prediction is asked for the exact prompt the request renders, on the job's own bundle, before the render.
     if not isinstance(answer, Exception):
         assert [(r.job_id, r.prompt, r.model_bundle_id) for r in renderer.length_requests] == [

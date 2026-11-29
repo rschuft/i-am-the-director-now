@@ -82,12 +82,17 @@ def test_480_frames_is_valid_and_488_and_47_are_refused_in_requests() -> None:
             recipe.check_segment_frames(bad)
     common = dict(job_id="e0001-r000003-action", revision=3, model_bundle_id=BUNDLE, prompt="She waves.", seed=7,
                   output_dir=OUT)  # fmt: skip
-    prefix = MotionPrefix(ACTION, 455, 24, 1.0)
-    longest = RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, output_frames=480, **common)
+    prefix = MotionPrefix(ACTION, 431, 24, 1.0)
+    longest = RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, output_frames=456, **common)
     opening = RenderRequest.seeded_opening(image_path=ANCHOR, output_frames=480, **common)
-    assert (longest.frames, opening.frames) == (505, 481)  # 8 * 63 + 1 and 8 * 60 + 1
-    assert recipe.redo_tail_start(480) == 455 and recipe.hold_guide_frame_idx(longest.frames) == 504
-    for bad in (488, 47):
+    plain = RenderRequest.continuation(anchor_path=ANCHOR, output_frames=480, **common)  # no prefix: 480 + 1
+    assert (longest.frames, opening.frames, plain.frames) == (481, 481, 481)  # 8 * 60 + 1, W38c's ceiling
+    assert recipe.redo_tail_start(480) == 455 and recipe.hold_guide_frame_idx(longest.frames) == 480
+    for bad in (488, 47, 464, 480):  # W38c: 464 and 480 with a prefix would render 489 and 505 frames
+        if bad in (464, 480):
+            with pytest.raises(ProtocolError):
+                RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, output_frames=bad, **common)
+            continue
         with pytest.raises(ProtocolError):
             RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, output_frames=bad, **common)
         with pytest.raises(ProtocolError):
@@ -134,7 +139,7 @@ def test_the_defaults_are_20_s_and_predicting_on(scene) -> None:
     rt, _ = scene(FakeRenderer())
     assert rt.segment_length_view() == {"longest_s": 20, "predict": True, "choices_s": list(range(2, 21)),
                                         "default_longest_s": 20, "default_predict": True, "min_s": 2.0,
-                                        "applies_to": "the next segment"}  # fmt: skip
+                                        "applies_to": "the next segment", "continuation_max_s": 19.0}  # fmt: skip
 
 
 def test_a_lower_longest_caps_the_next_predicted_segment_and_is_recorded(scene) -> None:

@@ -117,10 +117,14 @@ export function splitNote(split: SplitSetting | null | undefined): string {
 /** W38: the Settings note under the segment length settings, in plain words. */
 export function segmentLengthNote(setting: SegmentLengthSetting | null | undefined): string {
   if (!setting) return "";
+  const cont = setting.continuation_max_s;
+  // W38c: a segment that continues the one before is at most 19 s (the model's 20 s range includes the 1 s it carries).
+  const capped = typeof cont === "number" && setting.longest_s > cont;
   const longest = `${setting.longest_s} s`;
   const min = `${setting.min_s ?? 2} s`;
   return setting.predict
-    ? `On: each new segment is as long as its action, from ${min} up to ${longest}; when its length can't be ` +
-        `predicted it is ${longest}.`
-    : `Off: every new segment is ${longest}.`;
+    ? `On: each new segment is as long as its action, from ${min} up to ${longest}` +
+        (capped ? ` (a continuing segment up to ${cont} s)` : "") +
+        `; when its length can't be predicted it is the longest.`
+    : `Off: every new segment is ${longest}${capped ? ` (a continuing segment ${cont} s)` : ""}.`;
 }
