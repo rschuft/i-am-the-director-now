@@ -9,8 +9,8 @@ time (Redo). What follows describes the machinery as the end-frame hold built it
 The image-edit backend is the one the starting images use (``imagegen/detect.py`` finds what the user installed,
 ``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
 **FLUX.2 [klein]** (:data:`FAMILY`): AM measured it resident beside the loaded, idle LTX worker
-(``dev/anchor_am/RESULTS.md`` M2) while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. With only Qwen
-installed, holds release (the Qwen swap path is a later slice).
+(``dev/anchor_am/RESULTS.md`` M2) while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. (Qwen-Image-Edit
+was removed in W37.)
 
 **The edit** (:func:`plan`): the scene's hold reference (``domain/end_hold.py``) as image 1, DC's edit prompt with the
 director's end-state clause (:data:`EDIT_PROMPT`, AM's klein wording), the klein recipe (4 steps, guidance 1.0,

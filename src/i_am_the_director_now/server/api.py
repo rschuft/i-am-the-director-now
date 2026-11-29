@@ -50,7 +50,7 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          /api/scene/start-again`` ``{}``: a scene whose opening failed starts again as a new scene
                          (same starting image, seed prompt and settings). ``GET /api/state`` ``queue``: the waiting directions in order, the
                          held one and the last clear.
-``POST /api/scene/redo`` JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
+``POST /api/scene/redo`` JSON ``{"slot", "instruction", "direct", "download"}``: a new take of a
                          segment of the current scene (the latest: free; an earlier one: both ends pinned);
                          ``PUT /api/scene/takes/{slot}`` JSON ``{"revision"}`` switches its active take.
 ``GET /api/state``       Snapshot: the scene's segments (every published action in order, with

@@ -342,7 +342,7 @@ def start_scene_runtime(
 
         from i_am_the_director_now.imagegen.jobs import image_picks
 
-        # The end-frame hold's end stills; with klein's LoRAs on for hold stills.
+        # Keyframe edits (W41, on the end-frame hold's machinery), with klein's LoRAs as switched for stills.
         runtime.stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
     except BaseException:
         if cast is not None:

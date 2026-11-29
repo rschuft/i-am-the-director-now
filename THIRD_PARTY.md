@@ -12,7 +12,7 @@ sources. Licenses were read from each component's own package metadata or reposi
 |---|---|---|---|
 | uv | 0.13.8 | MIT OR Apache-2.0 | https://github.com/astral-sh/uv |
 | llama.cpp (CPU x64 binaries) | v0.7.0 (build b11669, commit 620d2225) | MIT; the archive also ships `libomp.dll` under `LICENSE-LLVM-OpenMP` (Apache-2.0 WITH LLVM-exception) | https://github.com/ggml-org/llama.cpp |
-| FFmpeg (existing local build, not redistributed) | 8.0.1-full_build-www.gyan.dev | GPL-3.0-or-later (configured with `--enable-gpl --enable-version3`) | https://www.gyan.dev/ffmpeg/builds/ |
+| FFmpeg (an existing local build of the pinned version, else the pinned archive downloaded by setup since W17; not redistributed) | 8.0.1-full_build-www.gyan.dev | GPL-3.0-or-later (configured with `--enable-gpl --enable-version3`) | https://www.gyan.dev/ffmpeg/builds/; the archive from its GitHub mirror https://github.com/GyanD/codexffmpeg (release 8.0.1, size and SHA-256 pinned in `components.lock.toml`) |
 | LTX-2 source (ltx-core, ltx-pipelines) | v1.6.2, commit f0f2f8607189c78a72420b2b63cb1975b5eca179 | Apache-2.0 (code) | https://github.com/Lightricks/LTX-2 |
 
 The LTX-2 repository also carries the LTX-2 and LTX-2.x Community License Agreements
@@ -143,7 +143,7 @@ bit-identical to the reviewed upstream file's (CPU, FP32, a 512x512 input; C2c e
 | ltx-pipelines | 1.6.2 | Apache-2.0 |
 | huggingface-hub | 1.33.0 | Apache-2.0 |
 | opencv-python-headless | 4.14.0.94 | Apache-2.0 (package metadata). The wheel bundles third-party libraries under their own licenses (its `LICENSE-3RD-PARTY.txt`), among them FFmpeg libraries under the LGPL. Runtime since post-S13 L1a (the Cast's YuNet face detector, `cast/faces.py`); before that development only. |
-| diffusers | 0.43.0 | Apache-2.0. Runtime since post-S13 L1c: the image-edit model (the starting images, the end-frame hold) runs through its pipelines in a child process (`imagegen/driver.py`); the app process never imports it. |
+| diffusers | 0.43.0 | Apache-2.0. Runtime since post-S13 L1c: the image-edit model (the starting images and keyframe edits) runs through its pipelines in a child process (`imagegen/driver.py`); the app process never imports it. |
 
 Notable packages pulled in by LTX: accelerate (Apache-2.0), safetensors (Apache-2.0),
 einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (BSD-3-Clause;
@@ -157,7 +157,7 @@ lazy-importer 0.1.0 (Apache-2.0, a dependency of importlib-metadata 10.x, `bd93f
 charset-normalizer 3.5.2 (MIT, cp312 win_amd64 wheel `780fbe7c…4a96bc`); diffusers 0.43.0 itself
 `8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6`.
 
-Development only: pytest (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
+Development only: pytest (MIT), pytest-xdist 3.8.0 (MIT) with execnet 2.1.2 (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
 wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the
 system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0). The identity/ageing yardstick in
 `dev/identity_eval/` (evaluation tooling; the app never imports it) uses opencv-python-headless, a runtime

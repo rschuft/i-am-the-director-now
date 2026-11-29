@@ -22,7 +22,7 @@ dependencies = [
     # YuNet face detection through OpenCV's DNN module: the Cast screen's subject-box proposals
     # (post-S13 L1a; before that the dev identity yardstick's only, post-S13 I1). Headless build.
     "opencv-python-headless==4.14.0.94",
-    # The image-edit model (post-S13 L1c; since W37 the starting images and the end-frame hold) runs
+    # The image-edit model (post-S13 L1c; since W37 the starting images, since W41 keyframe edits) runs
     # through diffusers' own pipelines (imagegen/driver.py).
     "diffusers==0.43.0",
 ]

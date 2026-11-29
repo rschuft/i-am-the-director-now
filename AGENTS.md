@@ -10,6 +10,8 @@ open-source-first Windows application, not as a platform/framework project.
 3. `docs/dependency-pins.json` — researched versions; runtime verification still required.
 4. `docs/implementation-readiness.md` — reviewed implementation constraints.
 5. `config/director.system.default.md` — initial director instruction policy.
+6. `ARCHITECTURE.md` — the structural map and rules index (follows 1; repaired when they disagree).
+7. `docs/adr/` — the decision records: one settled decision each, with its reasons.
 
 If texts appear to conflict, follow the architecture and the dependency graph;
 repair the inconsistent source and explain the actual defect rather than
@@ -53,11 +55,14 @@ next step or a requirement for release.
   SQLite and standard libraries. Own only small integration code.
 - No general-purpose plugin framework, message broker, ComfyUI, chat framework,
   custom diffusion, TensorRT conversion, or additional runtime by default.
-- Keep all installation/state under clone `.venv` and ignored `.local`.
+- Keep all installation/state under clone `.venv` and ignored `.local`. One exception: the
+  Hugging Face sign-in token is kept by the Hub library in its own per-user place, never in
+  the clone, the database or the logs.
 - Do not re-pin major dependencies ad hoc. Check official wheel compatibility
   and record exact hashes on the Windows machine during S01.
 - CPU Gemma directs scenes; it never uses GPU. RTX 5090 is reserved for LTX, with one Owner-approved exception:
-  an image-edit model may share the GPU during a held scene when it fits.
+  the image-edit model may stay resident beside the idle LTX worker for keyframe edits when the measured
+  room check passes. Fit, Generate and training take the GPU with the video worker stopped.
 - Always separate requested action from observed scene changes.
 - Image plus seed prompt is a seeded opening: the normalized upload is the first
   frame and the seed prompt describes the action (it cannot change the setting).

@@ -5,44 +5,175 @@ contracts are in [the architecture](architecture.html).
 
 | Route | Purpose |
 |---|---|
-| `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. An optional `frame` JSON part `{"x", "y", "w", "h"}` (the image's pixels, the scene's shape) says where to cut the image; without it the cut is placed around the faces. |
+| `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. An optional `frame` JSON part `{"x", "y", "w", "h"}` (the image's pixels, the scene's shape) says where to cut the image; without it the cut is placed around the faces. W41: a `keyframe` part (a keyframe draft id) is the opening's end keyframe; a `start_image` part (a Fit or Generate job id) replaces `image`; W42: `storyboard=new` starts the next new scene's storyboard (its picture, beat 1's words and keyframe). |
 | `GET /api/page-rules` | The rules the page checks before it sends, from the code that enforces them: `references` (`max_references`, `max_subjects`, `label_chars`) and `cast` (`trigger_pattern`, `buckets`, `min_box_side`, `upscale_side`); the page starts with the same values until they load |
 | `GET /api/uploads/limits` | The size the page reduces each kind of image to before sending it (`start.cover`, `reference.long_side`, `cast.long_side`) and the server's per-image limits (`bytes`, `pixels`); see *Big images*. |
 | `POST /api/seed/frame` | Multipart `image`: where it would be cut for the next scene (`box`, `axis`, `faces`, `reason`: `faces` or `center`, and `note`). Nothing is kept. |
-| `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label` (optional: blank is named "Person N" / "Background"; the same label is the same person), `role` (`subject` or `background`) and `face_only` (`true`/`false`, default off: a subject added with its Face & hair switch on; on for a background: `409`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`; `PUT /api/references/{id}/person` JSON `{"face": n}` (a face found in the picture) or `{"box": {x, y, w, h}}` (drawn, in the picture's pixels) chooses the person the picture is for (409 with the reason: no such face, a background, an actor); `PUT /api/references/{id}/face-only` JSON `{"on": true}` sets a subject's Face & hair switch (an actor's too; the page's name for `face_only`). Each slot carries `person`: the `faces` found, the `face` picked, the person `box`, the face crop's `head` box, `hint`, `face_only` and `uses` (`picture`, `person` or `face`: what the director and identity hold see). `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject", "face_only": true}]` (`face_only` optional: the scene starts with that subject's Face & hair switch on, as if switched on at once; a picture with no face found keeps it on, its `uses` then `picture` or `person`). A change applies from the next segment. |
-| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it (and the LoRAs the app trained for it: removed at once, or hidden and removed when a render lets go of the file); `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor", "face_only"}` fills a subject of the current scene (`face_only` optional: with Face & hair on); `POST /api/seed` takes a `cast` part (a JSON list of actor ids) and a `cast_face_only` part (those of them that start with Face & hair on; an id not in `cast`: `422`). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `PUT /api/cast/training/backgrounds` `{"mode": "keep" | "grey" | "varied" | "mask" | "face"}` sets the photos' background setting for every training (`face`: Face and hair only; while it is set, `training.face_plans` gives each actor's photos it leaves out and why, and Train answers 409 when fewer than 8 are left); `GET /api/state` carries `renders_paused` while a LoRA trains. `PUT /api/cast/actors/{id}/lora-reference` `{"photo_id"}` makes a cropped photo the reference image of the actor's LoRA (each actor carries `lora_reference`, `scene_image`, `can_join`); `GET /api/cast` carries `orphan_loras` and `POST /api/cast/loras/{id}/restore` recreates the actor of one (`DELETE /api/cast/loras/{id}` with `{}` deletes one for good: removed at once, or hidden and removed when a render lets go of the file; 404 for a LoRA an actor has). Reference sheets: `POST /api/cast/actors/{id}/sheet` makes every view (optionally `{"outfit": text}`: dressed in that outfit; 202; 409 with the reason, e.g. no image model), `POST .../sheet/views/{kind}/redo` renders one view again (optionally `{"face": photo id, "outfit": photo id or null}`: from the photos picked), `POST .../sheet/views/{kind}/use` uses it (`POST .../sheet/use-all`: every view), `POST /api/cast/sheets/cancel` cancels; `GET /api/cast` carries `sheets` (the job, the image model) and each actor's `sheet` (views with the photos each was made from, card). |
+| `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label` (optional: blank is named "Person N" / "Background"; the same label is the same person), `role` (`subject` or `background`) and `face_only` (`true`/`false`, default off: a subject added with its Face & hair switch on; on for a background: `409`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`; `PUT /api/references/{id}/person` JSON `{"face": n}` (a face found in the picture) or `{"box": {x, y, w, h}}` (drawn, in the picture's pixels) chooses the person the picture is for (409 with the reason: no such face, a background, an actor); `PUT /api/references/{id}/lora` JSON `{"lora": <a loaded identity LoRA's id> | null}` binds (or unbinds) an identity LoRA; `PUT /api/references/{id}/face-only` JSON `{"on": true}` sets a subject's Face & hair switch (an actor's too; the page's name for `face_only`). Each slot carries `person`: the `faces` found, the `face` picked, the person `box`, the face crop's `head` box, `hint`, `face_only` and `uses` (`picture`, `person` or `face`: what the director and identity hold see). `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject", "face_only": true}]` (`face_only` optional: the scene starts with that subject's Face & hair switch on, as if switched on at once; a picture with no face found keeps it on, its `uses` then `picture` or `person`). A change applies from the next segment. |
+| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it (and the LoRAs the app trained for it: removed at once, or hidden and removed when a render lets go of the file); `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor", "face_only"}` fills a subject of the current scene (`face_only` optional: with Face & hair on); `POST /api/seed` takes a `cast` part (a JSON list of actor ids) and a `cast_face_only` part (those of them that start with Face & hair on; an id not in `cast`: `422`). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `PUT /api/cast/training/backgrounds` `{"mode": "keep" | "grey" | "varied" | "mask" | "face"}` sets the photos' background setting for every training (`face`: Face and hair only; while it is set, `training.face_plans` gives each actor's photos it leaves out and why, and Train answers 409 when fewer than 8 are left); `GET /api/state` carries `renders_paused` while a LoRA trains. `PUT /api/cast/actors/{id}/lora-reference` `{"photo_id"}` makes a cropped photo the reference image of the actor's LoRA (each actor carries `lora_reference`, `scene_image`, `can_join`); `GET /api/cast` carries `orphan_loras` and `POST /api/cast/loras/{id}/restore` recreates the actor of one (`DELETE /api/cast/loras/{id}` with `{}` deletes one for good: removed at once, or hidden and removed when a render lets go of the file; 404 for a LoRA an actor has). `PUT /api/cast/generate-photos` `{"mode": "original" | "cutout"}`: whether Generate sends the actors' photos as they are or cut out (W37; the reference sheets and their routes were removed then). |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `POST /api/scene/queue/remove`, `POST /api/scene/queue/clear` | JSON `{"revision": n}`: take a waiting direction out of the queue (it never renders); `{"reason": "stop"}`: clear every waiting direction (the segment being made still finishes). `POST /api/scene` returns `queue_place`; `GET /api/state` carries `queue` (the waiting entries, the count and cap of 8, the held direction, the last clear). |
 | `POST /api/scene/retry` | JSON `{"revision": n}`: make a failed direction again as a new revision, first in line (same words and settings). W17: a directed one asks for the director's model when the launch has none (`409` `models_needed`; `"download": true | false`). |
 | `POST /api/scene/start-again` | Open a new scene from the failed opening's image, words and settings (the failed scene stays failed). |
-| `/api/seed/start-image` | Fit and Generate: `POST` starts a picture job (`GET` its state, `GET .../{job_id}/image.png` the picture), `POST .../cancel`, `POST .../discard` (an unused preview), `PUT .../fit-mode` `{"mode": "blurred"}` or `"outpaint"`. |
+| `/api/seed/start-image` | Fit and Generate: `POST` starts a picture job (`GET` its state, `GET .../{job_id}/image.png` the picture), `POST .../cancel`, `POST .../discard` (an unused preview), `PUT .../fit-mode` `{"mode": "blurred"}` or `"outpaint"`. W41: a `for` part (`start`, `keyframe` or `opening-keyframe`) says what the picture is for. |
 | `GET /api/scenes`, `GET /api/scenes/{epoch}`, `GET /api/history`, `POST /api/scenes/{epoch}/export`, `GET /api/exports/{id}` (`/file`) | The scene list, an earlier scene (view only), the history, and an MP4 export of a scene (a temporary file). |
 | `GET /api/settings/storage`, `GET /api/settings/storage/clean/{action}`, `POST /api/settings/storage/clean` | Settings → Storage: what each kind of file takes (`categories`, each with its `tab`; `tabs`); what a clean-up (`training-leftovers`, `retired-loras`, `previews-caches`, `delete-actors`, `delete-history`, `delete-logs`) would remove (`items`, `bytes`, `kept`, `blocked`); and the clean-up itself (`POST` `{"action"}`; `409` with `detail` when it must wait). W28: no category is the settings; the database's history and actor records are `history-records` and `actor-records`, the uploads `uploads`, the migration backups `database-backups`; `delete-history` also removes uploads no scene has, and both deletes give the database's space back (the report's `database`: bytes `before` and `after`). W28b: the app deletes the migration backups itself at a start whose database passed its checks, and `delete-history` deletes any that remain; `delete-actors` also deletes the removed actors' finished training jobs' rows and caption drafts. |
-| `GET /api/settings/models`, `PUT /api/settings/model-pick` | Settings → Models: every model in use, its files and state; a pick among several candidates or a LoRA switch. |
+| `GET /api/settings/models`, `PUT /api/settings/model-pick`, `POST /api/settings/models/download` | Settings → Models: every model in use, its files and state; a pick among several candidates or a LoRA switch (`{"key", "choice"}`: a key of up to three Windows names, at most 777 characters, a choice at most 255; W39: a video LoRA's switch is `lora-with:<video model>:<transformer file>:<LoRA>`); S14: `{"model", "download"}` downloads an optional video model file (the official NVFP4 transformer), asking first (`409` `models_needed`). |
 | `PUT /api/settings/lora-strength` | A LoRA's strength set in the app (`{"key": "lora-strength:<model>:<name>" or "actor-strength:<actor id>", "value": number or null}`; null is Reset): a number from -10 to 10, stored rounded to 3 decimals (0.097 stays 0.097); a value outside the range, or not a number, is refused with 422 (never clamped), a key that names no LoRA with 409; a video LoRA's from the next segment, an image LoRA's from the next image job. |
 | `PUT /api/settings/split-directions` | JSON `{"enabled": true}`: split a direction with several actions into parts (from the next direction). |
-| `POST /api/scene/redo` | JSON `{"slot": <the segment's first revision>, "instruction": "...", "direct": false, "hold": null}`: a new take of that segment of the current scene (the latest: a free new take; an earlier one: start and end kept). `202` with `revision` and `mode` (`latest` or `body`); `404` for no such segment; `409` with the reason when it cannot be made now. `GET /api/state` lists each segment's `takes`. |
+| `POST /api/scene/redo` | JSON `{"slot": <the segment's first revision>, "instruction": "...", "direct": false}` (and `download`, below): a new take of that segment of the current scene (the latest: a free new take; an earlier one: start and end kept). `202` with `revision` and `mode` (`latest` or `body`); `404` for no such segment; `409` with the reason when it cannot be made now. `GET /api/state` lists each segment's `takes`. |
 | `PUT /api/scene/takes/{slot}` | JSON `{"revision": n}`: play that take of the segment (`409` when it cannot switch now, or for an earlier segment's take that ends elsewhere). |
 | `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
-| `GET /api/downloads`, `POST /api/downloads/cancel`, `POST /api/downloads/retry`, `POST /api/downloads/detection`, `POST /api/downloads/director` | The app's one model download (W16): its state (`download`: running with the model, bytes, %, what it is for (`operation`, `subject`), or how the last one ended; also in `GET /api/state`), *Cancel* (or dismiss), *Retry* after a failure (downloads again, then runs what waited), and the face-detection question's answer `{"download": true | false}` (no: not asked again until the app restarts). Every operation that needs a model that is not on disk answers `409` with `models_needed` (each model with its size and its drive's free space, `text`, `no_text`, `enough_space`) and takes the Owner's answer as `download` (JSON) or a `download` part (multipart): `true` downloads it and runs the operation after the verification (`202` with `download`, `waiting`), `false` is the no (for a direction or a new scene: 10 s segments, not held; for the official transformer: `409`, the scene does not start). It applies to `POST /api/seed`, `POST /api/scene`, `POST /api/scene/redo`, `POST /api/scene/start-again`, `PUT /api/scene/hold`, `PUT /api/next-scene`, `PUT /api/settings/identity-hold`, `POST /api/seed/start-image`, `POST /api/cast/actors/{id}/sheet` and `.../sheet/views/{kind}/redo`; a Cast photo or a reference picture added without the face detector, and a crop proposal (`POST /api/seed/frame`, centred with `note` "no face detector is installed"), answer with `models_needed` beside the result (W16b). A queue restored after a restart in a scene that never answered the length question waits: `GET /api/state` carries `length_question` (the question) and `POST /api/downloads/length` `{"download": true | false}` answers it. W17, the director's model (`operation` `director`) when the launch has none: a directed `POST /api/scene`, `/api/scene/redo`, `/api/seed` (words with the director on), `/api/scene/start-again` and `/api/scene/retry` ask (`false`: `409` with a plain reason, nothing sent or started); `POST /api/cast/photos/{id}/caption` asks the same way (`{"download": ...}`); a Cast photo added (or a caption emptied) answers with `models_needed` beside the result, answered by `POST /api/downloads/director` `{"download": true | false}` (no: no caption is drafted until the app restarts); a restored queue's `length_question` names the director too. A yes starts the director on the downloaded model without a restart (`GET /api/director/status` carries `not_downloaded` until then). Train's question (`POST /api/cast/actors/{id}/train`) also lists the training environment (`estimated`: true, `size_text` "about 80 MB") and, except with backgrounds kept, the director's model. |
+| `GET /api/downloads`, `POST /api/downloads/cancel`, `POST /api/downloads/retry`, `POST /api/downloads/detection`, `POST /api/downloads/director` | The app's one model download (W16): its state (`download`: running with the model, bytes, %, what it is for (`operation`, `subject`), or how the last one ended; also in `GET /api/state`), *Cancel* (or dismiss), *Retry* after a failure (downloads again, then runs what waited), and the face-detection question's answer `{"download": true | false}` (no: not asked again until the app restarts). Every operation that needs a model that is not on disk answers `409` with `models_needed` (each model with its size and its drive's free space, `text`, `no_text`, `enough_space`) and takes the Owner's answer as `download` (JSON) or a `download` part (multipart): `true` downloads it and runs the operation after the verification (`202` with `download`, `waiting`), `false` is the no (for a direction or a new scene: the longest segments; for the official transformer: `409`, the scene does not start). It applies to `POST /api/seed`, `POST /api/scene`, `POST /api/scene/redo`, `POST /api/scene/start-again`, `POST /api/scene/retry`, `PUT /api/settings/identity-hold`, `POST /api/seed/start-image`, `POST /api/keyframes/edit`, `POST /api/storyboard/render` and `POST /api/cast/actors/{id}/train`; a Cast photo or a reference picture added without the face detector, and a crop proposal (`POST /api/seed/frame`, centred with `note` "no face detector is installed"), answer with `models_needed` beside the result (W16b). A queue restored after a restart in a scene that never answered the length question waits: `GET /api/state` carries `length_question` (the question) and `POST /api/downloads/length` `{"download": true | false}` answers it. W17, the director's model (`operation` `director`) when the launch has none: a directed `POST /api/scene`, `/api/scene/redo`, `/api/seed` (words with the director on), `/api/scene/start-again` and `/api/scene/retry` ask (`false`: `409` with a plain reason, nothing sent or started); `POST /api/cast/photos/{id}/caption` asks the same way (`{"download": ...}`); a Cast photo added (or a caption emptied) answers with `models_needed` beside the result, answered by `POST /api/downloads/director` `{"download": true | false}` (no: no caption is drafted until the app restarts); a restored queue's `length_question` names the director too. A yes starts the director on the downloaded model without a restart (`GET /api/director/status` carries `not_downloaded` until then). Train's question (`POST /api/cast/actors/{id}/train`) also lists the training environment (`estimated`: true, `size_text` "about 80 MB") and, except with backgrounds kept, the director's model. |
 | `GET /api/settings/hub`, `POST /api/settings/hub/sign-in`, `POST /api/settings/hub/sign-out` | The Hugging Face sign-in (W16c): `signed_in` and the account `name` (never the token); `{"token": "..."}` is checked with Hugging Face and stored by the Hub library's own login (422 in fixed words when it is refused; the body is never echoed or logged). A yes to a download of a gated model is checked first: `409` with `models_needed.access` (`state`: `not_signed_in`, `license` or `network`, `text`, each repository's license `url`) and nothing staged; the same request again is *Check again*. Every question lists `licenses` (each gated repository's license page). `POST /api/seed` (and a direction) of an app started without the LTX-2.5 video model asks for it (`operation` `video`). |
+| `PUT /api/settings/segment-length` | JSON `{"longest_s": 2..20, "predict": true}` (either or both): the longest segment in whole seconds and whether each segment's length is predicted from its prompt (W38); from the next segment. `GET /api/settings` carries `segment_length`. |
+| `GET /api/settings/tips`, `PUT /api/settings/tips` | Settings → General "Show tips": `{"shown": true}` (W42). |
+| `/api/keyframes` | End keyframes (W41): `GET` what the keyframe menu can do now; `POST .../upload` multipart `image` (+ `opening`); `POST .../generated` `{"job_id", "opening"}` (a Generate result made with `for=keyframe`); `POST .../frame` `{"bundle_id" or "preview_id", "frame"}` (a frame of a published segment or of a preview); `POST .../edit` multipart `base` (`keyframe`, `last`, `start` or `frame`), `description`, `keyframe`, `segment` + `segment_frame`, `opening` with the scene-to-be's `image` + `frame` or `start_image`, `download` (an image-model edit: `202`, a job to poll); `POST .../preview` multipart `text`, `direct`, `opening` (+ the scene-to-be's picture) or `from_keyframe` (+ `from_label`): a render of the action that is never published (`202`); `GET .../jobs/{id}`; `POST .../discard` and `POST .../previews/discard` `{"id"}`; `PUT .../prepare` `{"opening"}` (an edit was opened: the image model may load early); the files `GET /api/keyframes/{id}/keyframe.png`, `/api/keyframes/job/{job_id}/keyframe.png`, `/api/keyframes/previews/{id}/preview.mp4`. `POST /api/scene` `"keyframe"` and `POST /api/seed` `keyframe` send one with the words. |
+| `/api/storyboard` | Storyboards (W42): `GET ?scope=new|scene`; `POST .../beats` `{"scope", "text", "keyframe", "after"}`; `PATCH .../beats/{id}` `{"scope", "text"?, "keyframe"?}` (a waiting beat is made anew in its place in line); `POST .../beats/{id}/duplicate`, `.../delete`, `.../move` (`{"delta": -1 | 1}`), `.../suggest` (the director's movement suggestion); `PUT .../start` multipart `image` + `frame`, or `start_image`: the new scene's starting picture; `POST .../clear` `{"scope"}`; `POST .../render` `{"start"?, "direct", "download"?}`: Render all / Render from here of the current scene's storyboard. The new scene's Render all is `POST /api/seed` with `storyboard=new`. |
+| `GET /cast/{actor}/{file}`, `GET /lora-references/{lora}/{file}`, `GET /training/jobs/{job}/prepared/{file}`, `GET /training/results/{lora}/{file}` | A Cast photo or crop; a LoRA's reference image; a training job's prepared image; a trained LoRA's sample clip (only the files their records name). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
 | `PATCH /api/preferences` | The render size for the next new scene: `{"width": 768, "height": 448, "fps": 24}` (576x320, 768x448, 1024x576, 1280x704 or 1536x896 at 24 FPS). Saved and restored at the next launch; a running scene keeps its size. |
 | `GET /api/settings` | The editable prompts (text, shipped default, edited or not; `outdated` and `outdated_text`: a saved edit written for an earlier reply form, kept and not used; `required`: the reply form's labels an edit must name) and the size choices with their measured action time. |
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction); 422 when a `director_system` edit lacks the reply form's labels. |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
-| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; Ingredients, and leaving a scene that uses it, from the next scene; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
-| `PUT /api/next-scene` | JSON `{"preparing": true, "hold": false}`: the page opened (`true`) or closed the starting-image panel and its Preserve styling choice (`hold`); while it is open the idle GPU worker switches early to the next scene's model (and klein loads early for a held new scene). `GET /api/state` shows `gpu`: what the GPU does ahead (`indicator`: `switching`, `loading_image_model`, `restarting` or none) and the bundle the worker serves. Nothing loads the video model ahead of need: a render that has to start the worker, or runs on a worker that has not rendered yet, first reports the progress phase `loading_model`, and its cold model fill the worker's own phase `loading` (the page says *loading the video model…* for both). A render whose scene holds klein resident records `gpu_room`: the device's free VRAM at the hand-over, the need, and whether klein was kept or released first. |
-| `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Preserve styling switch (the end-frame hold; experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
+| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}`: switch Identity hold, through the MSR reference adapter (applies from the next segment; saved; W37 removed the Ingredients mechanism). `409` with the reason when no usable reference adapter is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /api/deletion` | `?kind=scene&epoch=N`, `kind=segment&epoch=N&slot=S` (the segment's first revision), `kind=entry&revision=R` (a history entry or take) or `kind=all`: what that delete would remove, without changing anything (counts, `files`, `bytes`, `in_use`, `exports`, `ends_scene`, and `blocked` with the reason when it cannot be done now). `404` for no such scene, segment or entry; `409` when it cannot be deleted. |
-| `DELETE /api/scenes/{epoch}`, `/api/scenes/{epoch}/segments/{slot}`, `/api/history/{revision}`, `/api/scenes` | JSON `{"confirm": true}` (required): delete a scene; a segment and every later one of its scene; a history entry without video or a take that does not play; every scene (keeps the cast, LoRAs, sheets, settings and models). Returns what went (`freed`, and `deferred`: files in use, removed when let go; `ended_scene` when the current scene ended). `404` / `409` with the reason, as above; `422` without the confirmation. |
-| `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
-| `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
+| `DELETE /api/scenes/{epoch}`, `/api/scenes/{epoch}/segments/{slot}`, `/api/history/{revision}`, `/api/scenes` | JSON `{"confirm": true}` (required): delete a scene; a segment and every later one of its scene; a history entry without video or a take that does not play; every scene (keeps the cast, LoRAs, settings and models). Returns what went (`freed`, and `deferred`: files in use, removed when let go; `ended_scene` when the current scene ended). `404` / `409` with the reason, as above; `422` without the confirmation. |
+| `GET /media/{id}/{file}`, `GET /media/{id}/{content}/{file}` | Published media and the normalized upload, with HTTP range requests (the second form, with the file's content tag, is the URL the views hand out); `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
+| `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status`, `GET /api/health` | Read-only diagnostics; the health check. |
 
 Security: only `Host: 127.0.0.1:<port>` or `localhost:<port>` is answered, and a
-cross-origin or cross-site request is refused. Every POST/PATCH needs the
+cross-origin or cross-site request is refused. Every state-changing request (POST, PUT, PATCH, DELETE) needs the
 per-launch token cookie that loading `/` sets (HttpOnly, SameSite=Strict); a
-script or another tool first loads `/` with a cookie jar. Submissions accept an
+script or another tool first loads `/` with a cookie jar. A request refused for a missing
+or old token (the app restarted) answers `403` with `"code": "launch_token"`; the page then loads `/`
+again. Submissions accept an
 `Idempotency-Key` header, so a retried request does not create a second revision.
+
+## Every registered route
+
+Generated from the app's registered routes (`create_app(...).routes`, 2026-11-29); the table above describes them. A route added to the app is added here in the same commit.
+
+| Method | Path |
+|---|---|
+| `GET` | `/` |
+| `GET` | `/api/cast` |
+| `POST` | `/api/cast/actors` |
+| `DELETE` | `/api/cast/actors/{actor_id}` |
+| `PATCH` | `/api/cast/actors/{actor_id}` |
+| `PUT` | `/api/cast/actors/{actor_id}/lora-reference` |
+| `POST` | `/api/cast/actors/{actor_id}/photos` |
+| `POST` | `/api/cast/actors/{actor_id}/train` |
+| `PUT` | `/api/cast/generate-photos` |
+| `DELETE` | `/api/cast/loras/{lora_id}` |
+| `POST` | `/api/cast/loras/{lora_id}/restore` |
+| `DELETE` | `/api/cast/photos/{photo_id}` |
+| `PATCH` | `/api/cast/photos/{photo_id}` |
+| `PUT` | `/api/cast/photos/{photo_id}/box` |
+| `POST` | `/api/cast/photos/{photo_id}/caption` |
+| `PUT` | `/api/cast/training/backgrounds` |
+| `POST` | `/api/cast/training/cancel` |
+| `GET` | `/api/deletion` |
+| `GET` | `/api/director/context` |
+| `GET` | `/api/director/status` |
+| `GET` | `/api/downloads` |
+| `POST` | `/api/downloads/cancel` |
+| `POST` | `/api/downloads/detection` |
+| `POST` | `/api/downloads/director` |
+| `POST` | `/api/downloads/length` |
+| `POST` | `/api/downloads/retry` |
+| `GET` | `/api/events` |
+| `GET` | `/api/exports/{export_id}` |
+| `GET` | `/api/exports/{export_id}/file` |
+| `GET` | `/api/health` |
+| `GET` | `/api/history` |
+| `DELETE` | `/api/history/{revision}` |
+| `GET` | `/api/keyframes` |
+| `POST` | `/api/keyframes/discard` |
+| `POST` | `/api/keyframes/edit` |
+| `POST` | `/api/keyframes/frame` |
+| `POST` | `/api/keyframes/generated` |
+| `GET` | `/api/keyframes/job/{job_id}/keyframe.png` |
+| `GET` | `/api/keyframes/jobs/{job_id}` |
+| `PUT` | `/api/keyframes/prepare` |
+| `POST` | `/api/keyframes/preview` |
+| `POST` | `/api/keyframes/previews/discard` |
+| `GET` | `/api/keyframes/previews/{preview_id}/preview.mp4` |
+| `POST` | `/api/keyframes/upload` |
+| `GET` | `/api/keyframes/{draft_id}/keyframe.png` |
+| `GET` | `/api/page-rules` |
+| `POST` | `/api/playback` |
+| `PATCH` | `/api/preferences` |
+| `GET` | `/api/references` |
+| `POST` | `/api/references` |
+| `POST` | `/api/references/actor` |
+| `PUT` | `/api/references/order` |
+| `DELETE` | `/api/references/{ref_id}` |
+| `PATCH` | `/api/references/{ref_id}` |
+| `PUT` | `/api/references/{ref_id}/face-only` |
+| `PUT` | `/api/references/{ref_id}/image` |
+| `PUT` | `/api/references/{ref_id}/lora` |
+| `PUT` | `/api/references/{ref_id}/person` |
+| `POST` | `/api/scene` |
+| `GET` | `/api/scene-context` |
+| `POST` | `/api/scene/queue/clear` |
+| `POST` | `/api/scene/queue/remove` |
+| `POST` | `/api/scene/redo` |
+| `POST` | `/api/scene/retry` |
+| `POST` | `/api/scene/start-again` |
+| `PUT` | `/api/scene/takes/{slot}` |
+| `DELETE` | `/api/scenes` |
+| `GET` | `/api/scenes` |
+| `DELETE` | `/api/scenes/{epoch}` |
+| `GET` | `/api/scenes/{epoch}` |
+| `POST` | `/api/scenes/{epoch}/export` |
+| `DELETE` | `/api/scenes/{epoch}/segments/{slot}` |
+| `POST` | `/api/seed` |
+| `POST` | `/api/seed/frame` |
+| `GET` | `/api/seed/start-image` |
+| `POST` | `/api/seed/start-image` |
+| `POST` | `/api/seed/start-image/cancel` |
+| `POST` | `/api/seed/start-image/discard` |
+| `PUT` | `/api/seed/start-image/fit-mode` |
+| `GET` | `/api/seed/start-image/{job_id}/image.png` |
+| `GET` | `/api/settings` |
+| `GET` | `/api/settings/hub` |
+| `POST` | `/api/settings/hub/sign-in` |
+| `POST` | `/api/settings/hub/sign-out` |
+| `PUT` | `/api/settings/identity-hold` |
+| `PUT` | `/api/settings/lora-strength` |
+| `PUT` | `/api/settings/model-pick` |
+| `GET` | `/api/settings/models` |
+| `POST` | `/api/settings/models/download` |
+| `PUT` | `/api/settings/prompts/{prompt_id}` |
+| `POST` | `/api/settings/prompts/{prompt_id}/restore` |
+| `PUT` | `/api/settings/segment-length` |
+| `PUT` | `/api/settings/split-directions` |
+| `GET` | `/api/settings/storage` |
+| `POST` | `/api/settings/storage/clean` |
+| `GET` | `/api/settings/storage/clean/{action}` |
+| `GET` | `/api/settings/tips` |
+| `PUT` | `/api/settings/tips` |
+| `PUT` | `/api/settings/tone-hold` |
+| `GET` | `/api/state` |
+| `GET` | `/api/storyboard` |
+| `POST` | `/api/storyboard/beats` |
+| `PATCH` | `/api/storyboard/beats/{beat}` |
+| `POST` | `/api/storyboard/beats/{beat}/delete` |
+| `POST` | `/api/storyboard/beats/{beat}/duplicate` |
+| `POST` | `/api/storyboard/beats/{beat}/move` |
+| `POST` | `/api/storyboard/beats/{beat}/suggest` |
+| `POST` | `/api/storyboard/clear` |
+| `POST` | `/api/storyboard/render` |
+| `PUT` | `/api/storyboard/start` |
+| `GET` | `/api/uploads/limits` |
+| `GET` | `/cast/{actor_id}/{file_name}` |
+| `GET` | `/favicon.ico` |
+| `GET` | `/favicon.svg` |
+| `GET` | `/lora-references/{lora_id}/{file_name}` |
+| `GET` | `/media/{media_id}/{content}/{file_name}` |
+| `GET` | `/media/{media_id}/{file_name}` |
+| `GET` | `/training/jobs/{job_id}/prepared/{file_name}` |
+| `GET` | `/training/results/{lora_id}/{file_name}` |
