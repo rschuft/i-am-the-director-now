@@ -72,6 +72,14 @@
   font-weight: 600;
 }
 
+/* W38: the longest segment's picker, above the predict switch */
+.segment-longest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .prompt-editor {
   margin-top: 12px;
   padding: 10px 12px;

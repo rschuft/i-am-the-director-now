@@ -950,7 +950,7 @@ function DirectionBar({
     const direct = !directorOn; // as set at the moment of submitting
     try {
       const accepted = await gate((download) => postScene(instruction, direct, sceneHold ? holdOn : null, download), {
-        declineSends: true, // no: 10 s segments for this scene, or the direction not held
+        declineSends: true, // no: the longest segments for this scene, or the direction not held
       });
       if (accepted === null) return;
       if (isWaiting(accepted)) {
@@ -1281,7 +1281,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
           mode === "fill" || !made
             ? postSeed(file, prompt, direct, drafts, cast, hold, frame, null, download, castFaceOnly)
             : postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id, download, castFaceOnly),
-        { declineSends: true }, // no: 10 s segments, not held
+        { declineSends: true }, // no: the longest segments, not held
       );
       if (accepted === null) return;
       setFile(null);

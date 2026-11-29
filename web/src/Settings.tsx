@@ -1,4 +1,5 @@
-// The Settings window: the render size for the next new scene, identity hold
+// The Settings window: the render size for the next new scene, the segment length (W38: the longest segment and
+// predicting the length, from the next segment), identity hold
 // , hold opening look, the models in use with their pickers and the editable
 // built-in prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the
 // conceptual groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Identity and look, Models,
@@ -14,12 +15,14 @@ import {
   fetchSettings,
   patchPreferences,
   putPrompt,
+  putSegmentLength,
   putSplitDirections,
   putToneHold,
   restorePrompt,
   type IdentityHold,
   type Profile,
   type PromptSetting,
+  type SegmentLengthSetting,
   type SettingsView,
   type SplitSetting,
   type StateSnapshot,
@@ -29,7 +32,7 @@ import {
 import { StoragePanel } from "./Storage";
 import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } from "./settingsTabs";
 import { ModelsInUseSection } from "./ModelsInUse";
-import { splitNote } from "./partRules";
+import { segmentLengthNote, splitNote } from "./partRules";
 import { outdatedNote, promptState, restoreTitle } from "./promptRules";
 import { IdentityHoldSwitch } from "./IdentityHold";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
@@ -164,6 +167,14 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, onIdentityHold, 
           {settings && tab === "general" && (
             <>
               <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
+              {settings.segment_length && (
+                <SegmentLengthSection
+                  setting={settings.segment_length}
+                  onChanged={(segment_length, split) =>
+                    setSettings((s) => (s ? { ...s, segment_length, split: split ?? s.split } : s))
+                  }
+                />
+              )}
               {settings.split && (
                 <SplitSection split={settings.split} onChanged={(split) => setSettings({ ...settings, split })} />
               )}
@@ -266,7 +277,7 @@ function SizeSection({
       </div>
       <p className="field-note">
         For the next new scene; a running scene keeps its size. Times are estimates for a 10 s part on this PC (a
-        shorter part is faster).
+        shorter part is faster, a longer one slower).
         {scene && (
           <>
             {" "}
@@ -285,6 +296,73 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
     <section className="settings-section" data-testid="settings-identity-hold">
       <h3>Identity hold</h3>
       <IdentityHoldSwitch hold={hold} onChanged={onChanged} testId="identity-hold" details />
+    </section>
+  );
+}
+
+/** W38: "Segment length": the longest segment (2-20 s) and whether each segment's length is predicted from its
+ * prompt, both from the next segment. */
+function SegmentLengthSection({
+  setting,
+  onChanged,
+}: {
+  setting: SegmentLengthSetting;
+  onChanged: (s: SegmentLengthSetting, split: SplitSetting | null) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const on = setting.predict;
+
+  const change = async (body: { longest_s?: number; predict?: boolean }) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await putSegmentLength(body);
+      onChanged(result.segment_length, result.split);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" data-testid="settings-segment-length">
+      <h3>Segment length</h3>
+      <label className="segment-longest">
+        <span>Longest segment</span>{" "}
+        <select
+          value={setting.longest_s}
+          disabled={saving}
+          data-testid="longest-segment"
+          aria-label="Longest segment"
+          onChange={(e) => void change({ longest_s: Number(e.target.value) })}
+        >
+          {setting.choices_s.map((s) => (
+            <option key={s} value={s}>
+              {s} s{s === setting.default_longest_s ? " (default)" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        disabled={saving}
+        className={`director-switch ${on ? "on" : "off"}`}
+        data-testid="predict-length-switch"
+        onClick={() => void change({ predict: !on })}
+      >
+        <span className="switch-track" aria-hidden="true">
+          <span className="switch-thumb" />
+        </span>
+        <span className="switch-label">Predict length from the prompt {on ? "on" : "off"}</span>
+      </button>
+      <p className="field-note" data-testid="segment-length-note">
+        {segmentLengthNote(setting)} From the next segment; a segment being made keeps its length.
+      </p>
+      {error && <p className="field-error">{error}</p>}
     </section>
   );
 }

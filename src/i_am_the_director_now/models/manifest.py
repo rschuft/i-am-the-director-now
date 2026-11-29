@@ -132,8 +132,8 @@ LTX = BundleSpec(
 
 # The official LTX-2.5 duration head (upstream ``ltx_core.duration_head``), a 3.8 MB model patch of the
 # LTX bundle's own revision that predicts a segment's length from its encoded prompt. Optional: without it every
-# segment renders the fallback length (``recipe.LENGTH_FALLBACK_FRAMES``) and records why. Its own bundle (not a sixth
-# LTX file) so that the LTX bundle, its identity and every scene's bundle id stay exactly as they were.
+# segment renders the fallback length (the longest segment, a setting since W38) and records why. Its own bundle
+# (not a sixth LTX file) so that the LTX bundle, its identity and every scene's bundle id stay exactly as they were.
 DURATION_HEAD = BundleSpec(
     name="duration-head",
     label="ltx25-duration-head",

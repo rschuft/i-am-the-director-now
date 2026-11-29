@@ -11,7 +11,7 @@ a PART: its own segment, with its own length (``recipe.LENGTH_*``), directed and
   markup, or is a refusal is a failed split: the direction stays whole (one part, exactly as it always was) and the
   record says why. More than :data:`MAX_DIRECTION_PARTS` beats: the extra ones join the last part, so no requested
   action is dropped.
-* **Limit.** :data:`MAX_DIRECTION_PARTS` = 4: a direction of four beats is at most 40 s of video (four renders queued
+* **Limit.** :data:`MAX_DIRECTION_PARTS` = 4: a direction of four beats is at most 80 s of video (four renders queued
   behind each other, each a few tens of seconds of GPU time), more than a typed direction usually asks for; a longer
   plan is better typed as further directions, which the user can still steer (a new direction supersedes every part
   that has not started).
@@ -64,10 +64,11 @@ class SplitRequest:
         return cls(text, hashlib.sha256(text.encode("utf-8")).hexdigest())
 
 
-def split_messages(request_text: str, direction: str) -> list[dict[str, Any]]:
-    """System turn (the split request) before one text-only user turn (the direction)."""
+def split_messages(request_text: str, direction: str, length: str | None = None) -> list[dict[str, Any]]:
+    """System turn (the split request; W38: then the shot's length, ``length``) before one text-only user turn (the
+    direction)."""
     return [
-        {"role": "system", "content": request_text},
+        {"role": "system", "content": request_text if length is None else f"{request_text}\n\n{length}"},
         {"role": "user", "content": f"{SPLIT_USER_LABEL}: {direction}"},
     ]
 
@@ -129,11 +130,12 @@ class SplitResult:
 
 def split_with(transport: Any, director_id: str, request: SplitRequest, direction: str, *,
                build_payload: Any, timeout_s: float = SPLIT_TIMEOUT_S, clock: Any = time.perf_counter,
-               errors: tuple[type[BaseException], ...] = ()) -> SplitResult:  # fmt: skip
-    """One split request through the director's chat ``transport``; a failure leaves the direction whole."""
+               errors: tuple[type[BaseException], ...] = (), length: str | None = None) -> SplitResult:  # fmt: skip
+    """One split request through the director's chat ``transport``; a failure leaves the direction whole. ``length``:
+    how long one shot can be (W38: :meth:`~.director.ShotLength.text`, context)."""
     started = clock()
     try:
-        payload = build_payload(director_id, split_messages(request.text, direction), SPLIT_MAX_TOKENS)
+        payload = build_payload(director_id, split_messages(request.text, direction, length), SPLIT_MAX_TOKENS)
         reply = transport.chat(payload, timeout_s)
         if getattr(reply, "finish_reason", None) == "length":
             raise SplitRejected("the output was cut off")

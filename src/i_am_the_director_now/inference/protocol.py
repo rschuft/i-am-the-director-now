@@ -16,9 +16,10 @@ Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half
 1 itself. Each mode has one locked profile per size and segment length (``recipe.profile_for``): a
 segment renders its published length + 1 frames, or + 25 with a motion prefix, at 24 FPS and one of
 ``recipe.SIZES`` (768x448 by default; a scene's renders all share its size). The published
-length is per segment, one of ``recipe.SEGMENT_LENGTHS`` (48..240 frames in steps of 8, 2-10 s, chosen by
-the app from a ``length`` prediction; 288 frames only for a segment made before D6, whose request is the
-one it always was: 289 or 313 render frames). Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
+length is per segment, one of ``recipe.SEGMENT_LENGTHS`` (48..480 frames in steps of 8, 2-20 s, chosen by
+the app from a ``length`` prediction up to the longest-segment setting, W38; 288 frames for a segment made before D6,
+whose request is the one it always was: 289 or 313 render frames). Conditioning images are upstream
+``ImageConditioningInput`` values: ``binding``
 ``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
 any pixel frame), each at a recipe-locked strength:
 
@@ -727,7 +728,7 @@ class LengthRequest:
 
     The worker encodes the prompt exactly as a render of it would (the prompt-encoding cache then serves the render)
     and runs the official LTX-2.5 duration head on the encoding. It answers :class:`LengthResult`: the head's raw
-    prediction in seconds, or why there is none (the app then uses ``recipe.LENGTH_FALLBACK_FRAMES``). ``job_id``
+    prediction in seconds, or why there is none (the app then renders the longest segment). ``job_id``
     names the render it is for; nothing is written.
     """
 

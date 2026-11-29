@@ -85,7 +85,11 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``PUT /api/settings/split-directions`` ``{"enabled": bool}``: split director-on directions into parts
                          , persisted, applied from the next direction. ``GET /api/state`` ``split`` and every
                          revision's ``part`` (the direction it belongs to, its index and count) and ``length``
-                         (its predicted and chosen length, or why it fell back to 10 s).
+                         (its predicted and chosen length, or why it fell back to the longest).
+``PUT /api/settings/segment-length`` ``{"longest_s": 2..20, "predict": bool}`` (either or both): the longest
+                         segment in whole seconds (20 by default) and whether each segment's length is predicted
+                         from its prompt (on by default; off: every segment is the longest); persisted, applied from
+                         the next segment. ``GET /api/settings`` ``segment_length``.
 ``PUT /api/scene/hold``  ``{"enabled": bool}``: the current scene's "Hold" switch (experimental,
                          off by default; persisted with the scene). ``POST /api/scene`` may carry ``"hold"``
                          (the direction's toggle; absent: the switch decides) and ``POST /api/seed`` a ``hold``

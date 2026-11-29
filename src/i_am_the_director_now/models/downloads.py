@@ -104,7 +104,7 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
     Operation(LENGTH, "Automatic segment lengths",
               ("What is waiting renders when it's ready, with a predicted length.",
                "What is waiting renders when they're ready, with a predicted length."),
-              "No: this scene renders every segment at 10 s, and its notes say so.",
+              "No: this scene renders every segment at the longest length (Settings), and its notes say so.",
               " Nothing was installed and what was waiting did not start.", "what was waiting did not start",
               plural=True),
     Operation(HOLD, "Preserve styling", ("Preserve styling turns on when it's ready.",

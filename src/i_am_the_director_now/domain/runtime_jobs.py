@@ -13,7 +13,9 @@ import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.domain.runtime_support import (
+    LENGTH_LONGEST,
     LOADING_MODEL_PHASE,
+    PREDICT_OFF,
     PROMPT_PHASE,
     _JobState,
     _log,
@@ -153,12 +155,21 @@ class JobsMixin:
                           reason="a body redo keeps its take's length")  # fmt: skip
         if self.fixed_length is not None:
             return chosen(self.fixed_length, "fixed", reason="a fixed length (test or harness)")
-        fallback = recipe.LENGTH_FALLBACK_FRAMES
+        # W38: the longest segment (a setting) caps a prediction and is the length without one.
+        longest, predicting = self._length_setting()
+        longest_s = longest // fps
+
+        def capped(frames: int, source: str, **extra: Any) -> tuple[int, dict[str, Any]]:
+            return chosen(frames, source, **extra, longest_s=longest_s)
+
+        if not predicting:
+            return capped(longest, LENGTH_LONGEST, reason=PREDICT_OFF)
+        fallback = longest
         if self.length_declined(job.epoch):  # W16: the Owner said No to the length model for this scene
-            return chosen(fallback, "fallback", predicted_s=None, reason=LENGTH_DECLINED)
+            return capped(fallback, "fallback", predicted_s=None, reason=LENGTH_DECLINED)
         predict = getattr(self.renderer, "predict_length", None)
         if predict is None:
-            return chosen(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
+            return capped(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
         # The prediction encodes the prompt on the worker (the text encoder, then the duration head); the
         # render reuses that encoding. It is most of the time between a render's start and the worker's first phase
         # (C2f: 10.2 of 10.1 s in an opening, 4.6 of 4.5 s in a direction), so the page names it; without a worker
@@ -169,16 +180,16 @@ class JobsMixin:
             result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
             _log.warning("length prediction failed: %s: %s", type(exc).__name__, exc)
-            return chosen(fallback, "fallback", predicted_s=None,
+            return capped(fallback, "fallback", predicted_s=None,
                           reason="the prediction failed (the log has the details)")  # fmt: skip
         if result.seconds is None:
-            return chosen(fallback, "fallback", predicted_s=None, reason=result.failure, head=result.head,
+            return capped(fallback, "fallback", predicted_s=None, reason=result.failure, head=result.head,
                           ms=round(result.ms, 1))  # fmt: skip
         try:
-            frames = recipe.snap_length(result.seconds, fps)
+            frames = recipe.snap_length(result.seconds, fps, longest=longest)
         except ValueError as exc:
-            return chosen(fallback, "fallback", predicted_s=None, reason=str(exc), head=result.head)
-        return chosen(frames, "duration-head", predicted_s=round(result.seconds, 3), head=result.head,
+            return capped(fallback, "fallback", predicted_s=None, reason=str(exc), head=result.head)
+        return capped(frames, "duration-head", predicted_s=round(result.seconds, 3), head=result.head,
                       ms=round(result.ms, 1))  # fmt: skip
 
     def _worker_generation(self) -> int | None:

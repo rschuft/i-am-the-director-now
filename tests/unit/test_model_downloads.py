@@ -263,7 +263,7 @@ def test_length_yes_starts_the_scene_after_the_download_with_a_predicted_length(
         assert r.status_code == 202, r.text
 
 
-def test_length_no_renders_the_scene_at_10s_says_so_and_asks_at_most_once(make_rig) -> None:
+def test_length_no_renders_the_scene_at_the_longest_says_so_and_asks_at_most_once(make_rig) -> None:
     rig = make_rig()
     with _client(rig) as c:
         assert c.get("/").status_code == 200
@@ -271,14 +271,15 @@ def test_length_no_renders_the_scene_at_10s_says_so_and_asks_at_most_once(make_r
         r = _answer(c, "false")
         assert r.status_code == 202, r.text
         opening = rig.opening()
-        assert opening.recipe["length"] == {"frames": recipe.LENGTH_FALLBACK_FRAMES,
-                                            "seconds": recipe.LENGTH_FALLBACK_FRAMES / recipe.FPS, "source": "fallback",
-                                            "predicted_s": None, "reason": LENGTH_DECLINED}  # fmt: skip
+        assert opening.recipe["length"] == {"frames": recipe.longest_frames(),
+                                            "seconds": recipe.longest_frames() / recipe.FPS, "source": "fallback",
+                                            "predicted_s": None, "reason": LENGTH_DECLINED,
+                                            "longest_s": recipe.LONGEST_DEFAULT_S}  # fmt: skip
         r = c.post("/api/scene", json={"instruction": "she waves"})  # the same scene: not asked again
         assert r.status_code == 202, r.text
         cont = rig.wait_published(r.json()["revision"])
         assert cont.recipe["length"]["reason"] == LENGTH_DECLINED
-        assert rig.renderer.predictions == []  # the scene renders at 10 s without asking the worker
+        assert rig.renderer.predictions == []  # the scene renders at the longest without asking the worker
         assert rig.runtime.store.load_preferences()["length_model_declined"] == [opening.epoch]  # kept with the scene
     assert rig.requested() == [] and not installed(rig.settings, "duration-head")
 
@@ -820,7 +821,7 @@ def test_a_restored_queue_of_an_unanswered_scene_waits_for_the_length_question_y
     assert [r.recipe["length"]["source"] for r in records] == ["duration-head", "duration-head"]
 
 
-def test_a_restored_queue_of_an_unanswered_scene_no_renders_at_10s_and_says_so(tmp_path, hub) -> None:
+def test_a_restored_queue_of_an_unanswered_scene_no_renders_at_the_longest_and_says_so(tmp_path, hub) -> None:
     from .test_scene_runtime import _published
 
     q, waiting = _restored_queue(tmp_path, hub)
@@ -835,7 +836,7 @@ def test_a_restored_queue_of_an_unanswered_scene_no_renders_at_10s_and_says_so(t
     finally:
         rt.close()
     assert [r.recipe["length"]["reason"] for r in records] == [LENGTH_DECLINED, LENGTH_DECLINED]
-    assert [r.recipe["length"]["frames"] for r in records] == [recipe.LENGTH_FALLBACK_FRAMES] * 2
+    assert [r.recipe["length"]["frames"] for r in records] == [recipe.longest_frames()] * 2
     assert q.hub.requests == []
 
 

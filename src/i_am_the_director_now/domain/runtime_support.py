@@ -37,6 +37,14 @@ DEFAULT_RENDER_TIMEOUT_S = 1800.0
 # it also split one single long action in two ("... leading it by its rope" / "the yak plods after her step by step").
 # Off, every direction is one segment whose length still follows its action.
 SPLIT_PREFERENCE_KEY = "split_directions"
+# Post-S13 W38: the segment length settings (preferences; recipe.LONGEST_DEFAULT_S / PREDICT_LENGTH_DEFAULT when
+# none is stored): the longest segment in whole seconds, and whether each segment's length is predicted from its
+# prompt. Both apply from the next segment's render.
+LONGEST_PREFERENCE_KEY = "longest_segment_s"
+PREDICT_PREFERENCE_KEY = "predict_length"
+# A segment's ``recipe_json["length"]["source"]`` when predicting is off (it renders the longest), and its reason.
+LENGTH_LONGEST = "longest"
+PREDICT_OFF = "Predict length from the prompt is off (Settings), so every segment is the longest"
 # Render steps the runtime itself reports as progress phases (the worker reports its own), so the header
 # names what runs between a render's start and the worker's first phase.
 PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes the prompt, then the duration head

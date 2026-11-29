@@ -12,7 +12,7 @@ export interface SettingsTabInfo {
 }
 
 export const SETTINGS_TABS: SettingsTabInfo[] = [
-  { id: "general", label: "General", sections: ["Render size", "Parts of a direction"] },
+  { id: "general", label: "General", sections: ["Render size", "Segment length", "Parts of a direction"] },
   { id: "identity", label: "Identity and look", sections: ["Identity hold", "Hold opening look"] },
   { id: "models", label: "Models", sections: ["Models in use"] },
   { id: "prompts", label: "Prompts", sections: ["Prompts"] },

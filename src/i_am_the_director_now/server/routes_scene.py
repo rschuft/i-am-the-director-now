@@ -61,8 +61,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                         direct: bool = False) -> tuple[list[Any], bool | None]:  # fmt: skip
         """W16: a direction's models: the length model when this scene has not answered yet, the image model when it
         asks to preserve styling; W17: the director's model when the direction is directed (``direct``: the words as
-        typed need no director). A No is applied here (the scene renders at 10 s; the direction is not held; without
-        the director or the video model it is not sent) and leaves no gate. Returns (the gates, the hold toggle)."""
+        typed need no director). A No is applied here (the scene renders at the longest; the direction is not held;
+        without the director or the video model it is not sent) and leaves no gate. Returns (the gates, the hold toggle)."""
         if not hasattr(rt, "length_gate"):
             return [], hold
         gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False),

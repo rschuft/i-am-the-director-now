@@ -1,7 +1,7 @@
 // Preferences and settings: sizes, holds, splitting, the next scene, the editable prompts and storage.
 
 import { call, JSON_HEADERS } from "./apiCore";
-import type { Profile, SceneHold, Size, SplitSetting } from "./apiState";
+import type { Profile, SceneHold, SegmentLengthSetting, Size, SplitSetting } from "./apiState";
 import type { DeleteReport } from "./apiTimeline";
 
 // --- Settings > Storage (W7) -----------------------------------------------------------------------------------
@@ -126,6 +126,7 @@ export interface SettingsView {
   identity_hold?: IdentityHold;
   tone_hold?: ToneHold | null;
   split?: SplitSetting | null;
+  segment_length?: SegmentLengthSetting | null;
 }
 
 /** The current scene's "Hold" switch. */
@@ -170,6 +171,18 @@ export function putSplitDirections(enabled: boolean): Promise<{ split: SplitSett
   return call<{ split: SplitSetting }>("/api/settings/split-directions", {
     method: "PUT",
     body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** W38: the longest segment (whole seconds) and/or predicting the length; the answer also carries the split view. */
+export function putSegmentLength(change: { longest_s?: number; predict?: boolean }): Promise<{
+  segment_length: SegmentLengthSetting;
+  split: SplitSetting | null;
+}> {
+  return call<{ segment_length: SegmentLengthSetting; split: SplitSetting | null }>("/api/settings/segment-length", {
+    method: "PUT",
+    body: JSON.stringify(change),
     headers: { "Content-Type": "application/json" },
   });
 }

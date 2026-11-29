@@ -348,7 +348,7 @@ function RedoForm({
     try {
       const done = await gate(
         (download) => postRedo(slot.slot, text.trim(), !directorOn, slot.latest && sceneHold ? hold : null, download),
-        { declineSends: true }, // no: 10 s segments for this scene, or the take not held
+        { declineSends: true }, // no: the longest segments for this scene, or the take not held
       );
       if (done === null) return;
       if (isWaiting(done)) {

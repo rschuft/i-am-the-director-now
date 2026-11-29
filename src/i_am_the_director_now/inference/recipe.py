@@ -60,20 +60,25 @@ CONTINUATION_RENDER_FRAMES = 313  # 8 * 39 + 1: 24 prefix frames + the anchor + 
 ACTION_MODES = ("seeded_opening", "continuation")
 
 # --- Segment length ---------------------------------------------------------------------------
-# Owner decision (2026-11-18): a segment's length follows its action, 2-10 s, 10 s when it cannot be predicted. The
-# length is predicted per part (one segment) by the official LTX-2.5 duration head (``ltx_core.duration_head``, the
-# optional ``duration-head`` model bundle) from the part's encoded LTX prompt, and snapped to the nearest valid
-# published length in [LENGTH_MIN_FRAMES, LENGTH_MAX_FRAMES]. Valid published lengths are multiples of
-# LENGTH_STEP_FRAMES: a render must sit on the causal grid 8k + 1, and it is the published frames + 1 (the frame an
-# opening drops) or + MOTION_PREFIX_FRAMES + 1 (the prefix and the anchor a continuation drops), both 8k + 1 exactly
-# when the published length is 8k. 288 frames (12 s) stays valid only for segments made before D6 (a body redo keeps
-# its take's length). Basis: docs/architecture.html "Segment length and parts (D6)".
+# Owner decision (2026-11-18): a segment's length follows its action. The length is predicted per part (one segment)
+# by the official LTX-2.5 duration head (``ltx_core.duration_head``, the optional ``duration-head`` model bundle) from
+# the part's encoded LTX prompt, and snapped to the nearest valid published length from LENGTH_MIN_FRAMES up to the
+# longest segment. Valid published lengths are multiples of LENGTH_STEP_FRAMES: a render must sit on the causal grid
+# 8k + 1, and it is the published frames + 1 (the frame an opening drops) or + MOTION_PREFIX_FRAMES + 1 (the prefix and
+# the anchor a continuation drops), both 8k + 1 exactly when the published length is 8k. Post-S13 W38 (the Owner,
+# 2026-11-29: "Just switch. Ideally the limit is a setting as is the use of the predictor."): the longest segment is a
+# setting of whole seconds, LONGEST_CHOICES_S (2-20 s, 24 frames each, so on the 8-frame grid), 20 s by default; it
+# replaced D6's fixed 10 s cap. Every published length up to LENGTH_MAX_FRAMES (20 s) is valid in a request, whatever
+# the setting is now, so a segment made under another setting (or 288 frames, 12 s, before D6) stays valid.
+# Basis: docs/architecture.html "Segment length and parts (D6)".
 LENGTH_STEP_FRAMES = 8
 LENGTH_MIN_FRAMES = 48  # 2 s
-LENGTH_MAX_FRAMES = 240  # 10 s
-LENGTH_FALLBACK_FRAMES = 240  # 10 s: the head is not installed, or its prediction failed (the reason is recorded)
+LENGTH_MAX_FRAMES = 480  # 20 s: the longest the setting offers (W38; D6 capped every segment at 240, 10 s)
+LONGEST_CHOICES_S: tuple[int, ...] = tuple(range(2, 21))  # the longest-segment setting, whole seconds (W38)
+LONGEST_DEFAULT_S = 20
+PREDICT_LENGTH_DEFAULT = True  # predict each segment's length from its prompt (off: every segment is the longest)
 LENGTHS: tuple[int, ...] = tuple(range(LENGTH_MIN_FRAMES, LENGTH_MAX_FRAMES + 1, LENGTH_STEP_FRAMES))
-SEGMENT_LENGTHS: tuple[int, ...] = (*LENGTHS, SEGMENT_FRAMES)  # every published length a request may carry
+SEGMENT_LENGTHS: tuple[int, ...] = LENGTHS  # every published length a request may carry (the pre-D6 288 among them)
 LENGTH_HEAD = "ltx-2.5-duration-head"  # the upstream head the prediction comes from (recorded per segment)
 
 
@@ -81,16 +86,31 @@ def check_segment_frames(frames: int) -> int:
     """``frames`` if it is a valid published segment length (:data:`SEGMENT_LENGTHS`), else ``ValueError``."""
     if isinstance(frames, bool) or not isinstance(frames, int) or frames not in SEGMENT_LENGTHS:
         raise ValueError(f"a segment publishes {LENGTH_MIN_FRAMES}..{LENGTH_MAX_FRAMES} frames in steps of "
-                         f"{LENGTH_STEP_FRAMES} (or the pre-D6 {SEGMENT_FRAMES}), got {frames!r}")
+                         f"{LENGTH_STEP_FRAMES}, got {frames!r}")
     return frames
 
 
-def snap_length(seconds: float, fps: int = FPS) -> int:
-    """The valid published length (:data:`LENGTHS`) nearest to ``seconds`` (clamped to 2..10 s; ties round up)."""
+def check_longest_s(seconds: int) -> int:
+    """``seconds`` if it is a longest-segment setting (:data:`LONGEST_CHOICES_S`), else ``ValueError``."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds not in LONGEST_CHOICES_S:
+        raise ValueError(f"the longest segment is a whole number of seconds from {LONGEST_CHOICES_S[0]} to "
+                         f"{LONGEST_CHOICES_S[-1]}, got {seconds!r}")
+    return seconds
+
+
+def longest_frames(seconds: int = LONGEST_DEFAULT_S, fps: int = FPS) -> int:
+    """The published length of the longest segment ``seconds`` (a :data:`LONGEST_CHOICES_S` value) at ``fps``."""
+    return check_segment_frames(check_longest_s(seconds) * fps)
+
+
+def snap_length(seconds: float, fps: int = FPS, *, longest: int = LENGTH_MAX_FRAMES) -> int:
+    """The valid published length (:data:`LENGTHS`) nearest to ``seconds``, clamped to 2 s .. ``longest`` frames (a
+    valid length; the longest-segment setting); ties round up."""
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds != seconds or seconds < 0:
         raise ValueError(f"a predicted length is a non-negative number of seconds, got {seconds!r}")
-    steps = int(seconds * fps / LENGTH_STEP_FRAMES + 0.5) if seconds != float("inf") else LENGTH_MAX_FRAMES
-    return min(LENGTH_MAX_FRAMES, max(LENGTH_MIN_FRAMES, steps * LENGTH_STEP_FRAMES))
+    check_segment_frames(longest)
+    steps = int(seconds * fps / LENGTH_STEP_FRAMES + 0.5) if seconds != float("inf") else longest
+    return min(longest, max(LENGTH_MIN_FRAMES, steps * LENGTH_STEP_FRAMES))
 
 
 def redo_tail_start(output_frames: int) -> int:
@@ -340,7 +360,7 @@ def assert_profile(mode: str, width: int, height: int, fps: int, frames: int, *,
         raise ValueError(
             f"unsupported {mode} render profile {width}x{height} {fps} FPS {frames} frames; the locked recipe is "
             f"{FPS} FPS and a render that publishes {LENGTH_MIN_FRAMES}..{LENGTH_MAX_FRAMES} frames in steps of "
-            f"{LENGTH_STEP_FRAMES} (or {SEGMENT_FRAMES}) after dropping "
+            f"{LENGTH_STEP_FRAMES} after dropping "
             f"{prefix_frames + 1 if prefix else 1} frame(s)"
         )
     profile_for(mode, width, height, prefix=prefix, output_frames=output, prefix_frames=prefix_frames)

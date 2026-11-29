@@ -476,14 +476,14 @@ def test_main_honours_the_state_root_and_refuses_an_unusable_one(tmp_path, monke
 
 
 def test_the_duration_head_is_optional_a_warn_naming_the_fallback_length(tmp_path) -> None:
-    """Post-S13 D6: without the duration head (or with one that does not match the lock) the app renders the 10 s
-    fallback length: the doctor warns, it never fails, and it needs no bundles.json entry."""
+    """Post-S13 D6: without the duration head (or with one that does not match the lock) the app renders the fallback
+    length (W38: the longest segment): the doctor warns, it never fails, and it needs no bundles.json entry."""
     root = _clone(tmp_path)
     paths = _install_models(root, installed=("director", "ltx"), lock_only=())
     ctx = _ctx(root)
     head = doctor.check_models(ctx)[2]
     assert head.name == "models.duration-head" and head.status == WARN
-    assert "10 s fallback length" in head.detail and "missing" in head.detail and head.fix.endswith("-Models")
+    assert "the longest segment length" in head.detail and "missing" in head.detail and head.fix.endswith("-Models")
     assert "the app downloads it, after asking" in head.detail  # W16: the doctor's command is only the fallback
     paths["duration-head"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["duration-head"][0].write_bytes(b"duration-head-0")  # the lock's bytes, but no bundles.json entry

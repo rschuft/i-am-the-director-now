@@ -125,7 +125,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/downloads/length")
     def answer_length(body: AnswerBody) -> JSONResponse:
         """W16b: the length question of a queue restored after a restart (its scene never answered): yes downloads the
-        length model, then the queue renders with predicted lengths; no renders it at 10 s (each record says so)."""
+        length model, then the queue renders with predicted lengths; no renders it at the longest (each record says
+        so)."""
         if body.download is None:
             raise HTTPException(422, "'download' is the answer: true or false")
         rt = runtime()

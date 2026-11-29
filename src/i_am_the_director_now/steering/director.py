@@ -511,6 +511,22 @@ SCENE_USER_LABEL = "Prompt of this shot (what the video model renders from the a
 
 
 @dataclass(frozen=True)
+class ShotLength:
+    """W38: how long the shot can be, as the director is told it (context, not a rule): the longest segment in
+    whole seconds, and whether the video model's length follows the prompt's action (predicted) or every shot is the
+    longest."""
+
+    longest_s: int
+    predicted: bool
+
+    def text(self, shot: str = "This shot") -> str:
+        """One sentence for a direction request (``shot`` "This shot") or the split request ("Each shot")."""
+        if self.predicted:
+            return f"{shot} lasts as long as its action takes, up to {self.longest_s} seconds."
+        return f"{shot} lasts {self.longest_s} seconds."
+
+
+@dataclass(frozen=True)
 class CastContext:
     """The Cast as a direction request gets it: the composed descriptions and the Face only people's names."""
 
@@ -528,11 +544,19 @@ def cast_block(cast: CastContext | None) -> str:
     return "\n".join(lines)
 
 
-def opening_task_text(description: str | None, cast: CastContext | None = None) -> str:
-    """The opening task: the frame, the description observed in it (when there is one), the Cast, the reply form."""
+def _with_length(task: str, length: ShotLength | None) -> str:
+    """A task's first paragraph, then the shot's length (W38; none: the paragraph exactly as before)."""
+    return task if length is None else f"{task} {length.text()}"
+
+
+def opening_task_text(description: str | None, cast: CastContext | None = None,
+                      length: ShotLength | None = None) -> str:  # fmt: skip
+    """The opening task: the frame (and the shot's length), the description observed in it (when there is one), the
+    Cast, the reply form."""
     parts = [
-        "## Current task: opening shot\nThe attached image is the uploaded image: the exact first frame of the opening "
-        "shot. The seed prompt says what happens; it cannot change the place or the light.",
+        _with_length("## Current task: opening shot\nThe attached image is the uploaded image: the exact first frame of "
+                     "the opening shot. The seed prompt says what happens; it cannot change the place or the light.",
+                     length),
         f"{OBSERVED_HEADER}\n{neutralize_markup(description)}" if description else NO_DESCRIPTION,
         cast_block(cast),
         REPLY_NOTE,
@@ -540,11 +564,13 @@ def opening_task_text(description: str | None, cast: CastContext | None = None) 
     return "\n\n".join(part for part in parts if part)
 
 
-def continuation_task_text(context: SceneContext, cast: CastContext | None = None) -> str:
-    """The continuation task: the frame, the scene context (the description and the recent directions), the Cast."""
+def continuation_task_text(context: SceneContext, cast: CastContext | None = None,
+                           length: ShotLength | None = None) -> str:  # fmt: skip
+    """The continuation task: the frame (and the shot's length), the scene context (the description and the recent
+    directions), the Cast."""
     parts = [
-        "## Current task: next shot\nThe attached image is the last frame of the scene so far: the exact first frame "
-        "of the next shot.",
+        _with_length("## Current task: next shot\nThe attached image is the last frame of the scene so far: the exact "
+                     "first frame of the next shot.", length),
         neutralize_markup(context.render()),
         "" if context.appearance else NO_DESCRIPTION,
         cast_block(cast),
@@ -1126,6 +1152,12 @@ class Director:
         self.request_timeout_s = request_timeout_s
         self.max_output_tokens = max_output_tokens
         self._clock = clock
+        # W38: the shot's length as context in each direction and split request (None: requests exactly as before).
+        self.shot_length: ShotLength | None = None
+
+    def set_shot_length(self, length: ShotLength | None) -> None:
+        """The longest segment and whether lengths are predicted, from the next request on."""
+        self.shot_length = length
 
     def resolve_opening(
         self,
@@ -1149,7 +1181,7 @@ class Director:
         started = self._clock()
         described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         cast = self._cast(revision.text, references or (), descriptions, timeout_s, image_area(data))
-        task = opening_task_text(described.stored or described.text, cast.context)
+        task = opening_task_text(described.stored or described.text, cast.context, self.shot_length)
         messages = build_messages(revision.text, task, url, "Seed prompt (the user's exact words)", seed,
                                   image_first=True)  # fmt: skip
         return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, started, described, cast,
@@ -1180,7 +1212,7 @@ class Director:
         started = self._clock()
         kept = _Described(context.appearance or None, APPEARANCE_KEPT, None, None, people=context.appearance_people)
         cast = self._cast(revision.text, references or (), descriptions, timeout_s, image_area(data))
-        messages = build_messages(revision.text, continuation_task_text(context, cast.context), url,
+        messages = build_messages(revision.text, continuation_task_text(context, cast.context, self.shot_length), url,
                                   "Direction (the user's exact words)", instruction)  # fmt: skip
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, started, kept, cast,
                              previous=context.appearance, system_prompt=revision.text, image_url=url)  # fmt: skip
@@ -1219,6 +1251,7 @@ class Director:
             self._transport, self.bundle_id, self._split, neutralize_markup(direction), build_payload=build_payload,
             timeout_s=splitting.SPLIT_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
             errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError),
+            length=None if self.shot_length is None else self.shot_length.text("Each shot"),
         )  # fmt: skip
 
     def end_state(self, image: Path, action: str, *, family: str | None = None,

@@ -136,6 +136,7 @@ class ServiceDirector:
         self._prompts = prompts
         self.bundle_id = service.director.bundle_id if service is not None else NO_DIRECTOR_BUNDLE
         self._ready = threading.Event()
+        self._shot_length: Any = None  # W38: the length context the director's requests carry
         if service is not None:
             self._ready.set()
 
@@ -143,7 +144,20 @@ class ServiceDirector:
         """The director started after its model was downloaded (no restart)."""
         self.service = service
         self.bundle_id = service.director.bundle_id
+        self._tell(service)
         self._ready.set()
+
+    def set_shot_length(self, length: Any) -> None:
+        """W38: the shot's length (``steering.director.ShotLength``) the director's requests carry from now on, also
+        for a director attached later."""
+        self._shot_length = length
+        if self.service is not None:
+            self._tell(self.service)
+
+    def _tell(self, service: Any) -> None:
+        setter = getattr(service.director, "set_shot_length", None)
+        if setter is not None:
+            setter(self._shot_length)
 
     def stop_waiting(self) -> None:
         """The runtime is closing: a direction waiting for the director fails now."""

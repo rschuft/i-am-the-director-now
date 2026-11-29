@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RevisionView, StateSnapshot } from "./api";
-import { lengthText, partLabel, partsActive, partsOf, splitNote } from "./partRules";
+import { lengthText, partLabel, partsActive, partsOf, segmentLengthNote, splitNote } from "./partRules";
 import { queuedDirections } from "./model";
 import { progressFor, segmentSeconds } from "./progress";
 
@@ -97,6 +97,36 @@ describe("parts of a direction", () => {
     const split = { enabled: true, max_parts: 4, lengths: { min_s: 2, max_s: 10, fallback_s: 10 } };
     expect(splitNote(split)).toContain("up to 4 segments");
     expect(splitNote({ ...split, enabled: false })).toContain("one segment of 2–10 s");
+  });
+
+  // W38: the longest segment is a setting (2-20 s, 20 by default) and predicting the length can be turned off.
+  it("says the longest and predicting in plain words, and labels a length made at the longest", () => {
+    const split = { enabled: false, max_parts: 4, lengths: { min_s: 2, max_s: 20, fallback_s: 20, predicted: true } };
+    expect(splitNote(split)).toBe("Off: every direction is one segment of 2–20 s, as long as its action.");
+    const fixed = { ...split, lengths: { ...split.lengths, max_s: 12, fallback_s: 12, predicted: false } };
+    expect(splitNote(fixed)).toBe("Off: every direction is one segment of 12 s.");
+    expect(splitNote({ ...fixed, enabled: true })).toContain("up to 4 segments of 12 s, played in order");
+    const setting = { longest_s: 20, predict: true, choices_s: [2, 20], min_s: 2 };
+    expect(segmentLengthNote(setting)).toBe(
+      "On: each new segment is as long as its action, from 2 s up to 20 s; when its length can't be predicted it is 20 s.",
+    );
+    expect(segmentLengthNote({ ...setting, longest_s: 8, predict: false })).toBe("Off: every new segment is 8 s.");
+    expect(segmentLengthNote(null)).toBe("");
+    const reason = "Predict length from the prompt is off (Settings), so every segment is the longest";
+    const longest = { frames: 480, seconds: 20, source: "longest", reason, longest_s: 20 };
+    expect(lengthText(longest)).toBe("20 s (longest)");
+    expect(lengthText({ frames: 480, seconds: 20, source: "fallback", reason: "no head", longest_s: 20 })).toBe(
+      "20 s (default length)",
+    );
+    expect(lengthText({ frames: 408, seconds: 17, source: "duration-head", predicted_s: 17.2, longest_s: 20 })).toBe("17 s");
+    const records = [
+      rec(2, "published", { part: part(2, 1, 2), length: longest }),
+      rec(3, "published", { part: part(2, 2, 2), length: { frames: 240, seconds: 10, source: "fallback", reason: "no head" } }),
+    ];
+    const view = partsOf(snap(records));
+    expect(view?.parts.map((p) => p.length)).toEqual(["20 s (longest)", "10 s (default length)"]);
+    expect(view?.parts[0].title).toContain(`Length: 20 s longest (${reason}).`);
+    expect(view?.parts[1].title).toContain("Length: 10 s fallback (no head)."); // a D6 record reads as before
   });
 
   it("names the part and its length in the progress title", () => {

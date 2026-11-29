@@ -125,6 +125,14 @@ class SplitBody(BaseModel):
     enabled: StrictBool
 
 
+class SegmentLengthBody(BaseModel):
+    """W38: the longest segment (whole seconds, 2-20) and/or whether each segment's length is predicted."""
+
+    model_config = ConfigDict(extra="forbid")
+    longest_s: StrictInt | None = Field(default=None, ge=2, le=20)
+    predict: StrictBool | None = None
+
+
 class ModelPickBody(BaseModel):
     """One picker's choice (None: no pick, the first found)."""
 

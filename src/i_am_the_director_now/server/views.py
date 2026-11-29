@@ -184,13 +184,20 @@ def split_view(rt: Any) -> dict[str, Any] | None:
     return None if view is None else view()
 
 
+def segment_length_view(rt: Any) -> dict[str, Any] | None:
+    """W38: the runtime's segment length settings (the longest segment, predicting); None for a runtime without."""
+    view = getattr(rt, "segment_length_view", None)
+    return None if view is None else view()
+
+
 def length_view(record: SessionRecord) -> dict[str, Any] | None:
     """A revision's segment length (its ``recipe["length"]``: predicted, chosen, source, why it fell
-    back); None: no render yet, or a segment made before D6 (12 s)."""
+    back, and since W38 the longest segment it was made under); None: no render yet, or a segment made before D6
+    (12 s)."""
     length = (record.recipe or {}).get("length")
     if not isinstance(length, dict):
         return None
-    keys = ("frames", "seconds", "source", "predicted_s", "reason", "head", "ms")
+    keys = ("frames", "seconds", "source", "predicted_s", "reason", "head", "ms", "longest_s")
     return {k: length.get(k) for k in keys if k in length}
 
 

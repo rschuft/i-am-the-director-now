@@ -9,8 +9,8 @@
   folder), fetched by ``python -m i_am_the_director_now.models fetch`` (``bootstrap.ps1 -Models``; ``update.ps1``
   runs it when ``models.lock.json`` changed). Never an override slot.
 * **Optional.** Without it (or with a file that does not match its pin) every segment renders the fallback length,
-  ``recipe.LENGTH_FALLBACK_FRAMES`` (10 s), and its record says why (:func:`find_head`). The doctor reports it as a
-  WARN (``models.duration-head``). It is not part of any LTX bundle identity: a segment's length is recorded with the
+  the longest segment (a setting since W38, 20 s by default), and its record says why (:func:`find_head`). The
+  doctor reports it as a WARN (``models.duration-head``). It is not part of any LTX bundle identity: a segment's length is recorded with the
   segment (its ``recipe["length"]``), and the render of a given length is exactly the render it always was.
 * **Verification.** :func:`find_head` returns the path only when the file matches the lock's size and SHA-256 (hashed
   once per process for an unchanged file: 3.8 MB, a few milliseconds).

@@ -2,7 +2,7 @@
 // happen", and the same rule for every other operation). The page asks through one gate: the request is sent; a 409
 // with ``models_needed`` shows the one question (ModelsQuestion); Download sends it again with ``download: true`` (the
 // server downloads, verifies, then runs it), No sends it with ``download: false`` where a no changes what happens
-// (10 s segments, a direction not held, a scene not started) and nothing otherwise. The one download is shown by the
+// (the longest segments, a direction not held, a scene not started) and nothing otherwise. The one download is shown by the
 // bar at the top (DownloadBar) with Cancel, and Retry after a failure.
 
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";

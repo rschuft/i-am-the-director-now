@@ -227,7 +227,7 @@ def test_a_scene_start_asks_for_the_length_model_and_starts_after_the_download(e
         expect(question.get_by_test_id("models-question-text")).to_contain_text(
             "Automatic segment lengths need a model that isn't downloaded yet: Fixture duration-head (")
         expect(question.get_by_test_id("models-question-no")).to_have_text(
-            "No: this scene renders every segment at 10 s, and its notes say so.")
+            "No: this scene renders every segment at the longest length (Settings), and its notes say so.")
         expect(question.get_by_test_id("models-question-cancel")).to_have_text("No")
         assert app.runtime.snapshot().epoch == 0  # nothing started while it asks
         _shot(page, "w16-01-length-question")

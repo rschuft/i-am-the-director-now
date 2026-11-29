@@ -670,7 +670,8 @@ def test_the_split_setting_and_each_revisions_length_are_served(client, rig) -> 
     assert state["split"]["default"] is False  # D6's predeclared rule: off by default
     on = client.put("/api/settings/split-directions", json={"enabled": True})
     assert on.status_code == 200 and on.json()["split"]["enabled"] is True
-    assert state["split"]["lengths"] == {"min_s": 2.0, "max_s": 10.0, "fallback_s": 10.0}
+    # W38: the longest segment is the setting (20 s by default), also the fallback; lengths are predicted by default.
+    assert state["split"]["lengths"] == {"min_s": 2.0, "max_s": 20.0, "fallback_s": 20.0, "predicted": True}
     off = client.put("/api/settings/split-directions", json={"enabled": False})
     assert off.status_code == 200 and off.json()["split"]["enabled"] is False
     assert client.get("/api/settings").json()["split"]["enabled"] is False

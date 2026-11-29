@@ -1,11 +1,12 @@
 // Parts of a direction and segment lengths (pure).
 //
 // With "Split directions into parts" on, the director splits a direction into its beats; each beat is one part: its
-// own segment, with its own length (2-10 s, predicted by the LTX duration head; 10 s when it cannot be predicted).
+// own segment, with its own length (2 s up to the longest segment, predicted by the LTX duration head; the longest
+// when it cannot be predicted or predicting is off; W38: the longest is a setting, 20 s by default, 10 s before).
 // The parts queue in order, render one after the other and play in order. These helpers turn the session records
 // into what the page shows: the current direction's parts strip, a part label, a length text.
 
-import type { LengthView, RevisionView, SplitSetting, StateSnapshot } from "./api";
+import type { LengthView, RevisionView, SegmentLengthSetting, SplitSetting, StateSnapshot } from "./api";
 
 export type PartState = "waiting" | "directing" | "rendering" | "published" | "playing" | "superseded" | "removed" | "failed";
 
@@ -15,7 +16,7 @@ export interface PartItem {
   count: number;
   beat: string; // the part's requested action (the beat)
   state: PartState;
-  length: string | null; // "6.0 s", "10 s (fallback)" or null before its render
+  length: string | null; // "6.0 s", "20 s (default length)", "20 s (longest)" or null before its render
   title: string; // the tooltip: the direction's own words and why a length fell back
 }
 
@@ -39,11 +40,18 @@ const OPEN: Record<string, PartState> = {
   failed: "failed",
 };
 
-/** "6.0 s" for a chosen length; "10 s (fallback)" when the head could not predict one; null before the render. */
+function secondsText(seconds: number): string {
+  return seconds % 1 === 0 ? `${seconds} s` : `${seconds.toFixed(1)} s`;
+}
+
+/** "6.0 s" for a chosen length; "10 s (default length)" when the head could not predict one; "20 s (longest)" when
+ * predicting was off (W38); null before the render. */
 export function lengthText(length: LengthView | null | undefined): string | null {
   if (!length || typeof length.seconds !== "number") return null;
-  const seconds = length.seconds % 1 === 0 ? `${length.seconds} s` : `${length.seconds.toFixed(1)} s`;
-  return length.source === "fallback" ? `${seconds} (default length)` : seconds; // W6: plain words
+  const seconds = secondsText(length.seconds);
+  if (length.source === "fallback") return `${seconds} (default length)`; // W6: plain words
+  if (length.source === "longest") return `${seconds} (longest)`;
+  return seconds;
 }
 
 /** "part 2 of 3" for a record that is a part of a split direction, else null. */
@@ -66,7 +74,10 @@ export function partsOf(snapshot: StateSnapshot | null, playingRevision: number 
     const length = lengthText(r.length);
     let state = OPEN[r.status] ?? "waiting";
     if (state === "published" && playingRevision !== null && r.revision === playingRevision) state = "playing";
-    const why = r.length?.source === "fallback" && r.length.reason ? ` Length: 10 s fallback (${r.length.reason}).` : "";
+    const why =
+      (r.length?.source === "fallback" || r.length?.source === "longest") && r.length.reason
+        ? ` Length: ${secondsText(r.length.seconds)} ${r.length.source === "fallback" ? "fallback" : "longest"} (${r.length.reason}).`
+        : "";
     const predicted =
       r.length?.source === "duration-head" && typeof r.length.predicted_s === "number"
         ? ` Predicted ${r.length.predicted_s.toFixed(1)} s.`
@@ -93,9 +104,23 @@ export function partsActive(view: PartsView | null): boolean {
 export function splitNote(split: SplitSetting | null | undefined): string {
   if (!split) return "";
   const lengths = split.lengths;
-  const range = lengths ? `${lengths.min_s}–${lengths.max_s} s` : "2–10 s";
+  const fixed = lengths?.predicted === false; // W38: predicting is off, every segment is the longest
+  const range = lengths ? (fixed ? `${lengths.max_s} s` : `${lengths.min_s}–${lengths.max_s} s`) : "2–10 s";
   return split.enabled
     ? `On: the director splits a direction with several actions (“stands, walks to the window, then waves”) into ` +
         `up to ${split.max_parts} segments of ${range}, played in order.`
-    : `Off: every direction is one segment of ${range}, as long as its action.`;
+    : fixed
+      ? `Off: every direction is one segment of ${range}.`
+      : `Off: every direction is one segment of ${range}, as long as its action.`;
+}
+
+/** W38: the Settings note under the segment length settings, in plain words. */
+export function segmentLengthNote(setting: SegmentLengthSetting | null | undefined): string {
+  if (!setting) return "";
+  const longest = `${setting.longest_s} s`;
+  const min = `${setting.min_s ?? 2} s`;
+  return setting.predict
+    ? `On: each new segment is as long as its action, from ${min} up to ${longest}; when its length can't be ` +
+        `predicted it is ${longest}.`
+    : `Off: every new segment is ${longest}.`;
 }

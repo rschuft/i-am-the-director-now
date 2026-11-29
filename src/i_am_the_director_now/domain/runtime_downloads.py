@@ -8,7 +8,7 @@ operation's question, yes and no are:
 * **Automatic segment lengths** (:data:`~..models.downloads.LENGTH`): asked when a scene starts (its opening's length
   is the first one predicted), or at a direction of a scene that has not answered yet (a scene started before, or
   restored). Yes: the start or the direction waits for the download and then runs, with a predicted length. No: this
-  scene renders every segment at the fixed 10 s length (``recipe.LENGTH_FALLBACK_FRAMES``) and each record says
+  scene renders every segment at the longest segment length (W38: the setting, 20 s by default) and each record says
   :data:`LENGTH_DECLINED`; it is asked at most once per scene (the scenes that said no are kept with the preferences).
 * **Preserve styling** (:data:`~..models.downloads.HOLD`): the scene's switch turned on, the new-scene switch turned on,
   or a direction (or a new scene) that asks for it, while no image model that can preserve styling is installed.
@@ -23,8 +23,8 @@ operation's question, yes and no are:
   are drawn by hand and the starting image's crop is centred (the Owner drags it), never placed by face.
 * **A restored queue** (W16b): directions restored after a restart in a scene that never answered the length question
   wait (the queue is held, :meth:`DownloadsMixin.resume_restored_queue`) until the Owner answers; yes downloads the
-  length model and then renders them with predicted lengths, no renders them at 10 s, each record saying so. W17: the
-  same when the launch has no director's model: the question names it too; no leaves the queue held (nothing that needs
+  length model and then renders them with predicted lengths, no renders them at the longest, each record saying so.
+  W17: the same when the launch has no director's model: the question names it too; no leaves the queue held (nothing that needs
   the director runs) until a later operation's yes starts the director.
 * **The director** (W17, :data:`~..models.downloads.DIRECTOR`): a launch without the director's model (not downloaded
   at setup, or deleted) starts without it. A direction or redo with the director on, a scene start whose opening is
@@ -51,8 +51,8 @@ T = TypeVar("T")
 
 LENGTH_DECLINED_KEY = "length_model_declined"  # preference: the scenes (epochs) whose Owner said No to the length model
 LENGTH_DECLINED_KEEP = 200
-LENGTH_DECLINED = ("the Owner declined the length model for this scene, so every segment is 10 s (it is asked again "
-                   "at the next scene)")  # fmt: skip
+LENGTH_DECLINED = ("the Owner declined the length model for this scene, so every segment is the longest (it is asked "
+                   "again at the next scene)")  # fmt: skip
 HEAD_MODEL = "duration-head"
 HOLD_MODEL = "flux2-klein-4b"
 ADAPTER_MODEL = "licon-msr-v2"  # identity hold's reference adapter (models.manifest.LTX_LICON)
@@ -171,7 +171,9 @@ class DownloadsMixin:
     # -- automatic segment lengths ----------------------------------------------------------------
 
     def _predicts_lengths(self) -> bool:
-        return self.fixed_length is None and callable(getattr(self.renderer, "predict_length", None))
+        """Whether renders ask for a predicted length (W38: not while predicting is off: nothing to download)."""
+        return (self.fixed_length is None and getattr(self, "_predict_length", True)
+                and callable(getattr(self.renderer, "predict_length", None)))
 
     def _declined_epochs(self) -> set[int]:
         stored = self.store.load_preferences().get(LENGTH_DECLINED_KEY)
@@ -195,14 +197,14 @@ class DownloadsMixin:
         self.store.save_preferences({LENGTH_DECLINED_KEY: kept})
 
     def decline_length(self, epoch: int | None) -> None:
-        """The Owner said No: scene ``epoch`` (None: the next scene to start) renders every segment at 10 s."""
+        """The Owner said No: scene ``epoch`` (None: the next scene to start) renders every segment at the longest."""
         with self._lock:
             if epoch is None:
                 self._length_next = self._coordinator.snapshot().epoch + 1
             else:
                 self._save_declined(epoch)
         if epoch is not None:
-            self._release_length_hold()  # the restored queue renders at 10 s now
+            self._release_length_hold()  # the restored queue renders at the longest now
 
     # -- a restored queue that never answered ---------------------------------------------------------
 
@@ -244,8 +246,8 @@ class DownloadsMixin:
 
     def answer_length_question(self, download: bool) -> dict[str, Any] | None:
         """The Owner's answer for a held restored queue: yes downloads the length model and then lets the queue render
-        with predicted lengths; no renders it at 10 s (the scene's records say so). Returns the download's view, or
-        None (nothing to download, or no)."""
+        with predicted lengths; no renders it at the longest (the scene's records say so). Returns the download's view,
+        or None (nothing to download, or no)."""
         with self._lock:
             held = getattr(self, "_length_held", False)
             epoch = self._coordinator.snapshot().epoch

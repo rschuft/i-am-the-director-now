@@ -37,7 +37,7 @@ export function retryDownload(): Promise<{ download: ModelDownload | null }> {
 }
 
 /** The length question of a queue restored after a restart (its scene never answered): yes downloads the length
- * model and the queue renders with predicted lengths, no renders it at 10 s. */
+ * model and the queue renders with predicted lengths, no renders it at the longest. */
 export function answerLengthQuestion(download: boolean): Promise<{ download: ModelDownload | null; declined: boolean }> {
   return call("/api/downloads/length", { method: "POST", body: JSON.stringify({ download }), headers: JSON_HEADERS });
 }

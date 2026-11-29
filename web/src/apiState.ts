@@ -78,15 +78,17 @@ export interface PartRecord {
   split?: { ms?: number; failure?: string | null; beats?: number; merged?: number; count?: number } | null;
 }
 
-/** A segment's length: predicted by the duration head and snapped, or the 10 s fallback and why. */
+/** A segment's length: predicted by the duration head and snapped, the longest (predicting off, W38), or the
+ * fallback and why (10 s before W38, the longest since). */
 export interface LengthView {
   frames: number;
   seconds: number;
-  source: "duration-head" | "fallback" | "take" | "fixed" | string;
+  source: "duration-head" | "fallback" | "longest" | "take" | "fixed" | string;
   predicted_s?: number | null;
   reason?: string | null;
   head?: string | null;
   ms?: number;
+  longest_s?: number; // W38: the longest segment it was made under (absent in earlier records)
 }
 
 /** "Split directions into parts". */
@@ -94,7 +96,18 @@ export interface SplitSetting {
   enabled: boolean;
   default?: boolean;
   max_parts: number;
-  lengths?: { min_s: number; max_s: number; fallback_s: number };
+  lengths?: { min_s: number; max_s: number; fallback_s: number; predicted?: boolean };
+}
+
+/** W38: the segment length settings, from the next segment. */
+export interface SegmentLengthSetting {
+  longest_s: number; // the longest segment, whole seconds
+  predict: boolean; // each segment's length predicted from its prompt (off: every segment is the longest)
+  choices_s: number[];
+  default_longest_s?: number;
+  default_predict?: boolean;
+  min_s?: number;
+  applies_to?: string;
 }
 
 /** The GPU bundle a scene renders on, chosen when it starts. */

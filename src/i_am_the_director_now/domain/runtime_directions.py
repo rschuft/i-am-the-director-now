@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, reference_basis
-from i_am_the_director_now.domain.runtime_support import SPLIT_DEFAULT, SPLIT_PREFERENCE_KEY, take_frames
+from i_am_the_director_now.domain.runtime_support import (
+    LONGEST_PREFERENCE_KEY,
+    PREDICT_PREFERENCE_KEY,
+    SPLIT_DEFAULT,
+    SPLIT_PREFERENCE_KEY,
+    take_frames,
+)
 from i_am_the_director_now.domain.types import (
     AnchorInfo,
     DirectionRetried,
@@ -100,9 +106,11 @@ class DirectionsMixin:
         """The "Split directions into parts" setting."""
         with self._lock:
             enabled = self._split
+            longest, predict = float(self._longest_s), self._predict_length
+        # W38: the longest segment is the setting, also the fallback; with predicting off every part is that long.
         return {"enabled": enabled, "default": SPLIT_DEFAULT, "max_parts": MAX_DIRECTION_PARTS,
-                "lengths": {"min_s": recipe.LENGTH_MIN_FRAMES / recipe.FPS, "max_s": recipe.LENGTH_MAX_FRAMES / recipe.FPS,
-                            "fallback_s": recipe.LENGTH_FALLBACK_FRAMES / recipe.FPS}}  # fmt: skip
+                "lengths": {"min_s": recipe.LENGTH_MIN_FRAMES / recipe.FPS, "max_s": longest,
+                            "fallback_s": longest, "predicted": predict}}  # fmt: skip
 
     def set_split_directions(self, enabled: bool) -> dict[str, Any]:
         """Split later directions into parts (or not); a direction already submitted keeps how it was made."""
@@ -114,6 +122,52 @@ class DirectionsMixin:
             preferences[SPLIT_PREFERENCE_KEY] = enabled
             self.store.save_preferences(preferences)
         return self.split_view()
+
+    # -- segment length (W38) -------------------------------------------------------------------
+
+    def segment_length_view(self) -> dict[str, Any]:
+        """The segment length settings: the longest segment (whole seconds) and whether lengths are predicted."""
+        with self._lock:
+            longest, predict = self._longest_s, self._predict_length
+        return {"longest_s": longest, "predict": predict, "choices_s": list(recipe.LONGEST_CHOICES_S),
+                "default_longest_s": recipe.LONGEST_DEFAULT_S, "default_predict": recipe.PREDICT_LENGTH_DEFAULT,
+                "min_s": recipe.LENGTH_MIN_FRAMES / recipe.FPS, "applies_to": "the next segment"}  # fmt: skip
+
+    def set_segment_length(self, *, longest_s: int | None = None, predict: bool | None = None) -> dict[str, Any]:
+        """Change the longest segment and/or whether lengths are predicted; from the next segment's render (a render
+        already running keeps its length). Raises ``SubmissionRejected`` for a value outside the choices."""
+        if longest_s is not None:
+            try:
+                recipe.check_longest_s(longest_s)
+            except ValueError as exc:
+                raise SubmissionRejected(str(exc)) from None
+        if predict is not None and not isinstance(predict, bool):
+            raise SubmissionRejected("predicting the length is on or off")
+        with self._lock:
+            changes: dict[str, Any] = {}
+            if longest_s is not None:
+                self._longest_s = changes[LONGEST_PREFERENCE_KEY] = longest_s
+            if predict is not None:
+                self._predict_length = changes[PREDICT_PREFERENCE_KEY] = predict
+            if changes:
+                self.store.save_preferences(changes)
+        self._tell_director_length()
+        return self.segment_length_view()
+
+    def _length_setting(self) -> tuple[int, bool]:
+        """(the longest segment's frames, whether to predict) as the settings are now."""
+        with self._lock:
+            return recipe.longest_frames(self._longest_s), self._predict_length
+
+    def _tell_director_length(self) -> None:
+        """The director's length context (a director without one is called exactly as before)."""
+        setter = getattr(self.director, "set_shot_length", None)
+        if setter is None:
+            return
+        from i_am_the_director_now.steering.director import ShotLength
+
+        with self._lock:
+            setter(ShotLength(self._longest_s, self._predict_length))
 
     # -- redo a segment -----------------------------------------------------------------------
 

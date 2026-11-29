@@ -31,6 +31,8 @@ from i_am_the_director_now.domain.runtime_support import (
     DEFAULT_RENDER_TIMEOUT_S,
     EVENT_LOG_LIMIT,
     GC_INTERVAL_S,
+    LONGEST_PREFERENCE_KEY,
+    PREDICT_PREFERENCE_KEY,
     SPLIT_DEFAULT,
     SPLIT_PREFERENCE_KEY,
     StoreDescriptionCache,
@@ -167,6 +169,12 @@ class SceneRuntime(
         self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
         stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # split directions into parts
         self._split = stored if isinstance(stored, bool) else SPLIT_DEFAULT
+        # W38: the segment length settings (a stored value outside the choices reads as the default).
+        stored = stored_preferences.get(LONGEST_PREFERENCE_KEY)
+        valid = isinstance(stored, int) and not isinstance(stored, bool) and stored in recipe.LONGEST_CHOICES_S
+        self._longest_s: int = stored if valid else recipe.LONGEST_DEFAULT_S
+        stored = stored_preferences.get(PREDICT_PREFERENCE_KEY)
+        self._predict_length: bool = stored if isinstance(stored, bool) else recipe.PREDICT_LENGTH_DEFAULT
         # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" = the MSR identity-hold
         # bundle (True is accepted for "msr", the I5b form).
         self.hold_bundles = None if hold_bundles is None else {
@@ -209,6 +217,7 @@ class SceneRuntime(
                 select(target)
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
+        self._tell_director_length()  # W38: the director writes for the longest segment (context)
         # The current scene's "Hold" switch (persisted per scene) and where the stills are kept.
         self._hold_stills = HoldStills.for_media(media)
         restored_epoch = self._coordinator.snapshot().epoch

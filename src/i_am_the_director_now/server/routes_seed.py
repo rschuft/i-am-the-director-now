@@ -45,7 +45,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     start_image: str | None = None, download: bool | None = None,
                     face_only_actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """W16: a new scene asks first for the models it needs (the length model, the image model when it preserves
-        styling); a yes starts the scene after the download, a no starts it without (10 s segments; not held)."""
+        styling); a yes starts the scene after the download, a no starts it without (the longest segments; not held)."""
         rt = runtime()
         gates = []
         if hasattr(rt, "length_gate"):

@@ -95,7 +95,10 @@ The scene's GPU bundle (``domain/scene_model.py``): recorded when a scene starts
 Segment length and parts: inside a render's GPU turn, before the request is built, the runtime asks the
 worker for the duration head's prediction for the exact prompt it will render (``predict_length``; the render then
 reuses the prompt's encoding) and snaps it to a recipe length (``recipe.snap_length``); without a head, or when the
-prediction fails, the segment renders ``recipe.LENGTH_FALLBACK_FRAMES`` and ``recipe_json["length"]`` says why. A body
+prediction fails, the segment renders the longest segment and ``recipe_json["length"]`` says why. W38: the longest
+segment (whole seconds, 2-20 s, 20 by default) and predicting the length (on by default; off: every segment is the
+longest) are preferences (:meth:`SceneRuntime.set_segment_length`), read at each render, and the director is told the
+longest as context (``Director.set_shot_length``). A body
 redo keeps its take's length. ``fixed_length`` (tests and harnesses) renders every new segment at one length. A
 server-side preference (``preferences`` key ``split_directions``, default :data:`SPLIT_DEFAULT`,
 :meth:`SceneRuntime.set_split_directions`) makes each director-on direction a split request first

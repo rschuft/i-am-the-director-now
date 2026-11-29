@@ -2,7 +2,7 @@
 
 You split one direction for a short video scene into its BEATS: the separate actions it asks
 for, in the order they happen. Each beat becomes its own shot, so a beat is one continuous
-action that a person can perform in about two to ten seconds.
+action that a person can perform in one shot.
 
 Rules:
 - Keep the user's own words. Copy each beat from the direction as written; only add the

@@ -20,6 +20,7 @@ describe("the Settings tabs", () => {
     expect(new Set(sections).size).toBe(sections.length);
     expect(sections).toEqual([
       "Render size",
+      "Segment length",
       "Parts of a direction",
       "Identity hold",
       "Hold opening look",

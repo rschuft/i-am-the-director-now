@@ -18,11 +18,19 @@ from i_am_the_director_now.server.bodies import (
     NextSceneBody,
     PreferencesPatch,
     PromptBody,
+    SegmentLengthBody,
     SplitBody,
     ToneHoldBody,
 )
 from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json, gated
-from i_am_the_director_now.server.views import gpu_view, identity_hold_view, scene_hold_view, split_view, tone_hold_view
+from i_am_the_director_now.server.views import (
+    gpu_view,
+    identity_hold_view,
+    scene_hold_view,
+    segment_length_view,
+    split_view,
+    tone_hold_view,
+)
 from i_am_the_director_now.steering.prompt_loader import PromptRejected
 
 
@@ -84,6 +92,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             "identity_hold": identity_hold_view(rt),
             "tone_hold": tone_hold_view(rt),
             "split": split_view(rt),
+            "segment_length": segment_length_view(rt),
         })  # fmt: skip
 
     @app.put("/api/settings/identity-hold")
@@ -235,6 +244,23 @@ def register(app: FastAPI, context: RouteContext) -> None:
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"split": view})
+
+    @app.put("/api/settings/segment-length")
+    def put_segment_length(body: SegmentLengthBody) -> JSONResponse:
+        """W38: the longest segment and predicting the length, from the next segment."""
+        rt = runtime()
+        setter = getattr(rt, "set_segment_length", None)
+        if setter is None:
+            return _json({"detail": "the segment length settings are not available in this runtime"}, 409)
+        if body.longest_s is None and body.predict is None:
+            return _json({"detail": "name longest_s, predict or both"}, 422)
+        try:
+            view = setter(longest_s=body.longest_s, predict=body.predict)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "segment_length": segment_length_view(rt)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"segment_length": view, "split": split_view(rt)})
 
     def _changed_prompt(prompt_id: str, change: Callable[[Any], Any]) -> JSONResponse:
         rt = runtime()

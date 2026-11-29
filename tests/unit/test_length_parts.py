@@ -1,4 +1,5 @@
-"""Post-S13 D6: segment length per part (the duration head, snapped; the 10 s fallback) and multi-part directions.
+"""Post-S13 D6: segment length per part (the duration head, snapped; the fallback) and multi-part directions. W38: the
+lengths reach 20 s (the longest-segment setting, tests/unit/test_segment_length_settings.py), the fallback is the longest.
 
 Pure recipe / protocol / split / coordinator tests plus the runtime over fake services (tests/unit/test_scene_runtime.py
 fakes): the length's frame grid and fallback, the per-length arithmetic (guide frame, IDR, kept tail, prefix, seam,
@@ -62,23 +63,24 @@ BUNDLE = "ltx25-distilled@49b093a39c19"
 # --- the length grid and the fallback ------------------------------------------------------------------------------
 
 
-def test_the_valid_lengths_are_2_to_10_s_in_steps_of_8_frames_plus_the_pre_d6_12_s() -> None:
-    assert recipe.LENGTHS[0] == 48 and recipe.LENGTHS[-1] == 240 and len(recipe.LENGTHS) == 25
-    assert all(n % 8 == 0 for n in recipe.LENGTHS) and recipe.SEGMENT_LENGTHS[-1] == 288
-    assert recipe.LENGTH_FALLBACK_FRAMES == 240 == 10 * recipe.FPS
+def test_the_valid_lengths_are_2_to_20_s_in_steps_of_8_frames_with_the_pre_d6_12_s_among_them() -> None:
+    assert recipe.LENGTHS[0] == 48 and recipe.LENGTHS[-1] == 480 and len(recipe.LENGTHS) == 55  # W38: up to 20 s
+    assert all(n % 8 == 0 for n in recipe.LENGTHS) and recipe.SEGMENT_LENGTHS == recipe.LENGTHS
+    assert recipe.SEGMENT_FRAMES == 288 in recipe.SEGMENT_LENGTHS and 240 in recipe.SEGMENT_LENGTHS  # D6's old cap
+    assert recipe.LENGTH_MAX_FRAMES == 480 == 20 * recipe.FPS == recipe.longest_frames()
     for n in recipe.SEGMENT_LENGTHS:  # every length renders on the causal grid, with or without the prefix
         assert (recipe.render_frames(prefix=False, output_frames=n) - 1) % 8 == 0
         assert (recipe.render_frames(prefix=True, output_frames=n) - 1) % 8 == 0
-    for bad in (47, 50, 241, 248, 280, 289, 0, True, 96.0):
+    for bad in (47, 50, 241, 289, 313, 481, 488, 0, True, 96.0):
         with pytest.raises(ValueError):
             recipe.check_segment_frames(bad)
 
 
 @pytest.mark.parametrize(("seconds", "frames"), [
     (0.0, 48), (1.2, 48), (2.0, 48), (2.1, 48), (2.2, 56), (3.0, 72), (3.15, 72), (3.2, 80), (4.2, 104), (6.0, 144),
-    (9.9, 240), (10.0, 240), (12.0, 240), (60.0, 240), (float("inf"), 240),
+    (9.9, 240), (10.0, 240), (12.0, 288), (17.0, 408), (19.9, 480), (20.0, 480), (60.0, 480), (float("inf"), 480),
 ])  # fmt: skip
-def test_a_prediction_snaps_to_the_nearest_valid_length_clamped_to_2_10_s(seconds: float, frames: int) -> None:
+def test_a_prediction_snaps_to_the_nearest_valid_length_clamped_to_2_20_s(seconds: float, frames: int) -> None:
     assert recipe.snap_length(seconds) == frames
 
 
@@ -221,12 +223,13 @@ def scene(tmp_path):
 @pytest.mark.parametrize(("answer", "frames", "source", "reason"), [
     (3.1, 72, "duration-head", None),
     (0.4, 48, "duration-head", None),
-    (17.0, 240, "duration-head", None),
-    ("no duration head is installed", 240, "fallback", "no duration head is installed"),
-    (RuntimeError("worker gone"), 240, "fallback", "the prediction failed (the log has the details)"),  # W4
+    (17.0, 408, "duration-head", None),
+    (25.0, 480, "duration-head", None),  # W38: capped at the longest (20 s by default)
+    ("no duration head is installed", 480, "fallback", "no duration head is installed"),
+    (RuntimeError("worker gone"), 480, "fallback", "the prediction failed (the log has the details)"),  # W4
 ])  # fmt: skip
-def test_each_segment_renders_its_predicted_length_or_the_10_s_fallback_with_the_reason(scene, answer, frames, source,
-                                                                                        reason) -> None:  # fmt: skip
+def test_each_segment_renders_its_predicted_length_or_the_longest_as_fallback_with_the_reason(scene, answer, frames,
+                                                                                              source, reason) -> None:  # fmt: skip
     renderer = LengthRenderer(answer)
     rt, image = scene(renderer)
     opening = rt.wait_for_revision(rt.submit_seed(image, "she sits down"), TIMEOUT)
@@ -235,7 +238,7 @@ def test_each_segment_renders_its_predicted_length_or_the_10_s_fallback_with_the
         assert record.status is Phase.PUBLISHED and record.render_profile.frames == frames == request.output_frames
         length = record.recipe["length"]
         assert (length["frames"], length["source"], length.get("reason")) == (frames, source, reason)
-        assert length["seconds"] == round(frames / 24, 3)
+        assert length["seconds"] == round(frames / 24, 3) and length["longest_s"] == 20
         if source == "duration-head":
             assert length["predicted_s"] == answer
     # The prediction is asked for the exact prompt the request renders, on the job's own bundle, before the render.
@@ -254,7 +257,7 @@ def test_a_renderer_that_cannot_predict_renders_the_fallback_and_says_why(scene)
     rt, image = scene(renderer)
     rt.wait_for_revision(rt.submit_seed(image), TIMEOUT)
     record = rt.wait_for_revision(rt.submit_instruction("she waves"), TIMEOUT)
-    assert record.status is Phase.PUBLISHED and renderer.requests[-1].output_frames == recipe.LENGTH_FALLBACK_FRAMES
+    assert record.status is Phase.PUBLISHED and renderer.requests[-1].output_frames == recipe.longest_frames()
     assert record.recipe["length"]["reason"] == "this renderer cannot predict a length"
 
 

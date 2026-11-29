@@ -434,10 +434,11 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
                                 "" if state.installed else f"re-fetch it: python -m i_am_the_director_now.models "
                                 f"fetch --bundle {state.name}"))  # fmt: skip
             continue
-        if state.name == "duration-head" and not state.installed:  # optional, the 10 s fallback
+        if state.name == "duration-head" and not state.installed:  # optional: the longest segment without it
             checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; the app downloads it, after "
                                             "asking, when a scene first needs a length (no: every segment renders "
-                                            "the 10 s fallback length)", f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
+                                            "at the longest segment length)",
+                                f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         if state.name == "birefnet" and not state.installed:  # optional: the Cast downloads it when a training needs it
             checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; the app downloads it, after "

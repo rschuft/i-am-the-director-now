@@ -86,17 +86,19 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
 
 
 def test_each_mode_accepts_only_a_render_that_publishes_a_valid_length() -> None:
-    # Post-S13 D6: the render is the published length (48..240 in steps of 8, or the pre-D6 288) + 1, or + 25 with a
-    # motion prefix; anything else is refused.
+    # Post-S13 D6: the render is the published length (48..480 in steps of 8 since W38, the pre-D6 288 among them) + 1,
+    # or + 25 with a motion prefix; anything else is refused.
     assert RenderRequest.continuation(anchor_path=ANCHOR, frames=49, **_common()).output_frames == 48
-    for frames in (50, 45, 41, 313, 297, 265 + 1):
+    for frames in (50, 45, 41, 489, 497, 265 + 1):  # 489: 488 published frames, one step past 20 s
         with pytest.raises(ProtocolError, match="frames"):
             RenderRequest.continuation(anchor_path=ANCHOR, frames=frames, **_common())
-    with pytest.raises(ProtocolError, match="313 frames"):
-        RenderRequest.seeded_opening(image_path=UPLOAD, frames=313, **_common())
+    with pytest.raises(ProtocolError, match="489 frames"):
+        RenderRequest.seeded_opening(image_path=UPLOAD, frames=489, **_common())
+    assert RenderRequest.seeded_opening(image_path=UPLOAD, frames=481, **_common()).output_frames == 480  # W38: 20 s
     prefix = MotionPrefix(ACTION, 263, 24, recipe.MOTION_PREFIX_STRENGTH)
-    with pytest.raises(ProtocolError, match="289 frames"):
-        RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=289, **_common())
+    with pytest.raises(ProtocolError, match="513 frames"):
+        RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=513, **_common())
+    assert RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=505, **_common()).output_frames == 480
     assert RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=73, **_common()).output_frames == 48
 
 
