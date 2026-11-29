@@ -101,13 +101,26 @@ def _open_models(page, group: str = "video"):  # noqa: ANN001, ANN202
     section = page.get_by_test_id("settings-models")
     section.get_by_test_id(f"models-tab-{group}").click(timeout=TIMEOUT * 1000)  # post-S13 U1: a group's sub-tab
     expect(section.get_by_test_id("models-panel")).to_have_attribute("data-group", group)
+    if group == "video":  # post-S13 W39: the video model's choices first, the rest under "More"
+        expect(section.get_by_test_id("models-video")).to_be_visible(timeout=TIMEOUT * 1000)
+        return section
     first = section.get_by_test_id("models-panel").locator("[data-testid^=model-]").first
     expect(first).to_be_visible(timeout=TIMEOUT * 1000)
     return section
 
 
+def _more(section):  # noqa: ANN001, ANN202
+    """Open the Video tab's "More" (post-S13 W39) when it is there and closed."""
+    more = section.get_by_test_id("models-video-more")
+    if more.count() and more.get_attribute("open") is None:
+        more.locator("summary").first.click()
+        expect(more).to_have_attribute("open", "")
+    return section
+
+
 def _details(section, component_id: str):  # noqa: ANN001, ANN202
     """Open a row's "Details" disclosure (post-S13 U1) and return the row."""
+    _more(section)
     row = section.get_by_test_id(f"model-{component_id}")
     disclosure = row.get_by_test_id(f"model-{component_id}-details")
     if disclosure.get_attribute("open") is None:
@@ -128,7 +141,7 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         assert app.renderer.running == app.launch
 
         # The section: paths, sources, the move list; the two VAE overrides make a dropdown (no pick: the first found).
-        section = _open_models(page)
+        section = _more(_open_models(page))
         vae = section.get_by_test_id("model-video_vae")
         expect(vae.get_by_test_id("model-video_vae-path")).to_be_hidden()  # post-S13 U1: behind "Details"
         expect(vae.get_by_test_id("model-video_vae-source")).to_have_text("override")
@@ -152,8 +165,9 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         expect(vae.get_by_test_id("model-video_vae-details")).not_to_have_attribute("open", "")  # a new view of the group
         vae = _details(section, "video_vae")
         picker = vae.get_by_test_id("model-video_vae-picker")
-        expect(picker.locator("option")).to_have_text(
-            ["First found (A-vae.safetensors)", "A-vae.safetensors", "b-vae.safetensors"])
+        expect(picker.locator("option")).to_have_text(  # W39: "Automatic"; the official file offered last
+            ["Automatic: A-vae.safetensors", "A-vae.safetensors", "b-vae.safetensors",
+             "ltx-2.5-video-vae-conv-bf16.safetensors"])
         expect(section.get_by_test_id("models-bundle-video")).to_contain_text("has these files loaded")
         player._shot(page, "u5-01-models-in-use")
 
@@ -181,7 +195,7 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         player._direct(page, "nods slowly")
         app.published(app.record(lambda r: r.instruction == "nods slowly").revision)
         assert app.renderer.running == app.launch  # the first found again: the launch's bundle
-        section = _open_models(page)
+        section = _more(_open_models(page))
         vae = section.get_by_test_id("model-video_vae")
         expect(vae.get_by_test_id("model-video_vae-fallback")).to_have_text(
             "Your pick b-vae.safetensors is not usable: A-vae.safetensors is used.")
@@ -212,8 +226,7 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         expect(section.get_by_test_id("models-group-image-loose")).to_contain_text("t2i")  # no klein model here
         row.scroll_into_view_if_needed()
         uses = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-uses")
-        expect(uses.get_by_role("switch")).to_have_text(["Generate: on (default)", "Fit: off (default)",
-                                                          "Hold stills: on (default)"])  # fmt: skip
+        expect(uses.get_by_role("switch")).to_have_text(["Generate: on", "Fit: off", "Hold stills: on"])  # W39
         fit = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-fit")
         expect(fit).to_have_attribute("aria-checked", "false")
         angles = section.get_by_test_id("model-image-model-loras").get_by_test_id(
@@ -229,8 +242,7 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         fit.click()
         expect(fit).to_have_text("Fit: on")
         expect(fit).to_have_attribute("aria-checked", "true")
-        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-generate")).to_have_text(
-            "Generate: on (default)")
+        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-generate")).to_have_text("Generate: on")
         assert app.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2i:fit": "on"}
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "l8-02-fit-on")
@@ -261,6 +273,10 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         expect(tabs.first).to_have_attribute("aria-selected", "true")
         panel = section.get_by_role("tabpanel")
         expect(panel).to_have_attribute("aria-labelledby", "models-tab-video")
+        # Post-S13 W39: the Video tab shows the model file first; its parts wait under "More".
+        expect(section.get_by_test_id("video-model-file-single")).to_contain_text("LTX-2.5 distilled · official")
+        expect(section.get_by_test_id("model-transformer")).to_be_hidden()
+        _more(section)
         expect(section.get_by_test_id("model-transformer")).to_be_visible()
         expect(section.get_by_test_id("model-image-model")).to_have_count(0)
         expect(section.get_by_test_id("models-tab-helpers")).to_have_attribute("data-attention", "true")  # not installed

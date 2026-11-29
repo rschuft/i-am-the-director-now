@@ -120,7 +120,7 @@ from i_am_the_director_now.models.lora import (
 from i_am_the_director_now.models.manifest import DIRECTOR, LTX
 from i_am_the_director_now.models.picks import LORA_KIND_PREFIX
 from i_am_the_director_now.models.weight_formats import (
-    DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file, plain_words,
+    DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file, plain_words, short_words,
 )  # fmt: skip
 
 DIRECTOR_SLOT = "director"
@@ -293,6 +293,13 @@ class SlotReport:
     options: tuple[tuple[str, str, str], ...] = ()
     # S14: each candidate's detected weight format in plain words (or why it is refused), for Settings > Models.
     formats: tuple[tuple[str, str], ...] = ()
+    # W39 (Settings > Models simplified): the candidates that pass every check (a picker lists only these), each
+    # candidate's short format words and file size, and the human text of the chosen file's ``__metadata__``
+    # (:func:`file_notes`: the creator's words, never interpreted).
+    usable: tuple[str, ...] = ()
+    short_formats: tuple[tuple[str, str], ...] = ()
+    sizes: tuple[tuple[str, int], ...] = ()
+    file_notes: tuple[tuple[str, str], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"slot": self.slot, "status": self.status, "files": list(self.files), "reason": self.reason}
@@ -320,7 +327,40 @@ class SlotReport:
             data["move_to"] = self.move_to
         if self.formats:
             data["formats"] = dict(self.formats)
+        if self.usable:
+            data["usable"] = list(self.usable)
+        if self.sizes:
+            data["sizes"] = dict(self.sizes)
+        if self.file_notes:
+            data["file_notes"] = dict(self.file_notes)
         return data
+
+
+# W39: the human text of a model file's ``__metadata__`` (the creator's words, shown verbatim in Settings > Models).
+# Machine keys stay out: ComfyUI's layer configs, the safetensors ``format``, any key naming a quantization config, and
+# any value that is a JSON object or array (a config blob); a long value is cut at FILE_NOTE_MAX characters.
+FILE_NOTE_MACHINE_KEYS = frozenset({"_quantization_metadata", "format"})
+FILE_NOTE_MAX = 2048
+
+
+def file_notes(metadata: dict[str, str] | None) -> tuple[tuple[str, str], ...]:
+    """The ``(key, text)`` pairs of ``metadata`` that are human text (see :data:`FILE_NOTE_MACHINE_KEYS`), in the
+    file's order; each value as written, cut with "…" past :data:`FILE_NOTE_MAX` characters."""
+    out = []
+    for key, value in (metadata or {}).items():
+        if not isinstance(value, str) or key in FILE_NOTE_MACHINE_KEYS or "quant" in key.lower():
+            continue
+        text = value.strip()
+        if not text:
+            continue
+        if text[0] in "[{":
+            try:
+                if isinstance(json.loads(text), (dict, list)):
+                    continue
+            except ValueError:
+                pass
+        out.append((key, text if len(text) <= FILE_NOTE_MAX else text[:FILE_NOTE_MAX].rstrip() + "…"))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -733,7 +773,9 @@ def select_lora_slot(
             if c.lora is None:
                 continue
             folder = where[id(c)]
-            wanted = switched.get(c.name)
+            # W39: the reference adapter has no switch of its own (identity hold is its control): a stored
+            # lora-on: value for it is ignored, so it can never silently turn identity hold off.
+            wanted = None if c.lora.kind == REFERENCE_ADAPTER else switched.get(c.name)
             if wanted is False or (wanted is None and not default_on(c.lora.kind, folder.source)):
                 off.append(c)
         candidates = [c for c in candidates if c not in off]
@@ -959,6 +1001,29 @@ def _plain_format(validated: Any, default_header: Callable[[], SafetensorsHeader
     return plain_words(validated[1].descriptor)
 
 
+def _short_format(validated: Any, default_header: Callable[[], SafetensorsHeader]) -> str:
+    """W39: a usable candidate's format in a few words (:func:`~.weight_formats.short_words`)."""
+    if validated is None:
+        return short_words("native " + "/".join(sorted({t.dtype for t in default_header().tensors.values()})))
+    return short_words(validated[1].descriptor)
+
+
+def _size(path: Path) -> int:
+    try:
+        return os.stat(path).st_size
+    except OSError:
+        return 0
+
+
+def _chosen_notes(part: Any, default_header: Callable[[], SafetensorsHeader]) -> tuple[tuple[str, str], ...]:
+    """W39: the human text in the ``__metadata__`` of the file a slot uses (the header its check read)."""
+    try:
+        header = default_header() if part.lock else read_safetensors_header(part.path)
+    except (OSError, FormatError):
+        return ()
+    return file_notes(header.metadata)
+
+
 def _refusal(exc: BaseException) -> str:
     return f"unreadable: {exc}" if isinstance(exc, OSError) else str(exc)
 
@@ -1040,8 +1105,17 @@ def select_video(
                                                      manifest_path if manifest_path.is_file() else None)  # fmt: skip
                 except (SlotRejected, OSError) as exc:
                     validated[n] = exc
+            # W39 (the Owner: every usable candidate, the official file included): beside a usable file of yours the
+            # lock's file is a choice too, tried last (after the 4-bit ones), exactly where the chain ended before: a
+            # selection without a pick is unchanged; with none of yours usable it stays the chain's end.
+            lock_last = None
+            if lock_part is not None and not beside and any(not isinstance(v, BaseException) for v in validated.values()):
+                offered = [*offered, lock_part]
+                by = {p.name: p for p in offered}
+                lock_last = lock_part.name
             kept_4bit = {n for n, v in validated.items() if not isinstance(v, BaseException) and v[1].kept}
-            order = [n for n in by if n not in kept_4bit] + [n for n in by if n in kept_4bit]
+            order = [n for n in by if n not in kept_4bit and n != lock_last] + [n for n in by if n in kept_4bit]
+            order += [lock_last] if lock_last is not None else []
 
             def check(n: str, slot: str = slot, role: str = role, by: dict = by,
                       validated: dict = validated) -> tuple[FileIdentity, Any]:  # fmt: skip
@@ -1068,9 +1142,14 @@ def select_video(
             refused_override = any(by[n].source == layout.OVERRIDE for n, _ in outcome.refused)
             status = REJECTED if refused_override and chosen.source != layout.OVERRIDE else SELECTED
             reason = _chain_reason(outcome) if status == REJECTED else None
+            usable = tuple(n for n in by if by[n].lock or not isinstance(validated.get(n), BaseException))
+            short = tuple((n, _short_format(validated.get(n), headers[slot]) if not by[n].lock
+                           else _short_format(None, headers[slot])) for n in usable)  # fmt: skip
             reports.append(SlotReport(slot, status, tuple(by), reason, manifest,
                                       format=identity.format, move_to=chosen.move_to, where=chosen.where,
-                                      source=chosen.source, formats=formats, **chain))  # fmt: skip
+                                      source=chosen.source, formats=formats, usable=usable, short_formats=short,
+                                      sizes=tuple((n, _size(by[n].path)) for n in usable),
+                                      file_notes=_chosen_notes(chosen, headers[slot]), **chain))  # fmt: skip
         return files, reports
 
     names = [m.name for m in catalog]

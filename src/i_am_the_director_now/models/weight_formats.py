@@ -514,6 +514,34 @@ def plain_words(descriptor: str) -> str:
     return " + ".join(dict.fromkeys(words))
 
 
+# W39: a picker option's short format words ("INT8 with 4-bit codes", "NVFP4 4-bit + INT8", "BF16").
+_SHORT_PARTS: tuple[tuple[str, str], ...] = (
+    ("comfy nvfp4", "NVFP4 4-bit"), ("prequant nvfp4", "NVFP4 4-bit"),
+    ("comfy asym_w4a8_int8", "INT8 with 4-bit codes"), ("comfy int8_tensorwise", "INT8"),
+    ("comfy float8", "FP8"), ("comfy scaled_fp8", "FP8"), ("prequant scaled fp8", "FP8"), ("plain F8_", "FP8"),
+)
+
+
+def short_words(descriptor: str) -> str:
+    """A format descriptor in a few words for a picker option: the stored precision, the 4-bit kinds first named
+    (``comfy asym_w4a8_int8 ... + comfy int8_tensorwise ...`` -> "INT8 with 4-bit codes"; ``native BF16/F32`` ->
+    "BF16")."""
+    if descriptor.startswith(NATIVE + " ") or descriptor == NATIVE:
+        stored = descriptor.removeprefix(NATIVE).strip().split("/")
+        return "BF16" if "BF16" in stored else (stored[0] or "as stored")
+    words = []
+    for part in descriptor.split(" + "):
+        short = next((text for prefix, text in _SHORT_PARTS if part.startswith(prefix)), None)
+        if short is None and " cast to " in part:
+            short = part.split(" cast to ", 1)[0]
+        words.append(short or part)
+    if "INT8 with 4-bit codes" in words:
+        words = [w for w in words if w != "INT8"]
+    first = ("NVFP4 4-bit", "INT8 with 4-bit codes", "FP8", "INT8")  # the smallest precision first
+    words.sort(key=lambda w: first.index(w) if w in first else len(first))
+    return " + ".join(dict.fromkeys(words))
+
+
 def _scale_suffix(scale: str) -> str:
     for suffixes in AUXILIARY.values():
         for suffix in suffixes:

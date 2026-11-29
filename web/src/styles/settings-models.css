@@ -265,3 +265,109 @@
 .lora-strength-name {
   font-weight: 600;
 }
+
+/* W39: Settings > Models > Video, simplified: the video model's choices first, the rest under "More". */
+.video-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.video-heading {
+  margin: 10px 0 2px;
+  font-size: 14px;
+}
+.video-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.video-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.video-file-label {
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--muted);
+  min-width: 6.5em;
+}
+.video-file-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.video-file-single {
+  font-size: 13px;
+}
+.video-saved {
+  font-size: 12px;
+  color: var(--ok);
+}
+.video-file-notes-list {
+  margin: 2px 0;
+}
+.video-file-notes-list dt {
+  font-size: 12px;
+}
+.video-file-notes-list dd {
+  margin: 0 0 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.video-loras {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.video-lora {
+  display: grid;
+  grid-template-columns: auto minmax(8em, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.video-lora.off .video-lora-name {
+  color: var(--muted);
+}
+.video-lora-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.video-lora .lora-strength,
+.video-adapter .lora-strength {
+  margin: 0;
+}
+.video-lora-whose {
+  font-size: 12px;
+}
+.video-adapter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+.video-download {
+  font-size: 13px;
+}
+.video-memory {
+  color: var(--accent);
+}
+.video-more {
+  margin-top: 10px;
+}
+.lora-strength.compact {
+  flex-wrap: nowrap;
+}
+.video-lora .director-switch {
+  padding: 2px 4px;
+  border: none;
+  background: none;
+}

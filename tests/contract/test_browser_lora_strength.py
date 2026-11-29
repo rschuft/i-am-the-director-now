@@ -190,12 +190,13 @@ def test_settings_models_offers_a_strength_field_for_every_lora(edge, clips, tmp
         # The image LoRAs: their own fields (a change applies at the next image job).
         section.get_by_test_id("models-tab-image").click()
         angles = section.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength")
-        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-note")).to_contain_text(
+        # W39: the note once under the panel, not per LoRA; no source word in the compact field
+        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-note")).to_have_count(0)
+        expect(section.get_by_test_id("models-group-image-strength-note")).to_contain_text(
             "A change applies from the next image job")
         number = angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-number")
         _type(number, "0.6", then="enter")
-        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-source")).to_have_text(
-            "set here")
+        expect(angles).to_have_attribute("data-source", "app")  # W39: compact (no source word)
         expect(number).to_have_value("0.60")
         _stored(page, app, "lora-strength:qwen-image-edit-2511:qwen-angles", "0.6")
         angles.scroll_into_view_if_needed()

@@ -41,7 +41,9 @@ def test_nvfp4_is_offered_but_adopted_only_when_picked_while_another_candidate_w
     tmo.write_safetensors(slot / "b-plain.safetensors", TRANSFORMER, fill=1, metadata=tls.CONNECTOR_CONFIG)
     unpicked = select_bundle(site.settings, "ltx")
     r = report(unpicked)
-    assert r.chosen == "b-plain.safetensors" and r.candidates[-1] == "a-nvfp4.safetensors"
+    # W39: the official file is offered too, tried after the 4-bit one (where the chain ended before)
+    assert r.chosen == "b-plain.safetensors" and r.candidates[-2:] == ("a-nvfp4.safetensors",
+                                                                      "ltx-2.5-22b-distilled-transformer-bf16.safetensors")
     formats = dict(r.formats)
     assert formats["a-nvfp4.safetensors"].startswith("NVFP4 4-bit (configured in the file header")
     assert formats["b-plain.safetensors"] == "read as stored (BF16/F32)"

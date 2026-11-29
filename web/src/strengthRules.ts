@@ -19,6 +19,12 @@ export function resetTitle(c: StrengthControl): string {
     : `Back to the default: ${formatStrength(c.default)}`;
 }
 
+/** W39: whether "Reset" is offered: a value set here that differs from what Reset brings back (the LoRA's file value,
+ * else the default). */
+export function resetOffered(c: Pick<StrengthControl, "source" | "value" | "file" | "default">): boolean {
+  return c.source === "app" && Math.abs(c.value - (c.file ?? c.default)) > 1e-9;
+}
+
 /** The message under a refused entry. */
 export function strengthProblem(c: Pick<StrengthControl, "min" | "max" | "decimals">): string {
   return `Type a number from ${c.min} to ${c.max}, with up to ${c.decimals} decimals.`;

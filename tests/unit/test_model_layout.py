@@ -139,7 +139,9 @@ def two_vaes(site, names=("b.safetensors", "A.safetensors")):  # noqa: F811
 def test_several_overrides_are_candidates_and_the_first_found_is_case_insensitive_name_order(site) -> None:  # noqa: F811
     two_vaes(site)
     report = slot(select_bundle(site.settings, "ltx", picks={}), "video_vae")
-    assert report.status == ov.SELECTED and report.candidates == ("A.safetensors", "b.safetensors")
+    # W39: the official file is a candidate too, tried last (no pick still takes the first of yours)
+    assert report.status == ov.SELECTED and report.candidates == ("A.safetensors", "b.safetensors",
+                                                                  "ltx-2.5-video-vae-conv-bf16.safetensors")
     assert report.chosen == "A.safetensors" and report.picked is None and report.notes == ()
     assert picks.order(["b", "A", "a"]) == ["A", "a", "b"]
 

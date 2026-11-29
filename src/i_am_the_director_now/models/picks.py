@@ -104,6 +104,29 @@ def lora_switch_key(base: str, name: str) -> str:
     return f"{LORA_ON_PREFIX}{base}:{name}"
 
 
+# W39 (the Owner's decision of 2026-11-29: "The switches are remembered per video model file"): a video LoRA switched
+# on or off while one transformer file is chosen, ``lora-with:<video model>:<transformer file>:<LoRA name>`` ->
+# ``on`` | ``off``. It applies whenever that file is the one used; without one the LoRA's ``lora-on:`` value (or its
+# default) applies, so a switch set before W39 is kept. Neither a model folder, a file name nor a LoRA name can hold
+# ":" on Windows, so the key splits unambiguously.
+FILE_SWITCH_PREFIX = "lora-with:"
+
+
+def file_switch_key(model: str, model_file: str, name: str) -> str:
+    return f"{FILE_SWITCH_PREFIX}{model}:{model_file}:{name}"
+
+
+def with_file_switches(picks: Mapping[str, str], base: str, model: str, model_file: str) -> dict[str, str]:
+    """``picks`` as the LoRA selection reads them while ``model_file`` of video model ``model`` is used: each of its
+    ``lora-with:`` values in place of the LoRA's ``lora-on:<base>:`` one (the per-file keys themselves dropped)."""
+    prefix = f"{FILE_SWITCH_PREFIX}{model}:{model_file}:"
+    out = {k: v for k, v in normalized(picks).items() if not k.startswith(FILE_SWITCH_PREFIX)}
+    for key, value in normalized(picks).items():
+        if key.startswith(prefix) and value in (ON, OFF):
+            out[lora_switch_key(base, key[len(prefix):])] = value
+    return out
+
+
 def lora_use_key(base: str, name: str, use: str) -> str:
     """An image LoRA's per-use switch."""
     return f"{LORA_USE_PREFIX}{base}:{name}:{use}"

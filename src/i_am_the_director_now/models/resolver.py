@@ -156,9 +156,13 @@ def select_bundle(
             transformer = BUNDLE_SPECS[name].files[0]
             model = choice.model if choice.model is not None else next(
                 (m for m in catalog if m.name == layout.SYSTEM_VIDEO_MODEL), None)  # fmt: skip
+            # W39: the LoRA switches remembered for the transformer file used (picks.with_file_switches).
+            lora_picks = picks_module.with_file_switches(
+                picks, layout.LTX_BASE, model.name if model is not None else layout.SYSTEM_VIDEO_MODEL,
+                Path(adopted[transformer].path).name)  # fmt: skip
             loras, lora_reports = select_lora_slot(
                 settings.models_overrides_dir, lambda: read_safetensors_header(defaults[transformer]), hashes, disabled,
-                trained=None if TRAINED_SLOT in disabled else trained_sources(catalog, settings), picks=picks,
+                trained=None if TRAINED_SLOT in disabled else trained_sources(catalog, settings), picks=lora_picks,
                 foreign=foreign_to_ltx,
                 folders=None if model is None else list(model.loras),
                 family=(model.family if model is not None and model.family else layout.LTX_FAMILY),
@@ -253,7 +257,7 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
     ltx_switch = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
     ltx_strength = picks_module.strength_key(layout.LTX_BASE, "")  # W12: a strength set in the app
     return lambda key: key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith(
-        (picks_module.LORA_KIND_PREFIX, ltx_switch, ltx_strength))  # fmt: skip
+        (picks_module.LORA_KIND_PREFIX, ltx_switch, ltx_strength, picks_module.FILE_SWITCH_PREFIX))  # fmt: skip
 
 
 def launch_report(

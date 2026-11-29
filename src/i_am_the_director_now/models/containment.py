@@ -405,7 +405,7 @@ def _resolve(key: str, owns: dict[str, _Own], resolved: dict[str, VideoModel], m
     elif base is not None and base.family is not None:
         family, evidence = base.family, f"its base {base.name}"
     elif key == layout.SYSTEM_VIDEO_MODEL.lower():
-        family, evidence = layout.LTX_FAMILY, "the system LTX-2.5 model (models.lock.json)"
+        family, evidence = layout.LTX_FAMILY, "the system LTX-2.5 model, pinned in models.lock.json"
     elif parts["transformer"]:
         found = video_family_of(parts["transformer"][0].path)
         if found is not None:

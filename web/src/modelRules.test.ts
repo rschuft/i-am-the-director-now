@@ -45,7 +45,7 @@ const component: ModelComponent = {
 describe("models in use", () => {
   it("offers the first found as the no-pick choice, then every candidate", () => {
     expect(pickerChoices(picker)).toEqual([
-      { value: "", label: "First found (A-vae.safetensors)" },
+      { value: "", label: "Automatic: A-vae.safetensors" }, // W39
       { value: "A-vae.safetensors", label: "A-vae.safetensors" },
       { value: "b-vae.safetensors", label: "b-vae.safetensors" },
     ]);
@@ -86,7 +86,7 @@ describe("models in use", () => {
       switch: { key: "lora-on:qwen-image-edit-2511:angles", on: true, default_on: true, set: false, applies_to: "x" },
     };
     expect(loraDetails(lora)).toBe("role camera-angle · strength 0.9");
-    expect(switchLabel(lora)).toBe("on (default)");
+    expect(switchLabel(lora)).toBe("on"); // W39: no "(default)"
     expect(switchLabel({ ...lora, switch: { ...lora.switch!, on: false, set: true } })).toBe("off");
     expect(switchLabel(component)).toBe("");
   });
@@ -107,7 +107,7 @@ describe("models in use", () => {
       note: null,
       applies_to: "the next starting image (Fit)",
     };
-    expect(useStateLabel(fit)).toBe("off (default)");
+    expect(useStateLabel(fit)).toBe("off"); // W39: no "(default)"
     expect(useStateLabel({ ...fit, on: true, set: true })).toBe("on");
     expect(useStateLabel({ ...fit, on: true, carried: true })).toBe("on (earlier switch)");
     const stills: LoraUse = { ...fit, use: "stills", label: "Hold stills", available: false, reason: "klein only" };

@@ -105,7 +105,7 @@ def test_models_in_use_shows_paths_sources_pickers_and_move_flags(mrig: ModelsRi
     helpers = {c["id"]: c for c in next(g for g in view["groups"] if g["id"] == "helpers")["components"]}
     assert set(helpers) == {"duration-head", "birefnet", "face-detector"}
     assert helpers["face-detector"]["state"] == "not installed"
-    assert "first found" in view["order"]
+    assert "first usable one found" in view["order"] and "4-bit NVFP4 files last" in view["order"]  # W39
 
 
 def test_a_weights_only_text_encoder_shows_whose_configuration_it_uses(tmp_path: Path) -> None:
@@ -119,7 +119,9 @@ def test_a_weights_only_text_encoder_shows_whose_configuration_it_uses(tmp_path:
     te = _component(view, "video", "text_encoder")
     assert te["path"] == r".local\models\overrides\text_encoder\te.safetensors" and te["source"] == "override"
     assert te["notes"] == ["weights: override; config and tokenizer: default (override has none)",
-                           "te.safetensors: INT8 (ComfyUI int8_tensorwise), expanded at load"]  # S14: its format
+                           "te.safetensors: INT8 (ComfyUI int8_tensorwise), expanded at load",  # S14: its format
+                           # W39: the official file is a choice beside a usable file of yours (tried last)
+                           "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors: read as stored (BF16/U8)"]
     assert _component(view, "video", "transformer")["notes"] == []
 
 

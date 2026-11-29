@@ -116,6 +116,46 @@ export interface ModelGroup {
   components: ModelComponent[];
   bundle: ModelBundleLine | null;
   attention?: string[]; // group-wide lines that need the Owner's attention (the video picks not selected)
+  video?: VideoChoices; // W39: the Video tab's choices (the components go under "More")
+}
+
+/** W39: one part's dropdown (the model file, the text encoder): its usable files with their labels
+ * ("<name> · your file | official · <format> · <size>"), the Owner's pick (null: automatic) and the file in effect. */
+export interface FileChoice {
+  key: string;
+  options: { name: string; label: string }[];
+  selected: string | null;
+  in_effect: string | null;
+  automatic: string; // "Automatic: <label of the file it uses>"
+  fallback: string | null; // a pick that is not usable now: what is used instead
+  applies_to: string;
+}
+
+/** W39: a plain video LoRA in the Video tab's list (fixed order, never renamed by its switch). */
+export interface VideoLoraChoice {
+  name: string;
+  whose: string; // "your file" | "official"
+  on: boolean;
+  switch: { key: string; on: boolean }; // remembered for the model file in use (lora-with:...)
+  strength_control: StrengthControl;
+}
+
+/** W39: the Video tab's choices, top to bottom. */
+export interface VideoChoices {
+  model_picker: ModelPicker | null; // the video model folder (two or more folders only)
+  model_file: FileChoice | null;
+  text_encoder: FileChoice | null; // two or more usable files only
+  download: (OptionalDownload & { label: string; notes: string[] }) | null;
+  file_notes: { key: string; text: string }[]; // the chosen file's own words (its __metadata__)
+  file_notes_label: string;
+  file_notes_whose: string;
+  loras_heading: string;
+  loras: VideoLoraChoice[];
+  strength_note: string;
+  adapter: { name: string; line: string; state: string; strength_control: StrengthControl } | null;
+  memory: string | null; // a 4-bit model file with LoRAs on: about how much main memory they use
+  applies: string;
+  saved: string;
 }
 
 export interface ModelsView {

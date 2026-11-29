@@ -40,12 +40,12 @@ export interface PickerChoice {
   label: string;
 }
 
-/** The dropdown: "First found (<name>)" for no pick, then every candidate. */
+/** The dropdown: "Automatic: <name>" for no pick (W39: was "First found (<name>)"), then every candidate. */
 export function pickerChoices(picker: ModelPicker): PickerChoice[] {
   const first = picker.default ?? picker.options[0]?.name ?? "";
   const label = (name: string) => picker.options.find((o) => o.name === name)?.label ?? name;
   return [
-    { value: "", label: `First found (${label(first)})` },
+    { value: "", label: `Automatic: ${label(first)}` },
     ...picker.options.map((o) => ({ value: o.name, label: o.label })),
   ];
 }
@@ -66,23 +66,20 @@ export function loraDetails(c: ModelComponent): string {
   return parts.join(" · ");
 }
 
-/** The switch's label and when a change applies. */
+/** The switch's label: "on" or "off" (W39: no "(default)"; when a change applies is said once per tab). */
 export function switchLabel(c: ModelComponent): string {
   if (!c.switch) return "";
-  const state = c.switch.on ? "on" : "off";
-  const byDefault = c.switch.set ? "" : " (default)";
-  return `${state}${byDefault}`;
+  return c.switch.on ? "on" : "off";
 }
 
 // --- an image LoRA's switches per use ---------------------------------------------------------------
 
-/** The state word of one use: "on" / "off", "(default)" when nobody switched it, "(earlier switch)" when the old
- * single switch stands for it; "n/a" when the LoRA's model cannot serve the use. */
+/** The state word of one use: "on" / "off", "(earlier switch)" when the old single switch stands for it; "n/a" when
+ * the LoRA's model cannot serve the use (W39: no "(default)"; the tooltip says what the default is and why). */
 export function useStateLabel(u: LoraUse): string {
   if (!u.available) return "n/a";
   const state = u.on ? "on" : "off";
-  if (u.set) return state;
-  return u.carried ? `${state} (earlier switch)` : `${state} (default)`;
+  return u.carried && !u.set ? `${state} (earlier switch)` : state;
 }
 
 /** The tooltip of one use's switch: why it is disabled, else its default and when a change applies. */

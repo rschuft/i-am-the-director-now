@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from "react";
 import type { StrengthControl } from "./apiModels";
-import { formatStrength, parseStrength, resetTitle, strengthChanged } from "./strengthRules";
+import { formatStrength, parseStrength, resetOffered, resetTitle, strengthChanged } from "./strengthRules";
 
 interface Props {
   control: StrengthControl;
@@ -12,9 +12,12 @@ interface Props {
   name?: string; // what it is the strength of, shown before it (an actor's card names the LoRA)
   busy: boolean;
   onSet: (key: string, value: number | null) => void;
+  // W39 (Settings > Models): no source word, no note (the list says it once), Reset only when the value is not the
+  // one Reset brings back.
+  compact?: boolean;
 }
 
-export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
+export function StrengthInput({ control, testId, name, busy, onSet, compact = false }: Props) {
   const [draft, setDraft] = useState(formatStrength(control.value));
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
@@ -34,7 +37,7 @@ export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
   };
 
   return (
-    <div className="lora-strength" data-testid={testId} data-source={control.source}>
+    <div className={`lora-strength${compact ? " compact" : ""}`} data-testid={testId} data-source={control.source}>
       {name && <span className="lora-strength-name">{name}</span>}
       <label className="lora-strength-row">
         <span>Strength</span>
@@ -54,10 +57,12 @@ export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
       </label>
-      <span className="muted" data-testid={`${testId}-source`}>
-        {control.source_label}
-      </span>
-      {control.source === "app" && (
+      {!compact && (
+        <span className="muted" data-testid={`${testId}-source`}>
+          {control.source_label}
+        </span>
+      )}
+      {(compact ? resetOffered(control) : control.source === "app") && (
         <button
           type="button"
           className="link-button"
@@ -74,9 +79,11 @@ export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
           {problem}
         </span>
       )}
-      <span className="field-note lora-strength-note" data-testid={`${testId}-note`}>
-        {control.note}
-      </span>
+      {!compact && (
+        <span className="field-note lora-strength-note" data-testid={`${testId}-note`}>
+          {control.note}
+        </span>
+      )}
     </div>
   );
 }

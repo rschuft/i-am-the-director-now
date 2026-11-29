@@ -10,7 +10,7 @@
 // model override"): one row per model, marked with what uses it; the files of the model in use are its part rows (each
 // with its picker, loaded state and notes), never a second listing.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   ApiError,
   downloadOptionalModel,
@@ -52,6 +52,7 @@ import {
 } from "./modelRules";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 import { StrengthInput } from "./StrengthControl";
+import { VideoChoicesView } from "./VideoChoices";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -67,7 +68,7 @@ function browserStorage(): Storage | null {
   }
 }
 
-type OnPick = (key: string, choice: string | null) => void;
+type OnPick = (key: string, choice: string | null) => void | Promise<boolean>;
 type OnStrength = (key: string, value: number | null) => void; // W12: a LoRA's strength (null: Reset)
 
 export function ModelsInUseSection({ group: linked = null }: { group?: string | null }) {
@@ -105,14 +106,16 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
     if (active) rememberGroup(browserStorage(), active);
   }, [active]);
 
-  const pick = async (key: string, choice: string | null) => {
+  const pick = async (key: string, choice: string | null): Promise<boolean> => {
     setSaving(true);
     setError(null);
     try {
       const r = await putModelPick(key, choice);
       setView(r.models);
+      return true;
     } catch (err) {
       setError(message(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -148,7 +151,7 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
       {!loading && !view && !error && <p className="field-note">Not available in this runtime.</p>}
       {view && (
         <>
-          <ModelsNotes view={view} />
+          <ModelsWarnings view={view} />
           <div
             className="models-tabs"
             role="tablist"
@@ -198,7 +201,14 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
               data-testid="models-panel"
               data-group={shown.id}
             >
-              <ModelGroupView key={shown.id} group={shown} saving={saving} onPick={pick} onStrength={strength} />
+              <ModelGroupView
+                key={shown.id}
+                group={shown}
+                saving={saving}
+                onPick={pick}
+                onStrength={strength}
+                notes={<ModelsNotes view={view} />}
+              />
             </div>
           )}
         </>
@@ -208,10 +218,10 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
   );
 }
 
-/** The group-wide texts: a short warning line for old-layout folders and unused entries, the lists and the rules in a
- * collapsed "How models are chosen". */
-function ModelsNotes({ view }: { view: ModelsView }) {
+/** The short warning lines above the sub-tabs (old-layout folders, unused entries): they need attention. */
+function ModelsWarnings({ view }: { view: ModelsView }) {
   const warnings = notesWarnings(view);
+  if (warnings.length === 0) return null;
   return (
     <div className="models-notes-top">
       {warnings.map((w) => (
@@ -219,6 +229,15 @@ function ModelsNotes({ view }: { view: ModelsView }) {
           {w}
         </p>
       ))}
+    </div>
+  );
+}
+
+/** The group-wide lists and rules in a collapsed "How models are chosen" (W39: inside each panel; the Video tab's under
+ * "More"). */
+function ModelsNotes({ view }: { view: ModelsView }) {
+  return (
+    <div className="models-notes-top">
       <details className="models-more models-about" data-testid="models-about">
         <summary>How models are chosen</summary>
         <p className="field-note" data-testid="models-order">
@@ -257,21 +276,110 @@ export function ModelGroupView({
   saving,
   onPick,
   onStrength,
+  notes = null,
 }: {
   group: ModelGroup;
   saving: boolean;
   onPick: OnPick;
   onStrength?: OnStrength;
+  notes?: ReactNode; // "How models are chosen"
+}) {
+  const attention = groupAttentionLines(group);
+  const attentionList = attention.length > 0 && (
+    <ul className="models-notes models-attention-notes" data-testid={`models-group-${group.id}-attention`}>
+      {attention.map((n, i) => (
+        <li key={i} className="field-error">
+          {n}
+        </li>
+      ))}
+    </ul>
+  );
+  if (group.video) {
+    // W39: the video model's choices first; everything else under "More".
+    const video = group.video;
+    const inChoices = (c: ModelComponent) =>
+      c.role === "video" || c.role === "MSR" || c.id.startsWith("download:");
+    const actors = group.components.filter((c) => c.role === "actor identity");
+    const rest = { ...group, components: group.components.filter((c) => !inChoices(c) && c.role !== "actor identity") };
+    const offer = group.components.find((c) => c.id.startsWith("download:") && c.download);
+    const hidden = new Set(["transformer", "text_encoder", "video-model"]);
+    return (
+      <div className="models-group" data-testid={`models-group-${group.id}`}>
+        {attentionList}
+        <VideoChoicesView
+          video={video}
+          saving={saving}
+          onPick={async (key, choice) => (await onPick(key, choice)) !== false}
+          onStrength={onStrength}
+          download={offer && <OptionalFile c={offer} />}
+        />
+        {actors.length > 0 && (
+          <div className="models-loose" data-testid="models-video-actor-loras">
+            <h4 className="models-sub-title">Actor LoRAs</h4>
+            <ul className="models-loras">
+              {actors.map((l) => (
+                <LoraRow
+                  key={l.id}
+                  c={l}
+                  name={loraName(l)}
+                  saving={saving}
+                  onPick={onPick}
+                  onStrength={onStrength}
+                  compact={false}
+                />
+              ))}
+            </ul>
+          </div>
+        )}
+        <details className="models-more video-more" data-testid="models-video-more">
+          <summary>More</summary>
+          <div className="models-more-body">
+            <GroupBody group={rest} saving={saving} onPick={onPick} onStrength={onStrength} hidden={hidden} withApplies={false} />
+            {notes}
+          </div>
+        </details>
+      </div>
+    );
+  }
+  return (
+    <div className="models-group" data-testid={`models-group-${group.id}`}>
+      {attentionList}
+      <GroupBody group={group} saving={saving} onPick={onPick} onStrength={onStrength} hidden={new Set()} withApplies />
+      {notes}
+    </div>
+  );
+}
+
+/** W39: what a strength change means, said once per panel (the first LoRA strength's note). */
+function strengthNote(group: Pick<ModelGroup, "components">): string | null {
+  return group.components.find((c) => c.strength_control)?.strength_control?.note ?? null;
+}
+
+/** A group's status line, model ids, rows (each LoRA under its model) and the strength note once. */
+function GroupBody({
+  group,
+  saving,
+  onPick,
+  onStrength,
+  hidden,
+  withApplies,
+}: {
+  group: ModelGroup;
+  saving: boolean;
+  onPick: OnPick;
+  onStrength?: OnStrength;
+  hidden: Set<string>; // pickers shown above (the Video tab's choices)
+  withApplies: boolean;
 }) {
   const layout = arrangeGroup(group);
   const hint = groupHint(group);
-  const attention = groupAttentionLines(group);
+  const note = strengthNote(group);
   return (
-    <div className="models-group" data-testid={`models-group-${group.id}`}>
-      {(hint || group.applies_to || group.bundle) && (
+    <>
+      {(hint || (withApplies && group.applies_to) || group.bundle) && (
         <p className="field-note models-group-status">
           {hint && <span>{hint.charAt(0).toUpperCase() + hint.slice(1)}. </span>}
-          {group.applies_to && <span>A change applies at {group.applies_to}. </span>}
+          {withApplies && group.applies_to && <span>Changes apply from {group.applies_to}. </span>}
           {group.bundle && (
             <span className={group.bundle.pending ? "models-pending" : ""} data-testid={`models-bundle-${group.id}`}>
               {group.bundle.note}
@@ -288,15 +396,6 @@ export function ModelGroupView({
           </p>
         </details>
       )}
-      {attention.length > 0 && (
-        <ul className="models-notes models-attention-notes" data-testid={`models-group-${group.id}-attention`}>
-          {attention.map((n, i) => (
-            <li key={i} className="field-error">
-              {n}
-            </li>
-          ))}
-        </ul>
-      )}
       <ul className="models-list">
         {layout.rows.map((r) => (
           <ModelRow
@@ -307,6 +406,7 @@ export function ModelGroupView({
             saving={saving}
             onPick={onPick}
             onStrength={onStrength}
+            hidden={hidden}
           />
         ))}
       </ul>
@@ -320,12 +420,27 @@ export function ModelGroupView({
           </ul>
         </div>
       )}
-    </div>
+      {note && (
+        <p className="field-note" data-testid={`models-group-${group.id}-strength-note`}>
+          {note}
+        </p>
+      )}
+    </>
   );
 }
 
-function Picker({ c, saving, onPick }: { c: ModelComponent; saving: boolean; onPick: OnPick }) {
-  if (!c.picker) return null;
+function Picker({
+  c,
+  saving,
+  onPick,
+  hidden,
+}: {
+  c: ModelComponent;
+  saving: boolean;
+  onPick: OnPick;
+  hidden?: Set<string>;
+}) {
+  if (!c.picker || hidden?.has(c.picker.key)) return null;
   const picker = c.picker;
   return (
     <label className="models-picker">
@@ -335,7 +450,7 @@ function Picker({ c, saving, onPick }: { c: ModelComponent; saving: boolean; onP
         value={picker.selected ?? ""}
         disabled={saving}
         title={`A change applies at ${picker.applies_to}.`}
-        onChange={(e) => onPick(picker.key, e.target.value === "" ? null : e.target.value)}
+        onChange={(e) => void onPick(picker.key, e.target.value === "" ? null : e.target.value)}
       >
         {pickerChoices(picker).map((o) => (
           <option key={o.value} value={o.value}>
@@ -402,7 +517,6 @@ function Details({ c }: { c: ModelComponent }) {
             ))}
           </ul>
         )}
-        {c.picker && <span className="muted">A pick applies at {c.picker.applies_to}.</span>}
         {uses.length > 0 && (
           <ul className="models-notes" data-testid={`model-${c.id}-use-notes`}>
             {uses.map((n) => (
@@ -466,6 +580,7 @@ function ModelRow({
   saving,
   onPick,
   onStrength,
+  hidden,
 }: {
   c: ModelComponent;
   parts: ModelComponent[];
@@ -473,13 +588,14 @@ function ModelRow({
   saving: boolean;
   onPick: OnPick;
   onStrength?: OnStrength;
+  hidden?: Set<string>;
 }) {
   return (
     <li className={`models-row state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
       <div className="models-head">
         <strong>{c.label}</strong>
         <StatePills c={c} />
-        <Picker c={c} saving={saving} onPick={onPick} />
+        <Picker c={c} saving={saving} onPick={onPick} hidden={hidden} />
         <DownloadOffer c={c} />
       </div>
       <Attention c={c} />
@@ -487,7 +603,7 @@ function ModelRow({
       {parts.length > 0 && (
         <ul className="models-loras models-part-rows" data-testid={`model-${c.id}-part-rows`} aria-label={`Parts of ${c.label}`}>
           {parts.map((p) => (
-            <PartRow key={p.id} c={p} saving={saving} onPick={onPick} />
+            <PartRow key={p.id} c={p} saving={saving} onPick={onPick} hidden={hidden} />
           ))}
         </ul>
       )}
@@ -504,18 +620,37 @@ function ModelRow({
 
 /** A part file under its model, on one line: its part name, source, state, loaded state and picker; what
  * needs attention visible; its path, the file loaded instead and its notes behind its "Details". */
-function PartRow({ c, saving, onPick }: { c: ModelComponent; saving: boolean; onPick: OnPick }) {
+function PartRow({
+  c,
+  saving,
+  onPick,
+  hidden,
+}: {
+  c: ModelComponent;
+  saving: boolean;
+  onPick: OnPick;
+  hidden?: Set<string>;
+}) {
   return (
     <li className={`models-lora models-part state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
       <div className="models-head">
         <span className="models-lora-name">{c.label}</span>
         <StatePills c={c} />
-        <Picker c={c} saving={saving} onPick={onPick} />
+        <Picker c={c} saving={saving} onPick={onPick} hidden={hidden} />
         <DownloadOffer c={c} />
       </div>
       <Attention c={c} />
       <Details c={c} />
     </li>
+  );
+}
+
+/** W39: the optional file's offer under the Model file dropdown: its name, size and Download. */
+function OptionalFile({ c }: { c: ModelComponent }) {
+  return (
+    <div className="video-download" data-testid={`model-${c.id}`}>
+      <span>{c.label}</span> <span className="muted">{c.notes[0]}</span> <DownloadOffer c={c} />
+    </div>
   );
 }
 
@@ -559,12 +694,14 @@ function LoraRow({
   saving,
   onPick,
   onStrength,
+  compact = true,
 }: {
   c: ModelComponent;
   name: string;
   saving: boolean;
   onPick: OnPick;
   onStrength?: OnStrength;
+  compact?: boolean; // W39: the strength without its source word and note (the panel says it once); actor rows: false
 }) {
   return (
     <li className={`models-lora state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
@@ -583,14 +720,12 @@ function LoraRow({
             className={`director-switch small ${c.switch.on ? "on" : "off"}`}
             data-testid={`model-${c.id}-switch`}
             title={`A change applies at ${c.switch.applies_to}.`}
-            onClick={() => onPick(c.switch!.key, c.switch!.on ? "off" : "on")}
+            onClick={() => void onPick(c.switch!.key, c.switch!.on ? "off" : "on")}
           >
             <span className="switch-track" aria-hidden="true">
               <span className="switch-thumb" />
             </span>
-            <span className="switch-label">
-              {switchLabel(c)} · applies at {c.switch.applies_to}
-            </span>
+            <span className="switch-label">{switchLabel(c)}</span>
           </button>
         )}
         {c.uses && c.uses.length > 0 && (
@@ -605,7 +740,7 @@ function LoraRow({
                 title={useTitle(u)}
                 className={`use-switch ${u.on ? "on" : "off"}${u.in_use ? " in-use" : ""}`}
                 data-testid={`model-${c.id}-use-${u.use}`}
-                onClick={() => onPick(u.key, u.on ? "off" : "on")}
+                onClick={() => void onPick(u.key, u.on ? "off" : "on")}
               >
                 {u.label}: {useStateLabel(u)}
               </button>
@@ -614,7 +749,13 @@ function LoraRow({
         )}
       </div>
       {c.strength_control && onStrength && (
-        <StrengthInput control={c.strength_control} testId={`model-${c.id}-strength`} busy={saving} onSet={onStrength} />
+        <StrengthInput
+          control={c.strength_control}
+          testId={`model-${c.id}-strength`}
+          busy={saving}
+          onSet={onStrength}
+          compact={compact}
+        />
       )}
       <Attention c={c} />
       <Details c={c} />
