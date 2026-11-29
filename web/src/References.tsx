@@ -14,6 +14,9 @@
 // The Owner (2026-11-27): "unchecking a cast resource might be enough to remove the user, likewise the inverse": an
 // actor the Owner adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
 // he removes "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with his next direction.
+// The Owner (2026-11-28): identity hold is switched here too (the scene's panel and the new scene's references): the
+// same preference as Settings' switch (IdentityHold.tsx). And the add row shows the picture chosen (its thumbnail and
+// file name, with Choose another and Cancel) before Add.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -28,6 +31,7 @@ import {
   replaceReference,
   setReferenceFaceOnly,
   type DraftReference,
+  type IdentityHold,
   type ReferenceSlotView,
   type ReferencesView,
 } from "./api";
@@ -67,6 +71,7 @@ import { PICKER_ACCEPT } from "./uploadSizing";
 import { answerDetection } from "./api";
 import { modelsOfferFrom } from "./downloadRules";
 import { useModelsAsk } from "./ModelsGate";
+import { IdentityHoldSwitch } from "./IdentityHold";
 
 const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
 
@@ -123,6 +128,9 @@ export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
         <span className="ref-summary">{summaryText(slots, view.implicit_label)}</span>
       </summary>
       <div className="ref-body">
+        <div className="ref-hold" data-testid="ref-identity-hold">
+          <IdentityHoldSwitch hold={view.identity_hold ?? null} onChanged={onChanged} testId="ref-identity-hold" note={false} />
+        </div>
         <p className="field-note" data-testid="references-status">
           {statusLine(view.status)}
         </p>
@@ -699,13 +707,16 @@ interface AddProps {
 function AddReference({ slots, busy, onAdd }: AddProps) {
   const [faceOnly, setFaceOnly] = useState(false); // a subject added with Face & hair on
   const input = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<File | null>(null); // the picture chosen (as it will be sent), shown before Add
+  const [chosenName, setChosenName] = useState(""); // its file name as chosen (a reduced copy may be a JPEG)
   const [fileNote, setFileNote] = useState<string | null>(null); // the chosen image was reduced
   const [fileProblem, setFileProblem] = useState<string | null>(null); // a file it cannot use
   const [preparing, setPreparing] = useState(false);
+  const picked = useRef(0); // only the newest choice counts (an earlier one still being prepared is dropped)
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ReferenceRole>(canAdd(slots, "subject") ? "subject" : "background");
   const choose = async (chosen: File | null) => {
+    const turn = ++picked.current;
     setFile(null);
     setFileNote(null);
     setFileProblem(null);
@@ -713,13 +724,26 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
     setPreparing(true);
     try {
       const prepared = await prepareImage(chosen, "reference");
+      if (turn !== picked.current) return;
       setFileProblem(uploadProblem(prepared, chosen, false));
       if (prepared.error) return;
       setFile(prepared.file);
+      setChosenName(chosen.name);
       setFileNote(uploadNote(prepared, chosen, false));
     } finally {
-      setPreparing(false);
+      if (turn === picked.current) setPreparing(false);
     }
+  };
+  // Cancel: the chosen picture, its notes and what was typed for it go; nothing was sent.
+  const cancel = () => {
+    picked.current++;
+    setPreparing(false);
+    setFile(null);
+    setFileNote(null);
+    setFileProblem(null);
+    setLabel("");
+    setFaceOnly(false);
+    if (input.current) input.current.value = "";
   };
   const full = slots.length >= MAX_REFERENCES;
   const problem = labelProblem(label, role, slots);
@@ -741,10 +765,29 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         accept={ACCEPT}
         className="visually-hidden"
         data-testid="ref-add-file"
-        onChange={(e) => void choose(e.target.files?.[0] ?? null)}
+        onChange={(e) => {
+          const chosen = e.target.files?.[0] ?? null;
+          e.target.value = ""; // the same file can be chosen again after Cancel
+          void choose(chosen);
+        }}
       />
-      <button type="button" className="secondary small" onClick={() => input.current?.click()}>
-        {file ? "Change image" : "Choose image"}
+      {file && (
+        <span className="ref-add-chosen" data-testid="ref-add-chosen">
+          <span className="ref-thumb" data-testid="ref-add-thumb">
+            <DraftThumb file={file} />
+          </span>
+          <span className="seed-file ref-add-name" data-testid="ref-add-name" title={chosenName}>
+            {chosenName}
+          </span>
+        </span>
+      )}
+      {preparing && (
+        <span className="field-note" data-testid="ref-add-preparing">
+          Preparing the image…
+        </span>
+      )}
+      <button type="button" className="secondary small" data-testid="ref-add-choose" onClick={() => input.current?.click()}>
+        {file ? "Choose another" : "Choose image"}
       </button>
       <input
         className="ref-label"
@@ -769,16 +812,16 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         onClick={async () => {
           if (!file) return;
           await onAdd(file, label, role, role === "subject" && faceOnly);
-          setFile(null);
-          setFileNote(null);
-          setLabel("");
-          setFaceOnly(false);
-          if (input.current) input.current.value = "";
+          cancel(); // the row is empty again for the next picture
         }}
       >
         Add
       </button>
-      {file && <span className="seed-file ref-add-name">{file.name}</span>}
+      {(file || fileProblem || preparing) && (
+        <button type="button" className="secondary small" data-testid="ref-add-cancel" onClick={cancel}>
+          Cancel
+        </button>
+      )}
       {reason && (
         <span className="ref-reason" data-testid="ref-add-reason" role="status">
           {reason}
@@ -795,9 +838,11 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
 interface DraftProps {
   drafts: DraftReference[];
   onChange: (drafts: DraftReference[]) => void;
+  hold?: IdentityHold | null; // identity hold as the page last read it (undefined: no switch here)
+  onHoldChanged?: () => void; // identity hold changed (the page re-reads its state)
 }
 
-export function DraftReferences({ drafts, onChange }: DraftProps) {
+export function DraftReferences({ drafts, onChange, hold, onHoldChanged }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
   const [notes, setNotes] = useState<(string | null)[]>([]); // the images reduced before they are sent
   const [problems, setProblems] = useState<(string | null)[]>([]); // files it cannot use (left out)
@@ -825,6 +870,11 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           </span>
         )}
       </div>
+      {hold !== undefined && (
+        <div className="ref-hold" data-testid="seed-identity-hold">
+          <IdentityHoldSwitch hold={hold} onChanged={() => onHoldChanged?.()} testId="seed-identity-hold" />
+        </div>
+      )}
       {drafts.length > 0 && (
         <ol className="ref-list">
           {drafts.map((draft, index) => {

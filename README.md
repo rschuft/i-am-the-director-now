@@ -150,10 +150,12 @@ already made is kept; after a restart the scene plays again and the next directi
   long as you have not edited it. Nothing is sent until you send the direction.
 - **Director on/off**: on, the director writes the prompt from your words; off, your words go to LTX as
   typed, their lines joined into one paragraph (a period added where a line has none).
-- **This direction: preserve styling** and **Whole scene: preserve styling** (experimental, off): end
-  each segment on a picture matched to the scene's look, so light, faces and clothes drift less. The
-  scene switch is every direction's default; the direction switch overrides it once. It needs
-  FLUX.2 [klein]; when styling cannot be preserved, the direction renders as usual and History says why.
+- **Preserve styling** (in the direction row, for this direction) and **Whole scene: preserve styling**
+  (under it; both experimental, off): end each segment on a picture matched to the scene's look, so
+  light, faces and clothes drift less. The scene switch is every direction's default; the direction
+  switch overrides it once (a new scene's own switch reads *New scene: preserve styling* while a scene
+  runs). It needs FLUX.2 [klein]; when styling cannot be preserved, the direction renders as usual and
+  History says why.
 - **New scene** starts over with another image.
 
 **Under the picture**: Pause (or the space bar), Replay, the numbered segments, *Repeat scene* (the
@@ -165,6 +167,13 @@ plays it), sound and full screen.
 - **References**: up to five images of who is in the scene (four people and one background). Name
   them to use the names in directions; photos with the same name are one person. Add actors from the
   Cast here too. A change applies from the next segment.
+  - **Identity hold on/off** at the top of the panel, and with the new scene's references: the same
+    switch as in Settings → Identity and look (turn it on or off in either; the other shows it). It
+    applies from the next segment. Where it cannot be used now, the line under it says why (for example
+    no reference adapter yet), as Settings does.
+  - **Adding a picture**: after *Choose image* the row shows the picture (its thumbnail and file name,
+    and a note if it was reduced) before you press *Add*; *Choose another* picks a different one and
+    *Cancel* empties the row without adding anything.
   - **Pick the person**: the face detector looks at each picture. With one face it is chosen at once;
     with several, the card shows the picture with a marker on each face ("Several people: pick the one
     this is for") and you click the person it is for. Until then the whole picture is used, so it never
@@ -228,9 +237,9 @@ use: yourself, people who agreed, or fictional characters.
 
 - **General**: the render size for the next new scene (768×448 by default; larger is sharper and
   slower), and *Split directions into parts* (one segment per action, off by default).
-- **Identity and look**: *Identity hold* (condition renders on the reference images) and *Hold opening
-  look* (keep the opening's brightness and colour). Both are experimental and off: neither stopped faces
-  drifting in its measurement.
+- **Identity and look**: *Identity hold* (condition renders on the reference images; the same switch
+  is in the References panels) and *Hold opening look* (keep the opening's brightness and colour). Both
+  are experimental and off: neither stopped faces drifting in its measurement.
 - **Models**: which model files are in use, where they are, and pickers when there are several. Each LoRA has
   its switch and a **strength** control: a video LoRA's change applies from the next segment (the video model
   reloads, so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's

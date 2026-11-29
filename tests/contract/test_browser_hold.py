@@ -114,7 +114,7 @@ def test_hold_switches_reach_the_worker_and_the_history(edge, clips, tmp_path) -
         _checked(page, "scene-hold", True)
         _checked(page, "direction-hold", True)
         expect(page.get_by_test_id("scene-hold-row")).to_contain_text("experimental")
-        expect(page.get_by_test_id("direction-hold")).to_have_text("This direction: preserve styling on")  # W6b
+        expect(page.get_by_test_id("direction-hold")).to_have_text("Preserve styling on")  # W32: in its own row
         expect(page.get_by_test_id("scene-hold")).to_have_text("Whole scene: preserve styling on")
         for test_id in ("direction-hold", "scene-hold", "seed-hold"):
             if page.get_by_test_id(test_id).count():

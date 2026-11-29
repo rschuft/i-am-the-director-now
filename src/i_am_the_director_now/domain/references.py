@@ -784,7 +784,7 @@ def identity_hold_status(enabled: bool, available: bool, note: str, mechanism: s
     if enabled:
         return ("Identity hold is on: these references condition every new segment through the reference adapter "
                 "(with none, the starting image does).")
-    return "Identity hold is off: references describe the scene only; turn it on in Settings → Identity and look to condition renders on them."
+    return "Identity hold is off: references describe the scene only; turn it on to condition renders on them."
 
 
 def reload_note(seconds: float) -> str:

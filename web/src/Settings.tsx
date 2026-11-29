@@ -13,7 +13,6 @@ import {
   ApiError,
   fetchSettings,
   patchPreferences,
-  putIdentityHold,
   putPrompt,
   putSplitDirections,
   putToneHold,
@@ -32,13 +31,10 @@ import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } 
 import { ModelsInUseSection } from "./ModelsInUse";
 import { splitNote } from "./partRules";
 import { outdatedNote, promptState, restoreTitle } from "./promptRules";
-import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
-import { NEXT_SCENE_NOTE } from "./sceneModelRules";
+import { IdentityHoldSwitch } from "./IdentityHold";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 import { fetchHub, type HubStatus } from "./apiDownloads";
 import { HubSection } from "./HubSignIn";
-import { isWaiting, WAITING_IDENTITY } from "./downloadRules";
-import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -54,6 +50,7 @@ interface SettingsDialogProps {
   snapshot: StateSnapshot | null;
   onClose: () => void;
   onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
+  onIdentityHold?: () => void; // identity hold changed (the page re-reads its state: the References panels follow)
   tab?: SettingsTab | null; // a deep link's tab (null: the tab this viewer last opened)
   place?: string | null; // a deep link's place inside its tab (the Models tab: a model group's id; Storage: a sub-tab)
   onCleaned?: (report: StorageReport) => void; // a Storage clean-up ran (the page follows a deleted history or cast)
@@ -67,7 +64,7 @@ function browserStorage(): Storage | null {
   }
 }
 
-export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null, place = null, onCleaned }: SettingsDialogProps) {
+export function SettingsDialog({ snapshot, onClose, onToneHold, onIdentityHold, tab: linked = null, place = null, onCleaned }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   // W16c: the Hugging Face sign-in (General): signed in or not, Sign in / Sign out. Never the token.
   const [hub, setHub] = useState<HubStatus | null>(null);
@@ -175,7 +172,13 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
           )}
           {settings && tab === "identity" && (
             <>
-              <IdentityHoldSection hold={settings.identity_hold ?? null} onChanged={(hold) => setSettings({ ...settings, identity_hold: hold })} />
+              <IdentityHoldSection
+                hold={settings.identity_hold ?? null}
+                onChanged={(hold) => {
+                  setSettings({ ...settings, identity_hold: hold });
+                  onIdentityHold?.();
+                }}
+              />
               {settings.tone_hold && (
                 <ToneHoldSection
                   hold={settings.tone_hold}
@@ -276,106 +279,12 @@ function SizeSection({
   );
 }
 
+// W32: the switch itself is IdentityHold.tsx, the same control the References panels show.
 function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; onChanged: (h: IdentityHold) => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [waiting, setWaiting] = useState(false); // its LoRA downloads; on when it is there (no restart)
-  const available = !!hold?.available;
-  const on = !!hold?.enabled && available;
-  const gate = useModelsGate();
-
-  const choices = choosableMechanisms(hold?.mechanisms);
-
-  useEffect(() => {
-    if (!waiting) return;
-    const done = () => {
-      setWaiting(false);
-      void fetchSettings().then((s) => s.identity_hold && onChanged(s.identity_hold));
-    };
-    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
-    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
-  }, [waiting, onChanged]);
-
-  // Turning it on without the mechanism's LoRA asks to download it (no: it stays off).
-  const send = async (enabled: boolean, mechanism?: string) => {
-    if (!hold) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await gate((download) => putIdentityHold(enabled, mechanism, download));
-      if (result === null) return;
-      if (isWaiting(result)) setWaiting(true);
-      onChanged(result.identity_hold);
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const toggle = () => send(!hold?.enabled);
-
   return (
     <section className="settings-section" data-testid="settings-identity-hold">
       <h3>Identity hold</h3>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={on}
-        disabled={!hold || saving || waiting}
-        className={`director-switch ${on ? "on" : "off"}`}
-        data-testid="identity-hold-switch"
-        onClick={() => void toggle()}
-      >
-        <span className="switch-track" aria-hidden="true">
-          <span className="switch-thumb" />
-        </span>
-        <span className="switch-label">Identity hold {on ? "on" : "off"}</span>
-      </button>
-      {choices.length > 0 && hold && (
-        <div className="size-choices" role="radiogroup" aria-label="Identity hold mechanism" data-testid="identity-hold-mechanisms">
-          {choices.map((m) => {
-            const checked = m.id === hold.mechanism;
-            return (
-              <label key={m.id} className={`size-choice ${checked ? "checked" : ""}`}>
-                <input
-                  type="radio"
-                  name="identity-hold-mechanism"
-                  value={m.id}
-                  checked={checked}
-                  disabled={saving}
-                  data-testid={`identity-hold-mechanism-${m.id}`}
-                  onChange={() => void send(hold.enabled, m.id)}
-                />
-                <span className="size-name">{m.label}</span>
-              </label>
-            );
-          })}
-        </div>
-      )}
-      <p className="field-note" data-testid="identity-hold-note">
-        {waiting ? WAITING_IDENTITY : identityHoldNote(hold)}
-      </p>
-      {available && hold?.applies_to === "the next scene" && (
-        <p className="field-note" data-testid="identity-hold-scene">
-          {NEXT_SCENE_NOTE}
-        </p>
-      )}
-      {hold?.mechanism === "ingredients" && hold.official_note && (
-        <p className="field-note" data-testid="identity-hold-official">
-          Ingredients scenes start without it, on the video model the other scenes use: {hold.official_note}.
-        </p>
-      )}
-      {available && hold?.reload_note && (
-        <p className="field-note" data-testid="identity-hold-reload">
-          {hold.reload_note}
-        </p>
-      )}
-      {available && (
-        <p className="field-note" data-testid="identity-hold-caveat">
-          {hold?.caveat || IDENTITY_HOLD_CAVEAT}
-        </p>
-      )}
-      {error && <p className="field-error">{error}</p>}
+      <IdentityHoldSwitch hold={hold} onChanged={onChanged} testId="identity-hold" details />
     </section>
   );
 }

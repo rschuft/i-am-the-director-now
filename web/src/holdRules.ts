@@ -3,8 +3,12 @@
 
 export const HOLD_LABEL = "Preserve styling";
 // W6b: with a scene, two switches: this direction's (a one-off) and the whole scene's (every direction's default).
-export const DIRECTION_HOLD_LABEL = "This direction: preserve styling";
+// W32 (the Owner, 2026-11-28): the direction's switch sits in the direction's own row, so it is plainly
+// "Preserve styling"; the scene's switches say which scene they are for (the new scene's only while a scene runs,
+// when the direction row is on screen beside it).
+export const DIRECTION_HOLD_LABEL = HOLD_LABEL;
 export const SCENE_HOLD_LABEL = "Whole scene: preserve styling";
+export const NEW_SCENE_HOLD_LABEL = "New scene: preserve styling";
 export const HOLD_TOOLTIP =
   "Ends each segment on a picture matched to the scene's look, so light, faces and clothes drift less. Turn it off for a direction that should change them.";
 

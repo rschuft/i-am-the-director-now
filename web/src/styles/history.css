@@ -80,7 +80,7 @@
     max-width: 40vw;
   }
 
-  /* W6b: the direction's switches carry longer labels ("This direction: preserve styling"): below 900 px the box
+  /* W6b: the direction row carries switches and buttons beside the box: below 900 px the box
      takes its own line and the buttons the next (no sideways scrolling). */
   .direction-row {
     flex-wrap: wrap;

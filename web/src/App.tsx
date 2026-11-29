@@ -35,6 +35,7 @@ import {
   type DeleteReport,
   type DeleteTarget,
   type DraftReference,
+  type IdentityHold,
   type QueueClearReason,
   type QueueView,
   type SceneDetail,
@@ -63,6 +64,7 @@ import {
   HOLD_LABEL,
   HOLD_TOOLTIP,
   holdUnavailableHint,
+  NEW_SCENE_HOLD_LABEL,
   SCENE_HOLD_LABEL,
 } from "./holdRules";
 import { useSceneFeed } from "./feed";
@@ -443,6 +445,7 @@ export function App() {
           place={settingsPlace}
           onClose={closeSettings}
           onToneHold={() => dispatch({ type: "resync" })}
+          onIdentityHold={() => dispatch({ type: "resync" })}
           onCleaned={onCleaned}
         />
       )}
@@ -510,6 +513,8 @@ export function App() {
             showDirector={seedShowsDirector(barShown)}
             onCancel={hasScene ? () => setSeedOpen(false) : null}
             onStarted={started}
+            hold={snapshot?.references?.identity_hold ?? null}
+            onHoldChanged={() => dispatch({ type: "resync" })}
           />
         )}
         <ScenesPanel shownEpoch={shownEpoch} refreshKey={liveKey} onOpen={(epoch) => void openScene(epoch)} />
@@ -1170,9 +1175,11 @@ interface SeedPanelProps {
   showDirector: boolean; // W6: only while the direction bar (which has the switch) is not shown
   onCancel: (() => void) | null;
   onStarted: (accepted: Started) => void;
+  hold: IdentityHold | null; // identity hold (its switch sits with the new scene's references)
+  onHoldChanged: () => void;
 }
 
-function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector, onCancel, onStarted }: SeedPanelProps) {
+function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector, onCancel, onStarted, hold: identityHold, onHoldChanged }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   // A big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
@@ -1361,7 +1368,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
         Blank: the image itself opens the scene. A prompt is the opening action; it cannot change the place or the look.
         {!directorOn && " Director off: sent to LTX exactly as typed."}
       </p>
-      <DraftReferences drafts={drafts} onChange={setDrafts} />
+      <DraftReferences drafts={drafts} onChange={setDrafts} hold={identityHold} onHoldChanged={onHoldChanged} />
       <DraftActors chosen={cast} drafts={drafts} onChange={setCast} faceOnly={castFaceOnly} onFaceOnly={setCastFaceOnly} />
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
@@ -1383,7 +1390,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
           on={hold}
           onChange={(on) => void switchHold(on)}
           testId="seed-hold"
-          label={HOLD_LABEL}
+          label={replacing ? NEW_SCENE_HOLD_LABEL : HOLD_LABEL}
           title={`The new scene's switch (experimental). ${HOLD_TOOLTIP}`}
         />
         <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
