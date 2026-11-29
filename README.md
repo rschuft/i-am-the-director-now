@@ -71,7 +71,7 @@ goes ahead (see *Models the app downloads when something needs them* below). To 
 
 | `<name>` | What it adds | Size |
 |---|---|---|
-| `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, editing an *End keyframe* | 16 GB |
+| `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, *End pictures* (the storyboard's, and editing an *End picture*) | 16 GB |
 | `flux2-klein-4b-outpaint` | The outpaint LoRA that makes *Fit* → *Outpaint* reliable | 76 MB |
 | `licon-msr-v2` | Identity hold (the reference adapter) | 2.2 GB |
 | `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated) | 42 GB |
@@ -88,7 +88,7 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 | When | Model | Yes | No |
 |---|---|---|---|
 | A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at the longest length (Settings), and its notes say so; asked again at the next scene |
-| *End keyframe…* → *Edit with the image model* | FLUX.2 [klein] 4B (16 GB) | press *Edit* again once it is there | no edit; *Upload* and *Pick a frame* still set a keyframe |
+| *End picture…* → *Edit with the image model*, or a storyboard beat's end picture | FLUX.2 [klein] 4B (16 GB) | press *Edit* (or *Make the end picture*) again once it is there | no picture; *Upload* and *Pick a frame* still set one |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
 | *Identity hold* turned on | Licon MSR V2 | it turns on after the download, without restarting the app | it stays off |
 | A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
@@ -128,8 +128,8 @@ already made is kept; after a restart the scene plays again and the next directi
    - **Generate**: no photo; describe the picture and FLUX.2 [klein] makes it, with any actors you pick.
 2. **Optionally describe the opening action** ("she sits down at the table"). It starts from your
    image and cannot change the place or the look. Leave it blank and the image itself opens the scene.
-   With an action you may also set an **End keyframe** (the picture the opening ends on; see below).
-   Press **Start scene**: the image, the action and the keyframe go together.
+   With an action you may also set an **End picture** (the picture the opening ends on; see below).
+   Press **Start scene**: the image, the action and the end picture go together.
 3. **Direct.** Type what happens next as visible action ("she pours the wine") and press Enter or
    **Direct →**. The scene keeps playing while the next segment renders, and joins it without a gap.
 4. **Keep typing.** Directions wait in a **queue** under the bar (up to eight) and render in the order
@@ -147,19 +147,19 @@ already made is kept; after a restart the scene plays again and the next directi
   long as you have not edited it. Nothing is sent until you send the direction.
 - **Director on/off**: on, the director writes the prompt from your words; off, your words go to LTX as
   typed, their lines joined into one paragraph (a period added where a line has none).
-- **End keyframe…** (optional, under the box): the picture this segment ends on. Set it, then send it
-  with your words in one *Direct*: the director sees both the last frame so far and the keyframe, and the
+- **End picture…** (optional, under the box): the picture this segment ends on (its keyframe). Set it, then send
+  it with your words in one *Direct*: the director sees both the last frame so far and the end picture, and the
   video renders toward it, ending on it. Four ways, in one small menu: **Edit with the image model** (FLUX.2
-  [klein] edits the last frame so far, the starting image or this keyframe from a short description, such
+  [klein] edits the last frame so far, the starting image or this end picture from a short description, such
   as "she stands by the window"; *Redo* tries another seed, *Use* takes it), **Generate with the image
   model** (from words, at the scene's size), **Upload a picture**, and **Pick a frame** of any segment of
   the scene, or of a **Preview with the video model** (renders the typed action once from the real start,
   never published; it takes about as long as a segment). The thumbnail has *Change* and *Remove*; without
-  one a direction renders as before. Describe in your words the movement that leads to the keyframe
+  one a direction renders as before. Describe in your words the movement that leads to the end picture
   ("she stands up, steps to the right of the rock and turns to the camera"): the video moves only as
-  far as the words ask, and with little movement in them it stays put and the keyframe fades in over
-  the last second. A keyframe picked from a preview of the same words ends naturally.
-- **Storyboard** plans several segments ahead (see [Storyboard](#storyboard) below).
+  far as the words ask, and with little movement in them it stays put and the end picture fades in over
+  the last second. An end picture picked from a preview of the same words ends naturally.
+- **Storyboard** plans several segments ahead in pictures, then makes their video in one go (see [Storyboard](#storyboard) below).
 - **New scene** starts over with another image.
 
 **Under the picture**: Pause (or the space bar), Replay, the numbered segments, *Repeat scene* (the
@@ -240,34 +240,40 @@ use: yourself, people who agreed, or fictional characters.
 
 ## Storyboard
 
-A storyboard is a row of **beats** you plan before anything renders: each beat is what happens (the
-movement words) and, optionally, the picture it ends on (an end keyframe, made in any of the four ways
-above). Make the keyframes with the image model first, check the story, then render it.
+A storyboard lets you plan and check the story cheaply in pictures, then spend video time once, on a plan you
+have already seen. It is a row of **beats**, like a comic strip: each beat is what happens (the movement words,
+which the video model gets) and its **end picture** (the moment the beat ends on, made by the image model in a few
+seconds).
 
 - **Where**: *Storyboard* on the direction bar plans the current scene; *Storyboard…* in the starting-image
-  panel plans a new scene: choose the image there, press *Use the picture above* on the first card, then
-  add beats. Beat 1 of a new scene is its opening.
-- **Beat cards** show the keyframe, the words and the state (Draft, Queued, Rendering, Done, Failed). *Add
-  beat*, *Edit*, *Duplicate*, *Delete* and the arrows (move earlier or later) change the plan. A storyboard
-  is kept when you close the app, until you *Clear* it (or delete its scene).
-- **Keyframes for later beats**: *Edit with the image model* starts from the previous beat's keyframe (or
-  the starting picture, or the scene's last frame for the first beat); you can pick another earlier
-  keyframe, the starting picture or a frame of a segment instead. *Preview with the video model* of a
-  beat whose earlier beats are not rendered yet starts from the previous keyframe, so it is marked
-  **approximate**.
-- **Suggest the movement** (in a beat's editor, once it has a keyframe): the director proposes words for
-  the movement from the picture before the beat to its keyframe. Edit them or use them as they are; nothing
-  changes until you save the beat.
-- **Render all** sends the beats, in order, into the direction queue (a new scene starts with its opening
-  and the other beats wait behind it, with the references and actors chosen in the starting-image panel).
-  **Render from here** sends one beat and the ones after it. Each beat starts from the real last frame of
-  the segment before it, and the director writes its prompt then. A beat is one segment: it is never split
-  into parts.
-- **While it renders** the cards follow along. A beat that waits can still be edited (it keeps its place in
-  line) or deleted (it leaves the queue); a beat being made cannot be changed, and a made one is
-  duplicated to change it. *Stop* and *Retry* are the queue's own buttons.
-- Rendered beats are segments in the History. Redoing an earlier segment makes a new take of that segment
-  only: the segments after it are not rendered again.
+  panel plans a new scene from the image chosen there (it is used as the starting picture at once; while the
+  storyboard is open, its beats are the opening's action, so that panel's own prompt and *Start scene* step aside).
+- **Write, see, write the next**: the box at the end of the row has the focus and shows the picture the next beat
+  starts from. Type what happens and press Enter: the beat is added and its end picture is made. With the director
+  on, the director first writes how the beat ends ("Ends on: …", shown on the card) from the picture before it and
+  your words, and the image model makes the picture from that; with the director off, your words describe the end
+  picture and the card says so. You can type the next beat at once: its picture waits for the one before it.
+- **Fix a beat**: *Try again* makes another end picture from the same "Ends on"; the arrows under a picture step
+  back through the beat's last five pictures. Click the words to change them (Enter: a new "Ends on" and picture),
+  or *Edit* beside "Ends on" to describe the end yourself. *More* holds the other ways to set the end picture
+  (edit with your own description, Generate, upload, pick a frame or a video-model preview frame), *Suggest the
+  movement*, *Duplicate*, *Insert a beat after* and moving a beat earlier or later.
+- **Changing the story**: when an earlier picture changes (or beats are inserted, moved or deleted), a later beat's
+  picture made from the old one is marked on its card ("Made from …: remake it, or keep it"); it is never remade by
+  itself, so a picture you liked is never thrown away. *Delete* can be undone right away (*Undo*, until the next
+  change).
+- **Make the video (n beats)** is its own step: it says what starts and about how long the video model takes per
+  10 s of video on this PC, and sends nothing until you confirm. The beats go, in order, into the direction queue
+  (a new scene starts with its opening and the other beats wait behind it, with the references and actors chosen in
+  the starting-image panel); each beat's video ends on its end picture. *Make the video from here* (under *More*)
+  sends one beat and the ones after it. Each beat starts from the real last frame of the segment before it, and the
+  director writes its video prompt then, from the movement words. A beat is one segment: it is never split.
+- **While it is made** each card says where its beat is ("In the video queue", "Video being made: about 20 s left",
+  "Video made"). A beat that waits can still be edited or deleted; a beat being made cannot be changed, and a made
+  one is duplicated to change it. *Stop* and *Retry* are the queue's own buttons.
+- Made beats are segments in the History. Redoing an earlier segment makes a new take of that segment only: the
+  segments after it are not made again.
+- A storyboard is kept when you close the app, until you clear it (*Clear the storyboard*) or delete its scene.
 
 ## Settings
 
@@ -277,7 +283,7 @@ above). Make the keyframes with the image model first, check the story, then ren
   is the longest), both from the next segment (a longer segment takes longer to make; the director is told
   the length so it writes enough action); *Split directions into parts* (one segment per action, off
   by default); and **Show tips** (on by default): short hints under the controls on how to get the best
-  results, such as describing the movement that leads to a keyframe. Off hides them all; nothing else
+  results, such as describing the movement that leads to an end picture. Off hides them all; nothing else
   changes.
 - **Identity and look**: *Identity hold* (condition renders on the reference images; the same switch
   is in the References panels) and *Hold opening look* (keep the opening's brightness and colour). Both

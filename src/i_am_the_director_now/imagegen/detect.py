@@ -110,7 +110,7 @@ def lora_pick_key(family: str, role: str) -> str:
 # Post-S13 W37 removed the reference sheets' use ("sheets"): a stored switch for it is dropped by migration 24.
 GENERATE, FIT, STILLS = "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
 USES = (GENERATE, FIT, STILLS)
-USE_LABELS = {GENERATE: "Generate", FIT: "Fit", STILLS: "Keyframe edits"}  # W41: the use key stays "stills"
+USE_LABELS = {GENERATE: "Generate", FIT: "Fit", STILLS: "End pictures"}  # W41: the use key stays "stills"
 # The image-edit families in "first found" order when nothing is picked (Fit's, start_jobs.FIT_FAMILIES).
 FAMILY_ORDER = ("qwen-image-edit", "flux2-klein")
 # The families whose job serves a use: Fit takes either (start_jobs.FIT_FAMILIES), Generate only a family that makes a
@@ -121,7 +121,7 @@ USE_FAMILIES = {GENERATE: ("flux2-klein",), FIT: ("qwen-image-edit", "flux2-klei
 # default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.
 NOT_CARRIED = frozenset({FIT})
 NOT_SERVED = {GENERATE: "Generate makes the picture from words with FLUX.2 [klein] only (Qwen-Image-Edit only edits)",
-              STILLS: "keyframe edits are made by FLUX.2 [klein] only"}  # fmt: skip
+              STILLS: "end pictures are made by FLUX.2 [klein] only"}  # fmt: skip
 
 
 _LORA_SUFFIX = re.compile(r"\.(lora_A|lora_B|lora_down|lora_up)(\.[A-Za-z0-9_]+)?\.weight$|\.alpha$")

@@ -25,15 +25,15 @@
 
 .beat-cards {
   display: flex;
+  flex-wrap: wrap; /* W44: a comic strip that wraps, so the next beat's box is always in view */
   gap: 10px;
   list-style: none;
   margin: 10px 0 0;
   padding: 0 0 6px;
-  overflow-x: auto;
 }
 
 .beat-card {
-  flex: 0 0 210px;
+  flex: 0 0 240px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -108,6 +108,26 @@
   overflow: hidden;
 }
 
+/* W44: the words are edited on the card itself (a click opens the box in place). */
+button.beat-text {
+  padding: 2px 4px;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 1px dashed transparent;
+  border-radius: 4px;
+  cursor: text;
+}
+
+button.beat-text:hover:not(:disabled),
+button.beat-text:focus-visible {
+  border-color: var(--line);
+}
+
+button.beat-text:disabled {
+  cursor: default;
+}
+
 .beat-line {
   margin: 0;
   font-size: 12px;
@@ -154,6 +174,92 @@
 
 .keyframe-frame-number {
   width: 4em;
+}
+
+/* --- W44: end pictures, the next beat's box, Make the video --------------------------------------------------- */
+
+.beat-picture {
+  position: relative;
+}
+
+.beat-card.beat-making .beat-thumb {
+  opacity: 0.55;
+}
+
+.beat-history {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.beat-end p {
+  margin: 0;
+}
+
+.beat-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.beat-end-input {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.beat-card.beat-compose {
+  border-style: dashed;
+  flex-basis: 260px;
+}
+
+.beat-starts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.beat-starts-thumb {
+  width: 64px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+
+.beat-card.beat-undo {
+  justify-content: center;
+  align-items: flex-start;
+  flex-basis: 140px;
+  border-style: dashed;
+}
+
+.beat-more {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.storyboard-status {
+  margin: 8px 0 0;
+}
+
+.storyboard-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.storyboard-clear {
+  margin-left: auto;
 }
 
 /* A tip: a muted hint line, never in the way (Settings > General "Show tips" hides them). */

@@ -12,7 +12,7 @@ describe("GPU lane indicator", () => {
     expect(gpuIndicator(undefined)).toBeNull();
     expect(gpuIndicator({ ...idle, indicator: "loading_image_model", label: null })).toEqual({
       kind: "loading_image_model",
-      text: "The image model is working on a keyframe…",
+      text: "The image model is making an end picture…",
     });
   });
 

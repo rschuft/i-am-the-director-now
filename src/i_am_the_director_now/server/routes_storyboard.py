@@ -2,10 +2,13 @@
 
 ``GET  /api/storyboard?scope=new|scene``            the storyboard (beats with their states, the starting picture).
 ``POST /api/storyboard/beats``                      ``{"scope", "text", "keyframe", "after"}``: a new draft beat.
-``PATCH /api/storyboard/beats/{id}``                ``{"scope", "text"?, "keyframe"?}``: change its words or keyframe
-                                                    (``null``: none); a queued beat is made anew in its place in line.
-``POST /api/storyboard/beats/{id}/duplicate``, ``.../delete``, ``.../move`` (``{"delta": -1 | 1}``),
-``.../suggest`` (the director's movement suggestion; a suggestion only).
+``PATCH /api/storyboard/beats/{id}``                ``{"scope", "text"?, "keyframe"?, "keep_picture"?}``: change its
+                                                    words or end picture (``null``: none; W44: one of its history);
+                                                    a queued beat is made anew in its place in line.
+``POST /api/storyboard/beats/{id}/picture``         W44 ``{"scope", "end"?, "again"?, "direct", "download"?}``: its end
+                                                    picture (202: made in the background; the view follows it).
+``POST /api/storyboard/beats/{id}/duplicate``, ``.../delete``, ``.../restore`` (W44: Undo of the last Delete),
+``.../move`` (``{"delta": -1 | 1}``), ``.../suggest`` (the director's movement suggestion; a suggestion only).
 ``PUT  /api/storyboard/start``                      multipart ``image`` + ``frame``, or ``start_image``: the new
                                                     scene's starting picture, at the next scene's size.
 ``POST /api/storyboard/clear``                      ``{"scope"}``.
@@ -25,10 +28,12 @@ from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import (
     BeatAddBody,
     BeatMoveBody,
     BeatPatchBody,
+    BeatPictureBody,
     BeatScopeBody,
     StoryboardRenderBody,
     TipsBody,
@@ -40,7 +45,7 @@ from i_am_the_director_now.server.forms import (
     _text_field,
     read_multipart,
 )
-from i_am_the_director_now.server.routes_common import RouteContext, _json, direction_gates, gated
+from i_am_the_director_now.server.routes_common import RouteContext, _json, declined_ops, direction_gates, gated
 from i_am_the_director_now.server.views import queue_view
 
 _BEAT_RE = r"^b_[0-9a-f]{10}$"
@@ -97,9 +102,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.patch("/api/storyboard/beats/{beat}")
     def patch_beat(beat: str, body: BeatPatchBody) -> JSONResponse:
         rt = boards(runtime())
-        changes = {k: getattr(body, k) for k in ("text", "keyframe") if k in body.model_fields_set}
+        changes = {k: getattr(body, k) for k in ("text", "keyframe", "keep_picture") if k in body.model_fields_set}
         if not changes:
-            raise HTTPException(422, "name text, keyframe or both")
+            raise HTTPException(422, "name text, keyframe or keep_picture")
         return answer(lambda: rt.update_beat(body.scope, beat_id(beat), size=size_for(body.scope), **changes))
 
     @app.post("/api/storyboard/beats/{beat}/duplicate")
@@ -111,6 +116,37 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def delete_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
         rt = boards(runtime())
         return answer(lambda: rt.delete_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
+
+    @app.post("/api/storyboard/beats/{beat}/restore")
+    def restore_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
+        rt = boards(runtime())
+        return answer(lambda: rt.restore_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
+
+    @app.post("/api/storyboard/beats/{beat}/picture")
+    def make_picture(beat: str, body: BeatPictureBody) -> JSONResponse:
+        """W44: the beat's end picture (the image model through the keyframe edit path; the director describes the end
+        first unless ``end`` is given or ``direct``). The image model and the director's model are asked for first."""
+        rt = boards(runtime())
+        name = beat_id(beat)
+        direct = body.direct
+        gates = [rt.hold_gate(True)] if hasattr(rt, "hold_gate") else []
+        if hasattr(rt, "director_gate") and body.end is None and not body.again and not direct:
+            gates.append(rt.director_gate(True))
+        if body.download is False:
+            declined = declined_ops(rt.needed_offer(gates)) if gates else set()
+            if dl.HOLD in declined:
+                return _json({"detail": dl.OPERATIONS[dl.HOLD].no}, 409)
+            direct = direct or dl.DIRECTOR in declined  # no director: the words describe the end picture
+            gates = []
+
+        def make() -> dict[str, Any]:
+            return rt.make_beat_picture(body.scope, name, end=body.end, direct=direct, again=body.again,
+                                        size=size_for(body.scope))  # fmt: skip
+
+        if gates and rt.needed_offer(gates) is not None:
+            status, result = gated(lambda: rt.models_gate(gates, body.download, make), lambda view: (202, view))
+            return _json(result, status)
+        return answer(make, 202)
 
     @app.post("/api/storyboard/beats/{beat}/move")
     def move_beat(beat: str, body: BeatMoveBody) -> JSONResponse:

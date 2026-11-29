@@ -98,10 +98,22 @@ class BeatAddBody(BeatScopeBody):
 
 
 class BeatPatchBody(BeatScopeBody):
-    """Only the fields sent change (``keyframe: null``: the beat has none)."""
+    """Only the fields sent change (``keyframe: null``: the beat has none; W44: an earlier picture of its history).
+    ``keep_picture`` (W44): keep the end picture although the picture it was made from changed."""
 
     text: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
     keyframe: str | None = Field(default=None, pattern=r"^k_[0-9a-f]{12}$")
+    keep_picture: StrictBool = False
+
+
+class BeatPictureBody(BeatScopeBody):
+    """W44: make a beat's end picture: ``end`` the user's own description (None: the director writes it from the
+    words; ``direct``, the director off: the words themselves); ``download``: the answer to the image model's question."""
+
+    end: str | None = Field(default=None, max_length=500)
+    again: StrictBool = False  # Try again: the beat's "Ends on" as it is (a new seed)
+    direct: StrictBool = False
+    download: StrictBool | None = None
 
 
 class BeatMoveBody(BeatScopeBody):

@@ -130,9 +130,14 @@ copied to `media\keyframes\<job id>\` and sent as the last conditioning item, a 
 ([ADR 0021](docs/adr/0021-keyframe-directions.md)). Edits and previews run on the GPU lane but are not coordinator
 transactions.
 
-**A storyboard.** Beats (words and an optional keyframe draft) are kept in the `storyboards` table. Render all sends
-them, in order, as keyframe directions into the same queue; the new scene's Render all is the scene start with beat 1
-as the opening ([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
+**A storyboard.** Beats (movement words, an end picture and its history) are kept in the `storyboards` table.
+Confirming a beat's words makes its end picture (`domain/runtime_storyboard.py` `make_beat_picture`): the director
+writes how the beat ends from the picture the beat starts from and the words (`steering/endframe.py`,
+`config/director.endframe.default.md`; with the director off, the words), then the image model edits that picture
+through the keyframe edit path on the GPU lane; a later beat's picture waits for the earlier one. A picture made from
+an earlier picture that changed since is marked, never remade. Make the video sends the beats, in order, as keyframe
+directions into the same queue, with their movement words; the new scene's is the scene start with beat 1 as the
+opening ([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
 
 **References and identity hold.** A scene has up to five reference pictures (uploads or cast actors). Each revision
 takes the set as it was when it was typed. The director describes them; with identity hold on and a usable reference
@@ -219,8 +224,8 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | An actor's LoRA is fused only into that actor's segments | `domain/lora_bindings.py` | Arch "Cast LoRAs per segment (L1)"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
 | A video LoRA's switch belongs to one model file; the reference adapter has no switch; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Settings > Models > Video simplified (post-S13 W39)"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
 | A retired download's files go by exact path and size; nothing is listed or walked | `models/retired.py` | Arch "Ingredients, the reference sheet maker and the Qwen image-edit downloads removed (W37)"; [0020](docs/adr/0020-retired-downloads-removed-by-exact-path.md) |
-| A keyframe is made by the user and sent with the words; nothing makes one automatically | `domain/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
-| A storyboard beat is one keyframe direction in the ordinary queue, never split | `domain/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
+| A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `domain/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
+| A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `domain/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
 
 Rules that have a section in `docs/architecture.html` and no decision record yet: segment length and parts ("Segment
 length and parts (D6)"), takes and redo ("Takes and redo (R1)"), the director's two requests ("Two director requests
@@ -256,7 +261,8 @@ Current gaps found by the architecture review, scheduled for fixing. Recorded so
 intended design.
 
 * **F1.** Keyframe edits and previews are outside the GPU exclusion and the media holds: the busy check ignores them,
-  an edit does not check paused renders, and a preview's inputs are not held against deletes.
+  an edit does not check paused renders, and a preview's inputs are not held against deletes. (W44's storyboard end
+  pictures are keyframe edits: the same fix covers them.)
 * **F2.** `SceneRuntime` is one class across thirteen modules that also hosts training, image jobs and downloads; it
   reaches its collaborators through `getattr` probes wider than the Protocols in `domain/runtime_ports.py`, and the
   application layer lives in `domain/` beside the pure core.

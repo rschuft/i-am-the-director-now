@@ -587,7 +587,7 @@ function HistoryItem({
             {r.keyframe.url ? (
               <img src={r.keyframe.url} alt="The end keyframe" data-testid="history-keyframe-thumb" />
             ) : (
-              <span className="pill">end keyframe</span>
+              <span className="pill">end picture</span>
             )}
           </span>
         )}

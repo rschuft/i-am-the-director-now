@@ -208,6 +208,10 @@ class ServiceDirector:
         """W42: the resident director's movement suggestion from ``start`` to the keyframe ``end``."""
         return self._service().director.suggest_movement(start, end)
 
+    def describe_end_frame(self, start: Path, words: str, *, scene: str | None = None) -> Any:
+        """W44: the resident director's end-picture description of a storyboard beat."""
+        return self._service().director.describe_end_frame(start, words, scene=scene)
+
     def caption_key(self) -> tuple[str, str]:
         """``(director id, caption request SHA-256)``: with the crop's SHA-256, a caption draft's cache key."""
         from i_am_the_director_now.steering.director import caption_request_sha256

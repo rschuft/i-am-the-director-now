@@ -37,7 +37,8 @@ def body_limit(path: str) -> int:
         return SEED_BODY_LIMIT
     if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path) or path in (
             "/api/seed/frame", "/api/seed/start-image", "/api/keyframes/upload", "/api/keyframes/edit",
-            "/api/keyframes/preview"):  # one image (W41: a keyframe, or the starting picture of a scene about to start)
+            "/api/keyframes/preview", "/api/storyboard/start"):  # one image (W41: a keyframe, or the starting picture
+        # of a scene about to start; W44: the storyboard's starting picture, refused above 64 KiB since W42)
         return REFERENCE_BODY_LIMIT
     return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 

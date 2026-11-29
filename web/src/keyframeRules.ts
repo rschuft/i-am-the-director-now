@@ -5,13 +5,14 @@
 
 export type KeyframeSource = "edit" | "generate" | "upload" | "frame";
 
-export const KEYFRAME_ADD = "End keyframe…";
+// W44: one term for the picture a segment ends on, on the direction bar, in the keyframe menu and in the storyboard.
+export const KEYFRAME_ADD = "End picture…";
 // W41b: the render moves toward the keyframe only as far as the words ask for movement (little movement in them: it stays
 // put and the keyframe fades in over the last second), so the slot says so where it is offered.
 export const KEYFRAME_TITLE =
-  "Optional: the picture this segment ends on. It is sent with your words; the video model renders toward it. " +
-  "Describe the movement that leads to it in your words: with little movement the video stays put and the picture " +
-  "fades in at the end.";
+  "Optional: the end picture, the picture this segment ends on. It is sent with your words; the video model renders " +
+  "toward it. Describe the movement that leads to it in your words: with little movement the video stays put and the " +
+  "picture fades in at the end.";
 
 /** The four ways to set a keyframe, in the menu's order. */
 export const SOURCES: { id: KeyframeSource; label: string }[] = [
@@ -25,7 +26,7 @@ export const SOURCES: { id: KeyframeSource; label: string }[] = [
  * scene about to start), the starting image. */
 export function editBases(opening: boolean, hasKeyframe: boolean): { id: string; label: string }[] {
   const out: { id: string; label: string }[] = [];
-  if (hasKeyframe) out.push({ id: "keyframe", label: "This keyframe" });
+  if (hasKeyframe) out.push({ id: "keyframe", label: "This end picture" });
   if (!opening) out.push({ id: "last", label: "The last frame so far" });
   out.push({ id: "start", label: "The starting image" });
   return out;
@@ -65,7 +66,7 @@ export function keyframeCaption(k: { source_label: string; made?: { description?
 /** The history's words for a revision's keyframe. */
 export function historyKeyframeText(k: { source_label: string | null; guided: boolean | null; reason: string | null } | null | undefined): string | null {
   if (!k) return null;
-  const how = k.source_label ? `End keyframe (${k.source_label})` : "End keyframe";
+  const how = k.source_label ? `End picture (${k.source_label})` : "End picture";
   if (k.guided === false) return `${how}: not used${k.reason ? ` (${k.reason})` : ""}`;
   return how;
 }

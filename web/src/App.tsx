@@ -464,6 +464,7 @@ export function App() {
             segments={snapshot?.segments ?? []}
             onClose={() => setBoardOpen(false)}
             onSent={() => dispatch({ type: "resync" })}
+            progress={progress}
           />
         )}
         {snapshot?.renders_paused && (
@@ -1021,7 +1022,7 @@ function DirectionBar({
           aria-expanded={boardOpen}
           disabled={!enabled}
           data-testid="storyboard-toggle"
-          title="Plan several beats ahead (words and keyframes), then render them in order"
+          title="Plan the next beats in pictures (seconds each), then make their video in one go"
         >
           Storyboard
         </button>
@@ -1327,6 +1328,9 @@ function SeedPanel({
           onResult={setMade}
         />
       </div>
+      {/* W44: with the storyboard open its beats are the opening's action: no second box asks for it. */}
+      {!boardOpen && (
+      <>
       <textarea
         className="seed-prompt"
         data-testid="seed-prompt"
@@ -1352,6 +1356,8 @@ function SeedPanel({
         segments={[]}
         testId="seed-keyframe"
       />
+      </>
+      )}
       <DraftReferences drafts={drafts} onChange={setDrafts} hold={identityHold} onHoldChanged={onHoldChanged} />
       <DraftActors chosen={cast} drafts={drafts} onChange={setCast} faceOnly={castFaceOnly} onFaceOnly={setCastFaceOnly} />
       {boardOpen && (
@@ -1388,13 +1394,15 @@ function SeedPanel({
           aria-expanded={boardOpen}
           onClick={() => setBoardOpen((open) => !open)}
           data-testid="seed-storyboard"
-          title="Plan the new scene as beats (words and keyframes) and render them in order"
+          title="Plan the new scene in pictures (seconds each), then make its video in one go"
         >
-          Storyboard…
+          {boardOpen ? "Close the storyboard" : "Storyboard…"}
         </button>
-        <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
-          {sending ? "Uploading…" : "Start scene"}
-        </button>
+        {!boardOpen && (
+          <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
+            {sending ? "Uploading…" : "Start scene"}
+          </button>
+        )}
       </div>
       {note && !error && (
         <p className="field-note" data-testid="seed-waiting">

@@ -30,38 +30,38 @@ export interface Tip {
 
 export const TIPS: Record<TipId, Tip> = {
   "keyframe-movement": {
-    text: "Say in your words how the people move to reach the keyframe: with little movement in the words, the video stays put and the keyframe fades in at the end.",
-    where: "End keyframe slot, once a keyframe is set (direction bar, new scene, storyboard beat)",
+    text: "Say in your words how the people move to reach the end picture: with little movement in the words, the video stays put and the picture fades in at the end.",
+    where: "End picture slot, once an end picture is set (direction bar, new scene, a storyboard beat's More)",
     // Basis: W41b: the dissolve followed the prompt; movement-rich words walked onto the keyframe
   },
   "keyframe-last-moment": {
-    text: "The keyframe is the segment's last moment: the video ends exactly on it.",
-    where: "End keyframe menu (the four ways to set it)",
+    text: "The end picture is the segment's last moment: the video ends exactly on it.",
+    where: "End picture menu (the four ways to set it)",
     // Basis: W41: the guide pins the render's last frame (frames-1, strength 1.0)
   },
   "keyframe-face": {
     text: "If the face matters, ask the edit for a closer framing: the image model keeps a small face less faithfully.",
-    where: "End keyframe: Edit with the image model",
+    where: "End picture: Edit with the image model",
     // Basis: W41b: a full-body edit kept 0.29 of the face (63 px high), a closer one 0.59 (87 px)
   },
   "keyframe-preview": {
     text: "A frame picked from a video-model preview ends most naturally: it already has the scene's look and movement.",
-    where: "End keyframe: Pick a frame",
+    where: "End picture: Pick a frame",
     // Basis: W41: the preview-frame keyframe ended without a dissolve
   },
   "storyboard-keyframes-first": {
-    text: "Make each beat's keyframe with the image model first and check the story; Render all then sends the beats to the video model in order.",
+    text: "Write each beat and check its end picture (seconds each); Make the video then sends the beats you have seen to the video model, in order.",
     where: "Storyboard panel, under its title",
-    // Basis: The Owner's plan (W41, W42)
+    // Basis: The Owner's plan (W41, W42); W44: pictures in seconds, video once
   },
   "storyboard-one-movement": {
-    text: "One clear movement per beat: each beat becomes one segment.",
-    where: "Storyboard panel, beat editor",
+    text: "One clear movement per beat: each beat becomes one segment, and its end picture shows where the movement ends.",
+    where: "Storyboard panel, the first beat's box",
     // Basis: W42: a beat is never split; W41b: one movement the words describe
   },
   "storyboard-length": {
     text: "A beat lasts as long as its action needs, up to the longest segment (Settings > General).",
-    where: "Storyboard panel, beat editor",
+    where: "Storyboard panel, a beat's More",
     // Basis: W38: lengths are predicted from the prompt, capped by the longest-segment setting
   },
   "identity-hold": {

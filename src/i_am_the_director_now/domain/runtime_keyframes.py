@@ -56,7 +56,7 @@ from i_am_the_director_now.steering.director import AnchorRef
 
 RECORD_KEY = "keyframe"  # recipe_json["keyframe"]: what a render did with its keyframe
 EDIT_BASES = ("keyframe", "last", "start", "frame")  # what an edit starts from (W42: a frame of a segment)
-BASE_LABELS = {"keyframe": "the current keyframe", "last": "the previous segment's last frame",
+BASE_LABELS = {"keyframe": "the current end picture", "last": "the previous segment's last frame",
                "start": "the starting image", "frame": "a frame of a segment"}  # fmt: skip
 MAX_DESCRIPTION_CHARS = 500
 PREVIEW_COST = ("A preview renders this action once on the video model, from the real start at the scene's size and "
@@ -67,7 +67,7 @@ APPROXIMATE_NOTE = ("Approximate: rendered from {source} as a starting image, no
                     "before this one are not rendered yet). The real segment starts from the previous segment's last "
                     "frame.")  # fmt: skip
 # Why a render's keyframe did not guide it (recipe_json["keyframe"]["reason"]).
-PINNED = "a body redo keeps the take's last frames, which already end on its keyframe"
+PINNED = "a body redo keeps the take's last frames, which already end on its end picture"
 DONE, FAILED = "done", "failed"
 KEYFRAME_TIMEOUT_S = 1800.0  # a ceiling on one preview render (load included), not an estimate
 
@@ -380,13 +380,13 @@ class KeyframesMixin:
         try:
             if base == "keyframe":
                 if keyframe is None:
-                    raise SubmissionRejected("there is no keyframe to edit yet")
+                    raise SubmissionRejected("there is no end picture to edit yet")
                 try:
                     record = self._keyframes.draft(keyframe)
                 except kf.KeyframeMissing as exc:
                     raise SubmissionRejected(str(exc)) from None
                 if (record.get("width"), record.get("height")) != (width, height):
-                    raise SubmissionRejected("that keyframe is for another size")
+                    raise SubmissionRejected("that end picture is for another size")
                 job.base_path, job.base_sha256 = str(self._keyframes.path(record["file"])), record["sha256"]
             elif base == "frame":
                 if opening:
@@ -499,7 +499,7 @@ class KeyframesMixin:
             except kf.KeyframeMissing as exc:
                 raise SubmissionRejected(str(exc)) from None
             if (source.get("width"), source.get("height")) != (width, height):
-                raise SubmissionRejected("that keyframe is for another size")
+                raise SubmissionRejected("that end picture is for another size")
         preview_id = kf.new_id("p")
         folder = self._keyframes.preview_dir(preview_id)
         folder.mkdir(parents=True, exist_ok=True)
@@ -511,7 +511,7 @@ class KeyframesMixin:
                 job.base_path, job.base_sha256 = str(path), source["sha256"]
                 job.approximate = not (opening and source.get("source") == kf.START)
                 job.from_label = from_label or ("the starting picture" if source.get("source") == kf.START
-                                                else "the keyframe before it")  # fmt: skip
+                                                else "the end picture before it")  # fmt: skip
             elif opening:
                 path = self._opening_base(image, start_image, frame, width, height, folder / "start.png")
                 job.base_path, job.base_sha256 = str(path), kf.sha256_file(path)
@@ -642,7 +642,7 @@ class KeyframesMixin:
                           "height": complete.height, "prompt": job.prompt, "length": length,
                           "bundle": spec.gpu_bundle_id,
                           "director": job.director, "cost": PREVIEW_COST, "approximate": job.approximate,
-                          "approximate_note": APPROXIMATE_NOTE.format(source=job.from_label or "a keyframe")
+                          "approximate_note": APPROXIMATE_NOTE.format(source=job.from_label or "an end picture")
                           if job.approximate else None}  # fmt: skip
             job.state = DONE
         except Exception as exc:  # noqa: BLE001 - the page shows why
@@ -711,7 +711,7 @@ class KeyframesMixin:
         except kf.KeyframeMissing as exc:
             raise SubmissionRejected(str(exc)) from None
         if (record.get("width"), record.get("height")) != (width, height):
-            raise SubmissionRejected(f"the keyframe is {record.get('width')}x{record.get('height')}, not the scene's "
+            raise SubmissionRejected(f"the end picture is {record.get('width')}x{record.get('height')}, not the scene's "
                                      f"{width}x{height}: set it again")  # fmt: skip
         return {"source": record["source"], "file": record["file"], "sha256": record["sha256"], "draft": record["id"],
                 "width": width, "height": height, "made": dict(record.get("made") or {})}  # fmt: skip
@@ -757,7 +757,7 @@ class KeyframesMixin:
             return None, {**rec, "bound": False, "guided": False, "reason": str(exc)[:300]}
         rec.update(bound=True, file=self._keyframes.rel(path), sha256=sha)
         if (request.get("width"), request.get("height")) != (job.profile.width, job.profile.height):
-            return None, {**rec, "guided": False, "reason": "the keyframe is for another size"}
+            return None, {**rec, "guided": False, "reason": "the end picture is for another size"}
         if job.redo is not None and job.redo.mode is RedoMode.BODY:
             return None, {**rec, "guided": False, "reason": PINNED}
         return str(path), {**rec, "guided": True}

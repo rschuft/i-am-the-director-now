@@ -176,10 +176,10 @@ def test_an_edit_follows_the_description_from_its_base_with_a_new_seed_each_time
     assert krig.stills.jobs[-1][0].reference == os.path.realpath(rt.snapshot().preview.path)
     refined = _edit(rt, "keyframe", "she waves with both hands", keyframe=start["id"])
     assert krig.stills.jobs[-1][0].reference == str(krig.keyframes_root / "drafts" / start["id"] / kf.FILE)
-    assert refined["made"]["base"] == {"kind": "keyframe", "sha256": start["sha256"], "label": "the current keyframe"}
+    assert refined["made"]["base"] == {"kind": "keyframe", "sha256": start["sha256"], "label": "the current end picture"}
     with pytest.raises(SubmissionRejected, match="say what"):
         rt.start_keyframe_edit("last", "  ")
-    with pytest.raises(SubmissionRejected, match="no keyframe to edit"):
+    with pytest.raises(SubmissionRejected, match="no end picture to edit"):
         rt.start_keyframe_edit("keyframe", "x")
     assert not (krig.keyframes_root / "work").exists() or list((krig.keyframes_root / "work").iterdir()) == []
     assert opening.status is Phase.PUBLISHED and krig.renderer.overlaps == 0

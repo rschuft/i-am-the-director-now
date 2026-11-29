@@ -117,7 +117,11 @@ def test_a_beats_keyframe_is_kept_by_the_storyboard_not_by_the_page(brig: BoardR
     assert rt.discard_keyframe(k) is False and (brig.keyframes_root / "drafts" / k).is_dir()
     rt.collect_media("timer")
     assert (brig.keyframes_root / "drafts" / k).is_dir()
-    rt.update_beat("new", beat["id"], keyframe=None, size=SIZE)  # removed from the beat: nothing holds it now
+    rt.update_beat("new", beat["id"], keyframe=None, size=SIZE)  # removed from the beat: W44, its history keeps it
+    rt.collect_media("timer")
+    assert (brig.keyframes_root / "drafts" / k).is_dir()
+    rt.delete_beat("new", beat["id"], size=SIZE)  # the beat goes; its pictures go at the next change (no Undo then)
+    rt.add_beat("new", text="another", size=SIZE)
     rt.collect_media("timer")
     assert not (brig.keyframes_root / "drafts" / k).exists()
     with pytest.raises(SubmissionRejected):
@@ -232,7 +236,7 @@ def test_render_from_here_and_edits_and_removals_while_beats_wait(brig: BoardRig
     removed = view["beats"][3]["revision"]
     view = rt.delete_beat("scene", ids[3])
     assert len(view["beats"]) == 3 and rt.snapshot().record(removed).status is Phase.REMOVED
-    with pytest.raises(SubmissionRejected, match="waiting or being made"):
+    with pytest.raises(SubmissionRejected, match="on its way to the video model"):
         rt.clear_storyboard("scene")
     gate.set()
     made = [brig.published(view["beats"][i]["revision"]) for i in (1, 2)]
@@ -242,7 +246,7 @@ def test_render_from_here_and_edits_and_removals_while_beats_wait(brig: BoardRig
     # Render all now sends the draft (beat 1) only; a done beat is not made again by Render all.
     view = rt.render_storyboard()
     assert len(view["queued"]) == 1 and brig.published(view["queued"][0]).instruction == "turns"
-    with pytest.raises(SubmissionRejected, match="nothing to render"):
+    with pytest.raises(SubmissionRejected, match="nothing to send: every beat.s video is made"):
         rt.render_storyboard()
     # A done beat cannot be changed (duplicate it), and Render from here makes it again as a new segment.
     with pytest.raises(SubmissionRejected, match="duplicate it"):
@@ -267,7 +271,7 @@ def test_a_beat_left_out_of_the_queue_is_a_draft_again_and_beats_need_words(brig
     rt.clear_queue("stop")  # Stop: the queue's own control
     view = rt.storyboard_view("scene")
     assert [b["state"] for b in view["beats"]] == ["draft", "draft"]
-    assert view["beats"][0]["note"] == "stopped before it rendered" and len(view["render_all"]) == 2
+    assert view["beats"][0]["note"] == "Stopped before its video was made." and len(view["render_all"]) == 2
     gate.set()
     brig.published(blocker)
 
@@ -291,7 +295,7 @@ def test_the_default_edit_source_is_the_previous_keyframe_else_the_start(brig: B
     assert third["edit_default"] == f"keyframe:{k1}"  # the nearest earlier keyframe (beat 2 has none)
     # The preview: beat 1 from the real start (the starting picture); later beats from the keyframe before them.
     assert first["preview_from"] == {"from_keyframe": start, "approximate": False, "label": "the starting picture"}
-    assert second["preview_from"] == {"from_keyframe": k1, "approximate": True, "label": "beat 1's keyframe"}
+    assert second["preview_from"] == {"from_keyframe": k1, "approximate": True, "label": "beat 1's end picture"}
     # An edit of beat 2 from beat 1's keyframe, as the page sends it by default.
     made = _edit(rt, "keyframe", "she stands by the rock", keyframe=k1, opening=True, size=SIZE)
     assert made["made"]["base"]["sha256"] == rt.keyframe(k1)["sha256"]
@@ -340,13 +344,13 @@ def test_suggest_the_movement_reads_the_previous_keyframe_and_this_one(brig: Boa
     b = rt.add_beat("new", text="", keyframe=k2, size=SIZE)["beats"][1]["id"]
     c = rt.add_beat("new", text="", size=SIZE)["beats"][2]["id"]
     out = rt.suggest_movement("new", b, size=SIZE)
-    assert out["text"] == "She gets up and walks to the window." and out["from"] == "beat 1's keyframe"
+    assert out["text"] == "She gets up and walks to the window." and out["from"] == "beat 1's end picture"
     start, end = brig.director.suggested[-1]
     assert start.parent.name == k1 and end.parent.name == k2
     first = rt.suggest_movement("new", a, size=SIZE)  # beat 1: from the starting picture
     assert first["from"] == "the starting picture"
     assert brig.director.suggested[-1][0].parent.name == rt.storyboard_view("new", size=SIZE)["start"]["id"]
-    with pytest.raises(SubmissionRejected, match="keyframe first"):
+    with pytest.raises(SubmissionRejected, match="end picture first"):
         rt.suggest_movement("new", c, size=SIZE)
     # A suggestion never changes the beat (the Owner edits or accepts it).
     assert rt.storyboard_view("new", size=SIZE)["beats"][1]["text"] == ""

@@ -1159,8 +1159,11 @@ class Director:
         guidance: GuideLibrary | None = None,
         split: Any = None,
         movement: Any = None,
+        endframe: Any = None,
     ) -> None:
         self._transport = transport
+        # W44: the storyboard's end-frame request (steering/endframe.py EndFrameRequest; None: the words are used).
+        self._endframe = endframe
         # W42: the movement suggestion request (steering/movement.py MovementRequest; None: no suggestions).
         self._movement = movement
         # The direction split request (steering/split.py SplitRequest; None: directions are never split).
@@ -1301,6 +1304,29 @@ class Director:
             BackgroundTransport(self._transport), self.bundle_id, self._movement, start, end,
             build_payload=build_payload, image_url=lambda path: image_data_url(*read_image(path)), guard=guard,
             timeout_s=movement.MOVEMENT_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
+            errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError, GuardRejected),
+        )  # fmt: skip
+
+    def describe_end_frame(self, start: Path, words: str, *, scene: str | None = None,
+                           timeout_s: float | None = None) -> Any:  # fmt: skip
+        """W44: the moment a storyboard beat ends on, read from its starting picture ``start`` and its words
+        (``steering/endframe.py`` EndFrameResult): the end picture's description; on any failure, none and why."""
+        from i_am_the_director_now.steering import endframe
+
+        def guard(content: str, finish_reason: str | None, max_chars: int) -> str:
+            return guard_output(content, finish_reason, max_chars=max_chars)
+
+        try:
+            text = neutralize_markup(_user_text(words, "the beat's words"))
+        except DirectorInputError as exc:
+            return endframe.EndFrameResult(None, f"input: {exc}"[:300], 0.0, self.bundle_id,
+                                           None if self._endframe is None else self._endframe.sha256)  # fmt: skip
+        # It waits behind every waiting scene request for the director's one slot (as a caption does).
+        return endframe.describe_with(
+            BackgroundTransport(self._transport), self.bundle_id, self._endframe, start, text,
+            build_payload=build_payload, image_url=lambda path: image_data_url(*read_image(path)), guard=guard,
+            scene=neutralize_markup(scene) if scene else None,
+            timeout_s=endframe.ENDFRAME_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
             errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError, GuardRejected),
         )  # fmt: skip
 
@@ -1796,6 +1822,12 @@ def start_director_service(
         from i_am_the_director_now.steering.movement import MovementRequest
 
         director_options.setdefault("movement", MovementRequest.load(Path(movement_default)))
+    # W44: the storyboard's end-frame request (shipped default, never an edit file under .local\config).
+    endframe_default = getattr(settings, "default_endframe_prompt", None)
+    if endframe_default is not None and Path(endframe_default).is_file():
+        from i_am_the_director_now.steering.endframe import EndFrameRequest
+
+        director_options.setdefault("endframe", EndFrameRequest.load(Path(endframe_default)))
     exe = server_exe or resolve_llama_server(settings)
     fallback_reason = None
     try:

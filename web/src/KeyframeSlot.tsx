@@ -138,7 +138,7 @@ export function KeyframeSlot({
       <div className="keyframe-slot">
         {value ? (
           <>
-            <img className="keyframe-thumb" src={value.url} alt="The end keyframe" title={keyframeCaption(value)} data-testid={`${testId}-thumb`} />
+            <img className="keyframe-thumb" src={value.url} alt="The end picture" title={keyframeCaption(value)} data-testid={`${testId}-thumb`} />
             <button type="button" className="secondary small" disabled={disabled} onClick={() => setMenu((m) => !m)} data-testid={`${testId}-change`}>
               Change
             </button>
@@ -151,7 +151,7 @@ export function KeyframeSlot({
                 onChange(null);
               }}
               data-testid={`${testId}-remove`}
-              aria-label="Remove the end keyframe"
+              aria-label="Remove the end picture"
             >
               Remove
             </button>
@@ -256,7 +256,7 @@ function EditPanel({
 }) {
   // A storyboard beat names its own sources (W42: an earlier beat's keyframe by default); a direction the W41 three.
   const bases: EditSource[] = sources?.length
-    ? [...(value ? [{ id: "this", base: "keyframe" as const, keyframe: value.id, label: "This keyframe" }] : []), ...sources]
+    ? [...(value ? [{ id: "this", base: "keyframe" as const, keyframe: value.id, label: "This end picture" }] : []), ...sources]
     : editBases(opening !== null, value !== null).map((b) => ({ id: b.id, base: b.id as EditSource["base"], keyframe: b.id === "keyframe" ? (value?.id ?? null) : null, label: b.label }));
   const [base, setBase] = useState(defaultSource && bases.some((b) => b.id === defaultSource) ? defaultSource : bases[0].id);
   const chosen = bases.find((b) => b.id === base) ?? bases[0];

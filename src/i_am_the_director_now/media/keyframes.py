@@ -159,7 +159,7 @@ class KeyframeFiles:
         try:
             record = json.loads((folder / RECORD).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            raise KeyframeMissing("that keyframe is gone: set it again") from None
+            raise KeyframeMissing("that end picture is gone: set it again") from None
         self.verify(record)
         return record
 
@@ -169,9 +169,9 @@ class KeyframeFiles:
         try:
             ok = sha256_file(path) == request.get("sha256")
         except OSError:
-            raise KeyframeMissing("the keyframe's picture is missing") from None
+            raise KeyframeMissing("the end picture's file is missing") from None
         if not ok:
-            raise KeyframeMissing("the keyframe's picture changed")
+            raise KeyframeMissing("the end picture's file changed")
         return path
 
     def discard_draft(self, draft_id: str) -> bool:
@@ -203,7 +203,7 @@ class KeyframeFiles:
             os.replace(tmp, target)
         sha = sha256_file(target)
         if sha != request.get("sha256"):
-            raise KeyframeMissing("the keyframe's picture changed while it was copied")
+            raise KeyframeMissing("the end picture's file changed while it was copied")
         _write_json(folder / RECORD, {**{k: v for k, v in request.items() if k != "file"}, "job_id": job_id,
                                       "file": self.rel(target), "from_file": request.get("file")})  # fmt: skip
         return Path(os.path.realpath(target)), sha

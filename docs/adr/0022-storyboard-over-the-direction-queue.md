@@ -42,14 +42,34 @@ collector keeps.
 * Bad: sending several beats is several queue submissions, not one atomic act.
 * Bad: a preview of a beat whose start is not rendered yet is approximate (it starts from a picture).
 
+### Amendment: pictures first, video once (W44, 2026-11-29)
+
+The Owner tried the storyboard: adding a beat did not make its picture, a second text box asked for more words, and
+"Render" was the wrong choice. The storyboard's purpose is to plan and check the story cheaply in pictures, then spend
+video time once. Amended decision:
+
+* Confirming a beat's words makes its end picture with the image model, through the keyframe edit path (no other GPU
+  path). The director first writes the moment the beat ends on from the picture the beat starts from and the words
+  ("Ends on", shown and editable; a shipped guidance file, `config/director.endframe.default.md`); with the director
+  off the words fill the edit's description, and the card says so. The video model still gets the movement words.
+* Each picture is made from the one before it (a later request waits for an earlier one). A beat keeps its last five
+  pictures and the user can step back. When an earlier picture changes (or beats are inserted, moved or deleted), a
+  later picture made from the old one is marked on its card, never remade by itself.
+* "Make the video (n beats)" is its own step with a one-line confirmation (what starts, about how long); Render all
+  is gone. A deleted beat can be put back until the storyboard's next change.
+* Good: the plan is seen before any video time is spent; the end picture's words are written for the image model.
+* Bad: a director request per confirmed beat (about 1-3 s on the CPU, on its background slot); the history keeps up to
+  five pictures per beat on disk until the storyboard is cleared.
+
 ### Confirmation
 
-`tests/unit/test_storyboard.py`, `tests/contract/test_browser_storyboard.py`, `web/src/storyboardRules.test.ts`,
-`tests/windows_gpu/storyboard_smoke.py`.
+`tests/unit/test_storyboard.py`, `tests/unit/test_storyboard_pictures.py`, `tests/contract/test_browser_storyboard.py`,
+`web/src/storyboardRules.test.ts`, `tests/windows_gpu/storyboard_smoke.py`, `tests/windows_gpu/storyboard_pictures_smoke.py`.
 
 ## More Information
 
 * Authority: `docs/architecture.html` "Storyboard (W42)", "Tips (W42)".
 * Code: `domain/storyboard.py`, `domain/runtime_storyboard.py` (`render_storyboard`, `_send_beats`,
   `storyboard_started`), `server/routes_storyboard.py`, migration 26 (`storyboards`), `web/src/Storyboard.tsx`.
-* Commits: `5c1df9d` (W42, 2026-11-29).
+* Commits: `5c1df9d` (W42, 2026-11-29); W44 (2026-11-29): `steering/endframe.py`,
+  `domain/runtime_storyboard.py` `make_beat_picture`, `web/src/Storyboard.tsx`.

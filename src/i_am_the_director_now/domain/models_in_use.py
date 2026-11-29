@@ -1149,7 +1149,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
                                              state="none", notes=notes))  # fmt: skip
     components += image_lora_components(found, per_use, picks)
     if stills_model is not None and not stills_shared:
-        components.append(_component("stills-model", "Keyframe edits model (FLUX.2 [klein])", stills_model.where,
+        components.append(_component("stills-model", "End pictures model (FLUX.2 [klein])", stills_model.where,
                                      stills_model.source, notes=stills_notes, move_to=stills_model.move_to,
                                      parts=image_parts(stills_model, _models(ctx)),
                                      used_by=image_uses(stills_model, per_use) or [IMAGE_USED_BY[detect.STILLS]]))  # fmt: skip

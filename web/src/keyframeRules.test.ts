@@ -48,9 +48,9 @@ describe("the frame picker", () => {
 describe("the history's keyframe", () => {
   it("names the source, and why it was not used", () => {
     expect(historyKeyframeText(null)).toBeNull();
-    expect(historyKeyframeText({ source_label: "uploaded", guided: true, reason: null })).toBe("End keyframe (uploaded)");
+    expect(historyKeyframeText({ source_label: "uploaded", guided: true, reason: null })).toBe("End picture (uploaded)");
     expect(historyKeyframeText({ source_label: "uploaded", guided: false, reason: "the keyframe's picture is missing" })).toBe(
-      "End keyframe (uploaded): not used (the keyframe's picture is missing)",
+      "End picture (uploaded): not used (the keyframe's picture is missing)",
     );
   });
 

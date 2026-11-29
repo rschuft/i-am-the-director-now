@@ -53,3 +53,6 @@ long as its segment's media; a draft is kept while the page or a waiting, render
   `inference/protocol.py` (the end guide), `imagegen/still.py` (`KEYFRAME_PROMPT`), migration 25
   (`scenes.keyframe_json`), `web/src/KeyframeSlot.tsx`.
 * Commits: `694372e` (W41, 2026-11-29), `61682a1` (W41b, 2026-11-29).
+* W44 (2026-11-29): in a storyboard, confirming a beat's words is the user's request for its end picture: it is made
+  then, through the same edit path, shown on the beat's card and sent only when the user makes the video (ADR 0022).
+  "Automatically" in this record means inside a render without the user asking; that stays excluded.

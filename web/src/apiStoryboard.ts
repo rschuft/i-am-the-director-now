@@ -1,4 +1,6 @@
-// Storyboards (post-S13 W42): the beats of the next new scene and of the current scene, Render all and the tips setting.
+// Storyboards (post-S13 W42): the beats of the next new scene and of the current scene, making their video and the tips
+// setting. W44: each beat's end picture, made when its words are confirmed (the director's "Ends on" description), its
+// picture history, Undo of a delete.
 
 import { call, JSON_HEADERS } from "./apiCore";
 import type { KeyframeView } from "./apiKeyframes";
@@ -22,6 +24,31 @@ export interface PreviewFrom {
   label: string;
 }
 
+/** W44: who wrote a beat's "Ends on": the director, the user, or the words themselves (the director off). */
+export type EndOrigin = "director" | "user" | "words";
+
+export interface BeatEnd {
+  text: string;
+  origin: EndOrigin;
+  failure: string | null; // why the director's description is missing (the words were used)
+  current: boolean; // written for the beat's words as they are now
+}
+
+/** W44: a beat's end picture while it is made. */
+export interface PictureState {
+  state: "waiting" | "describing" | "making" | "made" | "failed";
+  after: number | null; // the earlier beat whose picture it waits for
+  loading: boolean; // the image model was not loaded yet
+  error: string | null;
+}
+
+/** W44: what a beat (or the next beat) starts from in the storyboard. */
+export interface StartsFrom {
+  label: string | null;
+  url: string | null;
+  beat: number | null;
+}
+
 export interface BeatView {
   id: string;
   index: number;
@@ -40,6 +67,13 @@ export interface BeatView {
   edit_sources: EditSource[];
   edit_default: string | null;
   preview_from: PreviewFrom;
+  end: BeatEnd | null;
+  pictures: (KeyframeView & { current: boolean })[];
+  picture: PictureState | null;
+  starts_from: StartsFrom;
+  // W44: its end picture was made from a picture it no longer follows: ``beat`` the beat it follows now (null: the
+  // starting picture or nothing), ``from_beat`` the beat whose picture it was made from (null: none in the storyboard).
+  stale: { beat: number | null; source: "beat" | "start" | "gone"; from_beat: number | null; from_start: boolean } | null;
 }
 
 export interface StoryboardView {
@@ -57,6 +91,11 @@ export interface StoryboardView {
   suggest: boolean;
   queued?: number[];
   queue?: QueueView;
+  next_starts_from: StartsFrom;
+  deleted: { id: string; index: number; text: string } | null;
+  pictures_available: string | null; // why end pictures cannot be made (null: they can)
+  describes: boolean; // the director writes "Ends on"
+  video_estimate: { seconds_per_10s: number } | null;
 }
 
 export interface Suggestion {
@@ -77,8 +116,18 @@ export function addBeat(scope: StoryboardScope, text: string, keyframe: string |
   return post("/api/storyboard/beats", { scope, text, keyframe, ...(after ? { after } : {}) });
 }
 
-export function patchBeat(scope: StoryboardScope, id: string, change: { text?: string; keyframe?: string | null }): Promise<StoryboardView> {
+export function patchBeat(scope: StoryboardScope, id: string, change: { text?: string; keyframe?: string | null; keep_picture?: boolean }): Promise<StoryboardView> {
   return post(`/api/storyboard/beats/${encodeURIComponent(id)}`, { scope, ...change }, "PATCH");
+}
+
+/** W44: make the beat's end picture (``end``: the user's own "Ends on"; none: the director writes it from the words). */
+export function makePicture(scope: StoryboardScope, id: string, direct: boolean, end: string | null = null, download: boolean | null = null, again = false): Promise<StoryboardView> {
+  return post(`/api/storyboard/beats/${encodeURIComponent(id)}/picture`, { scope, direct, ...(end !== null ? { end } : {}), ...(again ? { again } : {}), ...(download !== null ? { download } : {}) });
+}
+
+/** W44: Undo of the last Delete. */
+export function restoreBeat(scope: StoryboardScope, id: string): Promise<StoryboardView> {
+  return post(`/api/storyboard/beats/${encodeURIComponent(id)}/restore`, { scope });
 }
 
 export function duplicateBeat(scope: StoryboardScope, id: string): Promise<StoryboardView> {
@@ -112,7 +161,8 @@ export function putStoryboardStart(picture: { file: File | null; frame: unknown;
   return call<StoryboardView>("/api/storyboard/start", { method: "PUT", body: form });
 }
 
-/** Render all (``start`` null) or Render from here of the current scene's storyboard. */
+/** Make the video (``start`` null: every beat not made or on its way) or Make the video from here, of the current
+ * scene's storyboard. */
 export function renderStoryboard(start: string | null, direct: boolean, download: boolean | null = null): Promise<StoryboardView> {
   return post("/api/storyboard/render", { ...(start ? { start } : {}), direct, ...(download !== null ? { download } : {}) });
 }

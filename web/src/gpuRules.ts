@@ -10,7 +10,7 @@ import type { GpuView } from "./api";
 export type GpuIndicatorKind = "loading_image_model";
 
 const TEXT: Record<GpuIndicatorKind, string> = {
-  loading_image_model: "The image model is working on a keyframe…",
+  loading_image_model: "The image model is making an end picture…",
 };
 
 export const INDICATOR_TITLE =

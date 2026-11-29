@@ -262,7 +262,7 @@ def test_a_scene_start_asks_for_the_length_model_and_starts_after_the_download(e
 
 def test_a_keyframe_edit_asks_for_the_image_model_no_makes_none_yes_downloads(edge, clips, tmp_path) -> None:
     """W41 (before it, the scene's Preserve styling switch asked here): an edit with the image model asks for it; No
-    makes no edit (the other ways to set a keyframe still work), Download installs it and the edit goes ahead."""
+    makes no edit (the other ways to set one still work), Download installs it and the edit goes ahead."""
     with Hub() as hub, App(tmp_path / "app", clips, hub, preinstall=("duration-head",)) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1280, "height": 900})
@@ -274,7 +274,7 @@ def test_a_keyframe_edit_asks_for_the_image_model_no_makes_none_yes_downloads(ed
         page.get_by_test_id("keyframe-description").fill("she stands up")
         page.get_by_test_id("keyframe-edit-go").click()
         question = _question(page, "hold")
-        expect(question.get_by_test_id("models-question-text")).to_contain_text("Keyframe edits needs a model")
+        expect(question.get_by_test_id("models-question-text")).to_contain_text("End pictures need a model")
         _shot(page, "w16-04-keyframe-edit-question")
         question.get_by_test_id("models-question-cancel").click()  # No: no edit is made
         expect(page.get_by_test_id("models-gate")).to_have_count(0)

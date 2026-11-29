@@ -18,6 +18,12 @@ freely, as any direction.
   (:class:`~.types.QueuedDirectionEdited`; removal is the queue's own); Stop and Retry are the queue's controls.
 * **States** follow the revision a beat went into the queue as (and its Retry or automatic re-run): draft (never sent,
   or sent and taken out of the queue / cleared by Stop), queued, rendering, done (a History segment) or failed.
+* **End pictures (W44).** Confirming a beat's words makes its end picture (the keyframe) with the image model, from the
+  picture the beat starts from, through the director's description of the moment the beat ends on (``end``: shown and
+  editable; with the director off the words themselves). A beat keeps its last :data:`PICTURE_HISTORY` pictures
+  (``pictures``: each with the picture it was made ``from``) and the user can step back to one; a picture made from an
+  earlier beat's picture that has changed since is marked, never remade automatically. A deleted beat can be put back
+  until the storyboard's next change (``deleted``).
 
 This module is pure (no I/O): the storyboard's JSON, the beat operations and the states.
 """
@@ -39,7 +45,13 @@ VERSION = 1
 
 DRAFT, QUEUED, RENDERING, DONE, FAILED = "draft", "queued", "rendering", "done", "failed"
 STATES = (DRAFT, QUEUED, RENDERING, DONE, FAILED)
-STATE_LABELS = {DRAFT: "Draft", QUEUED: "Queued", RENDERING: "Rendering", DONE: "Done", FAILED: "Failed"}
+STATE_LABELS = {DRAFT: "Planned", QUEUED: "In the video queue", RENDERING: "Video being made", DONE: "Video made",
+                FAILED: "Video failed"}  # fmt: skip
+PICTURE_HISTORY = 5  # W44: the end pictures a beat keeps to step back to (the newest; the current one always)
+# W44: who wrote a beat's end description: the director, the user (an edited "Ends on"), or the beat's own words (the
+# director off, or it wrote nothing usable).
+END_DIRECTOR, END_USER, END_WORDS = "director", "user", "words"
+END_ORIGINS = (END_DIRECTOR, END_USER, END_WORDS)
 _WAITING = frozenset({Phase.RECEIVED, Phase.QUEUED, Phase.DIRECTING, Phase.DIRECTED})
 _MAKING = frozenset({Phase.RENDERING, Phase.PACKAGED, Phase.VALIDATED})
 _BEAT_RE = re.compile(r"^b_[0-9a-f]{10}$")
@@ -77,8 +89,11 @@ def checked(board: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def beat(text: str = "", keyframe: str | None = None) -> dict[str, Any]:
-    return {"id": new_beat_id(), "text": checked_text(text), "keyframe": keyframe, "revision": None, "direct": None,
-            "note": None}  # fmt: skip
+    out = {"id": new_beat_id(), "text": checked_text(text), "keyframe": keyframe, "revision": None, "direct": None,
+           "note": None, "end": None, "pictures": []}  # fmt: skip
+    if keyframe is not None:
+        set_picture(out, keyframe)
+    return out
 
 
 def checked_text(text: Any) -> str:
@@ -136,10 +151,10 @@ def state_of(rec: Any) -> tuple[str, str | None]:
         return FAILED, rec.error or "the render failed"
     queue = getattr(rec, "queue", None) or {}
     if status is Phase.REMOVED:
-        return DRAFT, "taken out of the queue: not rendered"
+        return DRAFT, "Taken out of the video queue before its video was made."
     if queue.get("cleared") == "stop":
-        return DRAFT, "stopped before it rendered"
-    return DRAFT, "cleared from the queue before it rendered"
+        return DRAFT, "Stopped before its video was made."
+    return DRAFT, "Cleared from the video queue before its video was made."
 
 
 def is_sent(state: str) -> bool:
@@ -158,13 +173,77 @@ def renders_all(states: list[str]) -> list[int]:
     return [i for i, s in enumerate(states) if s in (DRAFT, FAILED)]
 
 
+def nothing_to_send(states: list[str]) -> str:
+    """Why Make the video has no beat to send: the specific fact and what to do."""
+    if states and all(s == DONE for s in states):
+        return "every beat's video is made: add a beat to continue, or make one again from its card"
+    waiting = [i + 1 for i, s in enumerate(states) if is_sent(s)]
+    if waiting:
+        return f"beat {waiting[0]} is already on its way to the video model: add a beat to send more"
+    return "add a beat first"
+
+
+# -- end pictures (W44) ----------------------------------------------------------------------------------------
+
+
+def pictures_of(b: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A beat's end pictures, oldest first (each ``{"draft", "from"}``; a W42 beat's keyframe reads as one)."""
+    out = [dict(p) for p in b.get("pictures") or () if isinstance(p, Mapping) and isinstance(p.get("draft"), str)]
+    current = b.get("keyframe")
+    if isinstance(current, str) and not any(p["draft"] == current for p in out):
+        out.append({"draft": current, "from": None})
+    return out
+
+
+def picture_from(b: Mapping[str, Any]) -> str | None:
+    """The picture (a draft id) the beat's current end picture was made from by the storyboard (None: set another
+    way, or made from the scene's last frame: nothing to follow)."""
+    current = b.get("keyframe")
+    for p in pictures_of(b):
+        if p["draft"] == current:
+            return p.get("from") if isinstance(p.get("from"), str) else None
+    return None
+
+
+def set_picture(b: dict[str, Any], draft: str | None, made_from: str | None = None) -> list[str]:
+    """``draft`` becomes the beat's end picture (None: none) and joins its history (made from ``made_from``);
+    returns the drafts the history let go (the oldest beyond :data:`PICTURE_HISTORY`, never the current one)."""
+    pictures = pictures_of(b)
+    if draft is not None:
+        known = next((p for p in pictures if p["draft"] == draft), None)
+        if known is None:
+            pictures.append({"draft": draft, "from": made_from})
+        elif made_from is not None:
+            known["from"] = made_from
+    dropped = []
+    while len(pictures) > PICTURE_HISTORY:
+        oldest = next(p for p in pictures if p["draft"] != draft)
+        pictures.remove(oldest)
+        dropped.append(oldest["draft"])
+    b["keyframe"], b["pictures"] = draft, pictures
+    return dropped
+
+
+def follow(b: dict[str, Any], made_from: str | None) -> None:
+    """Keep the current end picture as following ``made_from`` (the user kept it after an earlier picture changed)."""
+    for p in b.get("pictures") or ():
+        if isinstance(p, dict) and p.get("draft") == b.get("keyframe"):
+            p["from"] = made_from
+
+
 def drafts_of(board: Mapping[str, Any]) -> set[str]:
-    """The keyframe drafts a storyboard holds (its starting picture and its beats' keyframes)."""
+    """The keyframe drafts a storyboard holds (its starting picture, its beats' end pictures and their history, and a
+    just deleted beat's, W44)."""
     out = set()
     start = board.get("start")
     if isinstance(start, Mapping) and isinstance(start.get("draft"), str):
         out.add(start["draft"])
-    for b in board.get("beats") or ():
-        if isinstance(b, Mapping) and isinstance(b.get("keyframe"), str):
+    beats = [b for b in board.get("beats") or () if isinstance(b, Mapping)]
+    deleted = board.get("deleted")
+    if isinstance(deleted, Mapping) and isinstance(deleted.get("beat"), Mapping):
+        beats.append(deleted["beat"])
+    for b in beats:
+        if isinstance(b.get("keyframe"), str):
             out.add(b["keyframe"])
+        out |= {p["draft"] for p in pictures_of(b)}
     return out

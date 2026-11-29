@@ -1,9 +1,12 @@
-// The storyboard panel (post-S13 W42): a row of beat cards (thumbnail, words, state) for the next new scene or the
-// current scene, with Add beat, Edit, Duplicate, Delete, Move earlier/later, Render all and Render from here. A beat is
-// a keyframe direction made ahead of time: its words and an optional end keyframe (the W41 slot). Render all sends the
-// beats into the direction queue in order; Stop and Retry stay the queue's own controls.
+// The storyboard panel (post-S13 W42, reworked in W44 around what the user is trying to do): plan and check the story
+// cheaply in pictures, then spend video time once. A row of beat cards for the next new scene or the current scene;
+// the last card is the box for the next beat ("What happens next?"), with the picture it starts from beside it.
+// Confirming a beat's words (Enter) makes its end picture with the image model, through the director's "Ends on"
+// description (shown, editable); the words are edited on the card itself. "Make the video (n beats)" is a separate,
+// confirmed step that sends the beats into the direction queue in order; Stop and Retry stay the queue's controls.
+// Secondary actions (other picture sources, Suggest the movement, duplicate, move, insert) sit under "More".
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import type { KeyframesView, KeyframeView, SceneToBe } from "./apiKeyframes";
 import {
   addBeat,
@@ -12,10 +15,12 @@ import {
   deleteBeat,
   duplicateBeat,
   fetchStoryboard,
+  makePicture,
   moveBeat,
   patchBeat,
   putStoryboardStart,
   renderStoryboard,
+  restoreBeat,
   type StoryboardScope,
   type StoryboardView,
   type Suggestion,
@@ -25,11 +30,45 @@ import { isWaiting } from "./downloadRules";
 import type { FrameSourceLike } from "./keyframeRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
-import { beatActions, beatCount, keyframeLine, renderAllBlocked, renderAllLabel, STATE_WORDS, STORYBOARD_TITLE } from "./storyboardRules";
+import {
+  beatActions,
+  beatCount,
+  beatLine,
+  boardStatus,
+  composerBlocked,
+  endNote,
+  historyPlace,
+  MAKE_PICTURE,
+  MAKE_VIDEO,
+  MAKE_VIDEO_FROM_HERE,
+  makeVideoBlocked,
+  makeVideoConfirm,
+  makeVideoLabel,
+  makeVideoReady,
+  picturePending,
+  STORYBOARD_TITLE,
+  type VideoProgress,
+} from "./storyboardRules";
 import { Tip } from "./Tip";
+
+const POLL_MS = 400; // while an end picture is being made, the cards read again (the keyframe slot polls the same way)
+const DOWNLOADING = "Downloading the image model: the end picture is made when it is ready.";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Enter confirms (Shift+Enter is a new line), Escape cancels. */
+function confirmKeys(onConfirm: () => void, onCancel?: () => void) {
+  return (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      onConfirm();
+    } else if (event.key === "Escape" && onCancel) {
+      event.preventDefault();
+      onCancel();
+    }
+  };
 }
 
 export interface StoryboardPanelProps {
@@ -39,22 +78,30 @@ export interface StoryboardPanelProps {
   directorOn: boolean;
   segments: FrameSourceLike[];
   onClose: () => void;
-  // The new scene's storyboard: the seed panel's starting picture (to use it here) and its Render all (the scene
+  progress?: VideoProgress | null; // the video being made now (its revision and fill)
+  // The new scene's storyboard: the seed panel's starting picture (used here) and its Make the video (the scene
   // starts with the seed panel's references and cast).
   seedPicture?: SceneToBe | null;
   onRenderNew?: () => Promise<void>;
   onSent?: () => void; // the current scene's beats went into the queue
 }
 
-export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segments, onClose, seedPicture = null, onRenderNew, onSent }: StoryboardPanelProps) {
+type Run = (call: () => Promise<StoryboardView | null | void>) => Promise<void>;
+
+export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segments, onClose, progress = null, seedPicture = null, onRenderNew, onSent }: StoryboardPanelProps) {
   const [view, setView] = useState<StoryboardView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; fresh: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState<{ from: BeatView | null } | null>(null);
+  const [inserting, setInserting] = useState<string | null>(null); // the beat a new one goes after
   const gate = useModelsGate();
+  // A read that started before a change answered may answer after it: it is dropped (the change's view is newer).
+  const changes = useRef(0);
   const reload = useCallback(async () => {
+    const seen = changes.current;
     try {
-      setView(await fetchStoryboard(scope));
+      const next = await fetchStoryboard(scope);
+      if (seen === changes.current) setView(next);
     } catch (err) {
       setError(message(err));
     }
@@ -62,11 +109,20 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   useEffect(() => {
     void reload();
   }, [reload, refreshKey]);
-  const run = async (call: () => Promise<StoryboardView | null | void>) => {
+  // While an end picture is being made, read again until it is made (or failed).
+  const pending = view?.beats.some(picturePending) ?? false;
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setTimeout(() => void reload(), POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [pending, view, reload]);
+  const run: Run = async (call) => {
     setBusy(true);
     setError(null);
+    changes.current += 1;
     try {
       const next = await call();
+      changes.current += 1;
       if (next) setView(next);
     } catch (err) {
       setError(message(err));
@@ -75,26 +131,41 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       setBusy(false);
     }
   };
-  const add = () =>
+  // The new scene's storyboard starts from the starting image chosen above: used at once when it has none yet.
+  const seedReady = seedPicture !== null && (seedPicture.file !== null || seedPicture.startImage !== null);
+  const usedSeed = useRef<unknown>(null);
+  useEffect(() => {
+    if (scope !== "new" || !view || view.start || !seedReady || !seedPicture) return;
+    const identity = seedPicture.file ?? seedPicture.startImage;
+    if (usedSeed.current === identity) return;
+    usedSeed.current = identity;
+    void run(() => putStoryboardStart(seedPicture));
+  }, [scope, view, seedReady, seedPicture]); // eslint-disable-line react-hooks/exhaustive-deps
+  const picture = async (beatId: string, end: string | null = null, again = false): Promise<StoryboardView | null> => {
+    const next = await gate((download) => makePicture(scope, beatId, !directorOn, end, download, again));
+    if (next === null) return null;
+    if (isWaiting(next)) {
+      setError(DOWNLOADING);
+      return null;
+    }
+    return next;
+  };
+  const addAndPicture = (text: string, after: string | null) =>
     run(async () => {
-      const next = await addBeat(scope, "", null);
-      setEditing({ id: next.beats[next.beats.length - 1].id, fresh: true });
-      return next;
+      const added = await addBeat(scope, text, null, after);
+      changes.current += 1;
+      setView(added);
+      const index = after === null ? added.beats.length - 1 : added.beats.findIndex((b) => b.id === after) + 1;
+      return (await picture(added.beats[index].id)) ?? added;
     });
-  const renderAll = () =>
+  const sendVideo = (from: BeatView | null) =>
     run(async () => {
+      setConfirming(null);
       if (scope === "new") {
         await onRenderNew?.();
         return null;
       }
-      const next = await gate((download) => renderStoryboard(null, !directorOn, download), { declineSends: true });
-      if (next === null || isWaiting(next)) return null;
-      onSent?.();
-      return next;
-    });
-  const renderFrom = (beat: BeatView) =>
-    run(async () => {
-      const next = await gate((download) => renderStoryboard(beat.id, !directorOn, download), { declineSends: true });
+      const next = await gate((download) => renderStoryboard(from?.id ?? null, !directorOn, download), { declineSends: true });
       if (next === null || isWaiting(next)) return null;
       onSent?.();
       return next;
@@ -107,8 +178,48 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     );
   }
   const full = view.beats.length >= view.max_beats;
-  const blocked = renderAllBlocked(view);
-  const editBeat = editing ? view.beats.find((b) => b.id === editing.id) ?? null : null;
+  const blocked = makeVideoBlocked(view);
+  const ready = makeVideoReady(view);
+  const status = boardStatus(view);
+  const anyDone = view.beats.some((b) => b.state === "done");
+  const cards: ReactElement[] = [];
+  view.beats.forEach((beat, i) => {
+    if (view.deleted && view.deleted.index === i + 1) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} />);
+    cards.push(
+      <BeatCard
+        key={beat.id}
+        view={view}
+        beat={beat}
+        i={i}
+        scope={scope}
+        full={full}
+        busy={busy}
+        run={run}
+        picture={picture}
+        directorOn={directorOn}
+        keyframes={keyframes}
+        segments={segments}
+        progress={progress}
+        onInsert={() => setInserting(beat.id)}
+        onVideoFrom={() => setConfirming({ from: beat })}
+      />,
+    );
+    if (inserting === beat.id) {
+      cards.push(
+        <Composer
+          key={`insert-${beat.id}`}
+          view={view}
+          after={beat}
+          onConfirm={(text) => {
+            setInserting(null);
+            void addAndPicture(text, beat.id);
+          }}
+          onCancel={() => setInserting(null)}
+        />,
+      );
+    }
+  });
+  if (view.deleted && view.deleted.index > view.beats.length) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} />);
   return (
     <section className="storyboard" data-testid="storyboard" data-scope={scope}>
       <div className="storyboard-head">
@@ -122,111 +233,63 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       </div>
       <Tip id="storyboard-keyframes-first" />
       <ol className="beat-cards" data-testid="beat-cards">
-        {scope === "new" && <StartCard view={view} seedPicture={seedPicture} busy={busy} onUse={(p) => run(() => putStoryboardStart(p))} />}
-        {view.beats.map((beat, i) => {
-          const can = beatActions(view.beats, i, scope, full);
-          return (
-            <li key={beat.id} className={`beat-card beat-${beat.state}`} data-testid="beat-card" data-beat={beat.id} data-state={beat.state} data-index={beat.index}>
-              {beat.keyframe ? (
-                <img className="beat-thumb" src={beat.keyframe.url} alt={`Beat ${beat.index}'s keyframe`} />
-              ) : (
-                <div className="beat-thumb beat-thumb-empty" aria-hidden="true">
-                  No keyframe
-                </div>
-              )}
-              <div className="beat-head">
-                <strong>
-                  Beat {beat.index}
-                  {beat.opening ? " · opening" : ""}
-                </strong>
-                <span className={`beat-state state-${beat.state}`} data-testid="beat-state">
-                  {STATE_WORDS[beat.state]}
-                </span>
-              </div>
-              <p className="beat-text" data-testid="beat-text">
-                {beat.text.trim() || <em>No words yet</em>}
-              </p>
-              <p className="field-note beat-line">{keyframeLine(beat)}</p>
-              {beat.note && (
-                <p className={beat.state === "failed" ? "field-error" : "field-note"} data-testid="beat-note">
-                  {beat.note}
-                </p>
-              )}
-              <div className="beat-actions">
-                <button type="button" className="secondary small" disabled={busy || !can.edit} onClick={() => setEditing({ id: beat.id, fresh: false })} data-testid="beat-edit">
-                  Edit
-                </button>
-                <button type="button" className="secondary small" disabled={busy || !can.duplicate} onClick={() => run(() => duplicateBeat(scope, beat.id))} data-testid="beat-duplicate">
-                  Duplicate
-                </button>
-                <button
-                  type="button"
-                  className="secondary small"
-                  disabled={busy || !can.remove}
-                  onClick={() => run(() => deleteBeat(scope, beat.id))}
-                  data-testid="beat-delete"
-                  title={beat.state === "queued" ? "Also takes it out of the queue" : undefined}
-                >
-                  Delete
-                </button>
-                <button type="button" className="secondary small" disabled={busy || !can.earlier} onClick={() => run(() => moveBeat(scope, beat.id, -1))} aria-label="Move earlier" data-testid="beat-earlier">
-                  ←
-                </button>
-                <button type="button" className="secondary small" disabled={busy || !can.later} onClick={() => run(() => moveBeat(scope, beat.id, 1))} aria-label="Move later" data-testid="beat-later">
-                  →
-                </button>
-                {scope === "scene" && (
-                  <button type="button" className="secondary small" disabled={busy || !can.renderFromHere} onClick={() => renderFrom(beat)} data-testid="beat-render-from" title={beat.state === "done" ? "Makes this beat and the later ones again, as new segments after the scene's last one" : "Sends this beat and the later ones, in order"}>
-                    Render from here
-                  </button>
-                )}
-              </div>
-            </li>
-          );
-        })}
-        <li className="beat-card beat-add">
-          <button type="button" className="secondary" disabled={busy || full} onClick={() => void add()} data-testid="beat-add">
-            + Add beat
-          </button>
-        </li>
-      </ol>
-      {editBeat && (
-        <BeatEditor
-          key={editBeat.id}
-          scope={scope}
-          beat={editBeat}
-          canSuggest={view.suggest}
-          keyframes={keyframes}
-          directorOn={directorOn}
-          segments={segments}
-          onSaved={(next) => {
-            setView(next);
-            setEditing(null);
-          }}
-          onUpdated={setView}
-          onCancel={() => {
-            const fresh = editing?.fresh && !editBeat.text.trim() && !editBeat.keyframe;
-            setEditing(null);
-            if (fresh) void run(() => deleteBeat(scope, editBeat.id)); // an empty beat just added goes again
-          }}
-        />
-      )}
-      <div className="storyboard-actions">
-        <button type="button" className="primary" disabled={busy || blocked !== null} onClick={() => void renderAll()} data-testid="storyboard-render-all" title={blocked ?? undefined}>
-          {renderAllLabel(view)}
-        </button>
-        <button type="button" className="secondary" disabled={busy || view.sent || (view.beats.length === 0 && !view.start)} onClick={() => run(() => clearStoryboard(scope))} data-testid="storyboard-clear">
-          Clear
-        </button>
-        {blocked && view.beats.length > 0 && (
-          <span className="field-note" data-testid="storyboard-blocked">
-            {blocked}
-          </span>
+        {scope === "new" && (
+          <StartCard
+            view={view}
+            changed={seedReady && seedPicture !== null && (seedPicture.file ?? seedPicture.startImage) !== usedSeed.current}
+            busy={busy}
+            onUse={() => {
+              if (!seedPicture) return;
+              usedSeed.current = seedPicture.file ?? seedPicture.startImage;
+              void run(() => putStoryboardStart(seedPicture));
+            }}
+          />
         )}
-      </div>
-      <p className="field-note" data-testid="storyboard-redo-note">
-        {view.redo_note} Stop and Retry are the queue's controls.
-      </p>
+        {cards}
+        {inserting === null && <Composer view={view} after={null} onConfirm={(text) => void addAndPicture(text, null)} />}
+      </ol>
+      {status && (
+        <p className="field-note storyboard-status" role="status" data-testid="storyboard-status">
+          {status}
+        </p>
+      )}
+      {confirming ? (
+        <div className="storyboard-confirm" role="group" aria-label="Make the video" data-testid="storyboard-confirm">
+          <span>{makeVideoConfirm(view, confirming.from?.index ?? null)}</span>
+          <button type="button" className="primary" disabled={busy} onClick={() => void sendVideo(confirming.from)} data-testid="storyboard-confirm-go">
+            {MAKE_VIDEO}
+          </button>
+          <button type="button" className="secondary" onClick={() => setConfirming(null)} data-testid="storyboard-confirm-cancel">
+            Not yet
+          </button>
+        </div>
+      ) : (
+        <div className="storyboard-actions">
+          <button
+            type="button"
+            className={ready ? "primary" : "secondary"}
+            disabled={busy || blocked !== null}
+            onClick={() => setConfirming({ from: null })}
+            data-testid="storyboard-render-all"
+            title={blocked ?? "Sends the beats to the video model, in order (you confirm first)"}
+          >
+            {makeVideoLabel(view)}
+          </button>
+          {blocked && view.beats.length > 0 && !status && (
+            <span className="field-note" data-testid="storyboard-blocked">
+              {blocked}
+            </span>
+          )}
+          <button type="button" className="link storyboard-clear" disabled={busy || view.sent || (view.beats.length === 0 && !view.start)} onClick={() => run(() => clearStoryboard(scope))} data-testid="storyboard-clear">
+            Clear the storyboard
+          </button>
+        </div>
+      )}
+      {anyDone && (
+        <p className="field-note" data-testid="storyboard-redo-note">
+          {view.redo_note}
+        </p>
+      )}
       {error && (
         <p className="field-error" data-testid="storyboard-error">
           {error}
@@ -236,8 +299,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   );
 }
 
-function StartCard({ view, seedPicture, busy, onUse }: { view: StoryboardView; seedPicture: SceneToBe | null; busy: boolean; onUse: (p: SceneToBe) => void }) {
-  const ready = seedPicture !== null && (seedPicture.file !== null || seedPicture.startImage !== null);
+/** The new scene's starting picture: the image chosen above, used at once; "Use the picture above instead" only when
+ * another image was chosen there since. */
+function StartCard({ view, changed, busy, onUse }: { view: StoryboardView; changed: boolean; busy: boolean; onUse: () => void }) {
   return (
     <li className="beat-card beat-start" data-testid="storyboard-start">
       {view.start ? (
@@ -253,61 +317,367 @@ function StartCard({ view, seedPicture, busy, onUse }: { view: StoryboardView; s
       <p className="field-note beat-line">
         {view.start
           ? view.start.other_size
-            ? `${view.start.width}x${view.start.height}: not the next scene's size.`
-            : "The opening starts from it."
-          : "Choose an image above, then use it here."}
+            ? `${view.start.width}x${view.start.height}: not the next scene's size. Use the picture above again.`
+            : "Beat 1 starts from it."
+          : "Choose a starting image above: it is used here."}
       </p>
-      <div className="beat-actions">
-        <button type="button" className="secondary small" disabled={busy || !ready} onClick={() => seedPicture && onUse(seedPicture)} data-testid="storyboard-use-start">
-          {view.start ? "Use the picture above instead" : "Use the picture above"}
-        </button>
-      </div>
+      {view.start && changed && (
+        <div className="beat-actions">
+          <button type="button" className="secondary small" disabled={busy} onClick={onUse} data-testid="storyboard-use-start">
+            Use the picture above instead
+          </button>
+        </div>
+      )}
     </li>
   );
 }
 
-interface BeatEditorProps {
-  scope: StoryboardScope;
-  beat: BeatView;
-  canSuggest: boolean;
-  keyframes: KeyframesView | null | undefined;
-  directorOn: boolean;
-  segments: FrameSourceLike[];
-  onSaved: (view: StoryboardView) => void;
-  onUpdated: (view: StoryboardView) => void; // saved without closing the editor (a keyframe kept for a suggestion)
-  onCancel: () => void;
+function UndoCard({ view, busy, run, scope }: { view: StoryboardView; busy: boolean; run: Run; scope: StoryboardScope }) {
+  const deleted = view.deleted;
+  if (!deleted) return null;
+  return (
+    <li className="beat-card beat-undo" data-testid="beat-deleted">
+      <p className="field-note">Beat {deleted.index} deleted.</p>
+      <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => restoreBeat(scope, deleted.id))} data-testid="beat-undo">
+        Undo
+      </button>
+    </li>
+  );
 }
 
-function BeatEditor({ scope, beat, canSuggest, keyframes, directorOn, segments, onSaved, onUpdated, onCancel }: BeatEditorProps) {
+/** The box for a new beat: what happens next, beside the picture it starts from (Enter makes the beat and its end
+ * picture). ``after``: a beat inserted after that one; null: at the end. */
+function Composer({ view, after, onConfirm, onCancel }: { view: StoryboardView; after: BeatView | null; onConfirm: (text: string) => void; onCancel?: () => void }) {
+  const [text, setText] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
+  const blocked = composerBlocked(view);
+  const starts = after ? (after.keyframe ? { label: `beat ${after.index}'s end picture`, url: after.keyframe.url } : after.starts_from) : view.next_starts_from;
+  const number = after ? after.index + 1 : view.beats.length + 1;
+  useEffect(() => {
+    if (!blocked) box.current?.focus();
+  }, [blocked, view.beats.length]);
+  // Not held back while another change is on its way: the next beat can be typed and confirmed at once (the server
+  // adds beats in the order they arrive; each picture waits for the one before it).
+  const confirm = () => {
+    const words = text.trim();
+    if (!words || blocked) return;
+    setText("");
+    onConfirm(words);
+  };
+  const testId = after ? "beat-insert" : "beat-new";
+  return (
+    <li className="beat-card beat-compose" data-testid={testId}>
+      <div className="beat-starts">
+        {starts.url ? <img className="beat-starts-thumb" src={starts.url} alt="" aria-hidden="true" /> : null}
+        <span className="field-note" data-testid={`${testId}-starts`}>
+          {starts.label ? `Beat ${number} starts from ${starts.label}.` : `Beat ${number}`}
+        </span>
+      </div>
+      <textarea
+        ref={box}
+        className="beat-input"
+        rows={3}
+        maxLength={2000}
+        value={text}
+        disabled={blocked !== null}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={confirmKeys(confirm, onCancel)}
+        placeholder={number === 1 ? "What happens first? Describe the movement…" : "What happens next? Describe the movement…"}
+        aria-label={`What happens in beat ${number}`}
+        data-testid={`${testId}-input`}
+      />
+      {blocked ? (
+        <p className="field-note beat-line" data-testid={`${testId}-blocked`}>
+          {blocked}
+        </p>
+      ) : (
+        <div className="beat-actions">
+          <button type="button" className="secondary small" disabled={!text.trim()} onClick={confirm} data-testid={`${testId}-add`} title="Adds the beat and makes its end picture (Enter)">
+            Add beat
+          </button>
+          {onCancel && (
+            <button type="button" className="link" onClick={onCancel}>
+              Cancel
+            </button>
+          )}
+        </div>
+      )}
+      {!blocked && number === 1 && <Tip id="storyboard-one-movement" />}
+    </li>
+  );
+}
+
+interface BeatCardProps {
+  view: StoryboardView;
+  beat: BeatView;
+  i: number;
+  scope: StoryboardScope;
+  full: boolean;
+  busy: boolean;
+  run: Run;
+  picture: (beatId: string, end?: string | null, again?: boolean) => Promise<StoryboardView | null>;
+  directorOn: boolean;
+  keyframes: KeyframesView | null | undefined;
+  segments: FrameSourceLike[];
+  progress: VideoProgress | null;
+  onInsert: () => void;
+  onVideoFrom: () => void;
+}
+
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, onInsert, onVideoFrom }: BeatCardProps) {
+  const can = beatActions(view.beats, i, scope, full);
+  const [editing, setEditing] = useState(false);
   const [text, setText] = useState(beat.text);
-  const [keyframe, setKeyframe] = useState<KeyframeView | null>(beat.keyframe);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [editingEnd, setEditingEnd] = useState(false);
+  const [end, setEnd] = useState(beat.end?.text ?? "");
+  const [more, setMore] = useState(false);
+  const wordsBox = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = wordsBox.current;
+    if (!editing || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length); // the caret at the end, to go on writing
+  }, [editing]);
+  const pending = picturePending(beat);
+  const line = beatLine(beat, view, progress);
+  const note = pending ? null : endNote(beat); // a new "Ends on" may be on its way
+  const place = historyPlace(beat);
+  const saveWords = () => {
+    const words = text.trim();
+    setEditing(false);
+    if (!words || words === beat.text.trim()) return;
+    void run(async () => {
+      const next = await patchBeat(scope, beat.id, { text: words });
+      // A beat not sent yet gets a new "Ends on" and end picture for its new words; a waiting one keeps its picture.
+      return can.picture ? ((await picture(beat.id)) ?? next) : next;
+    });
+  };
+  const saveEnd = () => {
+    const words = end.trim();
+    setEditingEnd(false);
+    if (!words || words === beat.end?.text) return;
+    void run(() => picture(beat.id, words));
+  };
+  const step = (delta: -1 | 1) => {
+    const at = beat.pictures.findIndex((p) => p.current);
+    const target = beat.pictures[at + delta];
+    if (target) void run(() => patchBeat(scope, beat.id, { keyframe: target.id }));
+  };
+  const current = beat.keyframe;
+  return (
+    <li className={`beat-card beat-${beat.state}${pending ? " beat-making" : ""}`} data-testid="beat-card" data-beat={beat.id} data-state={beat.state} data-index={beat.index} data-picture={beat.picture?.state ?? ""}>
+      <div className="beat-picture">
+        {current ? (
+          <img className="beat-thumb" src={current.url} alt={`Beat ${beat.index}'s end picture`} data-testid="beat-thumb" />
+        ) : (
+          <div className="beat-thumb beat-thumb-empty" aria-hidden="true">
+            {pending ? "Making…" : "No end picture"}
+          </div>
+        )}
+        {place && (
+          <div className="beat-history" data-testid="beat-history">
+            <button type="button" className="secondary small" disabled={busy || place.at <= 1 || !can.picture} onClick={() => step(-1)} aria-label="The earlier end picture" data-testid="beat-history-earlier">
+              ‹
+            </button>
+            <span className="field-note">
+              Picture {place.at} of {place.of}
+            </span>
+            <button type="button" className="secondary small" disabled={busy || place.at >= place.of || !can.picture} onClick={() => step(1)} aria-label="The later end picture" data-testid="beat-history-later">
+              ›
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="beat-head">
+        <strong>
+          Beat {beat.index}
+          {beat.opening ? " · opening" : ""}
+        </strong>
+      </div>
+      {editing ? (
+        <div className="beat-edit-words">
+          <textarea
+            className="beat-input"
+            rows={3}
+            maxLength={2000}
+            value={text}
+            ref={wordsBox}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={confirmKeys(saveWords, () => {
+              setText(beat.text);
+              setEditing(false);
+            })}
+            aria-label={`What happens in beat ${beat.index}`}
+            data-testid="beat-input"
+          />
+          <div className="beat-actions">
+            <button type="button" className="primary small" onClick={saveWords} data-testid="beat-save">
+              {can.picture ? "Save and make the end picture" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setText(beat.text);
+                setEditing(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="beat-text"
+          disabled={!can.edit || busy}
+          onClick={() => {
+            setText(beat.text);
+            setEditing(true);
+          }}
+          title={can.edit ? "Click to change the words" : undefined}
+          data-testid="beat-text"
+        >
+          {beat.text.trim() || <em>No words yet: click to write what happens</em>}
+        </button>
+      )}
+      {beat.end && (
+        <div className="beat-end" data-testid="beat-end" data-origin={beat.end.origin}>
+          {editingEnd ? (
+            <>
+              <input
+                type="text"
+                className="beat-end-input"
+                value={end}
+                maxLength={500}
+                autoFocus
+                onChange={(e) => setEnd(e.target.value)}
+                onKeyDown={confirmKeys(saveEnd, () => {
+                  setEnd(beat.end?.text ?? "");
+                  setEditingEnd(false);
+                })}
+                aria-label={`What beat ${beat.index}'s end picture shows`}
+                data-testid="beat-end-input"
+              />
+              <button type="button" className="primary small" onClick={saveEnd} data-testid="beat-end-save">
+                {MAKE_PICTURE}
+              </button>
+            </>
+          ) : (
+            <p className="beat-line">
+              <span className="field-note">Ends on:</span> <span data-testid="beat-end-text">{beat.end.text}</span>{" "}
+              {can.picture && !pending && (
+                <button
+                  type="button"
+                  className="link"
+                  disabled={busy}
+                  onClick={() => {
+                    setEnd(beat.end?.text ?? "");
+                    setEditingEnd(true);
+                  }}
+                  data-testid="beat-end-edit"
+                >
+                  Edit
+                </button>
+              )}
+            </p>
+          )}
+          {note && (
+            <p className="field-note beat-line" data-testid="beat-end-note">
+              {note}
+            </p>
+          )}
+        </div>
+      )}
+      {line && (
+        <p className={`beat-line ${line.tone === "error" ? "field-error" : "field-note"}`} role={line.tone === "busy" ? "status" : undefined} data-testid="beat-status">
+          {line.text}
+        </p>
+      )}
+      <div className="beat-actions">
+        {line?.action === "remake" && can.picture && (
+          <>
+            <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => picture(beat.id, null, true))} data-testid="beat-remake">
+              Remake
+            </button>
+            <button type="button" className="link" disabled={busy} onClick={() => run(() => patchBeat(scope, beat.id, { keep_picture: true }))} data-testid="beat-keep">
+              Keep it
+            </button>
+          </>
+        )}
+        {(line?.action === "make" || line?.action === "retry") && can.picture && beat.text.trim() && (
+          <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => picture(beat.id, null, line.action === "retry"))} data-testid="beat-make">
+            {line.action === "retry" ? "Try again" : MAKE_PICTURE}
+          </button>
+        )}
+        {current && can.picture && !pending && line?.action === undefined && (
+          <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => picture(beat.id, null, true))} data-testid="beat-retry" title="Another end picture from the same Ends on (a new seed)">
+            Try again
+          </button>
+        )}
+        <button type="button" className="link" disabled={busy || !can.remove} onClick={() => run(() => deleteBeat(scope, beat.id))} data-testid="beat-delete" title={beat.state === "queued" ? "Also takes it out of the video queue" : undefined}>
+          Delete
+        </button>
+        <button type="button" className="link" aria-expanded={more} onClick={() => setMore((m) => !m)} data-testid="beat-more">
+          {more ? "Less" : "More"}
+        </button>
+      </div>
+      {more && (
+        <BeatMore
+          view={view}
+          beat={beat}
+          scope={scope}
+          can={can}
+          busy={busy}
+          run={run}
+          directorOn={directorOn}
+          keyframes={keyframes}
+          segments={segments}
+          onInsert={() => {
+            setMore(false);
+            onInsert();
+          }}
+          onVideoFrom={onVideoFrom}
+        />
+      )}
+    </li>
+  );
+}
+
+function BeatMore({
+  view,
+  beat,
+  scope,
+  can,
+  busy,
+  run,
+  directorOn,
+  keyframes,
+  segments,
+  onInsert,
+  onVideoFrom,
+}: {
+  view: StoryboardView;
+  beat: BeatView;
+  scope: StoryboardScope;
+  can: ReturnType<typeof beatActions>;
+  busy: boolean;
+  run: Run;
+  directorOn: boolean;
+  keyframes: KeyframesView | null | undefined;
+  segments: FrameSourceLike[];
+  onInsert: () => void;
+  onVideoFrom: () => void;
+}) {
   const [suggesting, setSuggesting] = useState(false);
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
-  const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => box.current?.focus(), []);
+  const [error, setError] = useState<string | null>(null);
   const opening: SceneToBe | null = scope === "new" ? { file: null, frame: null, startImage: null } : null;
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      onSaved(await patchBeat(scope, beat.id, { text, keyframe: keyframe?.id ?? null }));
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setSaving(false);
-    }
-  };
   const suggest = async () => {
     setSuggesting(true);
     setError(null);
     setSuggestion(null);
     try {
-      if (keyframe && keyframe.id !== beat.keyframe?.id) {
-        // The suggestion reads the beat as saved: the new keyframe is kept with it first (the words as typed too).
-        onUpdated(await patchBeat(scope, beat.id, { keyframe: keyframe.id }));
-      }
       setSuggestion(await suggestMovement(scope, beat.id));
     } catch (err) {
       setError(message(err));
@@ -316,47 +686,61 @@ function BeatEditor({ scope, beat, canSuggest, keyframes, directorOn, segments, 
     }
   };
   return (
-    <div className="beat-editor" data-testid="beat-editor" data-beat={beat.id}>
-      <h4>
-        Beat {beat.index}
-        {beat.opening ? " · the opening" : ""}
-        {beat.state === "queued" ? " · waiting in the queue (saving makes it again in its place)" : ""}
-      </h4>
-      <textarea
-        ref={box}
-        className="beat-input"
-        rows={3}
-        maxLength={2000}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder={directorOn ? "What happens: the movement that leads to this beat's keyframe…" : "Your LTX prompt for this beat, sent as typed…"}
-        aria-label="What happens in this beat"
-        data-testid="beat-input"
-      />
-      <Tip id="storyboard-one-movement" />
+    <div className="beat-more" data-testid="beat-more-panel">
       <Tip id="storyboard-length" />
-      <KeyframeSlot
-        value={keyframe}
-        onChange={setKeyframe}
-        disabled={saving}
-        view={keyframes}
-        opening={opening}
-        text={text}
-        direct={!directorOn}
-        segments={segments}
-        testId="beat-keyframe"
-        sources={beat.edit_sources}
-        defaultSource={beat.edit_default}
-        previewFrom={beat.preview_from}
-      />
-      {canSuggest && (
+      <div className="beat-actions">
+        <button type="button" className="secondary small" disabled={busy || !can.duplicate} onClick={() => run(() => duplicateBeat(scope, beat.id))} data-testid="beat-duplicate">
+          Duplicate
+        </button>
+        <button type="button" className="secondary small" disabled={busy || view.beats.length >= view.max_beats} onClick={onInsert} data-testid="beat-insert-after">
+          Insert a beat after
+        </button>
+        <button type="button" className="secondary small" disabled={busy || !can.earlier} onClick={() => run(() => moveBeat(scope, beat.id, -1))} aria-label="Move earlier" data-testid="beat-earlier">
+          ← Earlier
+        </button>
+        <button type="button" className="secondary small" disabled={busy || !can.later} onClick={() => run(() => moveBeat(scope, beat.id, 1))} aria-label="Move later" data-testid="beat-later">
+          Later →
+        </button>
+        {scope === "scene" && (
+          <button
+            type="button"
+            className="secondary small"
+            disabled={busy || !can.renderFromHere}
+            onClick={onVideoFrom}
+            data-testid="beat-render-from"
+            title={beat.state === "done" ? "Makes this beat's video and the later ones again, as new segments after the scene's last one" : "Sends this beat and the later ones to the video model, in order"}
+          >
+            {MAKE_VIDEO_FROM_HERE}
+          </button>
+        )}
+      </div>
+      {can.picture && (
+        <>
+          <p className="field-note beat-line">Another way to set the end picture:</p>
+          <KeyframeSlot
+            value={beat.keyframe}
+            onChange={(next: KeyframeView | null) => void run(() => patchBeat(scope, beat.id, { keyframe: next?.id ?? null }))}
+            disabled={busy}
+            view={keyframes}
+            opening={opening}
+            text={beat.text}
+            direct={!directorOn}
+            segments={segments}
+            testId="beat-keyframe"
+            sources={beat.edit_sources}
+            defaultSource={beat.edit_default}
+            previewFrom={beat.preview_from}
+          />
+        </>
+      )}
+      {view.suggest && can.edit && (
         <div className="beat-suggest">
           <button
             type="button"
             className="secondary small"
-            disabled={suggesting || saving || !keyframe}
+            disabled={suggesting || busy || !beat.keyframe}
             onClick={() => void suggest()}
-            title={keyframe ? "The director proposes the movement from the picture before this beat to its keyframe" : "Set the keyframe first"}
+            title={beat.keyframe ? "The director proposes movement words from the picture before this beat to its end picture" : "Make the end picture first"}
             data-testid="beat-suggest"
           >
             {suggesting ? "The director is looking…" : "Suggest the movement"}
@@ -366,9 +750,18 @@ function BeatEditor({ scope, beat, canSuggest, keyframes, directorOn, segments, 
               {suggestion.text ? (
                 <>
                   <p>
-                    <span className="field-note">From {suggestion.from} to this keyframe:</span> {suggestion.text}
+                    <span className="field-note">From {suggestion.from} to this end picture:</span> {suggestion.text}
                   </p>
-                  <button type="button" className="secondary small" onClick={() => { setText(suggestion.text ?? text); setSuggestion(null); }} data-testid="beat-suggestion-use">
+                  <button
+                    type="button"
+                    className="secondary small"
+                    onClick={() => {
+                      const words = suggestion.text ?? "";
+                      setSuggestion(null);
+                      void run(() => patchBeat(scope, beat.id, { text: words })); // the picture stays: the words lead to it
+                    }}
+                    data-testid="beat-suggestion-use"
+                  >
                     Use these words
                   </button>
                   <button type="button" className="link" onClick={() => setSuggestion(null)}>
@@ -382,19 +775,7 @@ function BeatEditor({ scope, beat, canSuggest, keyframes, directorOn, segments, 
           )}
         </div>
       )}
-      <div className="beat-editor-actions">
-        <button type="button" className="primary small" disabled={saving} onClick={() => void save()} data-testid="beat-save">
-          {saving ? "Saving…" : "Save beat"}
-        </button>
-        <button type="button" className="secondary small" disabled={saving} onClick={onCancel} data-testid="beat-cancel">
-          Cancel
-        </button>
-      </div>
-      {error && (
-        <p className="field-error" data-testid="beat-error">
-          {error}
-        </p>
-      )}
+      {error && <p className="field-error">{error}</p>}
     </div>
   );
 }

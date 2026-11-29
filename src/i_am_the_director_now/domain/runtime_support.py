@@ -239,7 +239,7 @@ GPU_LOADING_IMAGE = "loading_image_model"
 GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
 GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a klein load)
 GPU_LABELS = {
-    GPU_LOADING_IMAGE: "The image model is working on a keyframe…",
+    GPU_LOADING_IMAGE: "The image model is making an end picture…",
     GPU_RESTARTING: "Restarting the video worker…",
 }
 
