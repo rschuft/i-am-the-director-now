@@ -344,8 +344,9 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - The Cast's reference sheet maker and identity hold through *Ingredients* were removed (2026-11-29): identity
   hold is the reference adapter (Licon MSR) only. Scenes made with *Ingredients* still open, with their history;
   their new segments render on the default model. At its first start after the update the app deletes the
-  Qwen image-edit and *Ingredients* model files it downloaded (only those, at their exact places and sizes) and
-  says so in *Settings* → *Storage*.
+  Qwen image-edit and *Ingredients* model files it downloaded (only those, at their exact places and sizes), their
+  download records and their folders, and says so in *Settings* → *Storage* (a folder holding a file of yours stays,
+  named there).
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 

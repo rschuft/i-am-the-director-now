@@ -364,8 +364,10 @@ notes = "..."                        # free text
   removed on 2026-11-29 (W37): such a LoRA (kind `reference-sheet` in its `manifest.toml`, or Lightricks'
   `reference_downscale_factor` header metadata) is refused with the reason and never loaded. At its first start
   after the update the app deletes the Ingredients file it downloaded (and the one in the old place
-  `.local\models\overrides\lora\ic-lora-ingredients\`), each only at its exact place and size; a folder with
-  anything else in it (such as a `manifest.toml` you wrote) stays, and *Settings* → *Storage* says so.
+  `.local\models\overrides\lora\ic-lora-ingredients\`), each only at its exact place and size, with the
+  records beside it (the Hugging Face download records, the `manifest.toml` that declares `kind = "reference-sheet"`)
+  and then its folder; a folder with anything else in it (such as a `manifest.toml` of another kind you wrote) stays,
+  and *Settings* → *Storage* names it.
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is

@@ -1,29 +1,51 @@
-"""Retired model files the app deletes at its start (post-S13 W37), at their exact known places only (stdlib only).
+"""Retired model files the app deletes at its start (post-S13 W37, W37b), at their exact known places only.
 
 The Owner, 2026-11-29: "Remove ingredients and the reference sheet maker, if Qwen image-edit isn't used any more that
 can also be removed". The models only those features used are no longer part of the app: the three Qwen-Image-Edit
 downloads (the model, its Multiple-Angles camera LoRA and its Lightning LoRAs: the reference sheet maker's) and
-Lightricks' LTX-2.5 IC-LoRA Ingredients (identity hold's second mechanism, I7). Their files are recorded here, each by
-its exact place under ``.local\\models`` and its exact size, as ``models.lock.json`` had them at e756056 (the Qwen
-bundles' and the Ingredients download's targets under ``downloaded\\``), plus the place I7 installed the Ingredients
-LoRA by hand (``overrides\\lora\\ic-lora-ingredients\\``, U5's layout; L7 moved it into the downloaded tree).
+Lightricks' LTX-2.5 IC-LoRA Ingredients (identity hold's second mechanism, I7). After the app's next start nothing of
+them is left: no file, no download record, no folder, no Settings row.
 
-**The rule** (:func:`remove_retired`): a file is deleted only when it is at that exact place, a plain file (no link, no
-junction on the way) and exactly that size; a file of another size is kept, a missing one is nothing to do. Then the
-folders those downloads made are removed, deepest first, each by a plain ``rmdir`` that fails when the folder is not
-empty (it is then kept). Nothing is ever listed, globbed or walked, and nothing else under ``.local\\models`` is
-touched: what the Owner put there himself, a Hugging Face download record beside a file, or any other model stays.
+**What is known, by exact name.** Each retired download's folder under ``.local\\models`` (``downloaded\\`` as
+``models.lock.json`` placed them at e756056, plus the place I7 installed the Ingredients LoRA by hand:
+``overrides\\lora\\ic-lora-ingredients\\``, U5's layout) and, in it, every file of that repository at its pinned
+revision with its size (the Hub's file listing at that revision, recorded below: the lock's files and the rest a
+whole-repository download places, such as ``.gitattributes``). Beside them (W37b), the records others wrote there:
 
-The result is one log line at the start and a note in Settings > Storage (:func:`notices`) naming what was removed and
-what was kept, and why.
+* the Hugging Face library's local-folder records (``huggingface_hub`` 1.33.0 ``_local_folder.py``, used when the app
+  downloaded into the folder itself, before W11 put a staging folder in between): per file
+  ``.cache/huggingface/download/<file>.metadata`` (``get_local_download_paths``: three lines, the commit, the etag,
+  a time) and its ``.lock`` (``metadata_path.with_suffix(".lock")``, empty), and per folder
+  ``.cache/huggingface/.gitignore`` (``*``), ``.cache/huggingface/CACHEDIR.TAG`` (``CACHEDIR_TAG_CONTENT``) and
+  ``.cache/huggingface/.gitignore.lock`` (empty); the app's own staging folder ``.cache/staging`` (``downloader.
+  STAGING``, emptied by every download);
+* the ``manifest.toml`` I7 wrote beside the Ingredients LoRA (``kind = "reference-sheet"``, ``base_model``,
+  ``strength``): deleted only when it parses and declares that kind with no key but the LoRA manifest's;
+* outside the folders (:func:`forget_records`): the retired bundles' entries in ``.local\\models\\bundles.json``
+  (rewritten by ``manifest.write_bundle_manifest``, the downloader's own writer; a file an entry recorded at another
+  place is deleted there too, by that exact path and size) and their files' entries in ``.local\\cache\\
+  model-hashes.json`` (``overrides.HashCache.forget``).
+
+**The rule** (:func:`remove_retired`): a file is deleted only when it is at that exact place, a plain file (no link,
+no junction on the way) and exactly that size (a record: exactly that form); anything else is kept and named. A
+download record goes only once its file is gone. Then the folders, deepest first, each by a plain ``rmdir`` that fails
+when the folder is not empty: a folder holding something the app does not know is kept and named. Nothing is ever
+listed, globbed or walked, nothing else under ``.local\\models`` is touched, and a later start finishes what an
+earlier one left (the big files gone, the records still there).
+
+One log line at the start and a note in Settings > Storage (:func:`notices`) say what was removed and what was kept.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import stat
+import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 QWEN = "downloaded/image/qwen-image-edit-2511"
 QWEN_ANGLES = f"{QWEN}/lora/multiple-angles"
@@ -31,90 +53,238 @@ QWEN_LIGHTNING = f"{QWEN}/lora/lightning"
 INGREDIENTS = "downloaded/video/ltx-2.5/lora/ic-lora-ingredients"
 INGREDIENTS_I7 = "overrides/lora/ic-lora-ingredients"  # where I7 installed it by hand (the old LoRA slot layout)
 INGREDIENTS_FILE = "ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors"
+RETIRED_BUNDLES = ("qwen-image-edit-2511", "qwen-image-edit-2511-multiple-angles", "qwen-image-edit-2511-lightning",
+                   "ic-lora-ingredients")  # fmt: skip  # their models.lock.json / bundles.json names at e756056
 
-# (place relative to .local\models, exact size in bytes): models.lock.json at e756056.
-RETIRED_FILES: tuple[tuple[str, int], ...] = (
-    (f"{QWEN}/README.md", 7179),
-    (f"{QWEN}/model_index.json", 516),
-    (f"{QWEN}/processor/added_tokens.json", 605),
-    (f"{QWEN}/processor/chat_template.jinja", 1017),
-    (f"{QWEN}/processor/merges.txt", 1671853),
-    (f"{QWEN}/processor/preprocessor_config.json", 826),
-    (f"{QWEN}/processor/special_tokens_map.json", 613),
-    (f"{QWEN}/processor/tokenizer.json", 11421896),
-    (f"{QWEN}/processor/tokenizer_config.json", 4727),
-    (f"{QWEN}/processor/video_preprocessor_config.json", 910),
-    (f"{QWEN}/processor/vocab.json", 2776833),
-    (f"{QWEN}/scheduler/scheduler_config.json", 485),
-    (f"{QWEN}/text_encoder/config.json", 3146),
-    (f"{QWEN}/text_encoder/generation_config.json", 244),
-    (f"{QWEN}/text_encoder/model-00001-of-00004.safetensors", 4968243304),
-    (f"{QWEN}/text_encoder/model-00002-of-00004.safetensors", 4991495816),
-    (f"{QWEN}/text_encoder/model-00003-of-00004.safetensors", 4932751040),
-    (f"{QWEN}/text_encoder/model-00004-of-00004.safetensors", 1691924384),
-    (f"{QWEN}/text_encoder/model.safetensors.index.json", 57655),
-    (f"{QWEN}/tokenizer/added_tokens.json", 605),
-    (f"{QWEN}/tokenizer/chat_template.jinja", 2427),
-    (f"{QWEN}/tokenizer/merges.txt", 1671853),
-    (f"{QWEN}/tokenizer/special_tokens_map.json", 613),
-    (f"{QWEN}/tokenizer/tokenizer_config.json", 4686),
-    (f"{QWEN}/tokenizer/vocab.json", 3383407),
-    (f"{QWEN}/transformer/config.json", 362),
-    (f"{QWEN}/transformer/diffusion_pytorch_model-00001-of-00005.safetensors", 9973578592),
-    (f"{QWEN}/transformer/diffusion_pytorch_model-00002-of-00005.safetensors", 9987326072),
-    (f"{QWEN}/transformer/diffusion_pytorch_model-00003-of-00005.safetensors", 9987307440),
-    (f"{QWEN}/transformer/diffusion_pytorch_model-00004-of-00005.safetensors", 9930685712),
-    (f"{QWEN}/transformer/diffusion_pytorch_model-00005-of-00005.safetensors", 982130472),
-    (f"{QWEN}/transformer/diffusion_pytorch_model.safetensors.index.json", 198887),
-    (f"{QWEN}/vae/config.json", 730),
-    (f"{QWEN}/vae/diffusion_pytorch_model.safetensors", 253806966),
-    (f"{QWEN_ANGLES}/README.md", 11343),
-    (f"{QWEN_ANGLES}/qwen-image-edit-2511-multiple-angles-lora.safetensors", 295140688),
-    (f"{QWEN_LIGHTNING}/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors", 849608296),
-    (f"{QWEN_LIGHTNING}/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors", 849608296),
-    (f"{QWEN_LIGHTNING}/README.md", 2679),
-    (f"{INGREDIENTS}/{INGREDIENTS_FILE}", 1308787472),
-    (f"{INGREDIENTS_I7}/{INGREDIENTS_FILE}", 1308787472),
+HF_DIR = ".cache/huggingface"  # huggingface_hub _local_folder._huggingface_dir
+HF_DOWNLOAD = f"{HF_DIR}/download"
+HF_GITIGNORE = (f"{HF_DIR}/.gitignore", b"*")
+HF_CACHEDIR_TAG = (f"{HF_DIR}/CACHEDIR.TAG", (b"Signature: 8a477f597d28d172789f06886806bc55\n"
+                                              b"# This file is a cache directory tag created by huggingface_hub.\n"
+                                              b"# For information about cache directory tags, see:\n"
+                                              b"#\thttps://bford.info/cachedir/\n"))  # fmt: skip
+HF_EMPTY = (f"{HF_DIR}/.gitignore.lock",)
+STAGING = ".cache/staging"  # models.downloader.STAGING
+LORA_MANIFEST = "manifest.toml"
+LORA_MANIFEST_KEYS = frozenset({"kind", "base_model", "strength", "trigger", "source", "notes"})
+RETIRED_KIND = "reference-sheet"
+_RECORD_MAX = 4096  # a download record or the I7 manifest is a few lines
+_METADATA = re.compile(rb"\A[0-9a-f]{40}\r?\n[^\r\n]+\r?\n[0-9]+(\.[0-9]+)?\r?\n?\Z")
+
+# The four repositories' files at their pinned revisions, with their sizes: the Hub's listing at that revision
+# (``/api/models/<repo>/revision/<sha>?blobs=true``, read 2026-11-29; the lock's files and sizes are among them).
+QWEN_REPO: tuple[tuple[str, int], ...] = (  # Qwen/Qwen-Image-Edit-2511 @ 6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9
+    (".gitattributes", 1580),
+    ("README.md", 7179),
+    ("model_index.json", 516),
+    ("processor/added_tokens.json", 605),
+    ("processor/chat_template.jinja", 1017),
+    ("processor/merges.txt", 1671853),
+    ("processor/preprocessor_config.json", 826),
+    ("processor/special_tokens_map.json", 613),
+    ("processor/tokenizer.json", 11421896),
+    ("processor/tokenizer_config.json", 4727),
+    ("processor/video_preprocessor_config.json", 910),
+    ("processor/vocab.json", 2776833),
+    ("scheduler/scheduler_config.json", 485),
+    ("text_encoder/config.json", 3146),
+    ("text_encoder/generation_config.json", 244),
+    ("text_encoder/model-00001-of-00004.safetensors", 4968243304),
+    ("text_encoder/model-00002-of-00004.safetensors", 4991495816),
+    ("text_encoder/model-00003-of-00004.safetensors", 4932751040),
+    ("text_encoder/model-00004-of-00004.safetensors", 1691924384),
+    ("text_encoder/model.safetensors.index.json", 57655),
+    ("tokenizer/added_tokens.json", 605),
+    ("tokenizer/chat_template.jinja", 2427),
+    ("tokenizer/merges.txt", 1671853),
+    ("tokenizer/special_tokens_map.json", 613),
+    ("tokenizer/tokenizer_config.json", 4686),
+    ("tokenizer/vocab.json", 3383407),
+    ("transformer/config.json", 362),
+    ("transformer/diffusion_pytorch_model-00001-of-00005.safetensors", 9973578592),
+    ("transformer/diffusion_pytorch_model-00002-of-00005.safetensors", 9987326072),
+    ("transformer/diffusion_pytorch_model-00003-of-00005.safetensors", 9987307440),
+    ("transformer/diffusion_pytorch_model-00004-of-00005.safetensors", 9930685712),
+    ("transformer/diffusion_pytorch_model-00005-of-00005.safetensors", 982130472),
+    ("transformer/diffusion_pytorch_model.safetensors.index.json", 198887),
+    ("vae/config.json", 730),
+    ("vae/diffusion_pytorch_model.safetensors", 253806966),
 )
-# The folders those downloads made, deepest first (a parent after its children). Never a folder another model shares
-# (``downloaded\video\ltx-2.5\lora\``, ``overrides\lora\``).
-RETIRED_FOLDERS: tuple[str, ...] = (
-    QWEN_ANGLES, QWEN_LIGHTNING, f"{QWEN}/lora", f"{QWEN}/processor", f"{QWEN}/scheduler", f"{QWEN}/text_encoder",
-    f"{QWEN}/tokenizer", f"{QWEN}/transformer", f"{QWEN}/vae", QWEN, INGREDIENTS, INGREDIENTS_I7,
+ANGLES_REPO: tuple[tuple[str, int], ...] = (  # fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA @ e3066224ab74263f4a5b6179cd1a3b0a15577e44
+    (".gitattributes", 1710),
+    ("README.md", 11343),
+    ("all_animations_combined.gif", 35748830),
+    ("comfyui-workflow-multiple-angles.json", 28086),
+    ("poses_96_animated.gif", 2912944),
+    ("poses_96_distance_comparison.png", 618628),
+    ("qwen-image-edit-2511-multiple-angles-lora.safetensors", 295140688),
+)
+LIGHTNING_REPO: tuple[tuple[str, int], ...] = (  # lightx2v/Qwen-Image-Edit-2511-Lightning @ 107d238d68b8387e32843d0b4a2e24ceb0d3ad86
+    (".gitattributes", 1519),
+    ("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors", 849608296),
+    ("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors", 1698951104),
+    ("Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors", 849608296),
+    ("Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors", 1698951104),
+    ("README.md", 2679),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors", 20487870224),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors", 20580040288),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors", 20487870224),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors", 20447469486),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors", 340298832),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors", 340298792),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json", 207389),
+    ("qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors", 162094552),
+)
+INGREDIENTS_REPO: tuple[tuple[str, int], ...] = (  # Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients @ 5f83f6f7e5e6cd6eadfade02a57f03b9212d6434
+    (".gitattributes", 1927),
+    ("README.md", 25645),
+    ("examples/ingredients_lora_1.mp4", 7995820),
+    ("examples/ingredients_lora_2.mp4", 4431934),
+    ("examples/ingredients_lora_3.mp4", 5451915),
+    ("examples/ingredients_lora_4.mp4", 4972166),
+    ("examples/ingredients_lora_5.mp4", 8624392),
+    ("examples/ingredients_lora_6.mp4", 12795121),
+    ("ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors", 1308787472),
+)
+
+
+# Each retired download's folder (relative to .local\models) and its repository's files at the pinned revision.
+RETIRED_REPOS: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = (
+    (QWEN, QWEN_REPO), (QWEN_ANGLES, ANGLES_REPO), (QWEN_LIGHTNING, LIGHTNING_REPO), (INGREDIENTS, INGREDIENTS_REPO),
+    (INGREDIENTS_I7, INGREDIENTS_REPO),
 )  # fmt: skip
+# The files models.lock.json had for the four bundles at e756056 (each one of the repositories' files above).
+LOCKED = frozenset({
+    *(f"{QWEN}/{name}" for name, _ in QWEN_REPO if name != ".gitattributes"),
+    f"{QWEN_ANGLES}/README.md", f"{QWEN_ANGLES}/qwen-image-edit-2511-multiple-angles-lora.safetensors",
+    f"{QWEN_LIGHTNING}/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+    f"{QWEN_LIGHTNING}/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors", f"{QWEN_LIGHTNING}/README.md",
+    f"{INGREDIENTS}/{INGREDIENTS_FILE}",
+})  # fmt: skip
+# (place relative to .local\models, exact size in bytes): every retired file the app may find.
+RETIRED_FILES: tuple[tuple[str, int], ...] = tuple((f"{folder}/{name}", size) for folder, files in RETIRED_REPOS
+                                                   for name, size in files)  # fmt: skip
+
+
+def _folders() -> tuple[str, ...]:
+    """The folders the retired downloads and their records made, deepest first (a parent after its children). Never
+    a folder another model shares (``downloaded\\image\\``, ``downloaded\\video\\ltx-2.5\\lora\\``, ``overrides\\
+    lora\\``)."""
+    found: set[str] = {f"{QWEN}/lora"}
+    for folder, files in RETIRED_REPOS:
+        found |= {folder, f"{folder}/.cache", f"{folder}/{HF_DIR}", f"{folder}/{HF_DOWNLOAD}", f"{folder}/{STAGING}"}
+        for name, _ in files:
+            parts = name.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                found |= {f"{folder}/{'/'.join(parts[:i])}", f"{folder}/{HF_DOWNLOAD}/{'/'.join(parts[:i])}"}
+    return tuple(sorted(found, key=lambda p: (-p.count("/"), p)))
+
+
+RETIRED_FOLDERS: tuple[str, ...] = _folders()
 
 
 @dataclass
 class Removal:
     """What :func:`remove_retired` did (places relative to ``.local\\models``, as the Owner sees them)."""
 
-    removed: list[tuple[str, int]] = field(default_factory=list)  # (place, bytes)
+    removed: list[tuple[str, int]] = field(default_factory=list)  # (place, bytes): a retired model file
+    records: list[str] = field(default_factory=list)  # a download record, the I7 manifest, a bundles.json entry
     kept: list[tuple[str, str]] = field(default_factory=list)  # (place, why): a file not removed
     folders_removed: list[str] = field(default_factory=list)
-    folders_kept: list[str] = field(default_factory=list)  # a folder that was not empty (or could not be removed)
+    folders_kept: list[str] = field(default_factory=list)  # not empty (or could not be removed)
 
     @property
     def freed(self) -> int:
         return sum(size for _, size in self.removed)
 
     def summary(self) -> str:
-        """The one plain line for the log and Settings > Storage; empty when nothing was removed or kept (every start
-        after the one that removed them: a folder left over is mentioned only with the removal itself)."""
-        if not (self.removed or self.kept or self.folders_removed):
+        """The one plain line for the log and Settings > Storage; empty when there is nothing to say (every start
+        after the one that finished: a folder left over is named only with a removal, a kept file every time)."""
+        if not (self.removed or self.records or self.kept or self.folders_removed):
             return ""
         parts = []
         if self.removed:
-            parts.append(f"removed {len(self.removed)} retired model file(s), {_gib(self.freed)}: "
-                         + ", ".join(shown(p) for p, _ in self.removed))  # fmt: skip
+            parts.append(f"removed {len(self.removed)} retired model file(s), {_gib(self.freed)}, from "
+                         + ", ".join(shown(p) for p in _tops(p for p, _ in self.removed)))  # fmt: skip
+        if self.records:
+            parts.append(f"removed {len(self.records)} download record(s) of them")
         if self.folders_removed:
-            parts.append("removed the emptied folder(s) " + ", ".join(shown(p) for p in self.folders_removed))
+            parts.append(f"removed {len(self.folders_removed)} emptied folder(s), among them "
+                         + ", ".join(shown(p) for p in _tops(self.folders_removed)))  # fmt: skip
         if self.kept:
             parts.append("kept " + "; ".join(f"{shown(p)} ({why})" for p, why in self.kept))
         if self.folders_kept:
             parts.append("kept the folder(s) " + ", ".join(shown(p) for p in self.folders_kept)
-                         + " (not empty: something else is in them)")  # fmt: skip
-        return ("Ingredients and the Qwen image-edit models were removed from the app: " + "; ".join(parts) + "."
-                if parts else "")  # fmt: skip
+                         + " (not empty: something the app does not know is in them)")  # fmt: skip
+        return "Ingredients and the Qwen image-edit models were removed from the app: " + "; ".join(parts) + "."
+
+
+def _tops(places: Iterable[str]) -> list[str]:
+    """The retired download folders the places are in, in table order (a short line instead of every file)."""
+    places = list(places)
+    out = []
+    for folder in (f for f, _ in RETIRED_REPOS):
+        if any(p == folder or p.startswith(folder + "/") for p in places) and folder not in out:
+            out.append(folder)
+    return out or places
 
 
 def shown(place: str) -> str:
@@ -140,35 +310,112 @@ def _plain_dirs_on_the_way(root: Path, place: str) -> bool:
     return True
 
 
-def remove_retired(models_root: Path) -> Removal:
-    """Delete the retired model files at their exact places and the emptied folders (see the module). ``models_root``:
-    ``.local\\models`` (``models.layout.models_root``)."""
+def _plain_file(root: Path, place: str) -> tuple[os.stat_result | None, str | None]:
+    """(its stat, None) for a plain file at ``place`` with plain folders on the way; (None, None) when nothing is
+    there; (None, why) when something is there that is not one."""
+    path = root / place
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"it could not be read: {type(exc).__name__}"
+    if not stat.S_ISREG(info.st_mode) or path.is_junction():
+        return None, "not a plain file"
+    if not _plain_dirs_on_the_way(root, place):
+        return None, "a folder on the way is a link or a junction"
+    return info, None
+
+
+def _delete(root: Path, place: str, out: Removal, why_kept: str | None = None) -> bool:
+    if why_kept is not None:
+        out.kept.append((place, why_kept))
+        return False
+    try:
+        (root / place).unlink()
+    except OSError as exc:
+        out.kept.append((place, f"it could not be deleted: {type(exc).__name__}"))
+        return False
+    return True
+
+
+def _remove_file(root: Path, place: str, size: int, out: Removal) -> bool:
+    """A retired model file; True when it is gone (deleted now, or not there)."""
+    info, why = _plain_file(root, place)
+    if info is None:
+        if why is not None:
+            out.kept.append((place, why))
+        return why is None
+    if info.st_size != size:
+        out.kept.append((place, f"{info.st_size} bytes, not the retired file's {size}"))
+        return False
+    if _delete(root, place, out):
+        out.removed.append((place, size))
+        return True
+    return False
+
+
+def _read_small(root: Path, place: str) -> bytes | None:
+    try:
+        with open(root / place, "rb") as handle:
+            return handle.read(_RECORD_MAX + 1)
+    except OSError:
+        return None
+
+
+def _remove_record(root: Path, place: str, out: Removal, accept) -> None:  # noqa: ANN001
+    """A record at ``place``: deleted when ``accept(its bytes)`` says it is the record named (else kept and named)."""
+    info, why = _plain_file(root, place)
+    if info is None:
+        if why is not None:
+            out.kept.append((place, why))
+        return
+    data = _read_small(root, place) if info.st_size <= _RECORD_MAX else None
+    if data is None or not accept(data):
+        out.kept.append((place, "not the record the app knows by that name"))
+        return
+    if _delete(root, place, out):
+        out.records.append(place)
+
+
+def _is_metadata(data: bytes) -> bool:
+    return bool(_METADATA.match(data))
+
+
+def _is_empty(data: bytes) -> bool:
+    return data == b""
+
+
+def is_retired_manifest(data: bytes) -> bool:
+    """I7's ``manifest.toml``: TOML declaring ``kind = "reference-sheet"`` with only the LoRA manifest's keys."""
+    try:
+        parsed = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    return parsed.get("kind") == RETIRED_KIND and set(parsed) <= LORA_MANIFEST_KEYS
+
+
+def remove_retired(models_root: Path, elsewhere: Iterable[tuple[str, int]] = ()) -> Removal:
+    """Delete the retired model files, their records and the emptied folders (see the module). ``models_root``:
+    ``.local\\models`` (``models.layout.models_root``); ``elsewhere``: further places (relative to it) where
+    ``bundles.json`` recorded a retired file, with its size (:func:`recorded_places`)."""
     root = Path(models_root)
     out = Removal()
-    for place, size in RETIRED_FILES:
-        path = root / place
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            continue  # nothing to do
-        except OSError as exc:
-            out.kept.append((place, f"it could not be read: {type(exc).__name__}"))
-            continue
-        if not stat.S_ISREG(info.st_mode) or path.is_junction():
-            out.kept.append((place, "not a plain file"))
-            continue
-        if info.st_size != size:
-            out.kept.append((place, f"{info.st_size} bytes, not the retired file's {size}"))
-            continue
-        if not _plain_dirs_on_the_way(root, place):
-            out.kept.append((place, "a folder on the way is a link or a junction"))
-            continue
-        try:
-            path.unlink()
-        except OSError as exc:
-            out.kept.append((place, f"it could not be deleted: {type(exc).__name__}"))
-            continue
-        out.removed.append((place, size))
+    for folder, files in RETIRED_REPOS:
+        for name, size in files:
+            if _remove_file(root, f"{folder}/{name}", size, out):  # its record goes once the file is gone
+                _remove_record(root, f"{folder}/{HF_DOWNLOAD}/{name}.metadata", out, _is_metadata)
+                _remove_record(root, f"{folder}/{HF_DOWNLOAD}/{name}.lock", out, _is_empty)
+        _remove_record(root, f"{folder}/{HF_GITIGNORE[0]}", out, lambda data: data == HF_GITIGNORE[1])
+        _remove_record(root, f"{folder}/{HF_CACHEDIR_TAG[0]}", out, lambda data: data == HF_CACHEDIR_TAG[1])
+        for place in HF_EMPTY:
+            _remove_record(root, f"{folder}/{place}", out, _is_empty)
+    for folder in (INGREDIENTS, INGREDIENTS_I7):
+        _remove_record(root, f"{folder}/{LORA_MANIFEST}", out, is_retired_manifest)
+    known = {p for p, _ in RETIRED_FILES}
+    for place, size in elsewhere:
+        if place not in known:
+            _remove_file(root, place, size, out)
     for place in RETIRED_FOLDERS:
         path = root / place
         try:
@@ -185,7 +432,70 @@ def remove_retired(models_root: Path) -> Removal:
             out.folders_kept.append(place)
             continue
         out.folders_removed.append(place)
+    if out.folders_kept:  # name only the outermost kept folders (a parent of a kept folder is kept too)
+        out.folders_kept = [p for p in out.folders_kept
+                            if not any(p.startswith(q + "/") for q in out.folders_kept)]  # fmt: skip
     return out
+
+
+def recorded_places(models_root: Path, bundle_manifest: dict[str, dict[str, Any]]) -> list[tuple[str, int]]:
+    """The places (relative to ``models_root``) where ``bundles.json`` recorded a retired bundle's file, with the
+    retired file's size: only a recorded size equal to that file's, and only inside ``models_root`` (compared as
+    written, never resolved)."""
+    base = os.path.abspath(models_root)
+    root = os.path.normcase(base)
+    sizes: dict[str, set[int]] = {}
+    for _, files in RETIRED_REPOS:
+        for name, size in files:
+            sizes.setdefault(name, set()).add(size)
+    out: list[tuple[str, int]] = []
+    for bundle in RETIRED_BUNDLES:
+        entry = bundle_manifest.get(bundle)
+        for item in (entry or {}).get("files", []) if isinstance(entry, dict) else []:
+            local, name, size = item.get("local_path"), item.get("path"), item.get("bytes")
+            if not (isinstance(local, str) and isinstance(name, str) and isinstance(size, int)):
+                continue
+            if size not in sizes.get(name, ()):
+                continue
+            written = os.path.abspath(local)
+            where = os.path.normcase(written)
+            try:
+                inside = os.path.commonpath([where, root]) == root and where != root
+            except ValueError:  # another drive
+                inside = False
+            if inside:
+                out.append((Path(os.path.relpath(written, base)).as_posix(), size))
+    return out
+
+
+def forget_records(models_root: Path, bundle_manifest_file: Path, hash_cache_file: Path) -> tuple[list[str], list[tuple[str, int]]]:
+    """The retired bundles' records outside their folders, through the app's own writers: their ``bundles.json``
+    entries (``manifest.write_bundle_manifest``) and their files' ``model-hashes.json`` entries
+    (``overrides.HashCache.forget``). Returns (what was forgotten, the places ``bundles.json`` recorded for their
+    files: :func:`remove_retired`'s ``elsewhere``)."""
+    from i_am_the_director_now.models.manifest import read_bundle_manifest, write_bundle_manifest
+    from i_am_the_director_now.models.overrides import HashCache
+
+    done: list[str] = []
+    elsewhere: list[tuple[str, int]] = []
+    try:
+        manifest = read_bundle_manifest(bundle_manifest_file)
+    except (OSError, ValueError):
+        manifest = None  # unreadable: left as it is (the downloader rewrites it on its next run)
+    if manifest:
+        elsewhere = recorded_places(models_root, manifest)
+        gone = [name for name in RETIRED_BUNDLES if name in manifest]
+        if gone:
+            for name in gone:
+                manifest.pop(name)
+            write_bundle_manifest(bundle_manifest_file, manifest)
+            done += [f"bundles.json entry {name}" for name in gone]
+    root = Path(models_root)
+    paths = [root / place for place, _ in (*RETIRED_FILES, *elsewhere)]
+    forgotten = HashCache(hash_cache_file).forget(paths)
+    if forgotten:
+        done.append(f"{forgotten} model-hashes.json entr{'y' if forgotten == 1 else 'ies'}")
+    return done, elsewhere
 
 
 _last: list[str] = []  # this process's notes for Settings > Storage

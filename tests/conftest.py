@@ -88,24 +88,35 @@ def _no_real_hugging_face_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _retired_files_only_in_scratch(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
-    """W37: no test deletes a retired model file outside pytest's scratch folder: ``models.retired.remove_retired``
-    refuses any other root (such as the clone's real ``.local\models``, or a junction to an Owner's models folder)
-    before it looks at anything. Compared as written (``abspath``), never resolved through a link."""
+    """W37, W37b: no test deletes a retired model file or rewrites a model record outside pytest's scratch folder:
+    ``models.retired.remove_retired`` and ``forget_records`` refuse any other place (such as the clone's real
+    ``.local\models``, or a junction to an Owner's models folder) before they look at anything. Compared as written
+    (``abspath``), never resolved through a link."""
     import os
 
     from i_am_the_director_now.models import retired
 
-    real = retired.remove_retired
     scratch = os.path.normcase(os.path.abspath(tmp_path_factory.getbasetemp()))
 
-    def guarded(models_root: object) -> object:
-        where = os.path.normcase(os.path.abspath(os.fspath(models_root)))  # type: ignore[arg-type]
-        try:
-            inside = os.path.commonpath([where, scratch]) == scratch
-        except ValueError:  # another drive
-            inside = False
-        if not inside:
-            raise AssertionError(f"remove_retired outside the test's scratch folder: {models_root}")
-        return real(models_root)  # type: ignore[arg-type]
+    def check(*places: object) -> None:
+        for place in places:
+            where = os.path.normcase(os.path.abspath(os.fspath(place)))  # type: ignore[arg-type]
+            try:
+                inside = os.path.commonpath([where, scratch]) == scratch
+            except ValueError:  # another drive
+                inside = False
+            if not inside:
+                raise AssertionError(f"retired-model cleanup outside the test's scratch folder: {place}")
 
-    monkeypatch.setattr(retired, "remove_retired", guarded)
+    real_remove, real_forget = retired.remove_retired, retired.forget_records
+
+    def remove(models_root: object, *args: object, **kwargs: object) -> object:
+        check(models_root)
+        return real_remove(models_root, *args, **kwargs)  # type: ignore[arg-type]
+
+    def forget(models_root: object, manifest: object, hashes: object) -> object:
+        check(models_root, manifest, hashes)
+        return real_forget(models_root, manifest, hashes)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(retired, "remove_retired", remove)
+    monkeypatch.setattr(retired, "forget_records", forget)

@@ -80,12 +80,18 @@ def configure_logging() -> None:
 
 def remove_retired_models(settings: Any) -> str:
     """Post-S13 W37: the retired model files (the Qwen image-edit models, the Ingredients IC-LoRA) deleted at their exact
-    places and sizes (``models/retired.py``), once this copy holds the port; one log line and a note for Settings >
-    Storage say what went. A failure never stops the launch. Returns the line (empty: nothing to say)."""
+    places and sizes (``models/retired.py``), with their download records, folders and their ``bundles.json`` and
+    ``model-hashes.json`` entries (W37b), once this copy holds the port; one log line and a note for Settings > Storage
+    say what went. A failure never stops the launch. Returns the line (empty: nothing to say)."""
     from i_am_the_director_now.models import layout, retired
+    from i_am_the_director_now.models.resolver import hash_cache_file
 
     try:
-        note = retired.remove_retired(layout.models_root(settings)).summary()
+        models = layout.models_root(settings)
+        forgotten, elsewhere = retired.forget_records(models, settings.bundle_manifest_file, hash_cache_file(settings))
+        removal = retired.remove_retired(models, elsewhere)
+        removal.records += forgotten
+        note = removal.summary()
     except Exception as exc:  # noqa: BLE001 - the files simply stay; the app starts as it would have
         log.warning("the retired model files were not checked: %s", type(exc).__name__)
         return ""
