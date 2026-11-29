@@ -17,7 +17,9 @@
     5. Records the step in .local\logs\update.log and prints how to roll back.
 
     A scene-database schema change is applied by the app at its next start, after it
-    saves a backup next to the database (.local\data\state.sqlite3.v<N>-<time>.bak).
+    saves a backup next to the database (.local\data\state.sqlite3.v<N>-<time>.bak). The
+    app deletes that backup itself once the changed database has started and passed its
+    checks, so roll back only before the new version's first start.
 
 .PARAMETER Dev
     Keep (or add) the dev dependency group (pytest, httpx, playwright) for tests.
@@ -123,7 +125,7 @@ if ($bootCode -ne 0) {
 if ($old -ne $new) {
     Write-Step "Updated to $($new.Substring(0, 12)). Start the app with scripts\start.ps1."
     Write-Step "To roll back: $rollback"
-    Write-Step 'If the new version migrated the scene database at its first start, the old version needs the backup it saved (.local\data\state.sqlite3.v<N>-<time>.bak) copied back over state.sqlite3.'
+    Write-Step 'Roll back before you start the new version: its first start may change the scene database, and an older version cannot open a changed database (no backup is kept once that start went well; update again instead).'
 }
 else {
     Write-Step 'Installation verified; nothing to update.'

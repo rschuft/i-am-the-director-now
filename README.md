@@ -273,8 +273,10 @@ Nothing here is committed; `.venv\` and `.local\` are Git-ignored.
   LoRA (outside *Delete all actors*) and anything in use are never removed.
 - **Delete history** removes every scene with its directions, renders, exports and every uploaded
   picture, and gives the database's space back (the file shrinks). It waits while anything renders or
-  is queued. What stays: your settings, and what another clean-up removes (the Cast, previews), plus the
-  database backups an update made.
+  is queued, and it also deletes any database backup an update left. What stays: your settings, and what
+  another clean-up removes (the Cast, previews).
+- **Delete all actors** also removes what the database still kept about them: their trainings' records and
+  the caption drafts of their photos.
 - **Delete** in Scenes or History removes those scenes or segments and frees their space at once.
 
 ## Update
@@ -286,7 +288,9 @@ pwsh -NoProfile -File scripts\update.ps1
 Updates happen only when you run this. It refuses while the app runs or the clone has local changes,
 pulls fast-forward only, re-runs bootstrap (fetching models only when their pins changed) and prints the
 command to roll back. A database change is applied at the next start, after a backup next to the
-database (`state.sqlite3.v<N>-<time>.bak`).
+database (`state.sqlite3.v<N>-<time>.bak`). The app deletes that backup by itself as soon as the changed
+database has started and passed its checks (it keeps it only when that start fails). So roll back before
+you start the new version: an older version cannot open a database a newer one changed.
 
 ## Troubleshooting
 
@@ -311,7 +315,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `WARN  models.duration-head`, `models.face-detector`, `models.image` | Nothing to do: the app downloads each, after asking, the first time something needs it (or fetch it now with the command shown) |
 | The first segment takes longer than the next ones; its progress says *loading the video model…* | Expected: the video model loads when the first segment needs it (and after a model switch), not at launch, so *Fit* and *Generate* get the GPU first. The segments after it reuse the loaded model |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |
-| `FAIL  database: schema version N is newer` | You went back to an older version: update again, or restore the `.bak` |
+| `FAIL  database: schema version N is newer` | You went back to an older version after the new one had started: update again (`scripts\update.ps1`). No backup is kept once an update started cleanly; the doctor names one only when a failed start kept it |
 | Bootstrap fails with `Filename too long` | Enable Windows long paths, or clone into a shorter folder such as `C:\src` |
 | `[update] Local changes in the clone` | Commit, stash or revert them |
 

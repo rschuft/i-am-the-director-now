@@ -20,12 +20,15 @@ Sizes are measured on demand (when the Storage tab asks), never in the scene's h
 * ``history-records`` (W28): the scenes' history in the database (directions, prompts, descriptions): its share of the
   file (``SqliteSceneStore.usage``) with the space deleted records left; counted in entries. Removed, and the space
   given back, by :data:`DELETE_HISTORY`.
-* ``database-backups`` (W28): the copies of the database the app made before an update changed it (the way back if an
-  update must be undone; each holds the history and the Cast as they were then); counted in files. Kept.
+* ``database-backups`` (W28): the copies of the database the app made before an update changed it (each holds the
+  history and the Cast as they were then); counted in files. W28b: a backup is the safety net of the start that made
+  it, and the app deletes every backup by itself once a start's database passed its checks
+  (``SqliteSceneStore.settle_backups``), so one is shown only while a start has not got that far; removed by
+  :data:`DELETE_HISTORY`.
 * ``cast``: the actors' photos, crops and reference sheets; counted in actors. Removed with the actor
   (:data:`DELETE_ACTORS`, or the Cast's Delete actor).
-* ``actor-records`` (W28): the actors' records in the database (names, photo details, reference sheets), their share of
-  the file; counted in actors. Removed, and the space given back, by :data:`DELETE_ACTORS`.
+* ``actor-records`` (W28): the actors' records in the database (names, photo details, reference sheets; W28b: their
+  trainings and caption drafts), their share of the file; counted in actors. Removed, and the space given back, by :data:`DELETE_ACTORS`.
 * ``training-leftovers``: training job folders (the photos copied for the training, the prepared images, the trainer's
   recipe and progress); counted in jobs. Cleanup :data:`TRAINING_LEFTOVERS`.
 * ``retired-loras``: earlier LoRA versions a newer training of the same actor replaced; counted in versions. Cleanup
@@ -57,15 +60,17 @@ exists keeps its prepared images, which the Cast shows as the images that LoRA w
 
 **Deleting** (W26; the same plan, confirm, run and report). :data:`DELETE_ACTORS` deletes every actor through the
 Cast's own Delete actor (``cast/deletes.py``: their photos and the LoRAs the app trained for them; a LoRA in use is
-hidden at once and deleted when it is let go, never offered for Restore), then every LoRA without an actor; video
+hidden at once and deleted when it is let go, never offered for Restore), then every LoRA without an actor, then
+(W28b) what is left of actors no longer in the cast in the database: their finished trainings' rows and the caption
+drafts of crops no photo has (``CastRows.forget_removed_actors``; the delete is refused while a LoRA trains); video
 LoRAs the Owner installed and every other model file stay. :data:`DELETE_HISTORY` deletes every scene through the
 app's own delete of all scenes (``SceneRuntime.delete_history``: rows deleted in one transaction, media removed by the
 reclaimer, never while a player holds it), refused while anything renders, waits or is directed, or an export or
 job reads scene media; W28: then every uploaded picture no scene has (``SceneRuntime.delete_loose_uploads``: none
 while a submission writes uploads). Both deletes then give the database's freed space back
 (``SceneRuntime.compact_database``: never while anything renders, waits or is directed; asked meanwhile, the timer
-runs it once nothing does). Delete history's kept notes name only what another clean-up removes (the Cast, previews)
-and the database backups. :data:`DELETE_LOGS` deletes the log files; one a helper process writes now is emptied in
+runs it once nothing does); W28b: it also deletes the database backups (they hold the history). Delete history's kept
+notes name only what another clean-up removes (the Cast, previews). :data:`DELETE_LOGS` deletes the log files; one a helper process writes now is emptied in
 place, not deleted.
 """
 
@@ -140,14 +145,11 @@ class Places:
         return self.media / UPLOADS_DIR
 
     def backups(self) -> list[Path]:
-        """The database backups the app wrote before its migrations (``migrations.BACKUP_RE``), in name order."""
-        from i_am_the_director_now.persistence.migrations import BACKUP_RE
+        """The database backups the app wrote before its migrations (``migrations.backup_files``), in name order."""
+        from i_am_the_director_now.persistence.migrations import backup_files
+        from i_am_the_director_now.persistence.store import DB_FILE_NAME
 
-        try:
-            return sorted(Path(e.path) for e in os.scandir(self.data)
-                          if BACKUP_RE.match(e.name) and not _link(e) and e.is_file(follow_symlinks=False))  # fmt: skip
-        except OSError:
-            return []
+        return backup_files(self.data / DB_FILE_NAME)
 
     @property
     def previews(self) -> Path:
@@ -289,13 +291,14 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
                   "the app's database.", (int(db.get("history_bytes", 0)) + free, 0),
                   int(db.get("history_entries", 0)), "entries", DELETE_HISTORY, note=records_note),
         _category("database-backups", "Database backups", "Copies of the database the app made before an update "
-                  "changed it: the way back if an update must be undone. Each holds the scenes' history and the Cast "
-                  "as they were then.", _sum(*(walk(b) for b in backups)), len(backups), "backups",
-                  note="Delete history keeps them."),
+                  "changed it. Each holds the scenes' history and the Cast as they were then. The app deletes them by "
+                  "itself once the updated database has started and passed its checks.",
+                  _sum(*(walk(b) for b in backups)), len(backups), "backups", DELETE_HISTORY,
+                  note="Delete history removes them."),
         _category("cast", "Actors", "The actors' photos, crops and reference sheets.", walk(p.cast),
                   len(_dirs(p.cast)), "actors", DELETE_ACTORS, note="Removed with the actor."),
-        _category("actor-records", "Actor records", "The actors' names, photo details and reference sheets, kept in "
-                  "the app's database.", (int(db.get("cast_bytes", 0)), 0), int(db.get("actors", 0)), "actors",
+        _category("actor-records", "Actor records", "The actors' names, photo details, reference sheets, trainings "
+                  "and caption drafts, kept in the app's database.", (int(db.get("cast_bytes", 0)), 0), int(db.get("actors", 0)), "actors",
                   DELETE_ACTORS, note="Delete all actors removes them and gives their space back."),
         _category("trained-loras", "Actors' LoRAs", "The LoRA each actor uses now, with its reference image.",
                   _sum(*(walk(d) for d in trained)), len(trained), "LoRAs", DELETE_ACTORS,
@@ -408,6 +411,8 @@ class Context:
     delete_actor: Callable[[str], tuple[list[str], list[str]]] | None = None  # (removed, pending) LoRA folders
     delete_orphan: Callable[[str], tuple[list[str], list[str]]] | None = None
     actors_deleted: Callable[[], None] | None = None  # the models are selected again
+    # W28b: the removed actors' finished trainings' rows and caption drafts go too (CastRows.forget_removed_actors)
+    forget_actors: Callable[[], Mapping[str, int]] | None = None
     # W26 Delete history: what deleting every scene would remove (``SceneRuntime.delete_preview("all")`` with the
     # exports; None: no scene), why it waits now, and the delete itself (its report).
     history: Mapping[str, Any] | None = None
@@ -543,6 +548,15 @@ def _database_item(label: str, part: str, ctx: Context) -> Item | None:
     return Item(label, (), size, partial(_compact_outcome, ctx.compact_database))
 
 
+def _actor_records_outcome(forget: Callable[[], Mapping[str, int]] | None,
+                           compact: Callable[[], Mapping[str, Any] | None] | None) -> Outcome:  # fmt: skip
+    """W28b: what is left of the removed actors in the database (their trainings' rows, caption drafts) goes, then
+    the database gives the space back."""
+    if forget is not None:
+        forget()
+    return _compact_outcome(compact) if compact is not None else Outcome(0)
+
+
 def _uploads_outcome(delete: Callable[[], Mapping[str, int]]) -> Outcome:
     done = delete()
     kept = int(done.get("kept") or 0)
@@ -614,9 +628,12 @@ def _delete_actors(p: Places, ctx: Context) -> Plan:
         name = f" ({entry['name']})" if entry.get("name") else ""
         plan.items.append(Item(f"LoRA {lora_id}{name}, without an actor", tuple(folders), total,
                                partial(_orphan_outcome, ctx.delete_orphan, lora_id, sizes, total)))  # fmt: skip
-    if plan.items:
-        records = _database_item("The actors' records in the database (their space is given back)", "cast_bytes", ctx)
-        plan.items += [records] if records is not None else []
+    if plan.items:  # W28b: with their trainings' rows and caption drafts, so nothing personal of theirs stays
+        compact = ctx.compact_database if ctx.database is not None else None
+        if compact is not None or ctx.forget_actors is not None:
+            size = 0 if compact is None else int((ctx.database or {}).get("cast_bytes", 0)) + _unused(ctx.database or {})
+            plan.items.append(Item("The actors' records in the database (their space is given back)", (), size,
+                                   partial(_actor_records_outcome, ctx.forget_actors, compact)))  # fmt: skip
     plan.after = ctx.actors_deleted if plan.items else None
     return plan
 
@@ -634,16 +651,12 @@ def _history_outcome(delete: Callable[[], Mapping[str, Any]]) -> Outcome:
 
 
 def _history_kept(p: Places, ctx: Context) -> list[tuple[str, str]]:
-    """What Delete history leaves (W28): only what another clean-up removes, and the database backups."""
+    """What Delete history leaves (W28): only what another clean-up removes (W28b: the database backups go with it)."""
     kept = []
     if ctx.cast_actors or ctx.orphans or _dirs(p.cast) or int((ctx.database or {}).get("actors", 0)):
         kept.append(("The Cast: the actors, their photos and LoRAs", "Delete all actors removes them"))
     if _dirs(p.previews):
         kept.append(("Starting-image previews", "Clear previews and caches removes them"))
-    backups = p.backups()
-    if backups:
-        kept.append((_plural(len(backups), "database backup") + " made before updates",
-                     "the way back if an update must be undone; each holds the history as it was then"))  # fmt: skip
     return kept
 
 
@@ -655,7 +668,8 @@ def _delete_history(p: Places, ctx: Context) -> Plan:
     uploads = int(loose.get("files") or 0) > 0 and ctx.delete_uploads is not None
     db = ctx.database or {}
     space = int(db.get("history_bytes", 0)) + _unused(db) >= COMPACT_MIN_BYTES
-    if not (scenes or uploads or space):
+    backups = p.backups()
+    if not (scenes or uploads or space or backups):
         return plan
     if ctx.history_busy:
         plan.blocked = ctx.history_busy
@@ -672,6 +686,9 @@ def _delete_history(p: Places, ctx: Context) -> Plan:
                                int(loose.get("bytes") or 0), partial(_uploads_outcome, ctx.delete_uploads)))  # fmt: skip
     records = _database_item("The history's records in the database (their space is given back)", "history_bytes", ctx)
     plan.items += [records] if records is not None else []
+    if backups:  # W28b: they hold the history as it was
+        plan.items.append(Item(_plural(len(backups), "database backup") + " made before an update", tuple(backups),
+                               _size(backups)))  # fmt: skip
     return plan
 
 

@@ -119,6 +119,34 @@ def no_video_probe() -> str:
     raise WorkerUnavailable(VIDEO_NOT_DOWNLOADED)
 
 
+def _log_kept_backups(db_path: Path, why: str) -> None:
+    from i_am_the_director_now.persistence.migrations import backup_files
+
+    kept = backup_files(db_path)
+    if kept:
+        _startup_log.warning("%s: its backup(s) are kept next to it: %s", why, ", ".join(p.name for p in kept))
+
+
+def settle_backups(store: SqliteSceneStore) -> list[Path]:
+    """Post-S13 W28b (the Owner: "after a successful restoration, any backups before updates or migration should get
+    cleaned up automatically"). Called once a launch is known good: the database opened at the current schema (a
+    migration this start ran has committed), startup recovery restored the scene from it, the launch record was
+    written, and the store's own check passes (``SqliteSceneStore.check``). Then every migration backup next to it
+    is deleted - this start's, an earlier update's, the one a restore was copied from. A failed check keeps them (and
+    says why in the log); a failure here never stops the launch. Returns the backups removed."""
+    try:
+        removed, kept = store.settle_backups()
+    except Exception as exc:  # noqa: BLE001 - the backups simply stay; the app runs as it would have
+        _startup_log.warning("database backups kept: %s", type(exc).__name__)
+        return []
+    if removed:
+        _startup_log.info("removed %d database backup(s): the database opened and passed its checks at schema %d",
+                          len(removed), store.schema_version())  # fmt: skip
+    if kept is not None and store.db_path is not None:
+        _log_kept_backups(store.db_path, kept)
+    return removed
+
+
 def start_scene_runtime(
     settings: Any,
     *,
@@ -158,7 +186,11 @@ def start_scene_runtime(
     media = FFmpegMedia(tools, media_root or settings.media_dir)
     opened = store is None
     if store is None:
-        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media, settings.cast_dir))
+        try:
+            store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media, settings.cast_dir))
+        except BaseException:
+            _log_kept_backups(settings.state_db_file, "the database could not be opened or migrated")
+            raise
     scene_store = store
 
     # The Owner's model picks (Settings > Models in use), stored with the preferences; the video ones are
@@ -282,6 +314,7 @@ def start_scene_runtime(
     except BaseException:
         runtime.close()
         raise
+    settle_backups(store)  # W28b: the database is known good now; its backups have done their job
     # A restored queue and re-runs go on (everything its renders use is set), unless the scene never answered the
     # length question while the length model is missing: then it waits for the answer (W16b).
     runtime.resume_restored_queue()

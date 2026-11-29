@@ -111,7 +111,8 @@ _CHANGE_RULES: tuple[tuple[str, str], ...] = (
     ("models.lock.json", "Model pins (models.lock.json): bootstrap -Models fetches the changed files"),
     ("web/", "Browser UI sources (web): web\\dist is rebuilt"),
     ("src/i_am_the_director_now/persistence/migrations.py",
-     "Database schema code: a migration runs at the next start, after a backup next to state.sqlite3"),
+     "Database schema code: a migration runs at the next start, after a backup next to state.sqlite3 "
+     "(deleted once the changed database passed its checks: roll back before that start)"),
     ("config/director.system.default.md",
      "Default director prompt (your edited .local\\config\\director.system.md is kept)"),
     ("scripts/", "Scripts (bootstrap/start/update/doctor)"),

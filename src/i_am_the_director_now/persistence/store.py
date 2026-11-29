@@ -91,7 +91,13 @@ from i_am_the_director_now.domain.types import (
     Step,
     UploadRef,
 )
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION, MigrationReport, migrate
+from i_am_the_director_now.persistence.migrations import (
+    SCHEMA_VERSION,
+    MigrationReport,
+    backup_files,
+    migrate,
+    remove_backups,
+)
 from i_am_the_director_now.steering.scene_context import (
     COMMITTED,
     MAX_ITEMS,
@@ -111,10 +117,10 @@ _SHEET_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHUNK = 500  # SQL variables per statement
 # W28: the tables that hold the scenes' history (Delete history empties them) and the cast's records (Delete all
-# actors empties them); every other table is the app's own records (settings, launches, the media journal and the
-# delete records that keep media ids unique, LoRA detections, training records, caption drafts).
+# actors empties them; W28b: with the trainings' rows and the caption drafts); every other table is the app's own
+# records (settings, launches, the media journal and the delete records that keep media ids unique, LoRA detections).
 HISTORY_TABLES = ("sessions", "scenes", "contexts", "facts", "takes", "scene_references", "reference_descriptions")
-CAST_TABLES = ("actors", "actor_photos", "actor_sheet_views", "actor_sheets")
+CAST_TABLES = ("actors", "actor_photos", "actor_sheet_views", "actor_sheets", "training_jobs", "crop_captions")
 
 
 def _utc_now() -> datetime:
@@ -356,6 +362,45 @@ class SqliteSceneStore:
     def schema_version(self) -> int:
         with self._lock:
             return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    # -- the migration backups (post-S13 W28b) -------------------------------------------------
+
+    def check(self) -> str | None:
+        """The database's own checks: it is at this build's schema (``user_version`` and the recorded
+        ``schema_version`` both :data:`SCHEMA_VERSION`) and SQLite's ``quick_check`` finds nothing wrong. Returns what
+        failed, or None."""
+        with self._lock:
+            try:
+                level = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+                recorded = self._conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+                found = [str(r[0]) for r in self._conn.execute("PRAGMA quick_check").fetchall()]
+            except sqlite3.Error as exc:
+                return f"the database cannot be checked ({type(exc).__name__}: {exc})"
+        if level != SCHEMA_VERSION or recorded != SCHEMA_VERSION:
+            return f"the database is at schema {level} (recorded {recorded}), not {SCHEMA_VERSION}"
+        if found != ["ok"]:
+            return f"SQLite's quick check found a problem: {'; '.join(found[:3])}"
+        return None
+
+    def backups(self) -> list[Path]:
+        """The migration backups next to the database file (none for an in-memory database)."""
+        return [] if self.db_path is None else backup_files(self.db_path)
+
+    def settle_backups(self) -> tuple[list[Path], str | None]:
+        """A start's last word on the migration backups: once the database opened at the current schema (this start's
+        migration, if any, committed) and the launch's checks passed - startup recovery restored the scene from it, the
+        launch record was written, :meth:`check` finds nothing - every backup next to it has done its job and is
+        deleted: this start's, an earlier update's, the one a restore was copied from. A failed check keeps them all
+        (the reason is returned and logged by the caller). Returns ``(removed, kept_reason)``."""
+        found = self.backups()
+        if not found:
+            return [], None
+        problem = self.check()
+        if problem is not None:
+            return [], problem
+        assert self.db_path is not None
+        removed, failed = remove_backups(self.db_path)
+        return removed, None if not failed else f"{len(failed)} backup(s) could not be deleted now (in use)"
 
     def describe(self) -> dict[str, Any]:
         return {

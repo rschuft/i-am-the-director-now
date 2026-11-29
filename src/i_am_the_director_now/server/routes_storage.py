@@ -87,6 +87,7 @@ def storage_context(rt: Any, exports: Any) -> Any:
         cast_actors=tuple(actors) if cast is not None else (), photos=photos, orphans=orphans, cast_busy=cast_busy,
         delete_actor=delete_one if cast is not None else None,
         delete_orphan=delete_orphan if training is not None else None, actors_deleted=actors_deleted,
+        forget_actors=CastRows(rt.store).forget_removed_actors if cast is not None else None,
         history=history, history_busy=history_busy,
         delete_history=delete_history if hasattr(rt, "delete_history") else None,
         loose_uploads=None if loose is None else loose(), delete_uploads=getattr(rt, "delete_loose_uploads", None),

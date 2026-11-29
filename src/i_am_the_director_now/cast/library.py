@@ -671,13 +671,15 @@ class CastLibrary:
             director_id, request_sha = key()
             text = self.rows.caption(crop_sha, director_id, request_sha)
         error = None
+        drafted = None
         if text is None:
             result = self.captioner.caption_image(crop, previous)
             text, error = result.text, result.failure
-            if text is not None:
-                self.rows.save_caption(crop_sha, result.director_id, result.request_sha256, text)
+            drafted = result if text is not None else None
         with self._lock:
             now = self.rows.photo(photo_id)
+            if drafted is not None and now is not None:  # W28b: never a draft for a photo deleted meanwhile
+                self.rows.save_caption(crop_sha, drafted.director_id, drafted.request_sha256, text)
             if now is None or now["crop_sha256"] != crop_sha or now["caption_origin"] == "edited":
                 return  # changed meanwhile: its own draft is queued (or the user's words win)
             if text is not None:

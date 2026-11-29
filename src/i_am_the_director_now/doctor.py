@@ -644,12 +644,18 @@ def check_overrides(ctx: Context) -> Check:
 # --- state ------------------------------------------------------------------------------------
 
 
+# Post-S13 W28b: the app deletes a migration's backup once the migrated database started and passed its checks, so a
+# backup is there only when a start did not get that far: the fixes name one only when it exists.
+NO_BACKUP = "no backup is kept once an update has started cleanly"
+
+
 def check_database(ctx: Context) -> Check:
-    from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
+    from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION, backup_files
 
     db = ctx.settings.state_db_file
     if not db.is_file():
         return Check("database", OK, "no scene database yet (the first start creates it)")
+    backups = backup_files(db)
     try:
         conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         try:
@@ -657,15 +663,23 @@ def check_database(ctx: Context) -> Check:
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return Check("database", FAIL, f"cannot read {db.name}: {exc}",
-                     f"stop the app; restore a {db.name}.v<N>-<time>.bak backup or move the file away")  # fmt: skip
+        away = f"move {db.name} away (the next start begins with no history)"
+        fix = (f"stop the app; copy the backup {backups[-1].name} over {db.name}, or {away}" if backups
+               else f"stop the app and {away}")  # fmt: skip
+        return Check("database", FAIL, f"cannot read {db.name}: {exc}", fix)
     if version == SCHEMA_VERSION:
         return Check("database", OK, f"schema version {version} (current)")
     if version < SCHEMA_VERSION:
         return Check("database", OK, f"schema version {version}; the next start migrates it to {SCHEMA_VERSION} "
-                                     "after saving a backup")  # fmt: skip
+                                     "after saving a backup, and deletes the backup once the migrated database "
+                                     "passed its checks")  # fmt: skip
+    mine = [b for b in backups if b.name.startswith(f"{db.name}.v{SCHEMA_VERSION}-")]
+    fix = (f"update the app again, or copy the backup {mine[-1].name} over {db.name} (kept because the newer "
+           "version's start did not pass its checks)" if mine
+           else f"update the app again (scripts\\update.ps1): an older version cannot open a database a newer "
+                f"version changed, and {NO_BACKUP}")  # fmt: skip
     return Check("database", FAIL, f"schema version {version} is newer than this version supports ({SCHEMA_VERSION})",
-                 f"update the app, or restore the {db.name}.v{SCHEMA_VERSION}-<time>.bak backup")  # fmt: skip
+                 fix)
 
 
 def tree_bytes(root: Path) -> int:

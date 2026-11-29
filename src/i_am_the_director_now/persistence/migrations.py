@@ -10,8 +10,12 @@ migration, record the schema version). Rules:
 * before the first migration is applied to an EXISTING database (level >= 1), a consistent copy
   is written next to it (``<name>.v<level>-<UTC stamp>.bak``, via the SQLite backup API); a
   fresh database needs no backup;
-* a database newer than this build knows is refused (:class:`SchemaTooNew`): restore the
-  matching application, or the backup, rather than guess;
+* post-S13 W28b (the Owner: backups before updates or migrations are cleaned up automatically): a backup is the
+  safety net of the start that wrote it. It stays while the migration or the migrated database's checks fail (the
+  failure names it), and every backup goes once a start opened the database at the current schema and it passed
+  the start's checks (``SqliteSceneStore.settle_backups``, called by the app's launch);
+* a database newer than this build knows is refused (:class:`SchemaTooNew`): run the matching
+  (newer) application, or a backup a failed start kept, rather than guess;
 * applying migrations again is a no-op (idempotent).
 
 Statements are plain DDL; nothing here stores media bytes.
@@ -19,6 +23,7 @@ Statements are plain DDL; nothing here stores media bytes.
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -670,6 +675,43 @@ def _recorded_version(conn: sqlite3.Connection) -> int | None:
 BACKUP_RE = re.compile(r"^.+\.v\d+-\d{8}T\d{12}Z\.bak$")
 
 
+def backup_files(db_path: Path) -> list[Path]:
+    """The backups :func:`backup_database` wrote next to ``db_path`` (its name, ``BACKUP_RE``), in name order: plain
+    files only (a link or a junction with such a name is never the app's)."""
+    prefix = f"{Path(db_path).name}.v"
+    found = []
+    try:
+        entries = list(os.scandir(Path(db_path).parent))
+    except OSError:
+        return []
+    for entry in entries:
+        if not (entry.name.startswith(prefix) and BACKUP_RE.match(entry.name)):
+            continue
+        try:
+            if entry.is_symlink() or entry.is_junction() or not entry.is_file(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        found.append(Path(entry.path))
+    return sorted(found)
+
+
+def remove_backups(db_path: Path) -> tuple[list[Path], list[Path]]:
+    """Delete every backup next to ``db_path`` (post-S13 W28b: a backup is the safety net of one start and goes once
+    its job is done). Returns ``(removed, failed)``; a backup that cannot be deleted now stays for the next time."""
+    removed, failed = [], []
+    for path in backup_files(db_path):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            failed.append(path)
+            continue
+        removed.append(path)
+    return removed, failed
+
+
 def backup_database(conn: sqlite3.Connection, db_path: Path, version: int, now: datetime) -> Path:
     """A consistent copy of the live database next to it (SQLite online backup)."""
     stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
@@ -708,7 +750,8 @@ def migrate(
     if start > target:
         raise SchemaTooNew(
             f"the database is at schema {start}; this build knows up to {target}. "
-            "Run the matching application version, or restore the backup taken before the upgrade."
+            "Run the matching application version (update again): an older version cannot open a database a newer one "
+            "changed."
         )
     backup = None
     applied: list[int] = []

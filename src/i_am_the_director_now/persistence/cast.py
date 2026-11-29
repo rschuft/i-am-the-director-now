@@ -71,6 +71,21 @@ class CastRows:
             db.execute("DELETE FROM actor_photos WHERE actor_id = ?", (actor_id,))
             db.execute("DELETE FROM actors WHERE actor_id = ?", (actor_id,))
 
+    def forget_removed_actors(self) -> dict[str, int]:
+        """Post-S13 W28b (Delete all actors): what is left of actors no longer in the cast goes too - their finished
+        training jobs' rows (``training_jobs``; one not finished is never touched: the caller refuses while a LoRA
+        trains, and this keeps such a row anyway) and the caption drafts cached for crops no photo has any more
+        (``crop_captions``). One transaction. Returns the rows removed by kind."""
+        from i_am_the_director_now.persistence.training import TERMINAL
+
+        marks = ", ".join("?" for _ in TERMINAL)
+        with self.store._transaction() as db:
+            jobs = db.execute(f"DELETE FROM training_jobs WHERE state IN ({marks}) AND actor_id NOT IN "
+                              "(SELECT actor_id FROM actors)", TERMINAL).rowcount  # fmt: skip
+            drafts = db.execute("DELETE FROM crop_captions WHERE crop_sha256 NOT IN (SELECT crop_sha256 FROM "
+                                "actor_photos WHERE crop_sha256 IS NOT NULL)").rowcount  # fmt: skip
+        return {"training_jobs": int(jobs), "caption_drafts": int(drafts)}
+
     # -- photos -------------------------------------------------------------------------------
 
     def photos(self, actor_id: str | None = None) -> list[dict[str, Any]]:
