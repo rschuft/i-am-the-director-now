@@ -155,8 +155,10 @@ already made is kept; after a restart the scene plays again and the next directi
   model** (from words, at the scene's size), **Upload a picture**, and **Pick a frame** of any segment of
   the scene, or of a **Preview with the video model** (renders the typed action once from the real start,
   never published; it takes about as long as a segment). The thumbnail has *Change* and *Remove*; without
-  one a direction renders as before. A keyframe far from what the action does on its own is often
-  reached by a dissolve in the last second; one picked from a preview ends naturally.
+  one a direction renders as before. Describe in your words the movement that leads to the keyframe
+  ("she stands up, steps to the right of the rock and turns to the camera"): the video moves only as
+  far as the words ask, and with little movement in them it stays put and the keyframe fades in over
+  the last second. A keyframe picked from a preview of the same words ends naturally.
 - **New scene** starts over with another image.
 
 **Under the picture**: Pause (or the space bar), Replay, the numbered segments, *Repeat scene* (the
