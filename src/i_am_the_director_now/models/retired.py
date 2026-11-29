@@ -56,14 +56,14 @@ INGREDIENTS_FILE = "ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors"
 RETIRED_BUNDLES = ("qwen-image-edit-2511", "qwen-image-edit-2511-multiple-angles", "qwen-image-edit-2511-lightning",
                    "ic-lora-ingredients")  # fmt: skip  # their models.lock.json / bundles.json names at e756056
 
-HF_DIR = ".cache/huggingface"  # huggingface_hub _local_folder._huggingface_dir
-HF_DOWNLOAD = f"{HF_DIR}/download"
-HF_GITIGNORE = (f"{HF_DIR}/.gitignore", b"*")
-HF_CACHEDIR_TAG = (f"{HF_DIR}/CACHEDIR.TAG", (b"Signature: 8a477f597d28d172789f06886806bc55\n"
+HUB_DIR = ".cache/huggingface"  # huggingface_hub _local_folder._huggingface_dir
+HUB_DOWNLOAD = f"{HUB_DIR}/download"
+HUB_GITIGNORE = (f"{HUB_DIR}/.gitignore", b"*")
+HUB_CACHEDIR_TAG = (f"{HUB_DIR}/CACHEDIR.TAG", (b"Signature: 8a477f597d28d172789f06886806bc55\n"
                                               b"# This file is a cache directory tag created by huggingface_hub.\n"
                                               b"# For information about cache directory tags, see:\n"
                                               b"#\thttps://bford.info/cachedir/\n"))  # fmt: skip
-HF_EMPTY = (f"{HF_DIR}/.gitignore.lock",)
+HUB_EMPTY = (f"{HUB_DIR}/.gitignore.lock",)
 STAGING = ".cache/staging"  # models.downloader.STAGING
 LORA_MANIFEST = "manifest.toml"
 LORA_MANIFEST_KEYS = frozenset({"kind", "base_model", "strength", "trigger", "source", "notes"})
@@ -230,11 +230,11 @@ def _folders() -> tuple[str, ...]:
     lora\\``)."""
     found: set[str] = {f"{QWEN}/lora"}
     for folder, files in RETIRED_REPOS:
-        found |= {folder, f"{folder}/.cache", f"{folder}/{HF_DIR}", f"{folder}/{HF_DOWNLOAD}", f"{folder}/{STAGING}"}
+        found |= {folder, f"{folder}/.cache", f"{folder}/{HUB_DIR}", f"{folder}/{HUB_DOWNLOAD}", f"{folder}/{STAGING}"}
         for name, _ in files:
             parts = name.split("/")[:-1]
             for i in range(1, len(parts) + 1):
-                found |= {f"{folder}/{'/'.join(parts[:i])}", f"{folder}/{HF_DOWNLOAD}/{'/'.join(parts[:i])}"}
+                found |= {f"{folder}/{'/'.join(parts[:i])}", f"{folder}/{HUB_DOWNLOAD}/{'/'.join(parts[:i])}"}
     return tuple(sorted(found, key=lambda p: (-p.count("/"), p)))
 
 
@@ -404,11 +404,11 @@ def remove_retired(models_root: Path, elsewhere: Iterable[tuple[str, int]] = ())
     for folder, files in RETIRED_REPOS:
         for name, size in files:
             if _remove_file(root, f"{folder}/{name}", size, out):  # its record goes once the file is gone
-                _remove_record(root, f"{folder}/{HF_DOWNLOAD}/{name}.metadata", out, _is_metadata)
-                _remove_record(root, f"{folder}/{HF_DOWNLOAD}/{name}.lock", out, _is_empty)
-        _remove_record(root, f"{folder}/{HF_GITIGNORE[0]}", out, lambda data: data == HF_GITIGNORE[1])
-        _remove_record(root, f"{folder}/{HF_CACHEDIR_TAG[0]}", out, lambda data: data == HF_CACHEDIR_TAG[1])
-        for place in HF_EMPTY:
+                _remove_record(root, f"{folder}/{HUB_DOWNLOAD}/{name}.metadata", out, _is_metadata)
+                _remove_record(root, f"{folder}/{HUB_DOWNLOAD}/{name}.lock", out, _is_empty)
+        _remove_record(root, f"{folder}/{HUB_GITIGNORE[0]}", out, lambda data: data == HUB_GITIGNORE[1])
+        _remove_record(root, f"{folder}/{HUB_CACHEDIR_TAG[0]}", out, lambda data: data == HUB_CACHEDIR_TAG[1])
+        for place in HUB_EMPTY:
             _remove_record(root, f"{folder}/{place}", out, _is_empty)
     for folder in (INGREDIENTS, INGREDIENTS_I7):
         _remove_record(root, f"{folder}/{LORA_MANIFEST}", out, is_retired_manifest)

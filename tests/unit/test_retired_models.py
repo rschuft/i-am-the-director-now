@@ -51,7 +51,7 @@ def _hub_records(root: Path, folder: str, name: str) -> tuple[Path, Path]:
                   data=f"{COMMIT}\n\"etag-of-{name}\"\n1763900000.123\n".encode())  # fmt: skip
     lock = _write(root, f"{folder}/.cache/huggingface/download/{name}.lock", data=b"")
     _write(root, f"{folder}/.cache/huggingface/.gitignore", data=b"*")
-    _write(root, f"{folder}/.cache/huggingface/CACHEDIR.TAG", data=retired.HF_CACHEDIR_TAG[1])
+    _write(root, f"{folder}/.cache/huggingface/CACHEDIR.TAG", data=retired.HUB_CACHEDIR_TAG[1])
     return meta, lock
 
 
