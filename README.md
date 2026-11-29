@@ -375,4 +375,5 @@ Measurements: [docs/build-provenance.md](docs/build-provenance.md).
   [models and LoRAs](docs/models.md), [HTTP API](docs/http-api.md), [third-party licenses](THIRD_PARTY.md),
   [rules for coding agents](AGENTS.md).
 - **Status**: version 0.1.0; S00-S13 complete, with the post-release slices listed in the work
-  packages. S14 (native NVFP4) and S15 (further tuning) are deferred.
+  packages. S14 (NVFP4 transformer files, kept 4-bit; see [models](docs/models.md)) is done; S15 (further
+  tuning) is deferred.

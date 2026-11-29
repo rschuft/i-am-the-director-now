@@ -248,17 +248,36 @@ from the file header; the slot report names the format):
 | `comfy scaled_fp8` | ComfyUI's older `scaled_fp8` marker + `scale_weight` |
 | `comfy int8_tensorwise convrot g256` (or without `convrot`) | ComfyUI INT8 layers (`comfy_quant` + `weight_scale`), e.g. the "INT8 ConvRot" community files |
 | `comfy asym_w4a8_int8 g16 convrot g256` | ComfyUI 4-bit layers (`comfy_quant` + `weight_codebook` / `weight_s_rel` / `weight_s_channel`), e.g. the "mixed w4a8 + int8" community transformers |
+| `comfy nvfp4` / `comfy nvfp4 (header config)` | NVFP4 layers: `weight` (U8, two 4-bit values a byte), `weight_scale` (FP8 block scales, one per 16 values), `weight_scale_2` (one F32), optional `input_scale`; configured by `comfy_quant` blobs (ComfyUI files) or only in the header (Lightricks' official NVFP4 file). Transformer slot only |
+| `prequant nvfp4` | The same NVFP4 tensors without any layer config (ltx-core's prequantized layout). Transformer slot only |
 
-Every format is decoded tensor by tensor, while the model loads, into the
+Settings → Models shows each candidate's format in plain words (for example "NVFP4 4-bit (ComfyUI nvfp4), kept 4-bit
+in memory"), or why it is refused.
+
+**NVFP4 is kept 4-bit.** Every other format is decoded while the model loads (below); an NVFP4 layer is not: it stays
+4-bit in the transformer's RAM and each layer is expanded only while it runs, so the file is never converted and the
+RAM the transformer holds is smaller (the official file: 20.0 GiB retained instead of 26.6 GiB). LoRAs on an NVFP4
+transformer (plain, an actor's, the identity hold's MSR adapter) are applied while rendering instead of being fused
+into the weights, which would lose most of their effect at 4 bits; their factors stay in RAM (about 2 GiB for MSR,
+about 13 GiB for a rank-768 plus a rank-128 LoRA), so with large LoRAs an NVFP4 transformer can use more RAM than the
+FP8 one. An NVFP4 file is used only when you pick it in the transformer's picker while another candidate works (a slot
+keeps what it used before); alone in a slot it is used.
+
+**The official NVFP4 file** (Lightricks/LTX-2.5, `diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors`,
+18.7 GB) is optional: Settings → Models → Video offers **Download** with its size (it needs the same Hugging Face
+sign-in and license as LTX-2.5); it goes to `.local\models\downloaded\video\ltx-2.5\transformer\` beside the BF16 file,
+and the transformer's picker then offers it. It never becomes the default and nothing downloads it on its own.
+
+Every format but NVFP4 is decoded tensor by tensor, while the model loads, into the
 downloaded component's dtypes; the render recipe (FP8 transformer, streamed text
 encoder) then runs unchanged. An INT8 text encoder is streamed from disk as INT8
 and decoded on the GPU, so each new prompt reads about 14 GB instead of 25 GB. A
 file whose format is not in the table is rejected with the format named, for
 example `uses an unsupported weight format: ...: ComfyUI quantization format
-'nvfp4' is not supported`; other ComfyUI formats (NVFP4, MXFP8, W4A4, W3A8/W5A8/W6A8),
+'mxfp8' is not supported`; other ComfyUI formats (MXFP8, W4A4, W3A8/W5A8/W6A8),
 per-row FP8 scales and GGUF weights are not read in this release. Layer configs that
-ComfyUI keeps in the file header (`_quantization_metadata`) are read when they say
-the same as the configs stored with the layers. A text encoder without its own
+ComfyUI keeps in the file header (`_quantization_metadata`) are read as ComfyUI reads
+them: a layer that also stores its config must say the same in both places. A text encoder without its own
 Gemma configuration (no `gemma_config` in the file header, e.g. a ComfyUI-layout
 text encoder) is built from the downloaded encoder's configuration and tokenizer
 with the override's weights, provided its weights match the downloaded encoder's
