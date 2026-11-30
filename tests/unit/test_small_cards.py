@@ -1,5 +1,5 @@
 """The image model on smaller graphics cards (post-S13 W51, ADR 0026): loaded whole where it fits, offloaded where only
-that fits (its parts placed on the GPU one at a time, slower, the same picture), refused where even that does not
+that fits (W54: its layers brought to the GPU one at a time, slower, the same picture), refused where even that does not
 fit; the host RAM an offloaded load holds; residency and the GPU hand-off; Generate and Fit; the plain texts.
 
 No GPU and no image model: the driver's CUDA calls are faked, the image-model child is the scripted fake of
@@ -34,9 +34,10 @@ OFFLOAD_NEED = stills.KLEIN_OFFLOAD_PEAK_GIB + stills.HEADROOM_GIB  # 11.9 GiB f
 
 
 def test_the_offload_figures_are_the_measured_ones() -> None:
-    """W51 run m1 (RTX 5090, nothing else on it, the user's klein LoRA fused, a 1344x784 edit): the card's use over an
-    offloaded load and edit rose by 10.36 GiB (whole: 19.83) and available host RAM fell by at most 17.12 GiB."""
-    assert stills.KLEIN_OFFLOAD_PEAK_GIB == math.ceil(10.358 * 10) / 10 == 10.4
+    """W54 (RTX 5090, nothing else on it, the official files, a 1344x784 edit; Fit and Generate traced under a 12 GiB
+    cap): layer by layer torch reserved at most 3.01 GiB, plus the child's CUDA context (W51 run m1: the card's use rose
+    by 10.36 GiB where torch reserved 9.74); available host RAM fell by at most 17.12 GiB (W51; W54 16.98)."""
+    assert stills.KLEIN_OFFLOAD_PEAK_GIB == math.ceil((3.01 + (10.36 - 9.74)) * 10) / 10 == 3.7
     assert stills.KLEIN_OFFLOAD_HOST_GIB == math.ceil((17.117 + 0.7) * 10) / 10 == 17.9
     assert stills.KLEIN_LOAD_PEAK_GIB == 20.7 and stills.HEADROOM_GIB == 1.5  # the whole load's, unchanged
     assert stills.offload_host_need_gib([]) == stills.HOST_FLOOR_GIB + stills.KLEIN_OFFLOAD_HOST_GIB == 23.9
@@ -48,10 +49,10 @@ def test_the_offload_figures_are_the_measured_ones() -> None:
     (30.0, 31.84, stills.WHOLE),  # ... then whole alone, as before
     (22.0, 24.0, None),  # a 24 GiB card busy: large enough for it whole, so never offloaded (W18, then whole)
     (14.45, 16.0, OFF),  # a 16 GiB card beside the worker: offloaded (measured 14.45 GiB free)
-    (11.0, 16.0, None),  # ... too little free beside the worker: no fit (W18 stops it) ...
-    (14.45, 16.0, OFF),  # ... then offloaded alone
-    (10.45, 12.0, None),  # a 12 GiB card (measured): below the offloaded need too
-    (6.45, 8.0, None),  # an 8 GiB card: too small even offloaded
+    (4.5, 16.0, None),  # ... too little free now (other programs use the card): no fit
+    (10.45, 12.0, OFF),  # a 12 GiB card (measured): offloaded (W54, layer by layer; W51's whole parts needed 11.9)
+    (6.45, 8.0, OFF),  # an 8 GiB card: offloaded too
+    (3.0, 4.0, None),  # a 4 GiB card: too small even offloaded
 ])  # fmt: skip
 def test_klein_loads_whole_where_it_fits_else_offloaded_on_a_small_card(free, total, mode) -> None:
     assert stills.device_mode(free, total) == mode
@@ -112,9 +113,9 @@ def test_the_child_loads_offloaded_only_when_the_host_ram_floor_survives_klein_s
     assert roomy["ok"] and roomy["mode"] == OFF and "host_short" not in roomy and built == [OFF]
     whole, built = _serve(tmp_path, monkeypatch, None, 18.86)  # whole: its RAM need is the app's check, as before
     assert whole["ok"] and "mode" not in whole and built == [stills.WHOLE]
-    # W51b, both short (12 GiB card, 10 GiB free; RAM as beside the worker): the card's memory decides, no host_short,
+    # W51b, both short (a 6 GiB card, 4.1 GiB free; RAM as beside the worker): the card's memory decides, no host_short,
     # so the app refuses without stopping the worker
-    both, built = _serve(tmp_path, monkeypatch, 12.0, 18.86)
+    both, built = _serve(tmp_path, monkeypatch, 6.0, 18.86)
     assert both["no_fit"] is True and "host_short" not in both and "mode" not in both and built == []
 
 
@@ -156,9 +157,9 @@ def test_a_short_host_ram_is_refused_in_plain_words_for_the_w18_rule(tmp_path) -
 
 
 @pytest.mark.parametrize("result, code, helps", [
-    ({"ok": False, "no_fit": True, "free_gib_before": 11.0, "total_gib": 16.0}, "memory", False),
-    ({"ok": False, "no_fit": True, "free_gib_before": 10.45, "total_gib": 12.0}, "memory", False),
-    ({"ok": False, "no_fit": True, "free_gib_before": 6.45, "total_gib": 8.0}, "card_too_small", True),
+    ({"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 16.0}, "memory", False),
+    ({"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 12.0}, "memory", False),
+    ({"ok": False, "no_fit": True, "free_gib_before": 3.0, "total_gib": 4.0}, "card_too_small", True),
     ({"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}, "memory", True),  # a large card: W18
 ])  # fmt: skip
 def test_only_a_refusal_a_worker_stop_can_fix_asks_for_it(tmp_path, result, code, helps) -> None:
@@ -192,9 +193,9 @@ def test_the_card_s_size_says_whether_pictures_take_longer(tmp_path) -> None:
 OFFLOADED = _offloaded()
 SHORT_RAM = {"ok": False, "no_fit": True, "free_gib_before": 14.45, "total_gib": 16.0, "mode": OFF,
              "host_short": {"avail_gib": 18.86, "need_gib": 24.6}}  # fmt: skip
-CROWDED_SMALL = {"ok": False, "no_fit": True, "free_gib_before": 11.0, "total_gib": 16.0}
-BUSY_12 = {"ok": False, "no_fit": True, "free_gib_before": 10.45, "total_gib": 12.0}
-TOO_SMALL = {"ok": False, "no_fit": True, "free_gib_before": 6.45, "total_gib": 8.0}
+CROWDED_SMALL = {"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 16.0}
+BUSY_12 = {"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 12.0}
+TOO_SMALL = {"ok": False, "no_fit": True, "free_gib_before": 3.0, "total_gib": 4.0}
 WHOLE_BESIDE = {"ok": True, "load_s": 19.0, "seconds": 1.7, "free_gib_before": 30.26, "total_gib": 31.82,
                 "idle": {"allocated_gib": 14.95, "reserved_gib": 14.96, "free_gib": 15.11}}  # fmt: skip
 CROWDED = {"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}
@@ -208,8 +209,8 @@ CROWDED = {"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31
     # W51b: on a small card the card's memory short now is refused without stopping the worker (it holds about 0 VRAM
     # idle, so its stop cannot make room); the page says to close other programs that use the graphics card
     (16.0, [CROWDED_SMALL], 0, "failed", stills.MEMORY),  # VRAM short (with or without the host RAM short too)
-    (12.0, [BUSY_12], 0, "failed", stills.MEMORY),  # the card holds it, the desktop's use does not (measured)
-    (8.0, [TOO_SMALL], 0, "failed", stills.CARD_TOO_SMALL),  # too small even offloaded: the worker keeps serving
+    (12.0, [BUSY_12], 0, "failed", stills.MEMORY),  # the card holds it, other programs' use now does not
+    (4.0, [TOO_SMALL], 0, "failed", stills.CARD_TOO_SMALL),  # too small even offloaded: the worker keeps serving
 ])  # fmt: skip
 def test_an_edit_runs_whole_or_offloaded_beside_the_worker_or_after_it_stops(tmp_path, card, results, stops, state,
                                                                             code) -> None:  # fmt: skip
@@ -452,6 +453,53 @@ def test_the_driver_s_render_loads_whole_when_it_fits_else_offloaded(tmp_path, m
     assert kinds[0]["event"] == "host_short" and kinds[0]["avail_gib"] == 18.86 and kinds[0]["need_gib"] == 23.9
 
 
+def test_an_offloaded_klein_runs_layer_by_layer(monkeypatch) -> None:
+    """W54: offloaded, diffusers' sequential CPU offload brings each layer's weights to the GPU while it runs. W51's
+    model CPU offload placed whole parts in its own order, so the text encoder stayed on the GPU while the VAE encoded
+    Fit's canvas and the whole transformer through the denoising, and Fit ran out of a 12 GiB card. Whole: as before."""
+    import sys
+    import types
+
+    from i_am_the_director_now.imagegen import driver
+
+    calls: list = []
+
+    class Pipe:
+        transformer = None
+
+        def enable_sequential_cpu_offload(self, **kw) -> None:  # noqa: ANN003
+            calls.append(("sequential", kw))
+
+        def enable_model_cpu_offload(self, **kw) -> None:  # noqa: ANN003
+            calls.append(("model", kw))
+
+        def set_progress_bar_config(self, **kw) -> None:  # noqa: ANN003
+            pass
+
+    class Pipeline:
+        @staticmethod
+        def from_pretrained(folder, **kw) -> Pipe:  # noqa: ANN001, ANN003
+            calls.append(("placed", kw.get("device_map"), kw["transformer"], kw["text_encoder"]))
+            return Pipe()
+
+    fake = types.ModuleType("diffusers")
+    fake.Flux2KleinPipeline = Pipeline
+    fake.Flux2Transformer2DModel = object
+    monkeypatch.setitem(sys.modules, "diffusers", fake)
+    monkeypatch.setattr(driver, "klein_transformer", lambda folder, events, device: f"transformer@{device}")
+    monkeypatch.setattr(driver, "klein_text_encoder", lambda folder, events, device: f"text_encoder@{device}")
+    monkeypatch.setattr(driver, "elsewhere", lambda model, extra, dtype, device: {})
+    monkeypatch.setattr(driver, "part", lambda model, name: Path("klein") / name)
+    monkeypatch.setattr(driver, "memory", lambda: {})
+    events = type("E", (), {"emit": lambda self, *a, **k: None})()
+    job = {"model": {"layout": "diffusers"}, "loras": []}
+    driver.Flux2Klein(job, events, offload=True)
+    assert calls == [("placed", None, "transformer@cpu", "text_encoder@cpu"), ("sequential", {"device": "cuda"})]
+    calls.clear()
+    driver.Flux2Klein(job, events)
+    assert calls == [("placed", "cuda", "transformer@cuda", "text_encoder@cuda")]
+
+
 def test_the_offloaded_lora_sum_is_made_where_it_is_asked_and_is_the_same(tmp_path, real_matplotlib) -> None:
     """The offloaded klein keeps its weights on the CPU and sums each LoRA update on the GPU (``compute``), so its fused
     weights are the whole load's; on a machine without a GPU the same sum on the CPU is the default's bit for bit."""
@@ -475,11 +523,11 @@ def test_the_offloaded_lora_sum_is_made_where_it_is_asked_and_is_the_same(tmp_pa
 
 
 def test_the_slow_texts_name_the_fact_in_plain_words() -> None:
-    texts = [*start_jobs.SLOW_LABELS.values(), stills.card_too_small_text(8.0), stills.vram_busy_text(10.45, 12.0),
+    texts = [*start_jobs.SLOW_LABELS.values(), stills.card_too_small_text(4.0), stills.vram_busy_text(4.5, 12.0),
              stills.host_busy_text(18.86, 24.6)]  # fmt: skip
     for text in texts:
         lowered = text.lower()
-        for word in ("klein", "flux", "gib", "vram", "offload", "cpu", "ram", "headroom", "10.4", "11.9", "cuda"):
+        for word in ("klein", "flux", "gib", "vram", "offload", "cpu", "ram", "headroom", "3.7", "5.2", "cuda"):
             assert word not in lowered.replace("program", ""), (word, text)
     assert start_jobs.SLOW_LABELS["small"] == "Making the picture (this card is small, so it takes longer)"
-    assert stills.card_too_small_text(8.0).endswith("needs about 12 GB; upload a picture instead")
+    assert stills.card_too_small_text(4.0).endswith("needs about 6 GB; upload a picture instead")

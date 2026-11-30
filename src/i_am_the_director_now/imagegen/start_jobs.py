@@ -144,7 +144,7 @@ LABELS = {
     "failed": "Failed",
     "cancelled": "Cancelled",
 }
-# W51: the picture is made with the image model offloaded (its parts placed on the GPU one at a time): slower. The
+# W51: the picture is made with the image model offloaded (W54: its layers brought to the GPU one at a time): slower. The
 # label names the fact: a card too small for the whole model, or (a larger card) too little of it free now.
 SLOW_LABELS = {"small": "Making the picture (this card is small, so it takes longer)",
                "busy": "Making the picture (other programs use the graphics card's memory, so it takes longer)"}

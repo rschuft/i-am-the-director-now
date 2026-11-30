@@ -40,8 +40,14 @@ LoRA weight the transformer does not have fails the job. W52 removed the other i
 **Smaller cards** (W51, ADR 0026). klein loads whole when its load peak plus the headroom fits the card's free memory
 (as the measurement-only cap makes it look, ``inference/vram_cap.py``); otherwise it may load **offloaded**: the same
 positional fill into host RAM instead of the GPU, its LoRAs summed on the GPU one weight at a time and stored back on the
-CPU, then diffusers' standard ``enable_model_cpu_offload`` places the text encoder, the transformer and the VAE on the
-GPU one at a time (no quantization, no conversion). ``serve`` chooses with ``still.device_mode`` (offloaded only on a
+CPU, then diffusers' standard ``enable_sequential_cpu_offload`` brings each layer's weights to the GPU while that layer
+runs (no quantization, no conversion). W54 replaced W51's whole-part offload (``enable_model_cpu_offload``), which
+placed the text encoder, the transformer and the VAE on the GPU whole, in its declared order (text encoder,
+transformer, VAE) and not the order the pipeline runs them in (text encoder, the VAE encoding the job's pictures, the
+transformer, the VAE decoding): the text encoder (7.6 GiB) stayed on the GPU while the VAE encoded Fit's canvas, and
+even without that the whole transformer (7.3 GiB) plus Fit's denoising (the canvas's tokens beside the picture's) left
+too little of a 12 GiB card; layer by layer the job peaks at about 3 GiB, the same pictures bit for bit, about as fast
+with klein's 4 steps. ``serve`` chooses with ``still.device_mode`` (offloaded only on a
 card too small for it whole, and only when the floor plus the offloaded load's host need is available, else ``no_fit``
 with ``host_short``); ``render`` (Generate and Fit, the GPU theirs alone) loads whole when it fits, else offloaded, and
 fails with a ``host_short`` event when the host RAM is short.
@@ -309,8 +315,8 @@ def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device:
 
 class Flux2Klein:
     """flux2-klein: the whole pipeline on the GPU (see the module); W51 ``offload``: the parts filled into host RAM
-    instead and placed on the GPU one at a time by diffusers' standard model CPU offload (a card too small for the
-    whole pipeline: the same weights and the same steps, slower)."""
+    instead and brought to the GPU layer by layer by diffusers' standard sequential CPU offload (W54; a card too small
+    for the whole pipeline: the same weights and the same steps)."""
 
     def __init__(self, job: dict[str, Any], events: Events, *, offload: bool = False) -> None:
         import torch
@@ -336,8 +342,8 @@ class Flux2Klein:
         self.fused = 0  # the weights the job's LoRAs changed (reported by serve)
         if job.get("loras"):  # fused into the built BF16 transformer (offloaded: summed on the GPU, kept on the CPU)
             self.fused = fuse_loras(pipe.transformer, job["loras"], events, compute="cuda" if offload else None)
-        if offload:
-            pipe.enable_model_cpu_offload(device="cuda")
+        if offload:  # W54: layer by layer (see the module), not whole parts
+            pipe.enable_sequential_cpu_offload(device="cuda")
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
         events.emit("loaded", part="pipeline", **memory())

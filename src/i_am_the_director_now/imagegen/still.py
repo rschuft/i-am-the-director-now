@@ -34,8 +34,9 @@ Every still's choice and figures are returned for the render's recipe record.
 **Smaller cards** (W51, the project owner, 2026-11-30: "allow for slower processing on small cards"; ADR 0026). The
 child's fit check chooses how klein loads (:func:`device_mode`): **whole** when it fits now (unchanged); on a card
 large enough for it whole when nothing else uses it, no fit beside other work (the keyframe edit's W18 rule stops
-the worker, then it loads whole, as before); on a card too small for that, **offloaded** (diffusers' standard model
-CPU offload: its parts kept in host RAM and placed on the GPU one at a time, the same picture, slower) when its offload
+the worker, then it loads whole, as before); on a card too small for that, **offloaded** (diffusers' standard
+sequential CPU offload since W54: its weights kept in host RAM and brought to the GPU layer by layer, the same picture,
+slower) when its offload
 peak (:data:`KLEIN_OFFLOAD_PEAK_GIB`) plus the headroom fits now, beside the idle worker when there is room, else no
 fit, refused in plain words without stopping the worker (W51b: the idle worker holds about 0 VRAM, so its stop cannot
 make room on the card); below even the offload peak a plain refusal (:data:`CARD_TOO_SMALL`). An offloaded load holds
@@ -131,15 +132,22 @@ LTX_RENDER_GIB_LARGE = 15.3  # sizes above 768x448, not measured beside klein: R
 LTX_WORKER_GIB = 2.6
 # W51 (the project owner, 2026-11-30: "allow for slower processing on small cards"; ADR 0026): on a card whose whole
 # memory is below KLEIN_LOAD_PEAK_GIB + HEADROOM_GIB, klein loads OFFLOADED: its parts are kept in host RAM and placed on
-# the GPU one at a time (diffusers' standard model CPU offload), slower but the same picture (bit for bit, measured).
+# the GPU layer by layer while each layer runs (W54: diffusers' standard sequential CPU offload; W51's model CPU offload
+# placed whole parts), the same picture (bit for bit, measured).
 # Measured on the RTX 5090 with nothing else on it (W51 run m1: the product's KleinStills over the real serve child, a
 # 1344x784 keyframe edit with the user's 0.34 GiB klein LoRA fused, nvidia-smi every 0.1 s, host RAM every 0.1 s; two
-# offloaded loads and two whole ones): KLEIN_OFFLOAD_PEAK (device) = the card's used memory over the load and the edit
-# minus its use before the child started: 10.36 GiB both times (torch reserved 9.74, the rest its CUDA context; whole:
-# 19.83 GiB, torch 19.22), rounded up to 0.1. KLEIN_OFFLOAD_HOST (host RAM) = the fall in available RAM over the load and
-# the edit, 16.97-17.12 GiB (klein's weights held in RAM), plus HR's 0.7 GiB margin, rounded up to 0.1; the LoRA's
+# offloaded loads and two whole ones): the card's used memory over the load and the edit minus its use before the child
+# started was 10.36 GiB (torch reserved 9.74, so 0.62 GiB is the child's CUDA context; whole: 19.83 GiB, torch 19.22).
+# W54 (the same measurement on the official files, no LoRA; Fit and Generate traced phase by phase in the image child
+# under a 12 GiB cap): whole parts kept the 7.6 GiB text encoder on the GPU while the VAE encoded a picture (Fit's canvas,
+# an edit's reference) and the 7.3 GiB transformer whole through the denoising, so Fit ran out of a 12 GiB card; layer by
+# layer torch reserved at most 3.01 GiB (an edit: 3.01, alloc 2.44; Fit 2.97; Generate 3.01: the VAE's decode at
+# about a megapixel is the peak now), which the card's 0.1 s samples (2.32-2.54 GiB) catch only partly.
+# KLEIN_OFFLOAD_PEAK (device) = that torch peak plus the context, 3.01 + 0.62, rounded up to 0.1.
+# KLEIN_OFFLOAD_HOST (host RAM) = the fall in available RAM over the load and the edit, W51 16.97-17.12 GiB (klein's
+# weights held in RAM; W54 layer by layer 16.95-16.98), plus HR's 0.7 GiB margin, rounded up to 0.1; the LoRA's
 # own term (LORA_HOST_FACTOR) is still added on top, so the need is conservative.
-KLEIN_OFFLOAD_PEAK_GIB = 10.4
+KLEIN_OFFLOAD_PEAK_GIB = 3.7
 KLEIN_OFFLOAD_HOST_GIB = 17.9
 WHOLE, OFFLOAD = "whole", "offload"  # how the child loaded klein (its RESULT's ``mode``)
 RESIDENT, UNLOAD = "resident", "unload"

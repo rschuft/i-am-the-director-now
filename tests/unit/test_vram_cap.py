@@ -124,8 +124,11 @@ def test_the_image_model_checks_and_caps_against_the_capped_card(tmp_path, monke
     # W51: 14 GiB free on a 16 GiB card (too small for it whole): offloaded, capped to free - headroom
     small = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 16.0})
     assert small["ok"] and small["mode"] == "offload" and small["fractions"] == [pytest.approx(12.5 / 32), "offload"]
-    # 10 GiB free on a 12 GiB card: below the offloaded need (10.4 + 1.5 GiB) too
-    tiny = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 12.0})
+    # W54: 10 GiB free on a 12 GiB card: offloaded too (layer by layer it needs 3.7 + 1.5 GiB)
+    twelve = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 12.0})
+    assert twelve["ok"] and twelve["mode"] == "offload" and twelve["fractions"] == [pytest.approx(8.5 / 32), "offload"]
+    # 4 GiB free on a 6 GiB card: below the offloaded need
+    tiny = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 6.0})
     assert tiny.get("no_fit") is True and "mode" not in tiny and tiny["fractions"] == []
 
 

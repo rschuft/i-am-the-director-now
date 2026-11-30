@@ -340,7 +340,7 @@ def test_gpu_memory_says_what_the_app_does_on_the_card(tmp_path) -> None:
     assert _card(root, whole).detail.split(": ", 1)[1] == no_training.detail.split(": ", 1)[1]  # whole at its need
     refused = _card(root, parts - 0.01)
     assert refused.status == WARN
-    assert (": changing a picture with the image model needs about 12 GB, so it is refused on this card: upload a "
+    assert (": changing a picture with the image model needs about 6 GB, so it is refused on this card: upload a "
             "picture instead; training an actor") in refused.detail  # fmt: skip
     assert "in parts" not in refused.detail
     assert "in parts" in _card(root, parts).detail  # at the offload need: in parts, not refused

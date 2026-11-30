@@ -310,7 +310,7 @@ def gpu_memory_notes(total_gib: float) -> list[str]:
 
     notes = []
     if still.card_too_small(total_gib):
-        notes.append(f"changing a picture with the image model needs about {still.gb(math.ceil(still.offload_need_gib()))} "
+        notes.append(f"changing a picture with the image model needs about {math.ceil(still.offload_need_gib())} "
                      "GB, so it is refused on this card: upload a picture instead")  # fmt: skip
     elif still.small_card(total_gib):
         notes.append("the image model loads in parts on this card, so its pictures take longer")

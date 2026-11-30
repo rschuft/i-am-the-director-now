@@ -116,3 +116,42 @@ The stills port gained `offloaded` and `small_card` (`application/runtime_ports.
 W51b re-measured on the RTX 5090: under a 12 GiB cap the edit was refused in 2.0 s with the worker still serving and the
 continuation took 19.4 s (warm); under a 16 GiB cap the edit was again made offloaded after the W18 stop for host RAM
 (30.7 s; 14.45 GiB free on the card, 18.7 GiB RAM available, 24.6 needed), the same PNG bytes.
+
+## Amended by W54 (2026-11-30): offloaded layer by layer
+
+Fit ran out of memory under a 12 GiB cap where Generate fitted. Traced phase by phase in the image child (torch's peak
+per phase, the official files, Fit's 1328x768 outpaint canvas, the cap's allocator limit 8.45 GiB): model CPU offload
+places whole parts in its declared order (text encoder, transformer, VAE), but the pipeline runs the text encoder, then
+the VAE's encode of the job's pictures, then the transformer, then the VAE's decode, so the 7.6 GiB text encoder stayed
+on the GPU while the VAE encoded Fit's canvas (8.24 GiB allocated when it ran out; under 16 GiB that phase peaked at
+9.21 allocated, 9.59 reserved). An edit's reference picture takes the same path; Generate without pictures does not
+(7.83 GiB). Moving the text encoder off before the encode was measured too: it removed that peak, but the denoising
+with the whole 7.3 GiB transformer and Fit's doubled sequence (the canvas's tokens beside the picture's) still peaked
+at 8.31 GiB allocated, and with the allocator's fragments Fit again ran out under the 12 GiB cap.
+
+Chosen now: diffusers' standard **sequential CPU offload** (`enable_sequential_cpu_offload`), each layer's weights
+brought to the GPU while it runs, in place of model CPU offload; nothing else changes (the same fit checks, the same
+host RAM, the same residency rules). The option set aside above as "not needed" is needed for Fit on a 12 GiB card, and
+with klein's 4 steps it is about as fast. Torch now peaks at 3.01 GiB reserved (the VAE's decode at about a megapixel;
+an edit 2.44 allocated, Fit 2.36, Generate 2.43), so `KLEIN_OFFLOAD_PEAK_GIB` is 3.7 (that peak plus the child's
+0.62 GiB CUDA context, W51's card use minus its torch peak; the card's 0.1 s samples, 2.3-2.5 GiB, miss the decode's
+short peak). A card is too small for the image model below 5.2 GiB (the refusal says "about 6 GB"); a 12 GiB card
+now loads it offloaded. Available host RAM fell by 16.95-16.98 GiB over an offloaded load and edit (W51: 16.97-17.12),
+so `KLEIN_OFFLOAD_HOST_GIB` stays 17.9. A resident offloaded klein idles with 0.73 GiB reserved besides its context
+(model CPU offload: 0.03).
+
+Measured on the RTX 5090 (official files, no image LoRA but Fit's outpaint LoRA, the same seeds; an opening, the
+end-picture edit of its last frame, a continuation, then Generate and Fit; "alone" = Generate and Fit without the
+video run before them):
+
+| Card (capped) | End-picture edit | Generate | Fit | Torch peak offloaded | Pictures |
+|---|---|---|---|---|---|
+| 32 GB | whole beside the worker, 23.2 s | whole, 25.0 s (alone 13.5 s) | whole, 12.5 s (alone 14.8 s) | (whole as before) | edit `3657abc5`, Generate `36502ae2`, Fit `1cc1d091` |
+| 16 GiB | offloaded after the W18 stop for host RAM, 26.0 s (load 13.6 s, edit 4.9 s; model CPU offload 6.5-6.9 s per edit) | 25.1 s (alone 17.5 s; model CPU offload 18.6 s) | 17.9 s (alone 21.6 s; model CPU offload 21.7 s) | 3.01 GiB reserved (model CPU offload: Fit 9.71) | the same bytes |
+| 12 GiB | offloaded after the W18 stop for host RAM, 25.9 s (was refused: 11.9 GiB needed) | 29.6 s (alone 17.6 s; model CPU offload 16.6 s) | 21.0 s (alone 21.1 s; model CPU offload: ran out of memory) | 3.01 GiB reserved | the same bytes |
+
+The videos were the same bit for bit at every cap; at 16 and 12 GiB the continuation after the edit loaded the worker
+again (73-74 s). The whole (32 GB) path is unchanged code.
+
+Confirmation: `tests/unit/test_small_cards.py::test_an_offloaded_klein_runs_layer_by_layer`,
+`tests/unit/test_small_cards.py::test_the_offload_figures_are_the_measured_ones`.
