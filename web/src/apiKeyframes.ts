@@ -63,6 +63,7 @@ export interface KeyframeJob {
   state: "waiting" | "directing" | "editing" | "rendering" | "done" | "failed";
   error: string | null;
   error_code?: string | null; // W48b2: "card_too_small" (the graphics card is too small for the image model)
+  slow?: boolean; // W51: the edit loads the image model offloaded (a small card): it takes longer
   result: (KeyframeView & Partial<PreviewResult>) | null;
   seed: number | null;
 }

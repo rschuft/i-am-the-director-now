@@ -26,7 +26,7 @@ packages require, or what a measurement showed; where nothing was measured it sa
 | OS | Windows x64 (verified: Windows 11). Setup uses the Windows Python launcher `py`, and `uv.lock` is resolved for Windows x64 only |
 | GPU | An NVIDIA card with CUDA. The app's PyTorch build (2.13.0 with CUDA 13.2) carries code for compute capability 7.5 to 12.0 (Turing, RTX 20 series, and newer); CUDA 13 no longer supports older cards. Only the RTX 5090 (12.0) is verified; other generations are *untested* |
 | GPU driver | An NVIDIA driver of the R580 branch or newer: the minimum NVIDIA lists for CUDA 13.x applications (CUDA 13.2 release notes, "minor version compatibility"). No CUDA toolkit is needed: the CUDA runtime comes with PyTorch |
-| Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 16 GiB; edits with the image model need 22.2 GiB free |
+| Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 12 GiB; the image model works with 16 GiB, more slowly |
 | RAM | About 64 GB (the video worker keeps about 27 GiB of model weights in RAM; the doctor warns below 60 GiB) |
 | Disk | About 80 GB for the default download: the models 75.7 GB (the director 4.2 GB, LTX-2.5 71.1 GB, the segment-length model, BiRefNet 0.4 GB, the face detector) and `.venv` 3.6 GB. The optional models add up to 76.8 GB more (the image model 16 GB with its outpaint LoRA, the LoRA training transformer 42 GB, the NVFP4 transformer 18.7 GB). Scenes are kept under 2 GiB. The doctor and *Settings* → *Storage* show the real numbers |
 | PowerShell | PowerShell 7 (`pwsh`); the scripts require it |
@@ -47,18 +47,22 @@ packages require, or what a measurement showed; where nothing was measured it sa
   the GPU worker").
 
 **Smaller cards.** A measurement on the RTX 5090 capped the memory the app may use (a test setting) and ran an
-opening and one continuation (768x448, 5 s each) and one end-picture edit with the image model:
+opening and one continuation (768x448, 5 s each), one end-picture edit with the image model, and one *Generate* and one
+*Fit* (outpaint) with it. The image model (FLUX.2 [klein]) needs about 22 GB free to load whole; on a card with less it
+is loaded in parts, one at a time, which is slower but makes the same picture (bit for bit, measured):
 
-| Card memory (capped) | Opening and continuation | End-picture edit (FLUX.2 [klein]) |
-|---|---|---|
-| 32 GB (not capped) | rendered; at most 26.1 GiB in use on the card (the image model beside the video model) | made |
-| 24 GiB | rendered, the same video bit for bit | made (22.45 GiB free when it loaded, the desktop using 1.55 GiB); the app then released the image model before the continuation |
-| 16 GiB | rendered, the same video bit for bit (12.2 GiB in use at most) | refused in plain words: the card has 16 GB and changing a picture needs about 23 GB, so upload a picture instead. The video model kept running, so the continuation took 20 s (before this was fixed, the app stopped the video model first for nothing and the continuation loaded it again: 87 s) |
+| Card memory (capped) | Opening and continuation | End-picture edit | *Generate* / *Fit* |
+|---|---|---|---|
+| 32 GB (not capped) | rendered; continuation 20 s | made beside the video model in 23 s | made in 24 s / 12 s |
+| 24 GiB | rendered, the same video bit for bit | made (an earlier measurement) | *untested* |
+| 16 GiB | rendered, the same video bit for bit | made in 32-34 s. With 64 GB of RAM the image model does not fit in the computer's memory beside the video model, so the app stops the video model first and the next segment loads it again: that continuation took 90-95 s instead of 20 s | made in 34 s / 21 s |
+| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | refused in plain words: with the desktop's own use 10 GB stay free and changing a picture needs about 12 GB. The app stops the video model first, so the next segment loads it again (90 s) | *Generate* made in 34 s; *Fit* ran out of memory, refused in plain words |
 
-So 16 GB of video memory was enough for video at 768x448, and an image-model edit needs 22.2 GiB free when the
-image model loads: a 24 GB card if little else uses it. A capped 5090 is not a slower card: a real card with less memory is also slower, which the measurement cannot show. Larger
-sizes, longer segments, LoRA training and *Generate* / *Fit* were not measured on less memory and are *untested*
-there.
+While a picture is made this way, its status line says so ("this card is small, so it takes longer"). A card below
+about 12 GB is refused in plain words without stopping the video model. A capped 5090 is not a slower card: a real card
+with less memory is also slower, which the measurement cannot show. Larger sizes, longer segments and LoRA training
+were not measured on less memory and are *untested* there; a Qwen-Image-Edit model of your own loads as before
+(*untested* on less memory).
 
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor

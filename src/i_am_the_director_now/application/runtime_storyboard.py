@@ -64,6 +64,7 @@ class _BeatPicture:
     state: str = WAITING
     after: int | None = None  # the earlier beat (1-based) whose picture it waits for
     loading: bool = False  # the image model was not loaded when it started
+    slow: bool = False  # W51: the image model loads offloaded (a small card): the picture takes longer
     error: str | None = None
     error_code: str | None = None  # W48b2: the edit's own (``still.CARD_TOO_SMALL``: the card is too small for it)
     job_id: str | None = None
@@ -74,8 +75,8 @@ class _BeatPicture:
         return f"picture:{self.token}"
 
     def view(self) -> dict[str, Any]:
-        return {"state": self.state, "after": self.after, "loading": self.loading, "error": self.error,
-                "error_code": self.error_code}
+        return {"state": self.state, "after": self.after, "loading": self.loading, "slow": self.slow,
+                "error": self.error, "error_code": self.error_code}
 
 
 class _Superseded(Exception):
@@ -804,6 +805,7 @@ class StoryboardMixin:
             task.state = MAKING
             stills = self.stills
             task.loading = stills is not None and not or_cannot(stills.resident, True)
+            task.slow = stills is not None and or_cannot(stills.small_card, False)
             self._picture_changed()
             job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=task.scope == sb.NEW,
                                            size=task.size, scene_epoch=self._board_epoch(task))  # fmt: skip

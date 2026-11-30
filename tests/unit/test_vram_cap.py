@@ -84,8 +84,8 @@ def _serve(tmp_path, monkeypatch, fit: dict) -> dict:
     class Runner:
         fused = 0
 
-        def __init__(self, job, events) -> None:  # noqa: ANN001
-            pass
+        def __init__(self, job, events, *, offload: bool = False) -> None:  # noqa: ANN001
+            fractions.append("offload" if offload else "whole")
 
     fractions: list[float] = []
     monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
@@ -111,13 +111,22 @@ def test_the_image_model_checks_and_caps_against_the_capped_card(tmp_path, monke
     fit = {"headroom_gib": 1.5, "load_peak_gib": 20.7}
     real = _serve(tmp_path, monkeypatch, fit)  # 30 of 32 GiB free: klein loads, capped to free - headroom
     assert real["ok"] and real["free_gib_before"] == 30.0 and real["total_gib"] == 32.0 and "vram_cap_gib" not in real
-    assert real["fractions"] == [pytest.approx(28.5 / 32)] and real["idle"]["free_gib"] == 30.0
+    assert real["fractions"] == [pytest.approx(28.5 / 32), "whole"] and real["idle"]["free_gib"] == 30.0
+    assert "mode" not in real  # the RESULT as before W51
     big = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 26.0})  # 24 GiB free on a 26 GiB card: it fits
     assert big["ok"] and big["free_gib_before"] == 24.0 and big["total_gib"] == 26.0 and big["card_free_gib"] == 30.0
-    assert big["fractions"] == [pytest.approx(22.5 / 32)] and big["idle"]["free_gib"] == 24.0
-    for cap in (24.0, 16.0):  # 22 / 14 GiB free: below its 20.7 GiB load peak plus the 1.5 GiB headroom
-        small = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": cap})
-        assert small.get("no_fit") is True and small["free_gib_before"] == cap - 2 and small["fractions"] == []
+    assert big["fractions"] == [pytest.approx(22.5 / 32), "whole"] and big["idle"]["free_gib"] == 24.0
+    # 22 GiB free on a 24 GiB card: below its 20.7 GiB load peak plus the 1.5 GiB headroom, but the card holds it whole
+    # alone, so no fit (the W18 rule stops the video worker, then it loads whole)
+    busy = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 24.0})
+    assert busy.get("no_fit") is True and busy["free_gib_before"] == 22.0 and busy["fractions"] == []
+    assert "mode" not in busy
+    # W51: 14 GiB free on a 16 GiB card (too small for it whole): offloaded, capped to free - headroom
+    small = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 16.0})
+    assert small["ok"] and small["mode"] == "offload" and small["fractions"] == [pytest.approx(12.5 / 32), "offload"]
+    # 10 GiB free on a 12 GiB card: below the offloaded need (10.4 + 1.5 GiB) too
+    tiny = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 12.0})
+    assert tiny.get("no_fit") is True and "mode" not in tiny and tiny["fractions"] == []
 
 
 def test_klein_is_told_the_cap_only_when_it_is_set(tmp_path, monkeypatch) -> None:

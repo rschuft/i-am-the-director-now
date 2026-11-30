@@ -39,6 +39,7 @@ export interface PictureState {
   state: "waiting" | "describing" | "making" | "made" | "failed";
   after: number | null; // the earlier beat whose picture it waits for
   loading: boolean; // the image model was not loaded yet
+  slow?: boolean; // W51: the image model loads offloaded (a small card): the picture takes longer
   error: string | null;
   error_code?: string | null; // W48b2: "card_too_small" (the graphics card is too small for the image model)
 }

@@ -47,6 +47,15 @@ target PC); torch is capped at the GPU's total minus ``headroom_gib`` so that mu
   before its FP8 cast, each ``W += strength * alpha / rank * B @ A``. A job's ``scheduler`` (a fast-sampling LoRA's
   config) replaces the folder's scheduler config.
 
+**Smaller cards** (W51, ADR 0026). klein loads whole when its load peak plus the headroom fits the card's free memory
+(as the measurement-only cap makes it look, ``inference/vram_cap.py``); otherwise it may load **offloaded**: the same
+positional fill into host RAM instead of the GPU, its LoRAs summed on the GPU one weight at a time and stored back on the
+CPU, then diffusers' standard ``enable_model_cpu_offload`` places the text encoder, the transformer and the VAE on the
+GPU one at a time (no quantization, no conversion). ``serve`` chooses with ``still.device_mode`` (offloaded only on a
+card too small for it whole, and only when the floor plus the offloaded load's host need is available, else ``no_fit``
+with ``host_short``); ``render`` (Generate and Fit, the GPU theirs alone) loads whole when it fits, else offloaded, and
+fails with a ``host_short`` event when the host RAM is short. Qwen-Image-Edit loads as before (``OFFLOAD_FAMILIES``).
+
 **Parts.** A job's model may be an overlay (``imagegen/detect.py``): its ``parts`` name the folder each
 part comes from (``overrides\\image\\<model>\\<part>`` or the system copy's); every part is read from there
 (:func:`part`). The pipeline's other components (VAE, tokenizer, scheduler) load from the ``model_index.json``
@@ -65,6 +74,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.imagegen.detect import part_path
+from i_am_the_director_now.imagegen.still import OFFLOAD, WHOLE, device_mode, offload_host_need_gib
 from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.training.driver import Events, memory
 
@@ -94,13 +104,22 @@ def _strip(key: str, prefixes: tuple[str, ...]) -> str:
     return key
 
 
-def cap_vram(headroom_gib: float) -> dict[str, float]:
+def cap_vram(headroom_gib: float, cap: float | None = None) -> dict[str, float]:
+    """Cap torch's allocator so ``headroom_gib`` stays free: on the whole card; W51 under the measurement-only VRAM cap
+    (``cap`` GiB, ``inference/vram_cap.py``), on what the capped card has free now, and the card's size is the capped
+    one."""
     import torch
 
     total = torch.cuda.get_device_properties(0).total_memory
-    fraction = max(0.1, (total - headroom_gib * 2**30) / total)
+    if cap is None:
+        fraction = max(0.1, (total - headroom_gib * 2**30) / total)
+        torch.cuda.set_per_process_memory_fraction(fraction, 0)
+        return {"vram_total_gib": round(total / 2**30, 2), "vram_cap_gib": round(total * fraction / 2**30, 2)}
+    card_free, card_total = torch.cuda.mem_get_info()
+    free_g, total_g = vram_cap.capped_free(card_free / 2**30, card_total / 2**30, cap)
+    fraction = max(0.01, min(1.0, (free_g - headroom_gib) * 2**30 / total))
     torch.cuda.set_per_process_memory_fraction(fraction, 0)
-    return {"vram_total_gib": round(total / 2**30, 2), "vram_cap_gib": round(total * fraction / 2**30, 2)}
+    return {"vram_total_gib": total_g, "vram_cap_gib": round(total * fraction / 2**30, 2), "card_cap_gib": cap}
 
 
 def lora_deltas(path: str, strength: float, alpha: float | None) -> dict[str, tuple[Any, Any, float]]:
@@ -159,10 +178,12 @@ def klein_lora_deltas(path: str, strength: float, alpha: float | None) -> dict[s
 
 
 def fuse_loras(model: Any, loras: list[dict[str, Any]], events: Events,
-               deltas_of: Any = klein_lora_deltas) -> int:  # fmt: skip
+               deltas_of: Any = klein_lora_deltas, compute: Any = None) -> int:  # fmt: skip
     """Fuse ``loras`` into the built ``model``'s weights in place (FLUX.2 [klein]): every target is
     checked first (a weight the model does not have, or of another shape, fails before anything changes); then each
-    ``W += B @ A`` in FP32, stored back in the weight's dtype. Returns the number of weights fused."""
+    ``W += B @ A`` in FP32, stored back in the weight's dtype. Returns the number of weights fused. ``compute``: where
+    the sum is made (None: on the weight's own device; W51's offloaded klein, kept on the CPU, sums on the GPU, one
+    weight at a time, so its fused weights are the whole load's bit for bit)."""
     import torch
 
     params = dict(model.named_parameters())
@@ -183,8 +204,9 @@ def fuse_loras(model: Any, loras: list[dict[str, Any]], events: Events,
     with torch.no_grad():
         for name, a, b, scale in plan:
             p = params[name]
-            acc = p.data.to(torch.float32)
-            acc += scale * (b.to(p.device, torch.float32) @ a.to(p.device, torch.float32))
+            device = p.device if compute is None else torch.device(compute)
+            acc = p.data.to(device, torch.float32)
+            acc += scale * (b.to(device, torch.float32) @ a.to(device, torch.float32))
             p.data.copy_(acc.to(p.dtype))
             del acc
     events.emit("loaded", part="loras", fused_lora_weights=len(plan), loras=[x["id"] for x in loras], **memory())
@@ -284,8 +306,9 @@ def _non_persistent(model: Any, name: str) -> bool:
     return buffer in getattr(module, "_non_persistent_buffers_set", set())
 
 
-def klein_transformer(folder: Path, events: Events) -> Any:
-    """klein's diffusers transformer from its ``transformer`` folder, positionally filled (see the module)."""
+def klein_transformer(folder: Path, events: Events, device: str = "cuda") -> Any:
+    """klein's diffusers transformer from its ``transformer`` folder, positionally filled (see the module) onto
+    ``device`` (W51: ``cpu`` when it loads offloaded)."""
     import torch
     from accelerate import init_empty_weights
     from diffusers import Flux2Transformer2DModel
@@ -294,16 +317,16 @@ def klein_transformer(folder: Path, events: Events) -> Any:
     with init_empty_weights():
         model = Flux2Transformer2DModel.from_config(config)
     missing = load_positional(model, sorted(Path(folder).glob("*.safetensors")), dtype=torch.bfloat16,
-                              events=events, part="transformer")  # fmt: skip
+                              events=events, part="transformer", device=device)  # fmt: skip
     if missing:
         raise ValueError(f"the transformer files lack {len(missing)} tensors (e.g. {missing[0]})")
-    model.to("cuda")  # non-persistent buffers built at init
+    model.to(device)  # non-persistent buffers built at init
     return model.eval()
 
 
-def klein_text_encoder(folder: Path, events: Events) -> Any:
-    """klein's Qwen3 text encoder from its ``text_encoder`` folder, positionally filled (see the module); its tied
-    output head is tied after."""
+def klein_text_encoder(folder: Path, events: Events, device: str = "cuda") -> Any:
+    """klein's Qwen3 text encoder from its ``text_encoder`` folder, positionally filled (see the module) onto
+    ``device`` (W51: ``cpu`` when it loads offloaded); its tied output head is tied after."""
     import torch
     from accelerate import init_empty_weights
     from transformers import AutoConfig, AutoModelForCausalLM
@@ -312,12 +335,12 @@ def klein_text_encoder(folder: Path, events: Events) -> Any:
     with init_empty_weights():
         model = AutoModelForCausalLM.from_config(config, dtype=torch.bfloat16)
     missing = load_positional(model, sorted(Path(folder).glob("*.safetensors")), dtype=torch.bfloat16,
-                              events=events, part="text_encoder")  # fmt: skip
+                              events=events, part="text_encoder", device=device)  # fmt: skip
     model.tie_weights()  # the output head shares the filled input embedding (tie_word_embeddings)
     still = [name for name, p in model.named_parameters(remove_duplicate=False) if p.is_meta]
     if still:
         raise ValueError(f"the text encoder files lack {len(still)} tensors (e.g. {still[0]}; files lack {missing[:1]})")
-    model.to("cuda")  # non-persistent buffers (rotary) built at init
+    model.to(device)  # non-persistent buffers (rotary) built at init
     return model.eval()
 
 
@@ -347,9 +370,10 @@ def transformer_files(model: dict[str, Any]) -> list[Path]:
     return sorted(part(model, "transformer").glob("*.safetensors"))
 
 
-def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any) -> dict[str, Any]:
+def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device: str = "cuda") -> dict[str, Any]:
     """The pipeline components the overlay takes from another folder than the ``model_index.json`` one
-    , each loaded from its own folder with the class the index names (models in ``dtype`` on the GPU)."""
+    , each loaded from its own folder with the class the index names (models in ``dtype`` on ``device``: the GPU, or
+    the CPU for an offloaded load)."""
     from diffusers import ModelMixin
 
     index_file = part(model, "model_index.json")
@@ -364,7 +388,7 @@ def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any) -> dict
             continue
         cls = getattr(importlib.import_module(spec[0]), spec[1])
         if isinstance(cls, type) and issubclass(cls, ModelMixin):
-            out[name] = cls.from_pretrained(str(where), torch_dtype=dtype, use_safetensors=True).to("cuda")
+            out[name] = cls.from_pretrained(str(where), torch_dtype=dtype, use_safetensors=True).to(device)
         else:
             out[name] = cls.from_pretrained(str(where))
     return out
@@ -436,30 +460,36 @@ class QwenEdit:
 
 
 class Flux2Klein:
-    """flux2-klein: the whole pipeline on the GPU (see the module)."""
+    """flux2-klein: the whole pipeline on the GPU (see the module); W51 ``offload``: the parts filled into host RAM
+    instead and placed on the GPU one at a time by diffusers' standard model CPU offload (a card too small for the
+    whole pipeline: the same weights and the same steps, slower)."""
 
-    def __init__(self, job: dict[str, Any], events: Events) -> None:
+    def __init__(self, job: dict[str, Any], events: Events, *, offload: bool = False) -> None:
         import torch
         from diffusers import Flux2KleinPipeline, Flux2Transformer2DModel
 
         model = job["model"]
         bf16 = torch.bfloat16
-        events.emit("phase", phase="pipeline", **memory())
+        device = "cpu" if offload else "cuda"
+        events.emit("phase", phase="pipeline", **({"mode": OFFLOAD} if offload else {}), **memory())
         extra: dict[str, Any] = {}
         if model["layout"] == "single-file":
             extra["transformer"] = Flux2Transformer2DModel.from_single_file(
                 model["path"], config=str(part(model, "transformer").parent), subfolder="transformer", torch_dtype=bf16)
         else:
-            extra["transformer"] = klein_transformer(part(model, "transformer"), events)
+            extra["transformer"] = klein_transformer(part(model, "transformer"), events, device)
             events.emit("loaded", part="transformer", **memory())
-        extra["text_encoder"] = klein_text_encoder(part(model, "text_encoder"), events)
+        extra["text_encoder"] = klein_text_encoder(part(model, "text_encoder"), events, device)
         events.emit("loaded", part="text_encoder", **memory())
-        extra.update(elsewhere(model, extra, bf16))  # an overlay's parts from their own folders
+        extra.update(elsewhere(model, extra, bf16, device))  # an overlay's parts from their own folders
+        placed = {} if offload else {"device_map": "cuda"}
         pipe = Flux2KleinPipeline.from_pretrained(str(part(model, "model_index.json").parent), torch_dtype=bf16,
-                                                  device_map="cuda", use_safetensors=True, **extra)  # fmt: skip
+                                                  use_safetensors=True, **placed, **extra)  # fmt: skip
         self.fused = 0  # the weights the job's LoRAs changed (reported by serve)
-        if job.get("loras"):  # fused into the built BF16 transformer
-            self.fused = fuse_loras(pipe.transformer, job["loras"], events)
+        if job.get("loras"):  # fused into the built BF16 transformer (offloaded: summed on the GPU, kept on the CPU)
+            self.fused = fuse_loras(pipe.transformer, job["loras"], events, compute="cuda" if offload else None)
+        if offload:
+            pipe.enable_model_cpu_offload(device="cuda")
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
         events.emit("loaded", part="pipeline", **memory())
@@ -478,6 +508,27 @@ class Flux2Klein:
 
 
 RUNNERS = {"qwen-image-edit": QwenEdit, "flux2-klein": Flux2Klein}
+# W51: the families that load offloaded on a card too small for them whole (their measured peaks are in
+# imagegen/still.py). Qwen-Image-Edit already loads its parts one phase at a time and its FP8 transformer alone is about
+# 20 GiB, so the model CPU offload would not lower its peak: it loads as before.
+OFFLOAD_FAMILIES = ("flux2-klein",)
+
+
+def runner_for(job: dict[str, Any], events: Events, mode: str) -> Any:
+    """The job's family runner, offloaded when ``mode`` is :data:`OFFLOAD`."""
+    if mode == OFFLOAD:
+        return RUNNERS[job["family"]](job, events, offload=True)
+    return RUNNERS[job["family"]](job, events)
+
+
+def host_short(job: dict[str, Any]) -> dict[str, float] | None:
+    """W51: whether host RAM available now is below what an offloaded load needs (the floor, klein's weights in RAM,
+    the LoRAs' fusing): the figures, or None (enough, or not measurable)."""
+    avail = memory().get("host_avail_gib")
+    need = offload_host_need_gib(job.get("loras") or [])
+    if avail is None or avail >= need:
+        return None
+    return {"avail_gib": round(float(avail), 2), "need_gib": need}
 
 
 def prepare_view(view: dict[str, Any]) -> dict[str, Any]:
@@ -500,24 +551,52 @@ def prepare_view(view: dict[str, Any]) -> dict[str, Any]:
     return {**view, "images": [str(save)]}
 
 
+class HostShort(RuntimeError):
+    """W51: an offloaded load would take the host's RAM below the floor (the job's plain failure)."""
+
+
+def card_free(cap: float | None) -> tuple[float, float]:
+    """``(free, total)`` GiB of the card now, as the measurement-only cap makes it look."""
+    import torch
+
+    free, total = torch.cuda.mem_get_info()
+    return vram_cap.capped_free(free / 2**30, total / 2**30, cap)
+
+
 def render(job_path: Path, events: Events) -> None:
     import torch
 
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     started = time.perf_counter()
-    card = cap_vram(float(job.get("headroom_gib", 2.0)))
-    events.emit("phase", phase="loading", **card, **memory())
+    cap = job.get("vram_cap_gib")  # W51: the measurement-only VRAM cap (inference/vram_cap.py), as serve has it
+    headroom = float(job.get("headroom_gib", 2.0))
+    card = cap_vram(headroom) if cap is None else cap_vram(headroom, cap)
+    # W51: Generate and Fit hold the whole GPU (the video worker stopped): whole when the load peak plus the headroom
+    # fits the card's free memory now, else offloaded (``still.device_mode`` exclusive); other families as before.
+    mode, extra = WHOLE, {}
+    if job["family"] in OFFLOAD_FAMILIES:
+        free_g, total_g = card_free(cap)
+        mode = device_mode(free_g, total_g, exclusive=True) or WHOLE
+        if mode == OFFLOAD:
+            extra = {"mode": mode, "free_gib_before": round(free_g, 2)}
+    if mode == OFFLOAD:
+        short = host_short(job)
+        if short is not None:
+            events.emit("host_short", **short, **memory())
+            raise HostShort(f"host RAM {short['avail_gib']} GiB available, an offloaded load needs "
+                            f"{short['need_gib']} GiB")  # fmt: skip
+    events.emit("phase", phase="loading", **card, **extra, **memory())
     try:
-        _render_job(job, events, started)
+        _render_job(job, events, started, mode)
     except torch.cuda.OutOfMemoryError:  # W48b2: named for the job's plain failure; the traceback goes to the log
         events.emit("out_of_memory", vram_total_gib=card["vram_total_gib"], **memory())
         raise
 
 
-def _render_job(job: dict[str, Any], events: Events, started: float) -> None:
+def _render_job(job: dict[str, Any], events: Events, started: float, mode: str = WHOLE) -> None:
     import torch
 
-    runner = RUNNERS[job["family"]](job, events)
+    runner = runner_for(job, events, mode)
     load_s = round(time.perf_counter() - started, 1)
     events.emit("phase", phase="rendering", load_s=load_s, **memory())
     views = job["views"]
@@ -594,7 +673,18 @@ def serve(lines: Any, protocol: Any) -> int:
                 out.update(free_gib_before=round(free_g, 2), total_gib=round(total_g, 2))
                 if cap is not None:
                     out.update(vram_cap_gib=cap, card_free_gib=round(card_free / gib, 2))
-                if free / gib - float(fit["load_peak_gib"]) < float(fit["headroom_gib"]):
+                # W51: whole when it fits (unchanged); on a card too small for that, offloaded when its peak fits
+                mode = device_mode(free_g, total_g, load_peak_gib=float(fit["load_peak_gib"]),
+                                   headroom_gib=float(fit["headroom_gib"]))  # fmt: skip
+                if mode == OFFLOAD and job["family"] not in OFFLOAD_FAMILIES:
+                    mode = None
+                if mode == OFFLOAD:
+                    out["mode"] = OFFLOAD
+                    short = host_short(job)
+                    if short is not None:  # its weights stay in host RAM: the floor must survive them
+                        out["host_short"] = short
+                        mode = None
+                if mode is None:
                     out["no_fit"] = True
                     events.emit("phase", phase="no_fit", **out, **memory())
                     protocol.write(RESULT_MARK + json.dumps(out) + "\n")
@@ -604,7 +694,7 @@ def serve(lines: Any, protocol: Any) -> int:
                 torch.cuda.set_per_process_memory_fraction(fraction, 0)
                 out["cap_gib"] = round(total * fraction / gib, 2)
                 events.emit("phase", phase="loading", **out, **memory())
-                runner = RUNNERS[job["family"]](job, events)
+                runner = runner_for(job, events, mode)
                 fused = lora_set(job)
                 load_s = round(time.perf_counter() - started, 1)
             elif lora_set(job) != fused:

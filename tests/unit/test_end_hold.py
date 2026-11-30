@@ -286,8 +286,10 @@ class KleinRig:
             self.children.append(child)
             return child
 
+        self.card: float | None = None  # W51: the card's memory as nvidia-smi would read it (None: unreadable)
         self.maker = stills.KleinStills(settings, spawn=spawn, scan=lambda s: detect.ImageModels("x", models),
-                                        python=Path("python.exe"), host_available=lambda: self.avail, timeout_s=10)  # fmt: skip
+                                        python=Path("python.exe"), host_available=lambda: self.avail, timeout_s=10,
+                                        card_total=lambda: self.card)  # fmt: skip
         self.tmp = tmp_path
 
     def job(self, n: int = 1, width: int = 768, height: int = 448) -> stills.StillJob:
@@ -373,13 +375,14 @@ def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path, caplo
     assert device.value.code == stills.MEMORY and not rig.children[0].alive
     assert str(device.value).startswith("the graphics card has 15 GB free")
     assert device.value.figures["free_gib_before"] == 15.0 and device.value.figures["total_gib"] == 31.84
-    # W48b2: a card whose whole memory is below klein's load peak plus the headroom: not a "free it" refusal
-    rig.results.put({"ok": False, "no_fit": True, "free_gib_before": 14.45, "total_gib": 16.0})
+    # W48b2: a card whose whole memory is below klein's load peak plus the headroom (W51: and below its offloaded
+    # peak plus the headroom): not a "free it" refusal
+    rig.results.put({"ok": False, "no_fit": True, "free_gib_before": 6.45, "total_gib": 8.0})
     with pytest.raises(stills.StillUnavailable) as small:
         rig.maker.make(rig.job(), keep_resident=True)
-    assert small.value.code == stills.CARD_TOO_SMALL and str(small.value) == stills.card_too_small_text(16.0)
-    assert small.value.figures["total_gib"] == 16.0 and not rig.children[1].alive
-    assert "VRAM 14.45 GiB free of 16.0 GiB, klein needs 20.7 + 1.5 GiB headroom" in caplog.text  # the log keeps them
+    assert small.value.code == stills.CARD_TOO_SMALL and str(small.value) == stills.card_too_small_text(8.0)
+    assert small.value.figures["total_gib"] == 8.0 and not rig.children[1].alive
+    assert "VRAM 6.45 GiB free of 8.0 GiB, klein needs 20.7 + 1.5 GiB headroom (offloaded 10.4)" in caplog.text
     rig.results.put({"ok": False, "error": "OutOfMemoryError: CUDA out of memory"})
     with pytest.raises(stills.StillFailed, match="out of memory"):
         rig.maker.make(rig.job(), keep_resident=True)

@@ -797,6 +797,7 @@ def test_the_drivers_render_names_an_out_of_memory_failure(tmp_path, monkeypatch
     monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
     monkeypatch.setattr(driver, "cap_vram", lambda headroom: {"vram_total_gib": 15.99, "vram_cap_gib": 13.99})
+    monkeypatch.setattr(driver, "card_free", lambda cap: (30.0, 31.84))  # W51: room for it whole (no torch call)
     job = tmp_path / "job.json"
     job.write_text(json.dumps({"family": "flux2-klein", "views": [], "headroom_gib": 2.0}), encoding="utf-8")
     events = tmp_path / "events.jsonl"

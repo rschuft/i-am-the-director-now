@@ -82,3 +82,12 @@ export const JOB_WORDS: Record<string, string> = {
   editing: "The image model is editing…",
   rendering: "The video model is rendering the preview…",
 };
+
+/** W51: what an edit on a small card says while the image model works (it loads offloaded: slower). */
+export const SLOW_EDITING = "The image model is editing (this card is small, so it takes longer)…";
+
+/** The status line of a running edit or preview job. */
+export function jobWords(job: { state: string; slow?: boolean }): string {
+  if (job.state === "editing" && job.slow) return SLOW_EDITING;
+  return JOB_WORDS[job.state] ?? "Working…";
+}

@@ -43,7 +43,7 @@ Nothing renders in the cloud, and the server is reachable from this PC only
 | App (`python -m i_am_the_director_now`) | by `scripts\start.ps1` | HTTP, the scene coordinator and runtime, SQLite, media lifecycle | import torch; render |
 | Director (llama.cpp, CPU) | at launch (after its model is downloaded) | one slot; scene work before background captions | use the GPU; write state |
 | GPU worker | by the first job that needs the video model; reused | CUDA context, the pinned pipeline, one render or length request at a time (a `cancel` stops a render at its next step, W47) | read prompts' meaning; write SQLite; talk HTTP |
-| Image driver | per Fit or Generate job; resident for keyframe edits | the image model, with its own memory checks | run beside video work unless the room check passes |
+| Image driver | per Fit or Generate job; resident for keyframe edits | the image model, with its own memory checks; loaded whole, or offloaded on a card too small for it whole (ADR 0026) | run beside video work unless the room check passes |
 | Trainer | per training | the trainer's venv and job folder | run beside any other GPU work |
 
 Children start windowless in a kill-on-close job object with bounded output (`childproc.py`), so none outlives the
@@ -252,7 +252,8 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `application/runtime_keyframes.py` | Arch "Keyframe directions"; [0021](docs/adr/0021-keyframe-directions.md) |
 | A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `application/runtime_storyboard.py` | Arch "Storyboard"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
 | The app's code is MIT; third-party code, models and pictures keep their own licences and are named; GPL code gives ideas only, never code; copied or transcribed permissive code carries its attribution and licence copy; tracked files name no file of the user's overrides | `LICENSE`, `THIRD_PARTY.md`, `docs/licenses/`, `tests/fixtures/images/PROVENANCE.md`, `tests/windows_gpu/smoke_picks.py` | Arch "Licence, fixtures and smaller cards"; [0025](docs/adr/0025-mit-licence-and-third-party-material.md) |
-| `IATDN_GPU_WORKER_VRAM_CAP_GIB` (measurement only) makes the card look smaller to the worker's allocator, the room check and the image model's fit; unset, nothing changes | `inference/vram_cap.py` | Arch "Licence, fixtures and smaller cards" |
+| `IATDN_GPU_WORKER_VRAM_CAP_GIB` (measurement only) makes the card look smaller to the worker's allocator, the room check and the image model's fit, Generate and Fit included; unset, nothing changes | `inference/vram_cap.py` | Arch "Licence, fixtures and smaller cards" |
+| The image model loads whole where it fits; on a card too small for it whole it loads offloaded (model CPU offload, the same picture, slower) when its measured offload peak and host-RAM need fit, beside the idle worker if there is room, else after the worker stops; below even that it is refused in plain words. An offloaded klein holds its weights in host RAM and is released before any video worker starts | `imagegen/still.py` `device_mode`, `imagegen/driver.py`, `application/runtime_gpu.py` `GpuOwner.make_room` | Arch "Resident inference services and GPU memory custody", "Keyframe directions"; [0026](docs/adr/0026-the-image-model-offloaded-on-smaller-cards.md) |
 
 Rules that have a section in `docs/architecture.html` and no decision record yet: segment length and parts ("Segment
 length and parts (D6)"), takes and redo ("Takes and redo"), the director's two requests ("Two director requests
@@ -331,5 +332,5 @@ intended design.
   worker keeping its models; within a scene a render is still never interrupted.
 
 Release hardening: W48b settled the licence (MIT, ADR 0025), the test fixtures (generated, fictional people), the
-attribution of the format readers and the README's install criteria; the remaining public material is tracked
-separately and is not part of this map.
+attribution of the format readers and the README's install criteria; W51 let the image model run on smaller
+cards, offloaded (ADR 0026); the remaining public material is tracked separately and is not part of this map.

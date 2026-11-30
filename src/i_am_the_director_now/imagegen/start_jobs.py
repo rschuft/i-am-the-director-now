@@ -70,7 +70,8 @@ from PIL import Image
 from i_am_the_director_now.childproc import ManagedChild
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
-from i_am_the_director_now.imagegen.still import edit_size
+from i_am_the_director_now.imagegen.still import edit_size, host_busy_text, small_card
+from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.fitting import FitBox
 from i_am_the_director_now.media.trees import remove_tree
@@ -153,6 +154,10 @@ LABELS = {
     "failed": "Failed",
     "cancelled": "Cancelled",
 }
+# W51: the picture is made with the image model offloaded (its parts placed on the GPU one at a time): slower. The
+# label names the fact: a card too small for the whole model, or (a larger card) too little of it free now.
+SLOW_LABELS = {"small": "Making the picture (this card is small, so it takes longer)",
+               "busy": "Making the picture (other programs use the graphics card's memory, so it takes longer)"}
 PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes when the picture is done."
 INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
 NO_IMAGE_MODEL = (f"No image model is installed: making the picture asks to download one ({detect.KLEIN_LABEL}); your "
@@ -222,6 +227,8 @@ class _Live:
     sources_plan: dict[str, Any] | None = None
     cut_model: Any = None
     out_of_memory: float | None = None  # W48b2: the image model ran out of the card's memory (its GiB; 0.0 unknown)
+    slow: str | None = None  # W51: offloaded on a "small" card or a "busy" one (SLOW_LABELS); None: whole
+    host_short: dict[str, Any] | None = None  # W51: an offloaded load found too little host RAM (its figures)
 
 
 @dataclass(frozen=True)
@@ -499,7 +506,8 @@ class StartImageRunner:
         fraction = None
         if live.state == "rendering" and live.steps:
             fraction = round(min(1.0, (live.step or 0) / live.steps), 3)
-        return {"job_id": live.job_id, "mode": live.mode, "state": live.state, "label": LABELS[live.state],
+        label = SLOW_LABELS[live.slow] if live.slow and live.state == "rendering" else LABELS[live.state]
+        return {"job_id": live.job_id, "mode": live.mode, "state": live.state, "label": label,
                 "attempt": live.attempt, "seed": seed_for(live.mode, live.attempt), "step": live.step,
                 "steps": live.steps, "fraction": fraction, "message": live.message,
                 "model": None if live.model is None else {k: live.model.get(k) for k in ("id", "family", "revision")},
@@ -731,6 +739,9 @@ class StartImageRunner:
                 outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
                 if live.out_of_memory is not None:
                     outcome = ("failed", out_of_memory_text(live.mode, live.out_of_memory))
+                elif live.host_short is not None:
+                    text = host_busy_text(float(live.host_short["avail_gib"]), float(live.host_short["need_gib"]))
+                    outcome = ("failed", f"{text[:1].upper()}{text[1:]}.")
         finally:
             if paused:
                 self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
@@ -818,6 +829,8 @@ class StartImageRunner:
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
                           "true_cfg": true_cfg, "guidance": fam.guidance, "sampling_source": sample["source"]},
                "prompts": None if template is None else template.to_json(), "selection_notes": list(notes)}  # fmt: skip
+        if (cap := vram_cap.cap_gib()) is not None:  # W51: the measurement-only cap reaches Generate and Fit too
+            job["vram_cap_gib"] = cap
         (live.folder / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         live.steps = steps * len(views)
         live.record.update({
@@ -934,7 +947,11 @@ class StartImageRunner:
         for key in ("vram_peak_gib", "vram_reserved_gib"):
             if key in event:
                 live.memory[f"max_{key}"] = max(live.memory.get(f"max_{key}", 0.0), float(event[key]))
-        if kind == "phase" and event.get("phase") == "rendering":
+        if kind == "phase" and event.get("phase") == "loading" and event.get("mode") == "offload":
+            live.slow = "small" if small_card(event.get("vram_total_gib")) else "busy"
+        elif kind == "host_short":
+            live.host_short = {"avail_gib": event.get("avail_gib"), "need_gib": event.get("need_gib")}
+        elif kind == "phase" and event.get("phase") == "rendering":
             live.load_s = event.get("load_s")
             live.step = 0
             self._set(live, "rendering")

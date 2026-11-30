@@ -210,13 +210,13 @@ def test_an_edit_that_does_not_fit_beside_the_video_worker_lets_the_worker_go_fi
 BESIDE = {"ok": True, "load_s": 19.0, "seconds": 1.7, "free_gib_before": 26.0, "total_gib": 31.84,
           "idle": {"allocated_gib": 14.9, "reserved_gib": 15.2, "free_gib": 9.0}}  # fmt: skip
 CROWDED = {"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}  # the worker holds the rest
-SMALL = {"ok": False, "no_fit": True, "free_gib_before": 11.2, "total_gib": 16.0}  # a 16 GiB card (or the cap)
+SMALL = {"ok": False, "no_fit": True, "free_gib_before": 6.7, "total_gib": 8.0}  # an 8 GiB card (or the cap)
 
 
 @pytest.mark.parametrize("results, stops, state", [
     ([BESIDE], 0, "done"),  # fits beside the worker: it keeps serving
     ([CROWDED, BESIDE], 1, "done"),  # fits only without the worker: it goes first (W18), the edit is made
-    ([SMALL], 0, "failed"),  # the card is too small even alone: refused, the worker keeps serving
+    ([SMALL], 0, "failed"),  # the card is too small even alone and offloaded: refused, the worker keeps serving
 ])  # fmt: skip
 def test_the_worker_is_stopped_for_an_edit_only_when_the_edit_then_fits(tmp_path, results, stops, state) -> None:
     """W48b2: before the video worker is stopped for an edit (the W18 rule), the image model's own fit check decides
@@ -245,8 +245,8 @@ def test_the_worker_is_stopped_for_an_edit_only_when_the_edit_then_fits(tmp_path
             assert done["error_code"] is None and done["result"]["source"] == "edit"
         else:
             assert done["error_code"] == stills.CARD_TOO_SMALL
-            assert done["error"] == ("this graphics card has 16 GB of memory, and changing a picture with the image "
-                                     "model needs about 23 GB; upload a picture instead")  # fmt: skip
+            assert done["error"] == ("this graphics card has 8.0 GB of memory, and changing a picture with the image "
+                                     "model needs about 12 GB; upload a picture instead")  # fmt: skip
     finally:
         rt.close()
     assert rt.faults == []
@@ -257,24 +257,34 @@ def test_the_memory_refusals_name_the_fact_and_the_next_action_never_a_model_cod
     model code name, unit or internal figure; the technical figures go to the log."""
     from i_am_the_director_now.imagegen import start_jobs
 
-    texts = [stills.card_too_small_text(16.0), stills.card_too_small_text(7.6), stills.vram_busy_text(14.45),
-             stills.vram_busy_text(None), stills.host_busy_text(7.25, 9.0),
+    texts = [stills.card_too_small_text(8.0), stills.card_too_small_text(7.6), stills.vram_busy_text(14.45),
+             stills.vram_busy_text(None), stills.vram_busy_text(10.45, 12.0), stills.host_busy_text(7.25, 9.0),
+             stills.host_busy_text(18.86, 24.6),
              start_jobs.out_of_memory_text(start_jobs.GENERATE, 15.99),
              start_jobs.out_of_memory_text(start_jobs.FIT, 0.0)]  # fmt: skip
     for text in texts:
         lowered = text.lower()
-        for word in ("klein", "flux", "gib", "vram", "headroom", "20.7", "22.2", "1.5", "memoryerror", "cuda"):
+        for word in ("klein", "flux", "gib", "vram", "headroom", "20.7", "22.2", "10.4", "11.9", "1.5", "memoryerror",
+                     "cuda", "offload"):
             assert word not in lowered, (word, text)
         assert " instead" in text or "try again" in text, text  # the next action
-    assert stills.card_too_small_text(16.0).startswith("this graphics card has 16 GB of memory")
+    assert stills.card_too_small_text(8.0) == ("this graphics card has 8.0 GB of memory, and changing a picture with "
+                                                "the image model needs about 12 GB; upload a picture instead")
     assert stills.card_too_small_text(7.6).startswith("this graphics card has 7.6 GB of memory")
-    assert stills.vram_busy_text(14.45).startswith("the graphics card has 14 GB free")
+    assert stills.vram_busy_text(14.45) == ("the graphics card has 14 GB free, and changing a picture with the image model "
+                                            "needs about 23 GB free; close other programs that use the graphics card, "
+                                            "then try again")  # a card large enough for it whole
+    assert stills.vram_busy_text(10.45, 12.0) == ("the graphics card has 10 GB free, and changing a picture with the "
+                                                  "image model needs about 12 GB free; close other programs that use "
+                                                  "the graphics card, then try again")  # W51: a small card, offloaded
     assert start_jobs.out_of_memory_text(start_jobs.GENERATE, 15.99) == (
         "The graphics card (16 GB) ran out of memory while the image model made the picture. Upload a starting image "
         "instead.")  # fmt: skip
     assert start_jobs.out_of_memory_text(start_jobs.FIT, 0.0) == (
         "The graphics card ran out of memory while the image model filled the sides. Choose Blurred sides instead.")
-    assert stills.card_too_small(16.0) and stills.card_too_small(22.1) and not stills.card_too_small(22.2)
+    # W51: too small only below the offloaded need (10.4 + 1.5 GiB); 16 GiB and 22.1 GiB cards load it offloaded
+    assert stills.card_too_small(8.0) and stills.card_too_small(11.8) and not stills.card_too_small(11.9)
+    assert not stills.card_too_small(16.0) and not stills.card_too_small(22.1)
     assert not stills.card_too_small(None) and not stills.card_too_small(31.84)
 
 

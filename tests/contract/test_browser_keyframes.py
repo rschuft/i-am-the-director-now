@@ -21,6 +21,7 @@ from pathlib import Path
 from PIL import Image
 
 from i_am_the_director_now.application.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime_ports import StillsCannot
 from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.steering.prompts import PromptCatalog
@@ -55,8 +56,9 @@ class KeyframeDirector(settings_mod.GatedDirector):
         return super().resolve_direction(anchor, instruction, context, prompt_sha)
 
 
-class FakeEditor:
-    """The image editor's port (``imagegen/still.py`` KleinStills): a real picture per edit, no image model."""
+class FakeEditor(StillsCannot):
+    """The image editor's port (``imagegen/still.py`` KleinStills): a real picture per edit, no image model (W51: what it
+    cannot do, such as the card's size, from :class:`StillsCannot`)."""
 
     def __init__(self) -> None:
         self.jobs: list = []

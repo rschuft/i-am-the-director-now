@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { editBases, frameAt, frameChoices, historyKeyframeText, jobFinished, keyframeCaption, SOURCES, timeOf } from "./keyframeRules";
+import { editBases, frameAt, frameChoices, historyKeyframeText, jobFinished, jobWords, keyframeCaption, SOURCES, timeOf } from "./keyframeRules";
 
 describe("the end keyframe's slot", () => {
   it("offers the four sources in one small menu", () => {
@@ -57,5 +57,13 @@ describe("the history's keyframe", () => {
   it("knows when a job has finished", () => {
     expect(jobFinished("done") && jobFinished("failed")).toBe(true);
     expect(jobFinished("rendering") || jobFinished(undefined)).toBe(false);
+  });
+
+  it("says a running job's step, and that an edit on a small card takes longer", () => {
+    expect(jobWords({ state: "editing" })).toBe("The image model is editing…");
+    expect(jobWords({ state: "editing", slow: false })).toBe("The image model is editing…");
+    expect(jobWords({ state: "editing", slow: true })).toBe("The image model is editing (this card is small, so it takes longer)…");
+    expect(jobWords({ state: "rendering", slow: true })).toBe("The video model is rendering the preview…");
+    expect(jobWords({ state: "unknown" })).toBe("Working…");
   });
 });

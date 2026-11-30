@@ -26,7 +26,7 @@ import {
   frameAt,
   type FrameSourceLike,
   frameChoices,
-  JOB_WORDS,
+  jobWords,
   jobFinished,
   KEYFRAME_ADD,
   KEYFRAME_TITLE,
@@ -345,7 +345,7 @@ function EditPanel({
       {view && !view.edit.available && <p className="field-note">{view.edit.note}</p>}
       {running && (
         <p className="field-note" role="status" data-testid={`${testId}-job`}>
-          {JOB_WORDS[job.state] ?? "Working…"}
+          {jobWords(job)}
         </p>
       )}
       {shown && !running && (
@@ -537,7 +537,7 @@ function FramePanel({
       <Tip id="keyframe-preview" />
       {running && (
         <p className="field-note" role="status" data-testid={`${testId}-job`}>
-          {JOB_WORDS[job.state] ?? "Working…"}
+          {jobWords(job)}
         </p>
       )}
       {current && current.url && (

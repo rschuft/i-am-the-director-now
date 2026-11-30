@@ -124,7 +124,8 @@ class RendererPort(Protocol):
 
 @runtime_checkable
 class StillsPort(Protocol):
-    """The image model for keyframe edits (``imagegen.still.KleinStills``). Optional: ``resident``, ``preload``."""
+    """The image model for keyframe edits (``imagegen.still.KleinStills``). Optional: ``resident``, ``preload``,
+    ``offloaded`` and ``small_card`` (W51: none, False)."""
 
     def model(self) -> tuple[Any, str]: ...
 
@@ -135,6 +136,10 @@ class StillsPort(Protocol):
     def resident(self) -> bool: ...
 
     def release(self, reason: str) -> None: ...
+
+    def offloaded(self) -> bool: ...
+
+    def small_card(self) -> bool: ...
 
 
 @runtime_checkable
@@ -409,6 +414,12 @@ class StillsCannot:
 
     def resident(self) -> bool:
         raise Unsupported("this image model cannot say whether it is loaded")
+
+    def offloaded(self) -> bool:
+        raise Unsupported("this image model is never loaded offloaded")
+
+    def small_card(self) -> bool:
+        raise Unsupported("this image model does not know the card's size")
 
 
 class CastCannot:

@@ -96,6 +96,7 @@ class _KeyframeJob:
     state: str = "waiting"  # waiting | directing | editing | rendering | done | failed
     error: str | None = None
     error_code: str | None = None  # W48b2: why it failed when the page acts on it (``still.CARD_TOO_SMALL``)
+    slow: bool = False  # W51: the edit loads the image model offloaded (a small card): it takes longer
     result: dict[str, Any] | None = None  # edit: the draft's view; preview: the preview's view
     # edit
     base: str | None = None
@@ -117,7 +118,7 @@ class _KeyframeJob:
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "kind": self.kind, "state": self.state, "error": self.error,
-                "error_code": self.error_code, "result": self.result,
+                "error_code": self.error_code, "slow": self.slow, "result": self.result,
                 "base": self.base, "description": self.description, "seed": self.seed, "opening": self.opening,
                 "size": {"width": self.width, "height": self.height}, "timings": dict(self.timings),
                 "approximate": self.approximate}  # fmt: skip
@@ -554,6 +555,7 @@ class KeyframesMixin:
         from i_am_the_director_now.imagegen.still import MEMORY, StillJob, StillUnavailable, description_clause
 
         work = self._keyframes.root / kf.WORK / job.id
+        job.slow = or_cannot(self.stills.small_card, False)  # W51: offloaded on a small card (the page says so)
         job.state = "editing"
         self._set_activity(GPU_LOADING_IMAGE)
         started = self._clock()
@@ -566,7 +568,9 @@ class KeyframesMixin:
                 # The Owner's rule (W18): when it does not fit beside the video worker, the worker goes first and
                 # the next render starts it again (run sequentially). W48b2: not when the card's whole memory is too
                 # little for it (``CARD_TOO_SMALL``, decided from the card's size before anything is stopped): the
-                # worker keeps serving and the edit is refused in plain words.
+                # worker keeps serving and the edit is refused in plain words. W51: on a small card the image model
+                # loads offloaded; when that does not fit beside the worker either (its VRAM, or the host RAM its
+                # weights take), the same rule: the worker goes first.
                 if exc.code != MEMORY or or_cannot(self.renderer.serving, None) is None:
                     raise
                 try:

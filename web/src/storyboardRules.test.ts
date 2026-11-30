@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { BeatState, BeatView, StoryboardView } from "./apiStoryboard";
 import {
   CARD_TOO_SMALL,
+  SLOW_NOTE,
   beatActions,
   beatCount,
   beatLine,
@@ -149,6 +150,11 @@ describe("a beat card's status line", () => {
     expect(beatLine(beat(1, "draft", { picture: { ...making, state: "describing" } }), view0)?.text).toBe("The director is writing how this beat ends…");
     expect(beatLine(beat(1, "draft", { picture: { ...making, loading: true } }), view0)?.text).toContain("about 20 s");
     expect(beatLine(beat(1, "draft", { picture: making }), view0)?.text).toBe("Making the end picture…");
+    // W51: a small card loads the image model offloaded: the line says it takes longer (not the loading estimate)
+    expect(beatLine(beat(1, "draft", { picture: { ...making, slow: true } }), view0)?.text).toBe(SLOW_NOTE);
+    expect(beatLine(beat(1, "draft", { picture: { ...making, slow: true, loading: true } }), view0)?.text).toBe(
+      "Making the end picture (this card is small, so it takes longer)…",
+    );
     expect(beatLine(beat(1, "queued"), view0)?.text).toBe("In the video queue.");
     expect(beatLine(beat(1, "rendering", { revision: 4 }), view0, { revision: 4, fill: 0.5 })?.text).toBe("Video being made: about 20 s left.");
     expect(beatLine(beat(1, "rendering", { revision: 4 }), view0, { revision: 4, fill: 0.1, loading: true })?.text).toContain("loading");
@@ -158,9 +164,9 @@ describe("a beat card's status line", () => {
   it("offers the control that fixes what it reports, and says nothing when nothing needs saying", () => {
     expect(beatLine(beat(1, "draft", { picture: { ...making, state: "failed", error: "out of memory" } }), view0)).toMatchObject({ action: "retry", tone: "error" });
     // W48b2: a card too small for the image model: the fact and the upload, never a Try again that cannot work
-    const small = "this graphics card has 16 GB of memory, and changing a picture with the image model needs about 23 GB; upload a picture instead";
+    const small = "this graphics card has 8.0 GB of memory, and changing a picture with the image model needs about 12 GB; upload a picture instead";
     expect(beatLine(beat(1, "draft", { keyframe: kf("k"), picture: { ...making, state: "failed", error: small, error_code: CARD_TOO_SMALL } }), view0)).toEqual({
-      text: "This graphics card has 16 GB of memory, and changing a picture with the image model needs about 23 GB; upload a picture instead.",
+      text: "This graphics card has 8.0 GB of memory, and changing a picture with the image model needs about 12 GB; upload a picture instead.",
       tone: "error",
       action: "upload",
     });

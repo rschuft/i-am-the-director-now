@@ -16,6 +16,8 @@ export const UPLOAD_PICTURE = "Upload a picture"; // the keyframe menu's own wor
 export const REDO_SEGMENT = "Redo segment"; // the History's own words for the same control
 /** How long the first end picture takes while the image model loads (measured: about 19 s cold, W41 / AM). */
 export const LOADING_NOTE = "Loading the image model: the first end picture takes about 20 s.";
+/** W51: what a beat says while its end picture is made on a small card (the image model loads offloaded: slower). */
+export const SLOW_NOTE = "Making the end picture (this card is small, so it takes longer)…";
 /** W48b2: the edit's code when the graphics card is too small for the image model even with nothing else on it. */
 export const CARD_TOO_SMALL = "card_too_small";
 
@@ -95,7 +97,7 @@ export function beatLine(beat: BeatView, view: Pick<StoryboardView, "pictures_av
   if (picture && picture.state === "waiting" && picture.after !== null) return { text: `Waits for beat ${picture.after}'s end picture.`, tone: "busy" };
   if (picture && picture.state === "describing") return { text: "The director is writing how this beat ends…", tone: "busy" };
   if (picture && (picture.state === "making" || picture.state === "waiting")) {
-    return { text: picture.loading ? LOADING_NOTE : "Making the end picture…", tone: "busy" };
+    return { text: picture.slow ? SLOW_NOTE : picture.loading ? LOADING_NOTE : "Making the end picture…", tone: "busy" };
   }
   if (!beat.text.trim()) return { text: "No words yet: write what happens in this beat.", tone: "note" };
   if (picture && picture.state === "failed" && picture.error_code === CARD_TOO_SMALL && picture.error) {

@@ -335,8 +335,9 @@ class GpuOwner:
         and compared with what the video work needs: an LTX render at this size (``still.ltx_render_gib``), the
         worker's own memory when no worker serves ``bundle_id`` yet (``still.LTX_WORKER_GIB``; ``bundle_id`` None: only
         a worker's start), plus the headroom. Without that room (or when it cannot be measured) klein is released
-        first; the video work then runs, strictly after it, on this lane. Returns the check's record (None: klein was
-        not resident, nothing to decide)."""
+        first; the video work then runs, strictly after it, on this lane. W51: an offloaded klein (its weights in host
+        RAM) is released before any worker's start, whose RAM that is; beside a running worker the same room check
+        decides. Returns the check's record (None: klein was not resident, nothing to decide)."""
         from i_am_the_director_now.imagegen import still as stills
 
         if not self.resident():
@@ -346,11 +347,15 @@ class GpuOwner:
         worker = stills.LTX_WORKER_GIB if bundle_id is None or serving != bundle_id else 0.0
         need = round(render + worker + stills.HEADROOM_GIB, 2)
         free = self._host.device_free_gib()
-        released = free is None or free < need
+        # W51: an offloaded klein holds its weights in host RAM, which a worker's start needs: it goes first then
+        offloaded = or_cannot(self._host.stills.offloaded, False)
+        released = free is None or free < need or (offloaded and worker > 0.0)
         if released:
-            self.release_stills(f"no room for the video model beside it ({what})")
+            why = ("its memory goes to the video model's start" if offloaded and worker > 0.0 else
+                   "no room for the video model beside it")  # fmt: skip
+            self.release_stills(f"{why} ({what})")
         row = {"what": what, "free_gib": free, "need_gib": need, "worker_running": worker == 0.0,
-               "klein": "released" if released else "kept"}  # fmt: skip
+               "klein": "released" if released else "kept", **({"klein_offloaded": True} if offloaded else {})}  # fmt: skip
         _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed: klein %s", what, free, need, row["klein"])
         return row
 

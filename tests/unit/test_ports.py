@@ -47,11 +47,19 @@ def defines(cls: type, name: str) -> bool:
 def _assigned(cls: type) -> set[str]:
     """The attributes the methods of ``cls`` assign on ``self`` (plain, annotated or tuple targets)."""
     try:
-        tree = ast.parse(textwrap.dedent(inspect.getsource(cls)))
+        trees = [ast.parse(textwrap.dedent(inspect.getsource(cls)))]
     except (OSError, TypeError, SyntaxError):
-        return set()
+        # A class of a module loaded by file path and kept out of sys.modules (the browser rigs load each other so):
+        # its methods' own source, which their code objects still locate.
+        trees = []
+        for value in vars(cls).values():
+            if inspect.isfunction(value):
+                try:
+                    trees.append(ast.parse(textwrap.dedent(inspect.getsource(value))))
+                except (OSError, TypeError, SyntaxError):
+                    continue
     names = set()
-    for node in ast.walk(tree):
+    for node in (n for tree in trees for n in ast.walk(tree)):
         if isinstance(node, ast.Assign):
             targets = node.targets
         elif isinstance(node, ast.AnnAssign):
