@@ -127,6 +127,7 @@ from i_am_the_director_now.inference import (
 )  # fmt: skip
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
+    HostMemoryShort,
     LengthPrediction,
     ProgressFn,
     RenderCancelled,
@@ -232,15 +233,33 @@ def check_upstream_host_bytes(source: str, version: str) -> None:
         )
 
 
+# W56: what Windows answers when the computer's memory is short. ``mmap.mmap(-1, n)`` (a page-file-backed section) fails
+# with ERROR_NOT_ENOUGH_MEMORY (8), ERROR_NO_SYSTEM_RESOURCES (1450) or ERROR_COMMITMENT_LIMIT (1455, the page file is
+# too small); ``cudaHostRegister`` with cudaErrorMemoryAllocation (2) when the pages cannot be locked in RAM.
+_SHORT_WINERRORS = frozenset({8, 1450, 1455})
+_CUDA_ERROR_MEMORY_ALLOCATION = 2
+
+
 def _windows_host_bytes(nbytes: int, *, pin: bool = False) -> torch.Tensor:
-    """Upstream ``host_bytes`` with the Windows anonymous mapping (see the comment above)."""
+    """Upstream ``host_bytes`` with the Windows anonymous mapping (see the comment above). W56: when the computer's
+    memory is short, :class:`~.engine.HostMemoryShort` (the worker then exits and gives everything back)."""
     if not pin or nbytes < _ltx_buffers._EXACT_PIN_BYTES:
         return torch.empty(nbytes, dtype=torch.uint8, pin_memory=pin)
-    region = mmap.mmap(-1, nbytes)  # Windows: anonymous, private, pagefile-backed (upstream used POSIX flags)
+    try:
+        region = mmap.mmap(-1, nbytes)  # Windows: anonymous, private, pagefile-backed (upstream used POSIX flags)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in _SHORT_WINERRORS:
+            raise HostMemoryShort(f"Windows could not commit {nbytes} host bytes ({nbytes / 2**30:.2f} GiB) for a "
+                                  f"model's weights: {exc}") from exc  # fmt: skip
+        raise
     buffer = torch.frombuffer(region, dtype=torch.uint8)
     cudart = torch.cuda.cudart()
-    if int(cudart.cudaHostRegister(buffer.data_ptr(), nbytes, 0)) != 0:
-        raise RuntimeError(f"could not page-lock {nbytes} host bytes")
+    status = int(cudart.cudaHostRegister(buffer.data_ptr(), nbytes, 0))
+    if status == _CUDA_ERROR_MEMORY_ALLOCATION:
+        raise HostMemoryShort(f"could not page-lock {nbytes} host bytes ({nbytes / 2**30:.2f} GiB) for a model's "
+                              f"weights: cudaHostRegister error {status} (out of memory)")  # fmt: skip
+    if status != 0:
+        raise RuntimeError(f"could not page-lock {nbytes} host bytes (cudaHostRegister error {status})")
     # The mapping outlives every tensor view of it, so it is unregistered just before it is unmapped.
     weakref.finalize(region, cudart.cudaHostUnregister, buffer.data_ptr()).atexit = False
     return buffer
@@ -419,6 +438,68 @@ def install_windows_gemma_assets_shim() -> bool:
     if getattr(bound, "__name__", None) != "safetensors":
         raise RuntimeError(f"gemma_assets.safetensors is {bound!r}, not the safetensors module; re-review the shim")
     _gemma_assets.safetensors = _POSITIONAL_SAFETENSORS  # type: ignore[assignment]
+    return True
+
+
+# --- Windows compatibility shim for two whole-file metadata reads at the pipeline's build ----------------
+# W56: two more upstream readers open a checkpoint with ``safetensors.safe_open`` only to read its header, each while
+# ``DistilledPipeline`` is built (the worker's start): ltx-pipelines 1.6.2 ``utils/constants.py`` ``detect_model_version``
+# (the transformer's ``model_version``, from ``distilled.py`` ``should_use_ancestral_sampler``) and ltx-core 1.6.2
+# ``text_encoders/gemma/encoders/encoder_configurator.py`` ``_gemma4_unified_is_comfy_flat`` (the text encoder's key
+# layout, once per prompt-encoder build). On Windows each open maps the whole file copy-on-write (the trap the GemmaAssets
+# shim above describes): measured at the worker's start (W56, a 2 ms probe of the official files), the process's peak
+# private bytes rose by 78.4 GiB during the 39.13 GiB transformer's open and by 49.0 GiB during the 24.46 GiB text
+# encoder's, so for an instant the start needed nearly 80 GiB of commit (the reference PC's commit peak since boot
+# reached 100.28 of its 100.62 GiB limit). Both readers are served from the header by :class:`PositionalSafeOpen`
+# (nothing mapped); what they read is the same. Guarded by the sources' hashes like the shims above.
+_UPSTREAM_LTX_PIPELINES_VERSION = "1.6.2"
+_UPSTREAM_DETECT_MODEL_VERSION_SHA256 = "cf0c2b00849cd2709f1f7c6899b951fe211d6c97eb7d5440cfcd69cf7c181809"
+_UPSTREAM_COMFY_FLAT_SHA256 = "f738d294b0bd0d9469d9b173c2072ae7214ed1f21d7f14432538f554dd9f1f0e"
+
+
+def check_upstream_metadata_readers(detect_source: str, comfy_flat_source: str, pipelines: str, core: str) -> None:
+    """Fail loudly unless both whole-file metadata readers are exactly the code this shim was written against."""
+    detect = hashlib.sha256(detect_source.encode("utf-8")).hexdigest()
+    flat = hashlib.sha256(comfy_flat_source.encode("utf-8")).hexdigest()
+    if (pipelines, core, detect, flat) != (_UPSTREAM_LTX_PIPELINES_VERSION, _UPSTREAM_LTX_CORE_VERSION,
+                                           _UPSTREAM_DETECT_MODEL_VERSION_SHA256, _UPSTREAM_COMFY_FLAT_SHA256):
+        raise RuntimeError(
+            f"the upstream checkpoint metadata readers changed (ltx-pipelines {pipelines} detect_model_version sha256 "
+            f"{detect}; ltx-core {core} _gemma4_unified_is_comfy_flat sha256 {flat}); the Windows metadata shim was "
+            "written for ltx-pipelines/ltx-core 1.6.2. Re-review the shim."
+        )  # fmt: skip
+
+
+def _positional_is_comfy_flat(gemma_model_path: str) -> bool:
+    """Upstream ``_gemma4_unified_is_comfy_flat`` (ltx-core 1.6.2) with the header read positionally: True when the
+    weights use Comfy's flattened ``model.layers.*`` LM layout."""
+    from ltx_core.text_encoders.gemma.gemma_assets import resolve_gemma_weight_paths
+
+    for path in resolve_gemma_weight_paths(gemma_model_path):
+        with PositionalSafeOpen(path, framework="pt") as handle:
+            keys = set(handle.keys())
+        if "model.layers.0.post_feedforward_layernorm.weight" in keys:
+            return True
+        if any(k.startswith("model.language_model.") for k in keys):
+            return False
+    return False
+
+
+def install_windows_metadata_shim() -> bool:
+    """On Windows, serve the two whole-file metadata reads of the pipeline's build by positional reads (see above);
+    True when installed."""
+    if sys.platform != "win32":
+        return False
+    import ltx_core.text_encoders.gemma.encoders.encoder_configurator as configurator
+    import ltx_pipelines.utils.constants as constants
+
+    if constants.safe_open is PositionalSafeOpen and configurator._gemma4_unified_is_comfy_flat is _positional_is_comfy_flat:
+        return True
+    check_upstream_metadata_readers(inspect.getsource(constants.detect_model_version),
+                                    inspect.getsource(configurator._gemma4_unified_is_comfy_flat),
+                                    metadata.version("ltx-pipelines"), metadata.version("ltx-core"))  # fmt: skip
+    constants.safe_open = PositionalSafeOpen  # type: ignore[assignment]
+    configurator._gemma4_unified_is_comfy_flat = _positional_is_comfy_flat  # type: ignore[assignment]
     return True
 
 
@@ -997,6 +1078,9 @@ class LtxAdapter:
             log.info("Windows host_bytes compatibility shim installed in %s", ", ".join(patched))
         if install_windows_gemma_assets_shim():
             log.info("Windows GemmaAssets compatibility shim installed (positional safetensors reads, no mapping)")
+        if install_windows_metadata_shim():
+            log.info("Windows metadata shim installed (the transformer's version and the text encoder's layout read "
+                     "from their headers, no mapping)")
         device = torch.device("cuda", 0)
         props = torch.cuda.get_device_properties(device)
         info = DeviceInfo(props.name, f"{props.major}.{props.minor}", int(props.total_memory))
@@ -1145,6 +1229,8 @@ class LtxAdapter:
         except torch.cuda.OutOfMemoryError as exc:
             return LengthPrediction(None, f"CUDA out of memory: {exc}"[:500], self.duration_head_id,
                                     (time.perf_counter() - started) * 1000.0)  # fmt: skip
+        except HostMemoryShort:
+            raise  # W56: the worker exits (the prompt encoder's fill ran out of the computer's memory)
         except Exception as exc:  # noqa: BLE001 - the answer says why; the app falls back
             log.exception("duration prediction failed")
             return LengthPrediction(None, f"{type(exc).__name__}: {exc}"[:500], self.duration_head_id,

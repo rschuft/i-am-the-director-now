@@ -48,7 +48,7 @@ from i_am_the_director_now.domain.types import (
 from i_am_the_director_now.application.runtime_keyframes import RECORD_KEY, _KeyframeGpu
 from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.client import RenderCancelled, WorkerCrashed
+from i_am_the_director_now.inference.client import RenderCancelled, WorkerCrashed, WorkerMemoryError
 from i_am_the_director_now.inference.protocol import (
     LengthRequest,
     PinnedTail,
@@ -214,6 +214,8 @@ class JobsMixin:
         try:
             result = self.renderer.predict_length(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps),
                                                   timeout_s=self.render_timeout_s)  # fmt: skip
+        except WorkerMemoryError:
+            raise  # W56: the computer's memory ran short while the worker filled the prompt encoder: it exited
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
             _log.warning("length prediction failed: %s: %s", type(exc).__name__, exc)
             return capped(fallback, "fallback", predicted_s=None,
@@ -340,6 +342,11 @@ class JobsMixin:
             room = self._make_room(job.gpu_bundle_id, job.profile.width, job.profile.height, "this render")
             if room is not None:
                 recipe_rec["gpu_room"] = room
+            # W56: a worker that will fill the video model's weights first must find them room in the computer's
+            # memory (refused in plain words otherwise, before the length prediction starts filling).
+            memory = self._check_video_memory(job.gpu_bundle_id, "this render")
+            if memory is not None:
+                recipe_rec["host_memory"] = memory
             # The segment's length, predicted for the exact prompt this request renders.
             # W38c: whether the render carries a motion prefix bounds its length, so the prefix is chosen first (the
             # same choice the request below sends).

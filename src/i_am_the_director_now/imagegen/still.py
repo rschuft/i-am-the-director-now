@@ -74,6 +74,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import host_memory
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
 from i_am_the_director_now.imagegen import detect, recipe
 from i_am_the_director_now.inference import vram_cap
@@ -96,21 +97,15 @@ KEYFRAME_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}
                    "place and background, and the same style as image 1.")  # fmt: skip
 EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
 SIZE_MULTIPLE = 16
-# Memory (GiB). HEADROOM / HOST_FLOOR: the project's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
+# Memory (GiB). HEADROOM: the project's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
 # worker at 768x448: the device peaked at 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX
 # render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
-# KLEIN_HOST_LOAD (host RAM): the hold measurement (HR) measured klein's load in the product beside the
-# resident LTX worker (official default bundle) and the director at 50 ms: available RAM fell by 7.62-8.28 GiB over
-# 4 loads (klein child working set peak 8.2-8.4 GiB: its single 7.2 GiB transformer file mapped while it loads), from
-# 15.5-16.5 GiB; HR set 9.0 = the largest fall + 0.7 GiB. Loads klein's transformer and text encoder by
-# positional per-tensor reads (imagegen/driver.py load_positional: nothing mapped): beside the resident worker and
-# the director (run W1-H) available RAM fell by 2.17-2.20 GiB over 4 loads and a preload (child working
-# set peak 1.6-2.1 GiB), and klein alone fell 1.27-1.75 GiB against the mapped loader's 7.12-8.30 (W1-K, the same
-# PNG bytes). 3.0 = the largest in-situ fall (2.20) + 0.7 GiB, rounded up to 0.1: a load needs 9.0 GiB available
-# instead of 15.0, and the 6 GiB floor still holds through it.
+# HOST_FLOOR and KLEIN_HOST_LOAD (host RAM; W56: stated with their measurements in the app's one memory table,
+# ``host_memory.HOST_FLOOR_GIB`` and ``IMAGE_LOAD_GIB``): the free-RAM floor, and klein's whole load beside the
+# resident worker and the director (3.0 = the largest measured fall + 0.7 GiB).
 HEADROOM_GIB = 1.5
-HOST_FLOOR_GIB = 6.0
-KLEIN_HOST_LOAD_GIB = 3.0
+HOST_FLOOR_GIB = host_memory.HOST_FLOOR_GIB
+KLEIN_HOST_LOAD_GIB = host_memory.IMAGE_LOAD_GIB
 KLEIN_LOAD_PEAK_GIB = 20.7
 # Fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
 # klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (arm STILLS, klein alone): with
@@ -144,11 +139,11 @@ LTX_WORKER_GIB = 2.6
 # layer torch reserved at most 3.01 GiB (an edit: 3.01, alloc 2.44; Fit 2.97; Generate 3.01: the VAE's decode at
 # about a megapixel is the peak now), which the card's 0.1 s samples (2.32-2.54 GiB) catch only partly.
 # KLEIN_OFFLOAD_PEAK (device) = that torch peak plus the context, 3.01 + 0.62, rounded up to 0.1.
-# KLEIN_OFFLOAD_HOST (host RAM) = the fall in available RAM over the load and the edit, W51 16.97-17.12 GiB (klein's
-# weights held in RAM; W54 layer by layer 16.95-16.98), plus HR's 0.7 GiB margin, rounded up to 0.1; the LoRA's
-# own term (LORA_HOST_FACTOR) is still added on top, so the need is conservative.
+# KLEIN_OFFLOAD_HOST (host RAM; W56: in the app's one memory table, ``host_memory.IMAGE_OFFLOAD_GIB``) = the fall in
+# available RAM over an offloaded load and edit (W51, W54) plus the 0.7 GiB margin; the LoRA's own term
+# (LORA_HOST_FACTOR) is still added on top, so the need is conservative.
 KLEIN_OFFLOAD_PEAK_GIB = 3.7
-KLEIN_OFFLOAD_HOST_GIB = 17.9
+KLEIN_OFFLOAD_HOST_GIB = host_memory.IMAGE_OFFLOAD_GIB
 WHOLE, OFFLOAD = "whole", "offload"  # how the child loaded klein (its RESULT's ``mode``)
 RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
@@ -165,9 +160,7 @@ MEMORY = "memory"  # it does not fit in memory beside the render right now
 CARD_TOO_SMALL = "card_too_small"
 
 
-def gb(value: float) -> str:
-    """A memory figure for the page: whole GB at 10 and above, one decimal below (the app counts GiB)."""
-    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+gb = host_memory.gb  # a memory figure for the page: whole GB at 10 and above, one decimal below (the app counts GiB)
 
 
 def whole_need_gib(load_peak_gib: float = KLEIN_LOAD_PEAK_GIB, headroom_gib: float = HEADROOM_GIB) -> float:

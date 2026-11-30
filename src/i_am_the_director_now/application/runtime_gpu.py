@@ -92,11 +92,21 @@ class GpuHost(Protocol):
     training: ExclusiveGpuJobs | None
     start_images: ExclusiveGpuJobs | None
     device_free_gib: Callable[[], float | None]  # the device's free VRAM (GiB) now; None: unreadable
+    host_memory: Callable[[], Any]  # W56: the computer's memory now (``host_memory.Memory``); None: unreadable
 
     @property
     def closed(self) -> bool: ...
 
     def snapshot(self) -> SceneSnapshot: ...
+
+    def worker_loaded(self) -> bool:
+        """Whether the running worker has rendered (its weights are filled); True when it cannot be told."""
+        ...
+
+    def video_mode(self, bundle_id: str) -> tuple[str, float]:
+        """W56: the video worker's memory mode for ``bundle_id`` (``host_memory.FP8`` / ``NVFP4``) and the GiB it
+        page-locks beyond the table's (an NVFP4 transformer's run-time LoRA factors)."""
+        ...
 
 
 class GpuOwner:
@@ -359,6 +369,44 @@ class GpuOwner:
         _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed: klein %s", what, free, need, row["klein"])
         return row
 
+    def check_video_memory(self, bundle_id: str, what: str) -> dict[str, Any] | None:
+        """W56 (ADR 0027): the lane's check before video work whose worker fills the video model's weights into host
+        RAM (no worker serves ``bundle_id`` yet, or the one serving it has not rendered: after a start, a crash or a
+        switch), right after :meth:`make_room` and before anything reaches the worker (the length prediction already
+        fills the prompt encoder's part). The need of the picked transformer (``host_memory.VIDEO_WORKER``: FP8, or NVFP4
+        with its LoRAs' run-time factors) plus the floor is compared with the RAM available and the commit left now;
+        a worker serving another bundle that has rendered is stopped before the new one fills (the GPU client's switch),
+        so its retained weights count as available. Short: :class:`~i_am_the_director_now.host_memory.HostMemoryError`
+        (plain words) is raised and nothing starts. Returns the check's record (None: no fill ahead, or a renderer that
+        cannot say what it serves)."""
+        from i_am_the_director_now import host_memory
+
+        try:
+            serving = self._host.renderer.serving()
+        except Unsupported:
+            return None
+        loaded = self._host.worker_loaded()
+        if serving == bundle_id and loaded:
+            return None  # its weights are filled: nothing to load
+        mode, extra = self._host.video_mode(bundle_id)
+        credit = 0.0
+        if serving is not None and serving != bundle_id and loaded:
+            credit = host_memory.VIDEO_RETAINED_GIB[self._host.video_mode(serving)[0]]
+        memory = self._host.host_memory()
+        refused = host_memory.video_shortfall(memory, mode, credit_gib=credit, extra_gib=extra)
+        need = host_memory.video_need(mode, extra)
+        row: dict[str, Any] = {"what": what, "mode": mode, "need_ram_gib": need.ram_gib,
+                               "need_commit_gib": need.commit_gib, "credit_gib": credit,
+                               "avail_gib": None if memory is None else round(memory.avail_gib, 2),
+                               "commit_avail_gib": None if memory is None else round(memory.commit_avail_gib, 2),
+                               "loaded": "refused" if refused else "checked"}  # fmt: skip
+        _startup_log.info("video model memory check before %s (%s): RAM %s GiB available, %s needed; commit %s GiB left, "
+                          "%s needed (%s GiB from the running worker's stop): %s", what, mode, row["avail_gib"],
+                          need.ram_gib, row["commit_avail_gib"], need.commit_gib, credit, row["loaded"])  # fmt: skip
+        if refused is not None:
+            raise refused
+        return row
+
     def hand_over(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
         """Hand the whole GPU to the exclusive job holding it (the Owner's rule): let early work in flight (a klein
         preload) end - none starts while it is held - then release klein and stop the GPU worker (its VRAM and host RAM
@@ -545,6 +593,25 @@ class GpuMixin:
 
     def _make_room(self, bundle_id: str | None, width: int, height: int, what: str) -> dict[str, Any] | None:
         return self._gpu.make_room(bundle_id, width, height, what)
+
+    def _check_video_memory(self, bundle_id: str, what: str) -> dict[str, Any] | None:
+        """W56: refuse video work whose worker would fill more weights than the computer's memory holds now
+        (:meth:`GpuOwner.check_video_memory`); returns the check's record, or None."""
+        return self._gpu.check_video_memory(bundle_id, what)
+
+    def worker_loaded(self) -> bool:
+        """Whether the running worker has rendered since it started (the same fact the ``loading`` phase is reported
+        from, ``runtime_jobs._loading_model``); True when the renderer gives no generation."""
+        generation = self._worker_generation()
+        return generation is None or generation == self._rendered_generation
+
+    def video_mode(self, bundle_id: str) -> tuple[str, float]:
+        """W56: the memory mode of ``bundle_id``'s transformer and its extra page-locked GiB
+        (``models_in_use.video_memory_mode``); a bundle this runtime knows no selection of: the default FP8 path."""
+        from i_am_the_director_now.application.models_in_use import video_memory_mode
+
+        ctx = self.models_context
+        return video_memory_mode(None if ctx is None else ctx.bundles.get(bundle_id))
 
     def _release_stills(self, reason: str) -> None:
         self._gpu.release_stills(reason)

@@ -418,16 +418,63 @@ def test_shim_guard_accepts_the_pinned_upstream_and_trips_on_change() -> None:
     assert buffers._EXACT_PIN_BYTES == 2 << 20
 
 
-def test_shim_matches_upstream_except_the_mapping_call() -> None:
+def test_shim_matches_upstream_except_the_mapping_call_and_the_memory_errors() -> None:
     upstream = inspect.getsource(ltx_adapter._UPSTREAM_HOST_BYTES).splitlines()
     shim = inspect.getsource(ltx_adapter._windows_host_bytes).splitlines()
     up_code = [ln.strip() for ln in upstream[1:] if ln.strip() and not ln.strip().startswith(('"""', "torch's", "Pinned", "registration"))]
     shim_code = [ln.strip() for ln in shim[1:] if ln.strip() and not ln.strip().startswith('"""')]
     normalize = lambda ln: ln.replace("_ltx_buffers._EXACT_PIN_BYTES", "_EXACT_PIN_BYTES").split("  #")[0]  # noqa: E731
-    differing = [(a, b) for a, b in zip(map(normalize, up_code), map(normalize, shim_code), strict=True) if a != b]
-    assert differing == [
-        ("region = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)", "region = mmap.mmap(-1, nbytes)")
-    ]
+    up_code, shim_code = list(map(normalize, up_code)), list(map(normalize, shim_code))
+    # The Windows mapping call, and (W56) the registration's result kept so that the computer's memory running short
+    # is told apart (HostMemoryShort); every other upstream line is in the shim, in order.
+    replaced = {
+        "region = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)": "region = mmap.mmap(-1, nbytes)",
+        "if int(cudart.cudaHostRegister(buffer.data_ptr(), nbytes, 0)) != 0:":
+            "status = int(cudart.cudaHostRegister(buffer.data_ptr(), nbytes, 0))",
+        'raise RuntimeError(f"could not page-lock {nbytes} host bytes")':
+            'raise RuntimeError(f"could not page-lock {nbytes} host bytes (cudaHostRegister error {status})")',
+    }  # fmt: skip
+    expected = [replaced.get(line, line) for line in up_code]
+    remaining = iter(shim_code)
+    assert all(line in remaining for line in expected), (expected, shim_code)
+
+
+class _ShortCudart:
+    """cudart answering ``cudaHostRegister`` with ``code`` (2: cudaErrorMemoryAllocation)."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+    def cudaHostRegister(self, ptr, nbytes, flags):  # noqa: ANN001, ANN201, N802 - CUDA name
+        return self.code
+
+    def cudaHostUnregister(self, ptr):  # noqa: ANN001, ANN201, N802 - CUDA name
+        return 0
+
+
+def test_the_shim_tells_the_computers_memory_running_short_apart(monkeypatch) -> None:
+    """W56: a page-lock refused for memory (cudaErrorMemoryAllocation) or a mapping refused at the commit limit is
+    HostMemoryShort (protocol HOST_MEMORY, fatal: the worker exits and gives its memory back); another registration
+    error stays a plain RuntimeError."""
+    from i_am_the_director_now.inference.engine import HostMemoryShort
+
+    assert HostMemoryShort.code == "HOST_MEMORY" and HostMemoryShort.fatal
+    monkeypatch.setattr(torch.cuda, "cudart", lambda: _ShortCudart(2))
+    with pytest.raises(HostMemoryShort, match="could not page-lock 4194304 host bytes"):
+        ltx_adapter._windows_host_bytes(4 << 20, pin=True)
+    monkeypatch.setattr(torch.cuda, "cudart", lambda: _ShortCudart(1))
+    with pytest.raises(RuntimeError, match="cudaHostRegister error 1") as other:
+        ltx_adapter._windows_host_bytes(4 << 20, pin=True)
+    assert not isinstance(other.value, HostMemoryShort)
+
+    def commit_limit(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        raise OSError(None, "The paging file is too small for this operation to complete", None, 1455)
+
+    monkeypatch.setattr(ltx_adapter.mmap, "mmap", commit_limit)
+    if sys.platform == "win32":  # winerror is set on Windows only
+        with pytest.raises(HostMemoryShort, match="could not commit"):
+            ltx_adapter._windows_host_bytes(4 << 20, pin=True)
+    assert ltx_adapter._windows_host_bytes(1 << 20, pin=False).numel() == 1 << 20  # small or unpinned: torch's own
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only upstream limitation and shim")
@@ -501,6 +548,46 @@ def test_gemma_assets_shim_is_guarded_and_loads_the_same_assets(tmp_path, monkey
     assert gemma_assets.GemmaAssets.from_single_file(path) == upstream
     with torch.device("meta"):  # upstream loads the assets inside create_shell's meta-device context
         assert gemma_assets.GemmaAssets.from_single_file(path) == upstream
+
+
+def test_the_metadata_shim_is_guarded_and_reads_the_same_without_mapping(tmp_path, monkeypatch) -> None:
+    """W56: the two whole-file metadata reads of the pipeline's build (the transformer's ``model_version``, the text
+    encoder's key layout) are served from the header: guarded by the upstream sources' hashes, and the same answers as
+    upstream's ``safe_open`` on files of both layouts."""
+    import ltx_core.text_encoders.gemma.encoders.encoder_configurator as configurator
+    import ltx_pipelines.utils.constants as constants
+    from safetensors.torch import save_file
+
+    detect, flat = (inspect.getsource(f) for f in (constants.detect_model_version, configurator._gemma4_unified_is_comfy_flat))
+    ltx_adapter.check_upstream_metadata_readers(detect, flat, "1.6.2", "1.6.2")
+    for args in ((detect.replace("framework=", "framework = "), flat, "1.6.2", "1.6.2"),
+                 (detect, flat + "\n", "1.6.2", "1.6.2"), (detect, flat, "1.6.3", "1.6.2"), (detect, flat, "1.6.2", "1.6.3")):
+        with pytest.raises(RuntimeError, match="Re-review the shim"):
+            ltx_adapter.check_upstream_metadata_readers(*args)
+
+    versioned, plain = tmp_path / "transformer.safetensors", tmp_path / "unversioned.safetensors"
+    save_file({"w": torch.zeros(4)}, str(versioned), metadata={"model_version": "2.5.0"})
+    save_file({"w": torch.zeros(4)}, str(plain))
+    flat_te, nested_te, other = (tmp_path / n for n in ("flat.safetensors", "nested.safetensors", "other.safetensors"))
+    save_file({"model.layers.0.post_feedforward_layernorm.weight": torch.zeros(2)}, str(flat_te))
+    save_file({"model.language_model.layers.0.w": torch.zeros(2)}, str(nested_te))
+    save_file({"x": torch.zeros(2)}, str(other))
+    files = (flat_te, nested_te, other)
+    upstream = ([constants.detect_model_version(str(f)) for f in (versioned, plain)],
+                [configurator._gemma4_unified_is_comfy_flat(str(f)) for f in files])
+    assert upstream == ([(2, 5, 0), ()], [True, False, False])
+    monkeypatch.setattr(constants, "safe_open", constants.safe_open)  # restored after the test
+    monkeypatch.setattr(configurator, "_gemma4_unified_is_comfy_flat", configurator._gemma4_unified_is_comfy_flat)
+    if sys.platform == "win32":
+        assert ltx_adapter.install_windows_metadata_shim() is True
+        assert ltx_adapter.install_windows_metadata_shim() is True  # idempotent
+        assert constants.safe_open is ltx_adapter.PositionalSafeOpen
+        assert configurator._gemma4_unified_is_comfy_flat is ltx_adapter._positional_is_comfy_flat
+    else:
+        monkeypatch.setattr(constants, "safe_open", ltx_adapter.PositionalSafeOpen)
+        monkeypatch.setattr(configurator, "_gemma4_unified_is_comfy_flat", ltx_adapter._positional_is_comfy_flat)
+    assert ([constants.detect_model_version(str(f)) for f in (versioned, plain)],
+            [configurator._gemma4_unified_is_comfy_flat(str(f)) for f in files]) == upstream
 
 
 def test_per_step_progress_binds_to_the_upstream_denoising_loop(monkeypatch) -> None:

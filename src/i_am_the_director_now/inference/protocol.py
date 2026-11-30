@@ -101,6 +101,7 @@ ERROR_CODES = (
     "CUDA_FATAL",  # the CUDA context is no longer usable; the worker exits
     "INTERNAL",  # anything else
     "CANCELLED",  # W47: the render was stopped by a ``cancel`` (never fatal; nothing was written)
+    "HOST_MEMORY",  # W56: Windows refused host memory while a model filled (always fatal: the worker exits)
 )
 MEDIA_FORMAT_MP4 = "mp4/h264+aac"
 MEDIA_FORMAT_FAKE = "fake/json"  # test-only fake pipeline, never a playable file

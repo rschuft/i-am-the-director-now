@@ -35,3 +35,14 @@ def _a_roomy_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     from i_am_the_director_now.application import runtime_support
 
     monkeypatch.setattr(runtime_support, "device_free_gib", lambda: 30.0)
+
+
+@pytest.fixture(autouse=True)
+def _a_roomy_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W56: the runtime reads the computer's memory before the video worker fills its weights; tests never read the
+    machine's: the reference PC before the worker loads (61.6 GiB of RAM, 46 available, a 100.6 GiB commit limit with 20
+    committed) unless a test sets ``runtime.host_memory`` itself."""
+    from i_am_the_director_now import host_memory
+    from i_am_the_director_now.application import runtime_support
+
+    monkeypatch.setattr(runtime_support, "host_memory_now", lambda: host_memory.Memory(61.6, 46.0, 20.0, 100.6))

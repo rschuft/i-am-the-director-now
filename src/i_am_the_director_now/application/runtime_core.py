@@ -203,6 +203,9 @@ class SceneRuntime(
         # The device's free VRAM (GiB) at the GPU lane's hand-over to video work (None: unreadable; klein is then
         # released): ``runtime_support.device_free_gib``, looked up at each call.
         self.device_free_gib: Callable[[], float | None] = lambda: support.device_free_gib()
+        # W56: the computer's memory (RAM available, commit) at the lane's check before the video worker fills its
+        # weights (None: unreadable; the check then passes): ``runtime_support.host_memory_now``, looked up at each call.
+        self.host_memory: Callable[[], Any] = lambda: support.host_memory_now()
         # W46a (F2 (c)): the one owner of GPU work (the lane, the pause, early work, the crash restart, the room check,
         # the end pictures and previews); its lane opens at the end of this constructor.
         self._gpu = GpuOwner(self, lock=self._lock, changed=self._changed, run=self._run_gpu, done=self._effect_done,

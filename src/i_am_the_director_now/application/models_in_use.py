@@ -30,6 +30,7 @@ it (:func:`set_pick`).
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -619,6 +620,24 @@ def factor_bytes(path: Path) -> int:
                 n *= d
             total += n * FACTOR_BYTES
     return total
+
+
+def video_memory_mode(bundle: Any) -> tuple[str, float]:
+    """W56: how the video worker holds ``bundle``'s weights in host RAM, for the check before it fills them
+    (``host_memory.VIDEO_WORKER``): ``NVFP4`` when the transformer file keeps layers 4-bit, with the GiB its LoRAs'
+    run-time factors take beside it (page-locked, ``inference/nvfp4.load_runtime_factors``); else ``FP8`` and 0 (LoRAs
+    are fused into the retained weights). An unknown bundle (None): the default FP8 path."""
+    from i_am_the_director_now import host_memory
+    from i_am_the_director_now.models.weight_formats import kept_layers
+
+    f = None if bundle is None else _bundle_files(bundle).get("transformer")
+    if f is None or not kept_layers(getattr(f, "weight_format", None)):
+        return host_memory.FP8, 0.0
+    try:
+        total = sum(factor_bytes(lora.path) for lora in getattr(bundle, "loras", ()) if float(lora.strength))
+    except (OSError, ValueError):
+        total = 0
+    return host_memory.NVFP4, math.ceil(total / host_memory.GIB * 10) / 10
 
 
 def memory_line(planned: Any, on: list[Any]) -> str | None:

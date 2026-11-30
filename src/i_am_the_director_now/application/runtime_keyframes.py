@@ -50,7 +50,8 @@ from i_am_the_director_now.application.runtime_support import (
 )
 from i_am_the_director_now.domain.types import EpochStatus, GpuBundleRequested, JobSpec, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.client import RenderCancelled
+from i_am_the_director_now.host_memory import HostMemoryError
+from i_am_the_director_now.inference.client import RenderCancelled, WorkerMemoryError
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.media.anchors import AnchorError
@@ -763,9 +764,13 @@ class KeyframesMixin:
             as_opening = job.opening or job.approximate
             choice = None if as_opening else self.media.motion_prefix(Path(image), str(job.base_sha256))
             carries = choice is not None and choice.prefix is not None
+            # The hand-over to the video work, as for a render: klein out unless the preview fits beside it, then (W56)
+            # the check that a worker filling the video model's weights finds room in the computer's memory, both
+            # before the length prediction (which starts the worker and fills the prompt encoder).
+            self._make_room(spec.gpu_bundle_id, job.width, job.height, "a keyframe preview")
+            self._check_video_memory(spec.gpu_bundle_id, "a keyframe preview")
             frames, length = self._segment_length(None, spec, str(spec.prompt), prefix=carries, quiet=True)
             common["output_frames"] = frames
-            self._make_room(spec.gpu_bundle_id, job.width, job.height, "a keyframe preview")
             if as_opening:
                 request = RenderRequest.seeded_opening(image_path=image, **common)
             else:
@@ -804,7 +809,9 @@ class KeyframesMixin:
                 self._end_stopped(job)
                 _log.info("keyframe preview %s stopped: its scene was replaced", job.preview_id)
                 return
-            self._end_keyframe_job(job, FAILED, clip_error(f"{type(exc).__name__}: {exc}"))
+            # W56: the computer's memory short is said in plain words (the page shows a preview's error as it is).
+            plain = isinstance(exc, (HostMemoryError, WorkerMemoryError))
+            self._end_keyframe_job(job, FAILED, clip_error(str(exc) if plain else f"{type(exc).__name__}: {exc}"))
             _log.warning("keyframe preview failed: %s", job.error)
 
     def discard_preview(self, preview_id: str) -> bool:

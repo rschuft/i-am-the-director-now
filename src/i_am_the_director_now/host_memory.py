@@ -1,0 +1,254 @@
+"""The computer's memory: what each part of the app needs of it (measured, one table), and what the computer has now.
+
+Windows bounds every part of the app twice (post-S13 W56, ADR 0027):
+
+* **Physical RAM available** (``GlobalMemoryStatusEx`` ``ullAvailPhys``). Memory a part page-locks (the video worker's
+  retained weights) must stay resident: when too little RAM is available, Windows refuses to page-lock it.
+* **Commit** (``ullTotalPageFile`` is the limit: RAM plus the page file; the charge is limit minus ``ullAvailPageFile``).
+  Every private or page-file-backed allocation is charged to it, and on Windows (WDDM) every CUDA allocation of a process
+  is charged to it 1:1 as well, with no RAM behind it (W55: a 4 GiB device allocation raised the process's private
+  bytes and the system commit by 4.0 GiB and available RAM not at all). At the limit, allocations fail everywhere.
+
+The figures are GiB. Each need was measured on the reference PC (RTX 5090, 61.6 GiB RAM, a 100.6 GiB commit limit)
+with ``tests/windows_gpu/memwatch.py`` sampling the system and every process of the run once per second; the worker's
+log lines (``mem ...``: working set, private bytes, available RAM, commit, ``retained_pinned``) give the same figures
+from inside the worker. A need that a check compares with the computer's memory is the largest measured value plus
+0.7 GiB (the margin the image model's host need has used since the hold measurement HR), rounded up to 0.1 GiB; a check
+also keeps :data:`HOST_FLOOR_GIB` free on both quantities.
+
+Who uses the table: the GPU owner's check before the video worker fills its weights
+(``application/runtime_gpu.py`` ``GpuOwner.check_video_memory``), the image model's host-RAM checks
+(``imagegen/still.py``, whose names alias the figures here) and the doctor's ``ram`` and ``commit`` checks.
+The table is stdlib-only: the app process, the doctor and the worker client import it.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import math
+import sys
+from dataclasses import dataclass
+
+GIB = float(1 << 30)
+
+# The project's rule: available RAM never goes below this while the app loads a model (the 6 GiB free-RAM floor of the
+# GPU runs' memory guard). The video worker's check keeps the same amount of commit free too, so the rest of the
+# computer can still allocate.
+HOST_FLOOR_GIB = 6.0
+# The margin added to a measured need before a check compares it (see the module).
+MARGIN_GIB = 0.7
+
+
+@dataclass(frozen=True)
+class Need:
+    """What one part of the app takes of the computer's memory at its measured peak (GiB): physical RAM available
+    (``ram_gib``) and commit (``commit_gib``)."""
+
+    ram_gib: float
+    commit_gib: float
+
+
+def with_margin(measured_gib: float) -> float:
+    """A measured need plus :data:`MARGIN_GIB`, rounded up to 0.1 GiB."""
+    return math.ceil(round((measured_gib + MARGIN_GIB) * 10, 6)) / 10
+
+
+# --- the video worker (LTX-2.5) ----------------------------------------------------------------------------------
+# The two transformer files the worker can load (the picked file's weight format decides: a format that keeps layers
+# 4-bit is NVFP4, every other one the default FP8 path).
+FP8, NVFP4 = "fp8", "nvfp4"
+VIDEO_MODES = (FP8, NVFP4)
+# What the worker holds page-locked in host RAM once its first render filled it (the worker log's ``retained_pinned``
+# after the first render): FP8 26.60 GiB = the transformer 18.12 + the embeddings processor 5.91 + the video encoder 0.59
+# + the spatial upscaler 0.92 + the video and audio decoders 1.06 (W54 run new-u, official files); NVFP4 20.00 GiB (the
+# transformer kept 4-bit, 11.51; W55 run nvfp4). A worker stops (a model switch) only by exiting, so this is what its
+# stop gives back at least.
+VIDEO_RETAINED_GIB = {FP8: 26.60, NVFP4: 20.00}
+# The worker's whole need from no worker to its peak: its start, the RAM fill of its first render, and the text
+# encoder's per-prompt pass (the 22.18 GiB Gemma file streamed through the file cache; the worker's peak working set,
+# 31.18 GiB FP8, is during that pass on a warm worker). Measured from the last sample before the worker started to the
+# lowest available RAM and the highest commit while it ran with no image-model child beside it, over an opening and a
+# continuation at 768x448, 5 s each (the director loaded):
+#   FP8, official files: available RAM fell 30.25 GiB (W54 new-u), 30.88 (new-c12), 29.60 (new-c16), 29.20 and 31.71
+#   (W56 new, new2); commit rose 40.06 GiB (new-u) and 40.59 (W56 new2; under the measurement-only VRAM caps of 12 and
+#   16 GiB 36.21 and 36.03: card memory is commit).
+#   NVFP4 (the official file): available RAM fell 23.52 GiB, commit rose 32.46 (W55 nvfp4).
+# Before W56 the worker's start also mapped the transformer and the text encoder copy-on-write for an instant (78.4 GiB of
+# commit; ``inference/ltx_adapter.py`` ``install_windows_metadata_shim`` reads their headers instead); W56 new caught it
+# in one sample, which is why its commit rise (42.64) is not used.
+# A larger or longer render reserves more card memory, which is commit too; these figures do not cover that (the margin
+# and the floor are what is left for it).
+VIDEO_WORKER = {
+    FP8: Need(ram_gib=with_margin(31.71), commit_gib=with_margin(40.59)),  # 32.5, 41.3
+    NVFP4: Need(ram_gib=with_margin(23.52), commit_gib=with_margin(32.46)),  # 24.3, 33.2
+}
+
+# --- the director (llama.cpp, CPU) -------------------------------------------------------------------------------
+# Measured from the run's start to the last sample before the video worker started (the director loaded and idle):
+# available RAM fell 3.57 GiB (W54 new-u) and 3.06 (W55 nvfp4); commit rose 2.72 and 2.76. Not checked by the app (the
+# director starts with it); stated for the budget.
+DIRECTOR = Need(ram_gib=3.6, commit_gib=2.8)
+
+# --- the image model (FLUX.2 [klein] 4B, a child process) ----------------------------------------------------------
+# IMAGE_LOAD (host RAM, a whole load): the hold measurement (HR) measured klein's load in the product beside the
+# resident LTX worker (official default bundle) and the director at 50 ms: available RAM fell by 7.62-8.28 GiB over
+# 4 loads (klein child working set peak 8.2-8.4 GiB: its single 7.2 GiB transformer file mapped while it loads), from
+# 15.5-16.5 GiB; HR set 9.0 = the largest fall + 0.7 GiB. Loads klein's transformer and text encoder by
+# positional per-tensor reads (imagegen/driver.py load_positional: nothing mapped): beside the resident worker and
+# the director (run W1-H) available RAM fell by 2.17-2.20 GiB over 4 loads and a preload (child working
+# set peak 1.6-2.1 GiB), and klein alone fell 1.27-1.75 GiB against the mapped loader's 7.12-8.30 (W1-K, the same
+# PNG bytes). 3.0 = the largest in-situ fall (2.20) + 0.7 GiB, rounded up to 0.1: a load needs 9.0 GiB available
+# instead of 15.0, and the 6 GiB floor still holds through it. (``imagegen/still.py`` ``KLEIN_HOST_LOAD_GIB``.)
+IMAGE_LOAD_GIB = 3.0
+# IMAGE_OFFLOAD (host RAM, an offloaded load, W51/W54): the fall in available RAM over the load and the edit, W51
+# 16.97-17.12 GiB (klein's weights held in RAM; W54 layer by layer 16.95-16.98), plus the 0.7 GiB margin, rounded up to
+# 0.1; the LoRAs' own term (``still.LORA_HOST_FACTOR``) is still added on top, so the need is conservative.
+# (``imagegen/still.py`` ``KLEIN_OFFLOAD_HOST_GIB``.)
+IMAGE_OFFLOAD_GIB = 17.9
+# The image child's commit at its peak (its private bytes: its card memory and its host memory): whole 20.81 GiB for an
+# edit, 24.39 for Generate (W54 new-u), offloaded 25.22-26.22 (W54 new-c12, new-c16: its weights in RAM). Stated for the
+# budget; the image model's own checks read the card and RAM.
+IMAGE_WHOLE_COMMIT_GIB = 24.4
+IMAGE_OFFLOAD_COMMIT_GIB = 26.3
+
+# --- the whole app, and what the doctor checks ---------------------------------------------------------------------
+# The app's peak (W54 new-u: an opening, an end-picture edit with the image model whole beside the resident worker, a
+# continuation, Generate and Fit, the director loaded): available RAM fell 33.82 GiB from the run's start (49.99) to its
+# lowest (16.17, the continuation's text-encoder pass); commit rose 60.27 GiB from 15.60 to 75.86 (the continuation
+# starting while the image child, 24.39 GiB, was still exiting: the two models' commit at once).
+APP_PEAK = Need(ram_gib=33.8, commit_gib=60.3)
+# What Windows and the PC's other programs held before the app started on the reference PC: 61.55 GiB of RAM minus
+# 49.99 / 49.30 / 51.61 GiB available (W54 new-u, W55 nvfp4, W54 new-c12) = 11.6-12.3 in use; commit 15.60 / 16.55 /
+# 13.94 GiB.
+SYSTEM = Need(ram_gib=12.3, commit_gib=16.6)
+# The doctor's thresholds: what the app reaches at its peak beside what Windows held, plus the floor.
+RAM_RECOMMENDED_GIB = round(SYSTEM.ram_gib + APP_PEAK.ram_gib + HOST_FLOOR_GIB, 1)  # 52.1
+COMMIT_RECOMMENDED_GIB = round(SYSTEM.commit_gib + APP_PEAK.commit_gib + HOST_FLOOR_GIB, 1)  # 82.9
+
+
+# --- what the computer has now -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Memory:
+    """The computer's memory now (GiB): physical RAM ``total_gib`` / ``avail_gib``, the commit charge ``commit_gib``
+    and its limit ``commit_limit_gib`` (RAM plus the page file)."""
+
+    total_gib: float
+    avail_gib: float
+    commit_gib: float
+    commit_limit_gib: float
+
+    @property
+    def commit_avail_gib(self) -> float:
+        """What can still be committed before the limit."""
+        return self.commit_limit_gib - self.commit_gib
+
+
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+        (n, ctypes.c_ulonglong)
+        for n in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile", "ullTotalVirtual",
+                  "ullAvailVirtual", "ullAvailExtendedVirtual")  # fmt: skip
+    ]
+
+
+def read() -> Memory | None:
+    """The computer's memory now (``GlobalMemoryStatusEx``), or None when it cannot be read (not Windows)."""
+    if sys.platform != "win32":
+        return None
+    status = _MemoryStatusEx()
+    status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return Memory(total_gib=status.ullTotalPhys / GIB, avail_gib=status.ullAvailPhys / GIB,
+                  commit_gib=(status.ullTotalPageFile - status.ullAvailPageFile) / GIB,
+                  commit_limit_gib=status.ullTotalPageFile / GIB)  # fmt: skip
+
+
+def gb(value: float) -> str:
+    """A memory figure for the page: whole GB at 10 and above, one decimal below (the app counts GiB)."""
+    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+
+
+# --- the check before the video worker fills its weights ------------------------------------------------------------
+
+RAM, COMMIT = "ram", "commit"  # which of the two is short (:class:`HostMemoryError` ``short``)
+FOUR_BIT_PLACE = "Settings > Models > Video"
+# Where Windows sets the page file's size: the page's short form (a status line stays under 200 characters) and the
+# doctor's full one.
+PAGE_FILE_SHORT = "Advanced system settings > Virtual memory"
+PAGE_FILE_PLACE = ("System Properties > Advanced > Performance Settings > Advanced > Virtual memory: \"Automatically "
+                   "manage paging file size for all drives\"")  # fmt: skip
+
+
+class HostMemoryError(RuntimeError):
+    """The video model was not loaded: the computer's memory is short (``short`` :data:`RAM` or :data:`COMMIT`). The
+    message is user-facing (plain words, the specific figures and what to do); ``figures`` go to the log and the
+    render's record."""
+
+    def __init__(self, message: str, short: str, figures: dict[str, object]) -> None:
+        super().__init__(message)
+        self.short = short
+        self.figures = figures
+
+
+def video_need(mode: str, extra_gib: float = 0.0) -> Need:
+    """What loading the video worker in ``mode`` needs available now, the floor included (GiB); ``extra_gib`` is page-locked
+    memory beyond the table's (an NVFP4 transformer's run-time LoRA factors)."""
+    need = VIDEO_WORKER[mode]
+    return Need(ram_gib=round(HOST_FLOOR_GIB + need.ram_gib + extra_gib, 1),
+                commit_gib=round(HOST_FLOOR_GIB + need.commit_gib + extra_gib, 1))  # fmt: skip
+
+
+def video_shortfall(memory: Memory | None, mode: str, *, credit_gib: float = 0.0,
+                    extra_gib: float = 0.0) -> HostMemoryError | None:  # fmt: skip
+    """None when the video worker in ``mode`` can fill its weights with the computer's memory now, else the refusal
+    (not raised). ``credit_gib``: what a running worker's stop gives back first (a model switch: its retained weights,
+    :data:`VIDEO_RETAINED_GIB`). Unreadable memory (None) passes: nothing to compare."""
+    if memory is None:
+        return None
+    need = video_need(mode, extra_gib)
+    avail = memory.avail_gib + credit_gib
+    commit_avail = memory.commit_avail_gib + credit_gib
+    figures: dict[str, object] = {
+        "mode": mode, "avail_gib": round(memory.avail_gib, 2), "commit_gib": round(memory.commit_gib, 2),
+        "commit_limit_gib": round(memory.commit_limit_gib, 2), "credit_gib": credit_gib, "extra_gib": extra_gib,
+        "need_ram_gib": need.ram_gib, "need_commit_gib": need.commit_gib,
+    }  # fmt: skip
+    if avail < need.ram_gib:
+        return HostMemoryError(ram_short_text(avail, need.ram_gib, four_bit_gib=_four_bit_fits(mode, avail, commit_avail)),
+                               RAM, {**figures, "short": RAM})  # fmt: skip
+    if commit_avail < need.commit_gib:
+        return HostMemoryError(commit_short_text(commit_avail, need.commit_gib), COMMIT, {**figures, "short": COMMIT})
+    return None
+
+
+def _four_bit_fits(mode: str, avail: float, commit_avail: float) -> float | None:
+    """The 4-bit file's RAM need when it is worth naming: the default file is picked and the 4-bit one would load with
+    the memory there is now (else None)."""
+    if mode != FP8:
+        return None
+    four = video_need(NVFP4)
+    return four.ram_gib if avail >= four.ram_gib and commit_avail >= four.commit_gib else None
+
+
+def ram_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | None = None) -> str:
+    """The plain refusal when too little RAM is available to load the video model."""
+    text = f"The computer has {gb(avail_gib)} GB of memory available; loading the video model needs {gb(need_gib)} GB."
+    if four_bit_gib is not None:
+        return (f"{text} Close other programs, or pick the 4-bit model file (it needs {gb(four_bit_gib)} GB) in "
+                f"{FOUR_BIT_PLACE}.")  # fmt: skip
+    return f"{text} Close other programs, then try again."
+
+
+def commit_short_text(avail_gib: float, need_gib: float) -> str:
+    """The plain refusal when Windows cannot commit enough memory (RAM plus the page file) to load the video model."""
+    return (f"Windows can give the app {gb(max(0.0, avail_gib))} GB more memory (RAM plus page file); the video model "
+            f"needs {gb(need_gib)} GB. Close other programs, or let Windows size the page file ({PAGE_FILE_SHORT}).")
+
+
+FILL_FAILED = ("The computer ran out of memory while the video model was loading, so it was stopped and its memory given "
+               "back. Close other programs, then try again.")  # fmt: skip
+"""The plain failure when Windows refused memory for the video model while it was loading (the worker's ``HOST_MEMORY``
+error: the memory ran short after the check passed, for example another program took it meanwhile)."""

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.host_memory import FILL_FAILED
 from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.protocol import (
     CancelRequest,
@@ -88,6 +89,18 @@ class WorkerJobError(WorkerError):
         self.code = message.code
         self.fatal = message.fatal
         self.detail = message.message
+
+
+class WorkerMemoryError(WorkerJobError):
+    """W56: the worker's ``HOST_MEMORY`` error: the computer's memory ran short while it filled a model's weights, and
+    it exited. The message is the plain words (``host_memory.FILL_FAILED``); ``detail`` keeps the worker's own."""
+
+    def __init__(self, message: ErrorMessage) -> None:
+        super().__init__(message)
+        self.args = (FILL_FAILED,)
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 @dataclass(frozen=True)
@@ -609,7 +622,7 @@ class GpuWorkerClient:
                 if self._child is child:
                     self._kill()
                 self._state, self._message = "crashed", f"worker stopped after fatal {error.code}"
-        raise WorkerJobError(error)
+        raise WorkerMemoryError(error) if error.code == "HOST_MEMORY" else WorkerJobError(error)
 
     def _crashed(self, request: RenderRequest | LengthRequest, why: str, *, kill: bool = False) -> None:
         """Record a crash or protocol break, make sure the worker tree is gone, and raise.

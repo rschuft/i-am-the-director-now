@@ -332,7 +332,9 @@ class Worker:
             if isinstance(message, CancelRequest):  # a cancel the stdin thread did not take (no intercept): no job runs
                 continue
             if isinstance(message, LengthRequest):
-                self.length(message)
+                code = self.length(message)
+                if code is not None:
+                    return code
                 continue
             code = self.run(message)
             if code is not None:
@@ -415,9 +417,11 @@ class Worker:
         )
         return None
 
-    def length(self, request: LengthRequest) -> None:
-        """The duration head's prediction for one prompt; never fails the worker (a failure is the
-        answer's ``failure``, and the app then uses the fallback length)."""
+    def length(self, request: LengthRequest) -> int | None:
+        """The duration head's prediction for one prompt; a failure is the answer's ``failure``, and the app then uses
+        the fallback length. W56: a fatal failure (the computer's memory ran short while the prompt encoder filled its
+        weights, :class:`~.engine.HostMemoryShort`) is answered as an ``error`` and the worker exits (returns its exit
+        code), as after a render."""
         started = time.perf_counter()
         try:
             if request.model_bundle_id != self.engine.model_bundle_id:
@@ -437,6 +441,13 @@ class Worker:
             seconds = None if prediction is None else prediction.seconds
             if seconds is not None and (seconds != seconds or seconds < 0 or seconds == float("inf")):
                 seconds, failure = None, f"the duration head predicted {seconds!r}"
+        except WorkerFailure as exc:
+            if exc.fatal:
+                log.error("length %s failed: %s %s", request.job_id, exc.code, exc)
+                self._error(request.job_id, exc.code, str(exc), True)
+                return EXIT_FATAL
+            log.exception("length %s failed", request.job_id)
+            seconds, failure, head = None, f"{type(exc).__name__}: {exc}"[:500], None
         except Exception as exc:  # noqa: BLE001 - the answer says why; the worker survives
             log.exception("length %s failed", request.job_id)
             seconds, failure, head = None, f"{type(exc).__name__}: {exc}"[:500], None

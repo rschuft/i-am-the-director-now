@@ -57,6 +57,16 @@ class RenderCancelled(WorkerFailure):
     code = "CANCELLED"
 
 
+class HostMemoryShort(WorkerFailure):
+    """W56: Windows refused host memory for a model's weights while the worker filled them (page-locking failed, or the
+    commit limit was reached): the computer's memory ran short. Fatal: the worker exits, so everything it filled goes
+    back to the computer (a half-filled worker would keep holding it); the app's check before the fill
+    (``host_memory``) refuses such a load in plain words, so this is the race where memory ran short after it."""
+
+    code = "HOST_MEMORY"
+    fatal = True
+
+
 class StartupFailure(WorkerFailure):
     """The engine could not become ready (bundle or device); always fatal."""
 
