@@ -7,9 +7,14 @@ object and, once per second, records:
   the standby cache (normal + reserve + core) and the modified list (PDH ``\\Memory\\...`` counters,
   English names, no admin needed), the system file cache, and commit total / limit / peak
   (``GetPerformanceInfo``);
-- the working set and private bytes of every process in the command's tree, grouped by role
-  (``pytest``, ``app``, ``gpu_worker``, ``llama_server``, ``playwright_driver``, ``edge``) and peaks
-  per PID.
+- the working set, private bytes and shared commit of every process in the command's tree, grouped by role and
+  peaks per PID. A Python process's role is its module (``-m``, W56): ``app`` (``i_am_the_director_now``, the app's
+  main), ``gpu_worker`` (``.inference.worker``), ``image_worker`` (``.imagegen.driver``), ``trainer``
+  (``.training.driver``), ``downloader`` (``.models.fetch_child``), ``app:<module>`` for another module of the app,
+  ``pytest``, else ``python_other``; ``director`` (``llama-server.exe``), ``playwright_driver``, ``edge``.
+  Private bytes leave out page-file-backed sections a process maps, which the video worker's page-locked weights are
+  (its ``shared`` commit, ``SharedCommitUsage``), and on Windows (WDDM) they include the process's CUDA allocations:
+  a process's commit is its private bytes plus its shared commit.
 
 GUARD: a separate thread checks available physical memory four times a second; below
 ``--guard-gib`` (default 6 GiB) it terminates the whole job (the test, the app, its director and
@@ -43,7 +48,16 @@ from pathlib import Path
 GIB = float(1 << 30)
 MARKS_ENV = "IATDN_MEMWATCH_MARKS"
 GUARD_EXIT = 99
+APP_PACKAGE = "i_am_the_director_now"
 WORKER_MODULE = "i_am_the_director_now.inference.worker"
+# W56: the role of a Python process of the app, by the module it runs (``-m``).
+MODULE_ROLES = {
+    APP_PACKAGE: "app",
+    WORKER_MODULE: "gpu_worker",
+    "i_am_the_director_now.imagegen.driver": "image_worker",
+    "i_am_the_director_now.training.driver": "trainer",
+    "i_am_the_director_now.models.fetch_child": "downloader",
+}
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _ntdll = ctypes.WinDLL("ntdll")
@@ -78,6 +92,13 @@ class _ProcessMemoryCountersEx(ctypes.Structure):
                   "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
                   "PrivateUsage")  # fmt: skip
     ]
+
+
+class _ProcessMemoryCountersEx2(ctypes.Structure):
+    """``PROCESS_MEMORY_COUNTERS_EX2`` (Windows 10 1809+): adds the private working set and the shared commit."""
+
+    _fields_ = [*_ProcessMemoryCountersEx._fields_, ("PrivateWorkingSetSize", ctypes.c_size_t),
+                ("SharedCommitUsage", ctypes.c_ulonglong)]  # fmt: skip
 
 
 class _ProcessEntry32W(ctypes.Structure):
@@ -221,12 +242,27 @@ def _command_line(handle) -> str:
     return ctypes.wstring_at(us.Buffer, us.Length // 2) if us.Buffer else ""
 
 
-def _memory(handle) -> tuple[int, int] | None:
-    counters = _ProcessMemoryCountersEx()
+def _memory(handle) -> tuple[int, int, int | None] | None:
+    """(working set, private bytes, shared commit) of a process; shared commit is None where Windows does not report it
+    (``PROCESS_MEMORY_COUNTERS_EX2`` needs Windows 10 1809 or later)."""
+    counters = _ProcessMemoryCountersEx2()
     counters.cb = ctypes.sizeof(counters)
-    if not _k32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+    if _k32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+        return counters.WorkingSetSize, counters.PrivateUsage, counters.SharedCommitUsage
+    plain = _ProcessMemoryCountersEx()
+    plain.cb = ctypes.sizeof(plain)
+    if not _k32.K32GetProcessMemoryInfo(handle, ctypes.byref(plain), plain.cb):
         return None
-    return counters.WorkingSetSize, counters.PrivateUsage
+    return plain.WorkingSetSize, plain.PrivateUsage, None
+
+
+def module_of(command_line: str) -> str | None:
+    """The module a Python command line runs (``-m <module>``), or None."""
+    parts = command_line.split()
+    for i, part in enumerate(parts[:-1]):
+        if part == "-m":
+            return parts[i + 1].strip('"')
+    return None
 
 
 def role_of(exe: str, command_line: str) -> str:
@@ -234,16 +270,17 @@ def role_of(exe: str, command_line: str) -> str:
     if exe == "msedge.exe":
         return "edge"
     if exe == "llama-server.exe":
-        return "llama_server"
+        return "director"
     if exe == "node.exe":
         return "playwright_driver"
     if exe.startswith("python"):
-        if WORKER_MODULE in cmd:
-            return "gpu_worker"
-        if "-m pytest" in cmd or "pytest" in cmd.split():
+        module = module_of(cmd)
+        if module in MODULE_ROLES:
+            return MODULE_ROLES[module]
+        if module == "pytest" or "pytest" in cmd.split():
             return "pytest"
-        if "-m i_am_the_director_now" in cmd:
-            return "app"
+        if module is not None and module.startswith(APP_PACKAGE + "."):
+            return "app:" + module.removeprefix(APP_PACKAGE + ".")
         return "python_other"
     return "other:" + exe
 
@@ -284,7 +321,7 @@ class ProcessTree:
             finally:
                 _k32.CloseHandle(handle)
             if mem is not None:
-                rows.append({"pid": pid, "role": info["role"], "ws": mem[0], "private": mem[1]})
+                rows.append({"pid": pid, "role": info["role"], "ws": mem[0], "private": mem[1], "shared": mem[2]})
             stack.extend((child, child_exe, created) for child, child_exe in children.get(pid, ()))
         return rows
 
@@ -382,11 +419,13 @@ def summarize(samples: list[dict], marks: list[dict], peaks: dict, start: float)
     role_peaks: dict[str, dict] = {}
     for s in samples:
         for r, v in s["roles"].items():
-            rp = role_peaks.setdefault(r, {"ws_gib": 0.0, "private_gib": 0.0})
+            rp = role_peaks.setdefault(r, {"ws_gib": 0.0, "private_gib": 0.0, "shared_gib": 0.0})
             if v["ws"] > rp["ws_gib"]:
                 rp.update(ws_gib=v["ws"], ws_at_s=s["rel_s"], ws_phase=phase_at(s["t"]))
             if v["private"] > rp["private_gib"]:
                 rp.update(private_gib=v["private"], private_at_s=s["rel_s"], private_phase=phase_at(s["t"]))
+            if (v.get("shared") or 0.0) > rp["shared_gib"]:
+                rp.update(shared_gib=v["shared"], shared_at_s=s["rel_s"], shared_phase=phase_at(s["t"]))
     return {
         "samples": len(samples),
         "min_available": extreme("available", min),
@@ -454,16 +493,19 @@ def main(argv: list[str] | None = None) -> int:
             sysmem = system.sample()
             roles: dict[str, dict] = {}
             for row in tree.sample():
-                r = roles.setdefault(row["role"], {"ws": 0.0, "private": 0.0, "n": 0})
+                r = roles.setdefault(row["role"], {"ws": 0.0, "private": 0.0, "shared": 0.0, "n": 0})
                 r["ws"] += row["ws"] / GIB
                 r["private"] += row["private"] / GIB
+                r["shared"] += (row["shared"] or 0) / GIB
                 r["n"] += 1
                 peak = peaks.setdefault((row["pid"], row["role"]), {"pid": row["pid"], "role": row["role"],
-                                                                    "ws_gib": 0.0, "private_gib": 0.0})  # fmt: skip
+                                                                    "ws_gib": 0.0, "private_gib": 0.0,
+                                                                    "shared_gib": 0.0})  # fmt: skip
                 peak["ws_gib"] = round(max(peak["ws_gib"], row["ws"] / GIB), 3)
                 peak["private_gib"] = round(max(peak["private_gib"], row["private"] / GIB), 3)
-            roles = {k: {"ws": round(v["ws"], 3), "private": round(v["private"], 3), "n": v["n"]}
-                     for k, v in roles.items()}  # fmt: skip
+                peak["shared_gib"] = round(max(peak["shared_gib"], (row["shared"] or 0) / GIB), 3)
+            roles = {k: {"ws": round(v["ws"], 3), "private": round(v["private"], 3), "shared": round(v["shared"], 3),
+                         "n": v["n"]} for k, v in roles.items()}  # fmt: skip
             sample = {"t": t, "rel_s": round(t - start, 2), "sys": sysmem, "roles": roles}
             samples.append(sample)
             out.write(json.dumps(sample) + "\n")
