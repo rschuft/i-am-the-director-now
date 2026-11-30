@@ -1,5 +1,7 @@
 # Third-party components
 
+The app's own code is MIT-licensed ([LICENSE](LICENSE)). Everything below keeps its own license.
+
 This repository commits no third-party binaries, wheels or model weights. Bootstrap fetches
 the components below into the ignored `.venv/` and `.local/` directories from their official
 sources. Licenses were read from each component's own package metadata or repository on

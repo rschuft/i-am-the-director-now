@@ -419,3 +419,12 @@ Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 - **Status**: version 0.1.0; S00-S13 complete, with the post-release slices listed in the work
   packages. S14 (NVFP4 transformer files, kept 4-bit; see [models](docs/models.md)) is done; S15 (further
   tuning) is deferred.
+
+## License
+
+- The app's code is MIT-licensed: see [LICENSE](LICENSE).
+- The models the app downloads are not part of it and keep their own licenses, listed in
+  [THIRD_PARTY.md](THIRD_PARTY.md) (with the tools and packages setup installs).
+- Videos rendered with LTX-2.5, and the LoRAs the app trains on it, fall under the
+  [LTX-2 Community License Agreement](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) (the LTX-2.x
+  agreement), which you accept on Hugging Face before the app can download the model.

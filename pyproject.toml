@@ -3,6 +3,8 @@ name = "i-am-the-director-now"
 version = "0.1.0"
 description = "Local Windows continuously steerable image-grounded video director."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = "==3.12.*"
 # Application runtime dependencies. Exact versions and hashes live in uv.lock.
 # Direct pins: docs/dependency-pins.json build_pins and architecture "Exact primary pins".
