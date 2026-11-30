@@ -326,7 +326,7 @@ def test_the_composed_description_stays_within_the_scene_budget() -> None:
 # --- the worker request ---------------------------------------------------------------------
 
 
-# Bytes of the base commit's (b6fcab2) requests for these inputs: without references, a request is
+# Bytes of the base commit's (3b30409) requests for these inputs: without references, a request is
 # byte for byte what it was before references existed.
 GOLDEN = (
     b'{"protocol":1,"type":"render","job_id":"e0001-r000003-action","revision":3,"mode":"continuation",'

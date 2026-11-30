@@ -49,4 +49,4 @@ per-user place, never in the clone, the database or the logs.
   module ownership", "Contracts, scope and standing exclusions" (Installation); `AGENTS.md` "Product rules".
 * Code: `src/i_am_the_director_now/settings.py` (`venv_dir`, `local_dir`, `_state_dir`, `STATE_ROOT_ENV`);
   `models/downloader.py` (cache under `.local`, token location left to the library).
-* Commits: `9dc939a` (S00, 2026-11-17); `d8b5d76` (W16c, 2026-11-27).
+* Commits: `92288ed` (S00, 2026-11-17); `0003c1c` (W16c, 2026-11-27).

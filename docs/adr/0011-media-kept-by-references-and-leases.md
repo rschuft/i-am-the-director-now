@@ -66,5 +66,5 @@ it, a lease asked after the plan, a reader during a blocked removal, the purge a
 * Code: `media/gc.py` (`MediaReclaimer.plan`, `act`), `media/leases.py`, `media/trees.py` (`remove_tree`),
   `application/runtime_media.py` (`_holds`, `_collect`, `_reclaim_pending`, `wait_reclaimed`),
   `web/src/playback/leases.ts`.
-* Commits: `4eaa201` (leases, S07, 2026-11-18), `31abc1d` (S12, 2026-11-18), `e7edb40` (X1, 2026-11-24); `b1b46d6` (W46b,
+* Commits: `ec50733` (leases, S07, 2026-11-18), `ca461e0` (S12, 2026-11-18), `9c5b2a5` (X1, 2026-11-24); `5d84878` (W46b,
   2026-11-29).

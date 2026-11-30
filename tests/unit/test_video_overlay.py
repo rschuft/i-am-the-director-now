@@ -280,7 +280,7 @@ def _video_rows(site, planned) -> dict:  # noqa: ANN001, F811
 
 
 def test_a_refused_trained_lora_shows_the_folder_it_really_is_in(site) -> None:  # noqa: F811
-    """W4 (review at de5dbc5): Settings > Models showed <state>\\training\\loras\\<id> (the folder of before post-S13 L7)
+    """W4 (review at 8399ef0): Settings > Models showed <state>\\training\\loras\\<id> (the folder of before post-S13 L7)
     for a refused trained LoRA; it is in the video model's trained\\<id>\\, like the offered ones."""
     move_to_new_layout(site)
     _trained(site.settings.trained_lora_dir, "actor_aa", "ltx")

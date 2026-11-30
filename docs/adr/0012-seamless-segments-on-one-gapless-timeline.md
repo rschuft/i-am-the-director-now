@@ -54,5 +54,5 @@ model's 20 s position range.
   "Browser transport", "Segment length and parts".
 * Code: `media/prefix.py`, `inference/protocol.py` (the `prefix` object), `media/stream.py`,
   `server/routes_media.py`, `web/src/playback/`.
-* Commits: `d0c4294` (motion prefix, 2026-11-18), `f6d2633` (seamless segments, 2026-11-18), `be2a8ee` (D6,
+* Commits: `17c6c1c` (motion prefix, 2026-11-18), `ea4ed67` (seamless segments, 2026-11-18), `0e65912` (D6,
   2026-11-23).

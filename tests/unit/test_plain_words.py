@@ -1,6 +1,6 @@
 """W4: what reaches the page speaks plain words, never the build's internal slice and test codes.
 
-The review at de5dbc5 found "in the I5 tests", "in the T1 test", "(post-S13 I8)" and bundle ids in the page's text.
+The review at 8399ef0 found "in the I5 tests", "in the T1 test", "(post-S13 I8)" and bundle ids in the page's text.
 Every string literal of the app's code (docstrings aside: they record history) and every line of the page's sources
 (comments aside) is scanned for a slice or test code (``S00``-``S15``, ``post-S13``, ``I5``, ``T1``, ``D6``, ``X5``,
 ``W1``...). Tensor dtypes (``F32``, ``I8``...), the tone statistics' keys (``L05``/``L50``/``L95``) and the adapter's

@@ -53,5 +53,5 @@ Extended by S14 (2026-11-29): NVFP4 files are recognized by format and kept 4-bi
   director model", "LoRAs", "Compute", "Supported slots".
 * Code: `models/weight_formats.py`, `models/comfy_int8.py`, `inference/weight_decode.py`, `models/containment.py`
   (GGUF headers), `models/lora.py`, `models/overrides.py`.
-* Commits: `fe9523a` (S11, 2026-11-18), `76f522d` (decode stage, 2026-11-18), `b6fcab2` (LoRA headers, 2026-11-19),
-  `0d11d30` (S14, 2026-11-29).
+* Commits: `fe932af` (S11, 2026-11-18), `a166f44` (decode stage, 2026-11-18), `3b30409` (LoRA headers, 2026-11-19),
+  `559d053` (S14, 2026-11-29).

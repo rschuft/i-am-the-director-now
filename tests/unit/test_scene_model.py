@@ -4,7 +4,7 @@ bytes. W48a removed the readers of the records an Ingredients scene left (the ba
 
 Torch-free. The runtime runs with the fake director/renderer/media of ``test_scene_runtime`` and a renderer that also
 exposes the GPU client's switch port (``serving`` / ``switch_to`` / ``select``), so the tests see when the worker would
-be switched. Byte identity is checked against the requests the pre-I8 build (a5f46b1) encoded for the same script
+be switched. Byte identity is checked against the requests the pre-I8 build (72c936b) encoded for the same script
 (``byte_scenario.py``).
 """
 
@@ -26,8 +26,8 @@ from . import byte_scenario
 from .test_end_hold import FakeStills, HoldDirector
 from .test_scene_runtime import GPU, SEED, TIMEOUT, FakeMedia, FakeRenderer
 
-# Encoded by the pre-I8 build (a5f46b1) from byte_scenario.run; revisions 4 and 7,
-# which that script once rendered with identity hold on, by 8174f20 with it off (W49 removed identity hold).
+# Encoded by the pre-I8 build (72c936b) from byte_scenario.run; revisions 4 and 7,
+# which that script once rendered with identity hold on, by e06a052 with it off (W49 removed identity hold).
 GOLDEN = [
     '{"protocol":1,"type":"render","job_id":"e0001-r000001-opening","revision":1,"mode":"seeded_opening","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: he smiles and slowly turns his head toward the window. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\uploads\\\\upload_0000000000000001.png","frame_idx":0,"binding":"replace","strength":1.0}],"width":768,"height":448,"fps":24,"frames":289,"seed":841993210128169783,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000001-opening"}\n',
     '{"protocol":1,"type":"render","job_id":"e0001-r000002-action","revision":2,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: pours the wine. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":1124673564750689697,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000002-action","prefix":{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0}}\n',

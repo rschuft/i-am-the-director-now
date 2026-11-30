@@ -50,4 +50,4 @@ worker and the page says the model is loading. The image model is released when 
   model ahead of need (W18)", "Resident inference services and GPU memory custody".
 * Code: `models/downloads.py`, `models/hub_account.py`, `application/runtime_downloads.py`, `inference/client.py`
   (`_worker_for`), `application/runtime_startup.py`, `application/runtime_gpu.py` (`_make_room`).
-* Commits: `fa01b69` (W16, 2026-11-27), `d8b5d76` (W16c), `7d647ff` (W17), `b8eddee` (W18).
+* Commits: `f415e20` (W16, 2026-11-27), `0003c1c` (W16c), `cde705d` (W17), `e101859` (W18).

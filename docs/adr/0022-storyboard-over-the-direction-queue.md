@@ -80,5 +80,5 @@ W47s: `tests/contract/test_browser_storyboard.py::test_an_upload_from_the_card_f
 * Authority: `docs/architecture.html` "Storyboard", "Tips".
 * Code: `domain/storyboard.py`, `application/runtime_storyboard.py` (`render_storyboard`, `_send_beats`,
   `storyboard_started`), `server/routes_storyboard.py`, migration 26 (`storyboards`), `web/src/Storyboard.tsx`.
-* Commits: `5c1df9d` (W42, 2026-11-29); W44 (2026-11-29): `steering/endframe.py`,
+* Commits: `f6334ca` (W42, 2026-11-29); W44 (2026-11-29): `steering/endframe.py`,
   `application/runtime_storyboard.py` `make_beat_picture`, `web/src/Storyboard.tsx`.

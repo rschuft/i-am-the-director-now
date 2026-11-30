@@ -56,4 +56,4 @@ removed and what was kept. A later start finishes what an earlier one left.
   removed (W37)" (with W37b and W37c).
 * Code: `models/retired.py` (`remove_retired`), `__main__.py` (runs it once the port is held),
   `application/runtime_startup.py` (`remove_retired_sheets`).
-* Commits: `883ca26` (W37, 2026-11-29), `ed3eec0` (W37b), `6b9a104` (W37c).
+* Commits: `70b4214` (W37, 2026-11-29), `68a1c1b` (W37b), `e4f2040` (W37c).

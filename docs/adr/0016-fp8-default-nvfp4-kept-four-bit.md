@@ -43,7 +43,7 @@ transformer slot reads the format.
 ### Confirmation
 
 `tests/unit/test_nvfp4.py`, `tests/contract/test_nvfp4_loader.py`; the measured acceptance in
-the S14 commit message (`0d11d30`): the FP8 default renders the same frames as before.
+the S14 commit message (`559d053`): the FP8 default renders the same frames as before.
 
 ## More Information
 
@@ -51,4 +51,4 @@ the S14 commit message (`0d11d30`): the FP8 default renders the same frames as b
   "Policy"; `docs/architecture.html` "NVFP4 optimization boundary".
 * Code: `inference/nvfp4.py`, `inference/weight_decode.py`, `models/weight_formats.py`, `models/overrides.py`,
   `inference/ltx_adapter.py`.
-* Commits: `3dc4ab1` (FP8 worker, 2026-11-17), `0d11d30` (S14, 2026-11-29).
+* Commits: `2bb7f46` (FP8 worker, 2026-11-17), `559d053` (S14, 2026-11-29).

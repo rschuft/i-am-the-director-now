@@ -54,4 +54,4 @@ restored at startup. A redo of the latest segment runs before the waiting direct
 * Code: `domain/coordinator.py` (queue, `_held`, `_fail`), `domain/coordinator_directions.py`,
   `domain/coordinator_records.py` (`MAX_WAITING_DIRECTIONS`), `persistence/store.py` (`sessions.queue_json`,
   migration 21), `application/runtime_directions.py`.
-* Commits: `b3c58c3` (W2, 2026-11-27), `8f151af` and `0af3cda` (W3, 2026-11-27).
+* Commits: `2fadded` (W2, 2026-11-27), `d1fa770` and `2711ccc` (W3, 2026-11-27).

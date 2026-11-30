@@ -51,4 +51,4 @@ Amended on 2026-11-18: a bundle no longer holds an idle loop; earlier bundles st
   (Media), "Takes and redo"; `AGENTS.md` ("Only validated, atomic action+anchor bundles are published").
 * Code: `media/bundle.py` (`publish_bundle`), `media/package.py`, `domain/coordinator_gpu.py`
   (`_render_problems`, `_commit_problems`, `_on_published`), `application/runtime_jobs.py` (`_publish`).
-* Commits: `9df3461` (S04, 2026-11-17), `95f380e` (S06, 2026-11-17), `f6d2633` (no idle, 2026-11-18).
+* Commits: `74c54fc` (S04, 2026-11-17), `1c91274` (S06, 2026-11-17), `ea4ed67` (no idle, 2026-11-18).

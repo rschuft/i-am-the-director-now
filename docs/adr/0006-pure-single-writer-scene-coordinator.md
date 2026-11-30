@@ -58,5 +58,5 @@ that needs another package (`runtime*`, `models_in_use`, `storage`, `scene_model
   boundaries" (dependency direction), "Render transactions and concurrency".
 * Code: `domain/coordinator.py` and its `coordinator_*` parts, `domain/types.py`, `application/runtime.py`,
   `application/runtime_core.py` (`_deliver`, `_apply`, `_absorb`), `application/runtime_support.py` (`_Lane`).
-* Commits: `95f380e` (S06, 2026-11-17); `c570e00` (split into parts with no behaviour change, W9b, 2026-11-27);
-  `38c9b56` and `e4e265d` (the application package, W46b, 2026-11-29).
+* Commits: `1c91274` (S06, 2026-11-17); `e801d97` (split into parts with no behaviour change, W9b, 2026-11-27);
+  `a184514` and `94d2b4d` (the application package, W46b, 2026-11-29).

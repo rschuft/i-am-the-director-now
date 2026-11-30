@@ -47,4 +47,4 @@ is ever sent and WebSockets are refused. Realized in S00 (bind) and S07 (guard, 
 * Authority: `docs/architecture.html` "Purpose, requirements, and architectural decisions" (scope boundary; "binds HTTP
   only to 127.0.0.1"), "Browser transport" ("Validate Host/Origin and authorize state-changing requests").
 * Code: `src/i_am_the_director_now/settings.py` (`host`), `server/security.py`, `server/api.py` (`uvicorn_config`).
-* Commits: `9dc939a` (S00, 2026-11-17), `4eaa201` (S07, 2026-11-18).
+* Commits: `92288ed` (S00, 2026-11-17), `ec50733` (S07, 2026-11-18).

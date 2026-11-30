@@ -48,4 +48,4 @@ With the director off, the typed text is only ever a requested beat.
   separate requested action from observed scene changes").
 * Code: `steering/scene_context.py`, `domain/coordinator_gpu.py` (`_on_published`), `persistence/store.py`
   (`scene_context`, the `observed` column), `server/views.py` (`scene_context_view`, `director_context_view`).
-* Commits: `6dd09f9` (S02, 2026-11-17), `3604467` (persisted, S10, 2026-11-18), `8c65d1f` (W22, 2026-11-27).
+* Commits: `4dfe5fa` (S02, 2026-11-17), `6c1e76c` (persisted, S10, 2026-11-18), `89a40f2` (W22, 2026-11-27).

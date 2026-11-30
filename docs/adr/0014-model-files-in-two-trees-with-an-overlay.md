@@ -53,5 +53,5 @@ measurements. The scan reads a model folder's own sub-paths and never lists the 
   `docs/models.md`.
 * Code: `models/layout.py`, `models/containment.py`, `models/picks.py`, `models/resolver.py` (`select_bundle`),
   `models/overrides.py`, `application/runtime_seed.py` (picks applied at the scene start).
-* Commits: `fe9523a` (S11, 2026-11-18), `a59db27` (U5, 2026-11-24), `7cf6504` (L6, 2026-11-25), `9610999` (L7,
+* Commits: `fe932af` (S11, 2026-11-18), `87f3b9c` (U5, 2026-11-24), `7a49c9b` (L6, 2026-11-25), `2817877` (L7,
   2026-11-25).

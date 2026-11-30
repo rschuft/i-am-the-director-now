@@ -64,4 +64,4 @@ and left byte for byte), `tests/unit/test_backup_cleanup.py`, `tests/unit/test_d
 * Authority: `docs/architecture.html` "SQLite tables (minimal)", "Recovery", "Compatibility contract",
   "Settings > Storage: personal work and its byproducts, and the clean-ups", "One baseline schema".
 * Code: `persistence/store.py`, `persistence/migrations.py`, `persistence/recovery.py`.
-* Commits: `3604467` (S10, 2026-11-18); `d031dd2` (W28, 2026-11-28); W48a (2026-11-30).
+* Commits: `6c1e76c` (S10, 2026-11-18); `4081516` (W28, 2026-11-28); W48a (2026-11-30).

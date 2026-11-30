@@ -137,7 +137,7 @@ def hrig(tmp_path):  # noqa: ANN001, ANN201
 
 # --- requests: byte for byte with hold off, the guide item with it on ------------------------------------------------
 
-# Encoded by the pre-H1 build (e98ffdd) from the same constructor calls (see _golden_requests).
+# Encoded by the pre-H1 build (db603da) from the same constructor calls (see _golden_requests).
 GOLDEN = [
     '{"protocol":1,"type":"render","job_id":"e0001-r000001-opening","revision":1,"mode":"seeded_opening","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"A woman at a table. She smiles.","conditioning":[{"path":"C:\\\\m\\\\uploads\\\\upload_0123456789abcdef.png","frame_idx":0,"binding":"replace","strength":1.0}],"width":768,"height":448,"fps":24,"frames":289,"seed":123456789,"output_dir":"C:\\\\m\\\\staging\\\\e0001-r000002-action"}\n',
     '{"protocol":1,"type":"render","job_id":"e0001-r000002-action","revision":2,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"A woman at a table. She smiles.","conditioning":[{"path":"C:\\\\m\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"C:\\\\m\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":123456789,"output_dir":"C:\\\\m\\\\staging\\\\e0001-r000002-action","prefix":{"path":"C:\\\\m\\\\published\\\\e0001-r000001-opening\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0}}\n',
