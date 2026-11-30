@@ -224,6 +224,7 @@ class KeyframesMixin:
             raise SubmissionRejected(f"unusable picture: {exc}") from None
         with self._lock:
             self._unsent_keyframes.add(record["id"])
+        self._keyframes.adopted(record["id"])
         return draft_view(record)
 
     def _opening_base(self, image: Path | None, start_image: str | None, frame: Mapping[str, Any] | None,
@@ -545,6 +546,8 @@ class KeyframesMixin:
             if (source.get("width"), source.get("height")) != (width, height):
                 raise SubmissionRejected("that end picture is for another size")
         preview_id = kf.new_id("p")
+        with self._lock:  # W46b: kept from its folder's creation on (the keyframes collector runs beside requests)
+            self._live_previews.add(preview_id)
         folder = self._keyframes.preview_dir(preview_id)
         folder.mkdir(parents=True, exist_ok=True)
         job = _KeyframeJob(kf.new_id("w"), "preview", 0 if opening else self.snapshot().epoch, opening,
@@ -565,6 +568,8 @@ class KeyframesMixin:
                     raise SubmissionRejected("the scene has no committed last frame yet")
                 job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
         except BaseException:
+            with self._lock:
+                self._live_previews.discard(preview_id)
             self._keyframes.discard_preview(preview_id)
             raise
         with self._lock:

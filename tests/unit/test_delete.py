@@ -355,6 +355,7 @@ def test_a_crash_after_the_commit_leaves_the_removal_to_the_next_start(site) -> 
         keyframe = site.media.uploads_root.parent / "keyframes" / old[1].result.bundle_id  # W41: its end keyframe
         keyframe.mkdir(parents=True)
         (keyframe / "keyframe.png").write_bytes(PNG_MAGIC)
+        rt.wait_reclaimed()  # W46b: no run of the publishes above is still outstanding
         rt._collect = lambda *a, **k: None  # noqa: SLF001 - the app stops right after the delete's commit
         rt.delete("scene", epoch=old[0].epoch)
         assert all(_bundle(site, r).is_dir() for r in old)  # committed, not removed yet

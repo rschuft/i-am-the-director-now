@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.media.anchors import normalize_upload, sha256_file
+from i_am_the_director_now.media.trees import remove_tree
 
 KEYFRAMES_DIR = "keyframes"
 DRAFTS, PREVIEWS, WORK = "drafts", "previews", "work"
@@ -80,6 +81,9 @@ class KeyframeFiles:
         self.root = self.media_root / KEYFRAMES_DIR
         self._lock = threading.Lock()
         self._busy: set[str] = set()  # work folders in flight (never pruned)
+        # W46b: drafts stored but not yet taken up by the runtime or a storyboard (never pruned until :meth:`adopted`):
+        # the collector runs after the reclaimer's removals, beside a draft being made.
+        self._fresh: set[str] = set()
 
     @classmethod
     def for_media(cls, media: Any) -> KeyframeFiles:
@@ -121,11 +125,11 @@ class KeyframeFiles:
         with self._lock:
             self._busy.add(work_id)
         work = self.root / WORK / work_id
-        shutil.rmtree(work, ignore_errors=True)
+        remove_tree(work, root=self.root)
         return work
 
     def discard_work(self, work_id: str) -> None:
-        shutil.rmtree(self.root / WORK / work_id, ignore_errors=True)
+        remove_tree(self.root / WORK / work_id, root=self.root)
         with self._lock:
             self._busy.discard(work_id)
 
@@ -142,6 +146,8 @@ class KeyframeFiles:
             raise ValueError(f"a keyframe source is one of {', '.join(SOURCES)}")
         draft_id = new_id("k")
         folder = self.draft_dir(draft_id)
+        with self._lock:
+            self._fresh.add(draft_id)  # the caller calls adopted() once it holds the draft
         folder.mkdir(parents=True, exist_ok=False)
         try:
             image = normalize_upload(picture, folder / FILE, width=width, height=height)
@@ -149,9 +155,15 @@ class KeyframeFiles:
                       "width": width, "height": height, "made": dict(made), "at": time.time()}  # fmt: skip
             _write_json(folder / RECORD, record)
         except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder, root=self.root)
+            self.adopted(draft_id)
             raise
         return record
+
+    def adopted(self, draft_id: str) -> None:
+        """The caller holds the draft :meth:`store_draft` made (its own keep rules apply to it from now on)."""
+        with self._lock:
+            self._fresh.discard(draft_id)
 
     def draft(self, draft_id: str) -> dict[str, Any]:
         """A draft's record, its file verified (raises :class:`KeyframeMissing`)."""
@@ -178,7 +190,7 @@ class KeyframeFiles:
         folder = self.draft_dir(draft_id)
         if not folder.is_dir():
             return False
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder, root=self.root)
         return not folder.exists()
 
     def drafts(self) -> list[str]:
@@ -186,7 +198,8 @@ class KeyframeFiles:
 
     def prune_drafts(self, keep: Iterable[str]) -> list[str]:
         """Remove every draft not in ``keep``; return what was removed."""
-        kept = set(keep)
+        with self._lock:
+            kept = set(keep) | self._fresh
         return [d for d in self.drafts() if d not in kept and self.discard_draft(d)]
 
     # -- a render's keyframe ----------------------------------------------------------------------------
@@ -221,7 +234,7 @@ class KeyframeFiles:
                 continue
             if (self.media_root / "published" / name).is_dir() or (self.media_root / "staging" / name).is_dir():
                 continue
-            shutil.rmtree(self.root / name, ignore_errors=True)
+            remove_tree(self.root / name, root=self.root)
             if not (self.root / name).exists():
                 removed.append(name)
         return removed
@@ -233,7 +246,7 @@ class KeyframeFiles:
 
     def discard_preview(self, preview_id: str) -> bool:
         folder = self.preview_dir(preview_id)
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder, root=self.root)
         return not folder.exists()
 
     def prune_previews(self, keep: Iterable[str]) -> list[str]:
@@ -247,7 +260,7 @@ class KeyframeFiles:
         for name in _children(self.root / WORK, lambda n: bool(_WORK_RE.match(n))):
             if name in busy:
                 continue
-            shutil.rmtree(self.root / WORK / name, ignore_errors=True)
+            remove_tree(self.root / WORK / name, root=self.root)
             removed.append(name)
         return removed
 

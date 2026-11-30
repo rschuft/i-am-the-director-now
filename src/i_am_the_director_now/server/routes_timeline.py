@@ -78,7 +78,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             "revisions": _with_takes([_revision_view(r, lib, light=True, scene_model=row_model(row))
                                       for r in records], chosen),  # fmt: skip
             # Each segment's takes (an earlier scene's are listed, never switched).
-            "takes": takes.slot_views(records, chosen, snap.head_slot if current else None,
+            "takes": takes.slot_views(takes.take_rows(records), chosen, snap.head_slot if current else None,
                                       live=current and str(snap.epoch_status) == "ready"),
         })  # fmt: skip
 

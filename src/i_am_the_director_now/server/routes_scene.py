@@ -205,8 +205,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         """The current scene's segments and their takes, as the history's take lists show them."""
         if not snap.epoch:
             return []
-        records = rt.scene_records(snap.epoch)
-        return takes.slot_views(records, active_takes(rt, snap.epoch), snap.head_slot,
+        rows = rt.scene_takes(snap.epoch)  # W46b (F8): the shown columns of the published takes, not whole records
+        return takes.slot_views(rows, active_takes(rt, snap.epoch), snap.head_slot,
                                 live=str(snap.epoch_status) == "ready")  # fmt: skip
 
     # -- state and events ----------------------------------------------------------------

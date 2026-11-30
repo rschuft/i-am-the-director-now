@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.takes import TakeRow
 from i_am_the_director_now.application.runtime_gpu import BUSY_PREVIEW
 from i_am_the_director_now.domain.types import (
     DELETE_ALL,
@@ -53,6 +54,10 @@ class HistoryMixin:
 
     def scene_session(self, epoch: int) -> SessionRow | None:
         return self.store.session(epoch)
+
+    def scene_takes(self, epoch: int) -> list[TakeRow]:
+        """The published takes of scene ``epoch`` that carry a segment, as its take lists show them (W46b, F8)."""
+        return self.store.published_takes(epoch)
 
     def scene_records(self, epoch: int | None = None, limit: int | None = None) -> tuple[SessionRecord, ...]:
         """The session records of one scene (``None``: of every scene; the newest ``limit``), oldest first."""
@@ -206,18 +211,23 @@ class HistoryMixin:
             sizes = self._asset_sizes(event.deletion)
             event = dataclasses.replace(event, deletion=dataclasses.replace(event.deletion, bytes=sum(sizes.values()),
                                                                             files=len(sizes)))  # fmt: skip
-            step = self._deliver(event)  # validated, committed in one transaction, then the reclaimer runs
+            step = self._deliver(event)  # validated, committed in one transaction, then the reclaimer's run planned
             deletion = step.deletion
             assert deletion is not None
-            states = {row["id"]: row["state"] for row in self.store.assets() if row["id"] in set(deletion.assets)}
-            deferred = {a for a, state in states.items() if state == "retiring"}
-            self._deleted_pending |= deferred
+            # Until the run's removals are done, every deleted asset counts as pending: a lease released meanwhile
+            # starts a run of its own (the run's end keeps only those still retiring).
+            self._deleted_pending |= set(deletion.assets)
             sheets = self._remove_sheets(deletion.sheet_keys)
             if deletion.ends_live:
                 self._scene_model = None
                 self._gpu.drop_early_work()
                 self._keyframes_scene_changed()
             snap = self.snapshot()
+        # W46b (F4): the run's removals happen after the lock is released; what is still retiring after them is kept
+        # by a lease or a running job (or an open handle) and goes when that ends.
+        self.wait_reclaimed()
+        states = {row["id"]: row["state"] for row in self.store.assets() if row["id"] in set(deletion.assets)}
+        deferred = {a for a, state in states.items() if state == "retiring"}
         if deletion.ends_live:
             self._release_stills("the scene was deleted")
         freed = [a for a in deletion.assets if a not in deferred]

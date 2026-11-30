@@ -72,8 +72,10 @@ class LeaseBook:
             self._expire(self._clock())
             return sum(len(held) for held in self._leases.values())
 
-    def heartbeat(self, holder: str, media_ids: Iterable[str], ttl_s: float = DEFAULT_TTL_S) -> list[Lease]:
-        """Renew ``holder``'s leases on ``media_ids`` (added to any it already holds)."""
+    def heartbeat(self, holder: str, media_ids: Iterable[str], ttl_s: float = DEFAULT_TTL_S, *,
+                  refuse: Callable[[str], bool] | None = None) -> list[Lease]:  # fmt: skip
+        """Renew ``holder``'s leases on ``media_ids`` (added to any it already holds). ``refuse``: media the holder does
+        not hold yet that is not leased now (W46b: media the reclaimer retired); what it holds is renewed."""
         ttl_s = min(max(float(ttl_s), 1.0), MAX_TTL_S)
         with self._lock:
             now = self._clock()
@@ -83,7 +85,7 @@ class LeaseBook:
                 if len(self._leases) >= MAX_HOLDERS:
                     raise ValueError(f"more than {MAX_HOLDERS} playback holders")
                 held = {}
-            ids = list(dict.fromkeys(media_ids))
+            ids = [m for m in dict.fromkeys(media_ids) if m in held or refuse is None or not refuse(m)]
             if len(set(held) | set(ids)) > MAX_MEDIA_PER_HOLDER:
                 raise ValueError(f"a holder may lease at most {MAX_MEDIA_PER_HOLDER} media files")
             for media_id in ids:

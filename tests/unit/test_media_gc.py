@@ -420,6 +420,7 @@ def test_every_segment_of_the_current_scene_survives_above_the_cap_and_is_report
         with caplog.at_level(logging.WARNING, logger="i_am_the_director_now.media"):
             a0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
             bundles = [_published(rt, rt.submit_instruction(f"beat {i}")).result.bundle_id for i in range(7)]
+            rt.wait_reclaimed()  # W46b: the last publish's run (its report) ends after the lock is released
         published = site.media.published_root
         for bundle in bundles:
             assert (published / bundle / "action.mp4").is_file(), bundle
@@ -434,6 +435,7 @@ def test_every_segment_of_the_current_scene_survives_above_the_cap_and_is_report
         # A new scene releases the old one: its segments are reclaimed oldest first, down to the cap.
         b0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
         fresh = _published(rt, rt.submit_instruction("the new scene begins")).result.bundle_id
+        rt.wait_reclaimed()
         kept = {p.name for p in published.iterdir()}
         assert {b0, fresh} <= kept and rt.scene_bundle_ids() == [b0, fresh]
         assert not ({a0, *bundles[:5]} & kept)  # the previous scene went first
@@ -475,8 +477,10 @@ def test_earlier_scenes_plateau_under_2_gib_while_the_current_scene_is_kept(tmp_
             for i in range(15):
                 record = _published(rt, rt.submit_instruction(f"scene {scene} beat {i}"))
                 bundles.append(record.result.bundle_id)
-                # The publish's reclaim ran before the waiter woke: the whole current scene exists.
+                # The publish's reclaim was planned before the waiter woke (W46b: its removals run after the lock is
+                # released): the whole current scene exists, and once the run ends the tree is under the target.
                 assert all((site.media.published_root / b / "anchor.png").is_file() for b in bundles)
+                rt.wait_reclaimed()
                 totals.append(tree_bytes(site.media_root))
                 assert totals[-1] <= target, (scene, i, totals[-1])
         last = rt.media_status()

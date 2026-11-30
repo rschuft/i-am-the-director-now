@@ -78,7 +78,6 @@ place, not deleted.
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -774,11 +773,18 @@ def plan(action: str, places: Places, ctx: Context) -> Plan:
     return PLANNERS[action](places, ctx)
 
 
-def _remove(path: Path) -> None:
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    else:
-        path.unlink(missing_ok=True)
+def _remove(path: Path, places: Places) -> None:
+    """Remove one planned path (W46b: ``media.trees.remove_tree``, inside the app folder it belongs to, never following
+    a link); raises ``OSError`` when something of it stays."""
+    from i_am_the_director_now.media.trees import remove_tree
+
+    roots = (places.media, places.training, places.trained, places.cast, places.logs, places.data)
+    root = next((r for r in roots if Path(path).is_relative_to(r) and Path(path) != Path(r)), None)
+    if root is None:
+        raise OSError(f"{path} is not inside a folder the app writes")
+    errors = remove_tree(path, root=root)
+    if errors:
+        raise OSError(f"{path} was not removed completely: {'; '.join(errors[:3])}")
 
 
 def run(action: str, places: Places, ctx: Context) -> dict[str, Any]:
@@ -804,7 +810,7 @@ def run(action: str, places: Places, ctx: Context) -> dict[str, Any]:
         ok = True
         for path in item.paths:
             try:
-                _remove(path)
+                _remove(path, places)
             except OSError:
                 ok = False
         if ok:

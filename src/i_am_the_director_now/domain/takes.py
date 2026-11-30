@@ -9,14 +9,35 @@ as the active one (its next segment continues from that frame), which every body
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from i_am_the_director_now.domain.types import Phase, RevisionKind, SessionRecord
 
 
+@dataclass(frozen=True)
+class TakeRow:
+    """What a take list shows of one published take that carries a segment (W46b, F8: the state view reads only
+    these columns, ``SqliteSceneStore.published_takes``, never whole records)."""
+
+    revision: int
+    slot_id: int
+    bundle_id: str
+    instruction: str | None
+    end_sha256: str | None  # the take's last frame (its next anchor)
+    redo_mode: str | None
+
+
 def is_published_take(record: SessionRecord) -> bool:
     return record.status is Phase.PUBLISHED and bool(record.result.bundle_id)
+
+
+def take_rows(records: Iterable[SessionRecord]) -> list[TakeRow]:
+    """The published takes among ``records`` that carry a segment (an image-only opening has no video)."""
+    return [TakeRow(r.revision, r.slot_id, r.result.bundle_id or "", r.instruction, r.result.next_anchor_sha256,
+                    None if r.redo is None else r.redo.get("mode"))
+            for r in records if is_published_take(r) and r.kind is not RevisionKind.LITERAL_ANCHOR]  # fmt: skip
 
 
 def active_segments(records: Sequence[SessionRecord], active: Mapping[int, int]) -> list[SessionRecord]:
@@ -26,16 +47,16 @@ def active_segments(records: Sequence[SessionRecord], active: Mapping[int, int])
     return sorted(found, key=lambda r: r.slot_id)
 
 
-def slot_views(records: Sequence[SessionRecord], active: Mapping[int, int], head_slot: int | None, *,
+def slot_views(rows: Sequence[TakeRow], active: Mapping[int, int], head_slot: int | None, *,
                live: bool) -> list[dict[str, Any]]:  # fmt: skip
-    """Per segment slot, in order: its position, whether it is the scene's latest, and its published takes.
+    """Per segment slot, in order: its position, whether it is the scene's latest, and its published takes
+    (``rows``: :func:`take_rows`, or the store's ``published_takes``).
 
     ``live``: the scene can be changed (the current scene); an earlier scene's takes are listed, never switchable.
     """
-    by_slot: dict[int, list[SessionRecord]] = {}
-    for record in sorted(records, key=lambda r: r.revision):
-        if is_published_take(record) and record.kind is not RevisionKind.LITERAL_ANCHOR:
-            by_slot.setdefault(record.slot_id, []).append(record)
+    by_slot: dict[int, list[TakeRow]] = {}
+    for row in sorted(rows, key=lambda r: r.revision):
+        by_slot.setdefault(row.slot_id, []).append(row)
     views = []
     for position, slot in enumerate(sorted(by_slot), 1):
         takes = by_slot[slot]
@@ -44,10 +65,10 @@ def slot_views(records: Sequence[SessionRecord], active: Mapping[int, int], head
         latest = slot == head_slot
         items = []
         for number, take in enumerate(takes, 1):
-            same_end = take.result.next_anchor_sha256 == current.result.next_anchor_sha256
+            same_end = take.end_sha256 == current.end_sha256
             items.append({
-                "revision": take.revision, "take": number, "bundle_id": take.result.bundle_id,
-                "instruction": take.instruction, "redo": None if take.redo is None else take.redo.get("mode"),
+                "revision": take.revision, "take": number, "bundle_id": take.bundle_id,
+                "instruction": take.instruction, "redo": take.redo_mode,
                 "active": take.revision == current.revision, "same_end": same_end,
                 "switchable": live and take.revision != current.revision and (latest or same_end),
             })  # fmt: skip

@@ -572,11 +572,14 @@ class StoryboardMixin:
                 self.start_images.discard(start_image)  # the storyboard holds the picture now
             except Exception as exc:  # noqa: BLE001 - a leftover is the Storage tab's to clear
                 _log.warning("start image not discarded: %s: %s", type(exc).__name__, exc)
-        with self._boards:
-            board = self._board(sb.NEW)
-            board["start"] = {"draft": record["id"], **how}
-            self._save_board(sb.NEW, None, board)
-            return self._view(sb.NEW, sb.NEW, None, board, (width, height))
+        try:
+            with self._boards:
+                board = self._board(sb.NEW)
+                board["start"] = {"draft": record["id"], **how}
+                self._save_board(sb.NEW, None, board)
+                return self._view(sb.NEW, sb.NEW, None, board, (width, height))
+        finally:
+            self._keyframes.adopted(record["id"])  # the saved storyboard holds it now
 
     # -- rendering ---------------------------------------------------------------------------------------------------
 

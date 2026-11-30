@@ -14,10 +14,11 @@ The stills are never anchors, never published and never served.
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+from i_am_the_director_now.media.trees import remove_tree
 
 HOLDS_DIR = "holds"
 STILL_FILE = "end-still.png"
@@ -48,7 +49,7 @@ class HoldStills:
                 continue
             if (self.media_root / "published" / entry.name).is_dir() or (self.media_root / "staging" / entry.name).is_dir():
                 continue
-            shutil.rmtree(entry.path, ignore_errors=True)
+            remove_tree(entry.path, root=self.root)
             if not os.path.exists(entry.path):
                 removed.append(entry.name)
         return removed

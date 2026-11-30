@@ -661,8 +661,10 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
         assert [(o.kind, o.name) for o in rt.recovery.orphans] == [("staging", job)]
         assert not (site.media.staging_root / job).exists()  # reclaimed at startup (S12)
         assert rt.store.assets("orphan") == []
-        assert [a["id"] for a in rt.store.assets("deleted")] == [f"staging:{job}"]
+        # Removed at startup ("deleted"), and its row purged by a later run (W46b, F8: gone, its ids under the floors).
         assert rt.gc_startup["reclaimed"]["first"] == [f"staging:{job}"]
+        rt.wait_reclaimed()
+        assert f"staging:{job}" not in {a["id"] for a in rt.store.assets()}
 
         r5 = rt.submit_instruction("set the table")
         rec5 = _published(rt, r5)

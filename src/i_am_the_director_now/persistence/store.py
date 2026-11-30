@@ -93,6 +93,7 @@ from i_am_the_director_now.domain.types import (
     Step,
     UploadRef,
 )
+from i_am_the_director_now.domain.takes import TakeRow
 from i_am_the_director_now.media.gc import USER_DELETED_NOTE
 from i_am_the_director_now.persistence.migrations import (
     SCHEMA_VERSION,
@@ -827,6 +828,19 @@ class SqliteSceneStore:
         )
         return [row["bundle_id"] for row in rows]
 
+    def published_takes(self, epoch: int) -> list[TakeRow]:
+        """W46b (F8): the epoch's published takes that carry a segment, in revision order, as a take list shows them:
+        only those columns of their records (no prompt, recipe or director record is read or parsed)."""
+        rows = self._query(
+            "SELECT revision, COALESCE(slot, revision) AS slot_id, bundle_id, instruction, anchor_sha256,"
+            " json_extract(redo_json, '$.mode') AS redo_mode FROM scenes"
+            " WHERE epoch = ? AND status = 'published' AND bundle_id IS NOT NULL AND bundle_id != '' AND kind != ?"
+            " ORDER BY revision",
+            (epoch, str(RevisionKind.LITERAL_ANCHOR)),
+        )
+        return [TakeRow(r["revision"], r["slot_id"], r["bundle_id"], r["instruction"], r["anchor_sha256"],
+                        r["redo_mode"]) for r in rows]  # fmt: skip
+
     def active_takes(self, epoch: int | None = None) -> dict[int, int]:
         """Slot -> active take for the slots whose active take is not their first revision."""
         where, params = ("WHERE epoch = ?", (epoch,)) if epoch is not None else ("", ())
@@ -971,7 +985,8 @@ class SqliteSceneStore:
     # carries it: the rows go, the media's asset rows become ``retiring`` (the reclaimer removes the files at once, or
     # when the lease that keeps one ends; a crash leaves ``retiring`` rows that the startup run completes) and a
     # ``deletions`` row records it. Cast, training, sheets, preferences, model launches and LoRA detections are never
-    # touched; the asset rows stay (as the journal and the id floors).
+    # touched; the asset rows stay (as the journal; the reclaimer purges a ``deleted`` one once the id floors, the
+    # ``deletions`` rows among them, cover its ids: W46b).
 
     def plan_scenes(self, epochs: Sequence[int], kind: str = DELETE_SCENE) -> Deletion:
         """Everything of the scenes ``epochs``: sessions, records, takes, contexts, reference links, media, the cached
@@ -1260,6 +1275,29 @@ class SqliteSceneStore:
     def assets(self, state: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM assets" + (" WHERE state = ?" if state else "") + " ORDER BY id"
         return [dict(row) for row in self._query(sql, (state,) if state else ())]
+
+    def id_floors(self) -> tuple[int, int]:
+        """The newest epoch and revision the database keeps outside ``assets`` (its sessions and records, and the
+        deletions' id floors): no number at most these is used again, whatever ``assets`` holds (``load_state``)."""
+        with self._lock:
+            one = lambda sql: int(self._conn.execute(sql).fetchone()[0])  # noqa: E731
+            epoch = max(one("SELECT COALESCE(MAX(epoch), 0) FROM sessions"),
+                        one("SELECT COALESCE(MAX(max_epoch), 0) FROM deletions"))  # fmt: skip
+            revision = max(one("SELECT COALESCE(MAX(revision), 0) FROM scenes"),
+                           one("SELECT COALESCE(MAX(max_revision), 0) FROM deletions"))  # fmt: skip
+        return epoch, revision
+
+    def purge_assets(self, asset_ids: Sequence[str]) -> int:
+        """W46b (F8): drop ``deleted`` journal rows (the reclaimer's, for entries gone from disk whose ids the floors
+        cover); a row in any other state is never dropped. Returns how many went."""
+        removed = 0
+        ids = list(dict.fromkeys(asset_ids))
+        with self._transaction() as db:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                removed += db.execute(f"DELETE FROM assets WHERE state = 'deleted' AND id IN ({marks})", chunk).rowcount
+        return removed
 
     def scene_context(self, epoch: int) -> SceneContext:
         """THE bounded context builder: the epoch's director context, rebuilt from rows.

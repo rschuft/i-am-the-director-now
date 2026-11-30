@@ -57,7 +57,6 @@ import hashlib
 import json
 import logging
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -74,6 +73,7 @@ from i_am_the_director_now.imagegen import start_prompts
 from i_am_the_director_now.imagegen.still import edit_size
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.fitting import FitBox
+from i_am_the_director_now.media.trees import remove_tree
 
 _log = logging.getLogger("i_am_the_director_now.imagegen.start")
 
@@ -336,7 +336,7 @@ class StartImageRunner:
         self._result: Result | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
-        shutil.rmtree(self.root, ignore_errors=True)  # a previous launch's previews (never a scene's media)
+        remove_tree(self.root, root=self.root.parent)  # a previous launch's previews (never a scene's media)
 
     # -- lifecycle -------------------------------------------------------------------------------
 
@@ -536,7 +536,7 @@ class StartImageRunner:
         using it (W7: it no longer waits for the next launch); False when ``job_id`` is not the result shown."""
         with self._lock:
             if self._result is not None and self._result.job_id == job_id:
-                shutil.rmtree(self._result.path.parent, ignore_errors=True)
+                remove_tree(self._result.path.parent, root=self.root)
                 self._result = None
                 return True
         return False
@@ -603,11 +603,11 @@ class StartImageRunner:
                     return self._blurred_fit(live)
             chosen, _notes, why = self.choose(mode)
             if chosen is None:
-                shutil.rmtree(live.folder, ignore_errors=True)
+                remove_tree(live.folder, root=self.root)
                 raise StartRejected(why or NO_IMAGE_MODEL)
             busy = self.host.training_busy_reason()
             if busy:
-                shutil.rmtree(live.folder, ignore_errors=True)
+                remove_tree(live.folder, root=self.root)
                 raise StartRejected(busy)
             self._live = live
             accepted = self.job_view(live)  # as accepted (the thread moves on at once)
@@ -670,7 +670,7 @@ class StartImageRunner:
             old = self._result
             self._result = Result(live.job_id, live.mode, live.size, path, dict(live.record))
         if old is not None and old.job_id != live.job_id:
-            shutil.rmtree(old.path.parent, ignore_errors=True)
+            remove_tree(old.path.parent, root=self.root)
 
     # -- the job -------------------------------------------------------------------------------
 
@@ -721,10 +721,10 @@ class StartImageRunner:
             if paused:
                 self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
             if outcome[0] != "done":
-                shutil.rmtree(live.folder, ignore_errors=True)
+                remove_tree(live.folder, root=self.root)
             else:
                 for name in ("inputs", "cutouts"):
-                    shutil.rmtree(live.folder / name, ignore_errors=True)
+                    remove_tree(live.folder / name, root=self.root)
             live.message = outcome[1]
             self._set(live, outcome[0])
             with self._lock:

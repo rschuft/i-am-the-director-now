@@ -8,11 +8,14 @@ and logs are outside this tree, and this module cannot reach them: every removal
 path and verifies that it is a direct, non-link child of one managed area before anything is
 renamed or deleted (:meth:`MediaReclaimer.checked`).
 
-One run (:meth:`MediaReclaimer.run`) is executed by the scene runtime inside its single-writer
-critical section - after each publish or epoch change, at startup and on a modest timer - with
-the current *holds*: browser leases and server holds (every segment of the current scene, its
-upload, the anchors the director and GPU are using, in-flight jobs' staging). A current scene
-larger than the ceiling is kept whole; the runtime reports it instead of reclaiming from it.
+One run is due after each publish or epoch change, at startup and on a modest timer, with the
+current *holds*: browser leases and server holds (every segment of the current scene, its upload,
+the anchors the director and GPU are using, in-flight jobs' staging). W46b (F4): it is two steps.
+:meth:`MediaReclaimer.plan` runs inside the scene runtime's single-writer critical section: it
+reconciles the journal, chooses what goes and marks each chosen entry ``retiring`` and hidden;
+:meth:`MediaReclaimer.act` renames and deletes after the lock is released (``scene-gc``), so no
+reader waits on the disk. :meth:`MediaReclaimer.run` is both at once (the startup run). A current
+scene larger than the ceiling is kept whole; the runtime reports it instead of reclaiming from it.
 
 Eligibility comes from references, never from age (architecture "Storage" contract):
 
@@ -32,12 +35,15 @@ run, which the runtime starts right after the delete - unless a browser lease (p
 server hold keeps it, exactly as above; then it stays (never served again) and goes in the first run after that hold
 ends (a released lease starts one; an expired one, the timer's). The note is kept through deferred retries.
 
-Removal is journaled in ``assets``: the row becomes ``retiring`` first, the entry is renamed
-into ``trash/`` (one same-volume rename, so the media id stops resolving at once) and then
-deleted; the row becomes ``deleted``. A Windows sharing violation (an open handle: errors 5,
-32, 33) never blocks: the entry stays ``retiring`` and the next run retries it. A crash at any
-point leaves a ``retiring`` row and/or a ``trash/`` entry, which the next run (at the latest
-the startup run) completes.
+Removal is journaled in ``assets``: the row becomes ``retiring`` first (the plan's mark), the
+entry is renamed into ``trash/`` (one same-volume rename, so the media id stops resolving at once)
+and then deleted (``media.trees.remove_tree``: links are removed as links, never followed); the
+row becomes ``deleted``. A Windows sharing violation (an open handle: errors 5, 32, 33) never
+blocks: the entry stays ``retiring`` and the next run retries it. A crash at any point (between
+the mark and the rename included) leaves a ``retiring`` row and/or a ``trash/`` entry, which the
+next run (at the latest the startup run) completes. A ``deleted`` row whose entry is gone and whose
+epoch and revision the database's id floors cover is purged by the next plan (W46b, F8), so the
+journal does not grow with every segment ever reclaimed.
 """
 
 from __future__ import annotations
@@ -52,6 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.media.bundle import is_transient_lock
+from i_am_the_director_now.media.trees import UnsafePath, remove_tree
 
 CEILING_BYTES = 2 * 1024**3
 # Committed media is reclaimed down to ``ceiling - headroom`` so that the job rendering next
@@ -66,10 +73,6 @@ _JOB_RE = re.compile(r"^e(\d+)-r(\d+)-")
 _LIVE_STATES = ("active", "published", "orphan")
 # The note a user delete marks its rows with (the store's delete transaction writes it; W46b: one definition).
 USER_DELETED_NOTE = "deleted by the user"
-
-
-class UnsafePath(RuntimeError):
-    """A path the reclaimer must not touch (outside a managed area, or a link)."""
 
 
 @dataclass(frozen=True)
@@ -188,52 +191,8 @@ class MediaReclaimer:
         return None
 
     def _delete_tree(self, top: Path) -> list[str]:
-        """Delete a trash entry; links inside are removed as links, never followed."""
-        top = self.checked(top, TRASH)
-        errors: list[str] = []
-
-        def note(exc: OSError) -> None:
-            errors.append(f"{type(exc).__name__} (WinError {getattr(exc, 'winerror', None)})")
-
-        if not top.is_dir():
-            try:
-                top.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                note(exc)
-            return errors
-
-        def remove_dir(directory: str) -> None:
-            try:
-                with os.scandir(directory) as entries:
-                    children = list(entries)
-            except OSError as exc:
-                note(exc)
-                return
-            for entry in children:
-                try:
-                    if entry.is_junction() or (entry.is_symlink() and entry.is_dir()):
-                        os.rmdir(entry.path)  # removes the link itself
-                    elif entry.is_symlink():
-                        os.unlink(entry.path)
-                    elif entry.is_dir(follow_symlinks=False):
-                        remove_dir(entry.path)
-                    else:
-                        os.unlink(entry.path)
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    note(exc)
-            try:
-                os.rmdir(directory)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                note(exc)
-
-        remove_dir(str(top))
-        return errors
+        """Delete a trash entry (``media.trees.remove_tree``: links inside are removed as links, never followed)."""
+        return remove_tree(self.checked(top, TRASH), root=self.dirs[TRASH])
 
     def remove(self, entry_path: Path, area: str, *, label: str) -> tuple[str, str | None, str | None]:
         """Retire one direct child of ``area``: ``(outcome, trash name, detail)``.
@@ -287,11 +246,17 @@ class MediaReclaimer:
                                       row, link))  # fmt: skip
         return entries
 
-    # -- one run ---------------------------------------------------------------------------------
+    # -- one run: a plan inside the runtime's lock, its removals after it ---------------------------
 
-    def run(self, holds: Holds, *, trigger: str, startup: bool = False) -> dict[str, Any]:
+    def plan(self, holds: Holds, *, trigger: str, startup: bool = False,
+             floors: tuple[int, int] | None = None) -> ReclaimPlan:  # fmt: skip
+        """Decide one run and journal the decision (W46b, F4). The caller holds the scene runtime's lock, so the holds
+        and the tree are seen at one point of the scene: reconcile the journal with the disk, purge ``deleted`` rows
+        whose entry is gone and whose ids are at most ``floors`` (``store.id_floors()``; F8), choose what goes, and mark
+        each chosen entry ``retiring`` and hidden (it is never served again from here on). Nothing is renamed or
+        deleted: :meth:`act` does that, after the lock is released."""
         started = time.perf_counter()
-        rows = {row["id"]: row for row in self.store.assets()}
+        rows = {row["id"]: row for row in self.store.assets()}  # the one load of the journal per run (F8)
         entries = self._scan(rows)
         before = sum(e.bytes for e in entries)
         on_disk = {e.asset_id for e in entries if e.asset_id}
@@ -301,6 +266,7 @@ class MediaReclaimer:
         missing = []
         trash_names = {e.name for e in entries if e.kind == "trash"}
         in_trash: dict[str, dict[str, Any]] = {}  # trash entry name -> the retiring row it belongs to
+        purge: list[str] = []
         for asset_id, row in rows.items():
             state, path = row["state"], row["path"]
             trashed = path.startswith(f"{TRASH}/")
@@ -311,12 +277,17 @@ class MediaReclaimer:
                 in_trash[path[len(TRASH) + 1 :]] = row
             elif state == "retiring" and (trashed or asset_id not in on_disk):
                 changes.append({**row, "state": "deleted"})  # its removal completed before a stop
+            elif state == "deleted" and asset_id not in on_disk and floors is not None and _below(row, floors):
+                purge.append(asset_id)  # gone, and no id it carries is needed as a floor any more (F8)
         for e in entries:
             if e.kind == "trash":
                 e.row = in_trash.get(e.name)
         untracked = sorted(e.asset_id for e in entries if e.asset_id and e.row is None and e.kind != "upload")
         self.store.update_assets(changes)
-        changes = []
+        _apply(rows, changes)
+        purged = self.store.purge_assets(purge) if purge else 0
+        for asset_id in purge:
+            rows.pop(asset_id, None)
 
         protected: dict[str, list[str]] = {}
         always: list[_Entry] = []
@@ -344,23 +315,59 @@ class MediaReclaimer:
             else:
                 candidates.append(e)  # committed history: a published bundle or an earlier epoch's upload
 
+        chosen: list[_Retire] = []
+        for e in always:
+            if e.kind == "trash":
+                why = "trash"
+            elif e.kind == "staging":
+                why = "superseded staging (no in-flight job writes it)"
+            elif e.kind == "stray":
+                why = "upload temp file of a stopped process"
+            elif e.row is not None and e.row["state"] == "retiring":
+                user = str(e.row.get("note") or "").startswith(USER_DELETED_NOTE)
+                why = USER_DELETED_NOTE if user else "retry of a deferred removal"
+            else:
+                why = "orphan (no scene record or epoch refers to it)"
+            chosen.append(_Retire(e, why))
+        target = self.target_bytes
+        projected = before - sum(r.entry.bytes for r in chosen)
+        for e in sorted(candidates, key=lambda c: (c.order, c.name)):
+            if projected <= target:
+                break
+            chosen.append(_Retire(e, f"above {target} B (ceiling {self.ceiling_bytes} B minus headroom); oldest "
+                                     "unreferenced first"))  # fmt: skip
+            projected -= e.bytes
+
+        # The mark: every chosen entry with a row is ``retiring`` (journaled) and hidden before the lock is released.
+        marks = [{"id": r.entry.asset_id, "kind": r.entry.kind, "path": f"{r.entry.area}/{r.entry.name}",
+                  "state": "retiring", "bytes": r.entry.bytes, "note": r.why}
+                 for r in chosen if r.entry.asset_id is not None]  # fmt: skip
+        self.store.update_assets(marks)
+        _apply(rows, marks)
+        gone = {a for a, r in rows.items() if r["state"] in ("retiring", "deleted")} | set(purge)
+        self.hidden = self.hidden | frozenset(_media_id(a) for a in gone)
+        return ReclaimPlan(trigger, startup, started, rows, entries, before, target, chosen, protected, refused,
+                           missing, untracked, purged)  # fmt: skip
+
+    def act(self, plan: ReclaimPlan) -> dict[str, Any]:
+        """Carry out ``plan`` (outside the runtime's lock): rename each chosen entry into ``trash/`` and delete it,
+        journal what happened, and report the run. A crash anywhere in here leaves ``retiring`` rows and ``trash/``
+        entries, which the next run completes (at the latest the startup run)."""
+        acted = time.perf_counter()
+        changes: list[dict[str, Any]] = []
         reclaimed: list[str] = []
         reclaimed_bytes = 0
         deferred: list[dict[str, str]] = []
-        current = before
-
-        def retire(e: _Entry, why: str) -> bool:
-            nonlocal current, reclaimed_bytes
+        refused = list(plan.refused)
+        current = plan.before
+        for item in plan.retire:
+            e, why = item.entry, item.why
             label = f"{e.area}-{e.name}"[:120]
-            if e.asset_id is not None:
-                self.hidden = self.hidden | {_media_id(e.asset_id)}
-                self.store.update_assets([{"id": e.asset_id, "kind": e.kind, "path": f"{e.area}/{e.name}",
-                                           "state": "retiring", "bytes": e.bytes, "note": why}])  # fmt: skip
             try:
                 outcome, trash_name, detail = self.remove(e.path, e.area, label=label)
             except UnsafePath as exc:
                 refused.append({"entry": f"{e.area}/{e.name}", "reason": str(exc)[:300]})
-                return False
+                continue
             if e.kind == "trash" and e.row is not None and outcome == "deleted":
                 changes.append({**e.row, "state": "deleted"})
             if e.asset_id is not None:
@@ -375,49 +382,30 @@ class MediaReclaimer:
                 current -= e.bytes
                 reclaimed_bytes += e.bytes
                 reclaimed.append(e.asset_id or f"{e.area}/{e.name}")
-                return True
+                continue
             if outcome == "trashed":
                 left = tree_bytes(self.dirs[TRASH] / trash_name) if trash_name else e.bytes
                 current -= e.bytes - left
                 reclaimed_bytes += e.bytes - left
             deferred.append({"entry": e.asset_id or f"{e.area}/{e.name}", "reason": detail or outcome})
-            return False
-
-        for e in always:
-            if e.kind == "trash":
-                why = "trash"
-            elif e.kind == "staging":
-                why = "superseded staging (no in-flight job writes it)"
-            elif e.kind == "stray":
-                why = "upload temp file of a stopped process"
-            elif e.row is not None and e.row["state"] == "retiring":
-                user = str(e.row.get("note") or "").startswith(USER_DELETED_NOTE)
-                why = USER_DELETED_NOTE if user else "retry of a deferred removal"
-            else:
-                why = "orphan (no scene record or epoch refers to it)"
-            retire(e, why)
-        target = self.target_bytes
-        for e in sorted(candidates, key=lambda c: (c.order, c.name)):
-            if current <= target:
-                break
-            retire(e, f"above {target} B (ceiling {self.ceiling_bytes} B minus headroom); oldest unreferenced first")
         self.store.update_assets(changes)
+        rows = plan.rows
+        _apply(rows, changes)
 
-        final_rows = self.store.assets()
-        self.hidden = frozenset(_media_id(r["id"]) for r in final_rows if r["state"] in ("retiring", "deleted"))
         self.runs += 1
         self.reclaimed_total["count"] += len(reclaimed)
         self.reclaimed_total["bytes"] += reclaimed_bytes
         areas = {area: {"count": 0, "bytes": 0} for area in (*AREAS, TRASH)}
-        for e in entries:
+        for e in plan.entries:
             areas[e.area]["count"] += 1
             areas[e.area]["bytes"] += e.bytes
+        done = time.perf_counter()
         return {
-            "trigger": trigger,
-            "startup": startup,
+            "trigger": plan.trigger,
+            "startup": plan.startup,
             "ceiling_bytes": self.ceiling_bytes,
-            "target_bytes": target,
-            "managed_bytes_before": before,
+            "target_bytes": plan.target,
+            "managed_bytes_before": plan.before,
             "managed_bytes": current,
             "over_ceiling": current > self.ceiling_bytes,
             "areas_before": areas,
@@ -425,15 +413,67 @@ class MediaReclaimer:
             "deferred": deferred[:REPORT_LIMIT],
             "deferred_count": len(deferred),
             "refused": refused[:REPORT_LIMIT],
-            "protected": {k: v for k, v in list(sorted(protected.items()))[:REPORT_LIMIT]},
-            "protected_count": len(protected),
+            "protected": {k: v for k, v in list(sorted(plan.protected.items()))[:REPORT_LIMIT]},
+            "protected_count": len(plan.protected),
             "journal": {
-                "rows": len(final_rows),
-                "states": {s: sum(1 for r in final_rows if r["state"] == s)
+                "rows": len(rows),
+                "states": {s: sum(1 for r in rows.values() if r["state"] == s)
                            for s in ("active", "published", "orphan", "retiring", "deleted")},
-                "missing_on_disk_repaired": missing[:REPORT_LIMIT],
-                "missing_on_disk_count": len(missing),
-                "untracked_on_disk": untracked[:REPORT_LIMIT],
+                "missing_on_disk_repaired": plan.missing[:REPORT_LIMIT],
+                "missing_on_disk_count": len(plan.missing),
+                "untracked_on_disk": plan.untracked[:REPORT_LIMIT],
+                "purged": plan.purged,
             },  # fmt: skip
-            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            # W46b: the plan ran inside the runtime's lock, the removals after it.
+            "plan_ms": round((acted - plan.started) * 1000.0, 1),
+            "act_ms": round((done - acted) * 1000.0, 1),
+            "elapsed_ms": round((done - plan.started) * 1000.0, 1),
         }
+
+    def run(self, holds: Holds, *, trigger: str, startup: bool = False,
+            floors: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+        """One whole run at once (:meth:`plan`, then :meth:`act`): the startup run, and callers without a lock."""
+        return self.act(self.plan(holds, trigger=trigger, startup=startup, floors=floors))
+
+
+@dataclass
+class _Retire:
+    entry: _Entry
+    why: str
+
+
+@dataclass
+class ReclaimPlan:
+    """One run decided and journaled by :meth:`MediaReclaimer.plan`, for :meth:`MediaReclaimer.act`."""
+
+    trigger: str
+    startup: bool
+    started: float
+    rows: dict[str, dict[str, Any]]  # the journal as the plan left it (id -> row)
+    entries: list[_Entry]
+    before: int
+    target: int
+    retire: list[_Retire]
+    protected: dict[str, list[str]]
+    refused: list[dict[str, str]]
+    missing: list[str]
+    untracked: list[str]
+    purged: int
+
+    @property
+    def assets(self) -> frozenset[str]:
+        """The asset ids this plan removes."""
+        return frozenset(r.entry.asset_id for r in self.retire if r.entry.asset_id is not None)
+
+
+def _apply(rows: dict[str, dict[str, Any]], changes: Sequence[Mapping[str, Any]]) -> None:
+    for change in changes:
+        rows[change["id"]] = {**rows.get(change["id"], {}), **change}
+
+
+def _below(row: Mapping[str, Any], floors: tuple[int, int]) -> bool:
+    """Whether every id a ``deleted`` row carries is at most the id floors ``(epoch, revision)`` the database keeps
+    elsewhere (its sessions, records and deletions), so that no epoch or revision is used again without the row."""
+    match = _JOB_RE.match(_media_id(str(row["id"])))
+    epoch, revision = (int(match.group(1)), int(match.group(2))) if match else (row.get("epoch"), row.get("revision"))
+    return int(epoch or 0) <= floors[0] and int(revision or 0) <= floors[1]

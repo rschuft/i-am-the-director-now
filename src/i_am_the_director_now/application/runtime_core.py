@@ -312,13 +312,21 @@ class SceneRuntime(
         self._writers_lock = threading.Lock()
         self._compact_pending = False
         self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
+        # W46b (F4): the reclaimer run planned and waiting for its removals on ``scene-gc`` (one at a time), and the
+        # trigger of a run that became due meanwhile (planned when the outstanding one ends).
+        self._reclaim: Any = None
+        self._reclaim_due: str | None = None
+        self._gc_wake = threading.Event()
         now = iso_utc(wall_clock())
         pruned = self.store.prune_leases(now)
         live = self.leases.restore(
             Lease(row["holder"], row["media"], from_iso_utc(row["deadline"])) for row in self.store.browser_leases(now)
         )
         self.lease_reconciliation = {**pruned, "restored_browser": live}
-        self.gc_startup = self._collect("startup", startup=True)
+        startup = self._plan_reclaim("startup", startup=True)  # no lane runs yet: planned and carried out at once
+        self.gc_startup = None if startup is None else self._act_reclaim(startup)
+        if startup is not None:
+            self._end_reclaim(self.gc_startup)
 
         # The worker generation that finished the last render (its models are loaded), and the job that already said the
         # video model loads (W18: a worker that has not rendered yet loads the model in its first render).
@@ -327,11 +335,10 @@ class SceneRuntime(
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
         self._gpu.open()
         self._gc_stop = threading.Event()
-        self._gc_thread: threading.Thread | None = None
-        if gc_interval_s:
-            self._gc_thread = threading.Thread(target=self._gc_loop, args=(gc_interval_s,), name="scene-gc",
-                                               daemon=True)  # fmt: skip
-            self._gc_thread.start()
+        # The reclaimer's removals and the media timer (``gc_interval_s``; None: no timer, the removals still run).
+        self._gc_thread = threading.Thread(target=self._gc_loop, args=(gc_interval_s or None,), name="scene-gc",
+                                           daemon=True)  # fmt: skip
+        self._gc_thread.start()
 
     # -- observation ----------------------------------------------------------------
 
@@ -399,8 +406,8 @@ class SceneRuntime(
             self._closed = True
             self._changed.notify_all()
         self._gc_stop.set()
-        if self._gc_thread is not None:
-            self._gc_thread.join(timeout_s)
+        self._gc_wake.set()
+        self._gc_thread.join(timeout_s)  # the outstanding reclaimer run finishes its removals first
         or_cannot(self.director.stop_waiting, None)  # W17: a direction waiting for the director
         self._director_lane.stop()
         self._gpu_lane.stop()

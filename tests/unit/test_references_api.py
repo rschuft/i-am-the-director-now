@@ -423,6 +423,7 @@ def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased
         assert _delete(client, second[1]['ref_id']).status_code == 200  # Dora: removed
         _direct(rig, client, "the new scene goes on")
         _direct(rig, client, "and on")
+        rig.runtime.wait_reclaimed()  # W46b: the removals run after the runtime's lock is released
         uploads = rig.media.uploads_root
         assert (uploads / f"{first[0]['ref_id']}.png").is_file()  # leased
         assert not (uploads / f"{first[1]['ref_id']}.png").exists()  # the earlier scene's: reclaimed
@@ -439,6 +440,7 @@ def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased
         rig.wait_published(_seed(client, prompt=SEED).json()["revision"])
         for text in ("one", "two", "three"):
             _direct(rig, client, text)
+        rig.runtime.wait_reclaimed()
         assert not (uploads / f"{second[0]['ref_id']}.png").exists()
         assert not (uploads / f"{second[1]['ref_id']}.png").exists()
         assert (uploads / f"{first[0]['ref_id']}.png").is_file()  # still leased

@@ -105,6 +105,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         from i_am_the_director_now.application import storage
 
         rt = runtime()
+        rt.wait_reclaimed()  # W46b: what the reclaimer already chose to remove is gone before the tree is measured
         places, ctx = storage_parts(rt)
         started = time.perf_counter()
         categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database)

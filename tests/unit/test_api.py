@@ -794,6 +794,7 @@ def test_an_earlier_scene_is_reclaimed_while_the_current_scene_and_leases_are_ke
         # A new scene: the previous one is history now, reclaimed once the tree is over the ceiling.
         c0 = rig.wait_published(_seed(client, prompt=SEED).json()["revision"]).result.bundle_id
         c2 = direct("the new scene goes on")
+        rig.runtime.wait_reclaimed()  # W46b: the removals run after the runtime's lock is released
         published = rig.media.published_root
         assert (published / c0).is_dir() and (published / c2).is_dir()  # the current scene is whole
         assert (published / b2).is_dir()  # leased
@@ -814,9 +815,11 @@ def test_an_earlier_scene_is_reclaimed_while_the_current_scene_and_leases_are_ke
         client.post("/api/playback", json={"holder": "tab-1", "action": "release", "media": []})
         assert [r for r in rig.runtime.store.lease_rows() if r["kind"] == "browser"] == []
         c3 = direct("and on")
+        rig.runtime.wait_reclaimed()
         assert not (published / b2).exists() and (published / c3).is_dir() and (published / c0).is_dir()
         states = {a["id"]: a["state"] for a in rig.runtime.store.assets()}
-        assert states[f"bundle:{b2}"] == states[f"bundle:{b3}"] == "deleted"
+        assert states[f"bundle:{b2}"] == "deleted"  # removed by this run
+        assert f"bundle:{b3}" not in states  # W46b (F8): removed by an earlier run, its row purged by a later one
 
 
 def test_the_segments_list_is_the_whole_scene_in_order(client, rig) -> None:
