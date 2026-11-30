@@ -95,12 +95,6 @@ export function useModelsAsk(): (body: unknown, answer: (download: boolean) => P
   );
 }
 
-/** Follow the download now (a request just started one). */
-export function useDownloadKick(): () => void {
-  const ctx = useContext(Context);
-  return ctx?.kick ?? (() => undefined);
-}
-
 export function ModelsGateProvider({ children }: { children: ReactNode }) {
   const [question, setQuestion] = useState<{ offer: ModelsOfferLike; resolve: (a: Answer) => void } | null>(null);
   const [kicks, setKicks] = useState(0);

@@ -651,7 +651,6 @@ class JobFailed:
 
 # What a user can delete.
 DELETE_SCENE, DELETE_SEGMENT, DELETE_ENTRY, DELETE_TAKE, DELETE_ALL = "scene", "segment", "entry", "take", "all"
-DELETE_KINDS = (DELETE_SCENE, DELETE_SEGMENT, DELETE_ENTRY, DELETE_TAKE, DELETE_ALL)
 
 
 @dataclass(frozen=True)
@@ -708,31 +707,6 @@ class HistoryDeleted:
     reference: AnchorInfo | None = None
     reference_note: str | None = None
     at: float | None = None
-
-
-InputEvent = (
-    SeedSubmitted
-    | InstructionSubmitted
-    | RedoSubmitted
-    | TakeSelected
-    | HistoryDeleted
-    | QueuedDirectionRemoved
-    | QueueCleared
-    | QueueResumed
-    | DirectionRetried
-    | ReferencesChanged
-    | DirectorPromptObserved
-    | DirectorAdopted
-    | RenderProgress
-    | DirectionResolved
-    | DirectionFailed
-    | DirectionSplit
-    | ActionRendered
-    | ActionPackaged
-    | AnchorStaged
-    | BundlePublished
-    | JobFailed
-)
 
 
 # --- effects -----------------------------------------------------------------------------

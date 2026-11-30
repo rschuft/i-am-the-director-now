@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 MAX_DIRECTION_PARTS = 4
-SPLIT_PROMPT_ID = "direction_split"
 SPLIT_PROMPT_FILE = "director.split.default.md"  # under config/
 SPLIT_USER_LABEL = "Direction (the user's exact words)"
 SPLIT_MAX_TOKENS = 200

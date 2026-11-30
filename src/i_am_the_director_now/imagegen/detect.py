@@ -62,11 +62,6 @@ OWN_IMAGE_MODEL_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<name>")
 KLEIN_LABEL = layout.BASES[FLUX2_KLEIN.name].label
 # W16: the app downloads a missing system model, after asking, when an operation needs it (no terminal command).
 KLEIN_DOWNLOAD = f"the app downloads {KLEIN_LABEL}, after asking, when something needs it"
-IMAGE_MODEL_DOWNLOADS = (
-    f"the app downloads {KLEIN_LABEL}, after asking, when something needs an image model (it goes into "
-    f"{layout.place(layout.SYSTEM, layout.IMAGE, '<model>')}); your own image-edit model (a diffusers folder) goes in "
-    f"{OWN_IMAGE_MODEL_PLACE}"
-)
 
 IMAGE_SLOT = "image"
 MANIFEST_NAME = "image-model.toml"
@@ -549,11 +544,6 @@ def transformer_dir_shape(transformer: Path) -> tuple[int, int]:
     except (KeyError, TypeError, ValueError):
         raise ImageModelRejected("transformer/config.json lacks num_layers / num_attention_heads / attention_head_dim") from None
     return blocks, width
-
-
-def transformer_shape(folder: Path) -> tuple[int, int]:
-    """(blocks, inner width) of a diffusers folder's transformer, from its config."""
-    return transformer_dir_shape(Path(folder) / "transformer")
 
 
 def part_path(model: ImageModel | Mapping[str, Any], name: str) -> Path:

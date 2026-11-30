@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-ENDFRAME_PROMPT_FILE = "director.endframe.default.md"  # under config/
 ENDFRAME_TASK = "Describe the last moment of this shot as a still picture."
 ENDFRAME_MAX_TOKENS = 160
 ENDFRAME_MAX_CHARS = 450  # below the image edit's description bound (runtime_keyframes MAX_DESCRIPTION_CHARS 500)

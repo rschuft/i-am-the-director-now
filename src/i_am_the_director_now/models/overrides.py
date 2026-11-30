@@ -486,35 +486,6 @@ class HashCache:
 # --- slot scanning ------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class SlotContents:
-    slot: str
-    directory: Path
-    files: tuple[Path, ...]  # model candidates (everything except manifest.toml)
-    manifest: Path | None
-    names: tuple[str, ...]  # every entry, for the report
-
-
-def scan_slot(root: Path, slot: str) -> SlotContents | None:
-    """The slot's entries, or ``None`` when the folder is absent or empty (= use the default)."""
-    directory = root / slot
-    if not directory.is_dir():
-        return None
-    entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
-    if not entries:
-        return None
-    names = tuple(e.name + ("\\" if e.is_dir() else "") for e in entries)
-    folders = [e.name for e in entries if e.is_dir()]
-    if folders:
-        raise SlotRejected(f"contains folder(s) {', '.join(folders)}; a slot holds files only")
-    manifest = [e for e in entries if e.name.lower() == MANIFEST_NAME]
-    files = tuple(e for e in entries if e.name.lower() != MANIFEST_NAME)
-    for f in files:
-        if f.name.lower().endswith(PARTIAL_SUFFIXES):
-            raise SlotRejected(f"{f.name} looks like an unfinished download")
-    return SlotContents(slot, directory, files, manifest[0] if manifest else None, names)
-
-
 def unknown_entries(root: Path) -> tuple[SlotReport, ...]:
     """Entries of the overrides root that are not a known slot folder (never adopted)."""
     if not root.is_dir():
@@ -644,11 +615,9 @@ def packed_asset_names(default: dict[str, tuple[str, tuple[int, ...]]]) -> froze
     return frozenset(n for n, (dtype, shape) in default.items() if _packed(dtype, tuple(shape)))
 
 
-TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file was shown in older records
 REPLACED = "replaced"  # a LoRA whose name a higher folder of the model has too (that one is used)
 TRAINED_SKIP = frozenset({layout.TRAINED_RETIRED, layout.TRAINED_STAGING})
 TRAINED_FAMILY_KEY = "iatdn.family"  # written by training/export.py
-TRAINED_BASE_KEY = "iatdn.base_video_model"
 
 
 def default_on(kind: str | None, source: str) -> bool:
@@ -1176,13 +1145,6 @@ def select_language(
                               source=None if chosen is None else chosen.source,
                               options=tuple((m.name, m.where, m.source) for m in catalog)),)  # fmt: skip
     return ModelChoice(files, reports, chosen, catalog)
-
-
-def _disabled_report(root: Path, slot: str) -> SlotReport | None:
-    """The report of a slot ignored by ``IATDN_DISABLE_OVERRIDES``: its entry names only (nothing is
-    opened or hashed); ``None`` when the slot is empty anyway."""
-    names = _names(root / slot)
-    return SlotReport(slot, DISABLED, names, DISABLED_REASON) if names else None
 
 
 def _names(directory: Path) -> tuple[str, ...]:

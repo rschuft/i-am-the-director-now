@@ -106,8 +106,6 @@ STATUS_ALTERED = "altered"
 IMPLICIT_LABEL = "Starting image"
 AUTO_SUBJECT_LABEL = "Person {n}"  # a blank subject label
 AUTO_BACKGROUND_LABEL = "Background"  # a blank background label
-LABEL_HELP = ("Optional: the name you'll use for this person in your directions; use the same name for more photos "
-              "of them.")  # fmt: skip
 SOURCE_USER = "user"
 SOURCE_IMPLICIT = "implicit"
 CHANGE_USER = "user_supplied"

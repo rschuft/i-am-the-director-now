@@ -55,8 +55,6 @@ ORIGIN_TRAINING, ORIGIN_CHOSEN = "training", "chosen"
 SIDECAR_OK, SIDECAR_MISSING, SIDECAR_UNREADABLE = "ok", "missing", "unreadable"
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 _ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)
-_REFERENCE_KEYS = ("origin", "actor_id", "photo_id", "width", "height", "box", "face", "framing", "orientation", "view",
-                   "crop_width", "crop_height", "upscaled", "photo_sha256", "crop_sha256", "saved_at")  # fmt: skip
 
 
 _SHA_CACHE: dict[tuple[str, int, int], str] = {}  # (path, size, mtime_ns) -> SHA-256: the Cast reads these per view

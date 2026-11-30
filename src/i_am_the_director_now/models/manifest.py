@@ -236,13 +236,6 @@ def downloaded_place(spec: BundleSpec) -> str:
     return layout.place(layout.SYSTEM, *spec.directory.split("/"))
 
 
-def system_download_note(label: str, spec: BundleSpec) -> str:
-    """``<label> is a system download: fetch it with <command> (it goes into <folder>)``."""
-    gated = f" ({GATED_NOTE})" if spec.gated else ""
-    return (f"{label} is a system download{gated}: fetch it with {fetch_command(spec)} "
-            f"(it goes into {downloaded_place(spec)})")
-
-
 def local_file(downloaded_root: Path, spec: BundleSpec, path: str, record: dict[str, Any] | None = None) -> Path:
     """Where repository file ``path`` of ``spec`` is on this machine: its place in the layout, else the
     place the verified manifest recorded, else U5's folder (``downloaded/<name>/<path>``, an old layout that keeps
@@ -254,17 +247,6 @@ def local_file(downloaded_root: Path, spec: BundleSpec, path: str, record: dict[
     if spec.legacy is not None:
         candidates.append(Path(downloaded_root).joinpath(spec.legacy, *path.split("/")))
     return next((c for c in candidates if c.is_file()), canonical)
-
-
-def legacy_place(downloaded_root: Path, spec: BundleSpec, local: Path) -> bool:
-    """Whether ``local`` is a file of ``spec`` in U5's old folder (flagged "move to")."""
-    if spec.legacy is None:
-        return False
-    try:
-        Path(local).relative_to(Path(downloaded_root) / spec.legacy)
-    except ValueError:
-        return False
-    return True
 
 
 def bundle_id(label: str, revision: str) -> str:

@@ -26,8 +26,3 @@ export function Tip({ id, className = "" }: { id: TipId; className?: string }) {
   );
 }
 
-/** A tooltip text while tips are shown (undefined otherwise). */
-export function useTipTitle(id: TipId): string | undefined {
-  const { shown } = useTips();
-  return shown ? tipText(id) : undefined;
-}

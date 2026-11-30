@@ -25,7 +25,6 @@ from typing import Any, Protocol
 _log = logging.getLogger("i_am_the_director_now.models.hub_account")
 
 TOKENS_URL = "https://huggingface.co/settings/tokens"
-GATED_REPOS = ("Lightricks/LTX-2.5",)
 TOKEN_MAX = 400
 
 OK = "ok"

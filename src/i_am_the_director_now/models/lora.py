@@ -341,8 +341,6 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
     return data
 
 
-
-
 # --- detection ---------------------------------------------------------------------
 
 
@@ -721,16 +719,3 @@ def apply_limits(
     return tuple(accepted[i] for i in sorted(accepted)), reports
 
 
-def select_loras(
-    directory: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
-    ref_root: str = "overrides/lora", already: tuple[LoraIdentity, ...] = (),
-) -> tuple[tuple[LoraIdentity, ...], tuple[LoraReport, ...]]:
-    """The LoRAs this launch loads (name order, within the limits) and a report per slot entry.
-
-    ``model()`` returns the transformer model keys (:func:`transformer_model_keys`); ``sha256``
-    hashes a file (cached by the caller). An absent or empty folder loads nothing. ``already``: LoRAs another folder
-    loaded first (the override slot before the trained LoRAs); they count towards the limits and their
-    ids cannot be taken again.
-    """
-    loras, reports = apply_limits(collect_loras(directory, model, sha256, ref_root), already)
-    return loras, tuple(r for _, r in reports)

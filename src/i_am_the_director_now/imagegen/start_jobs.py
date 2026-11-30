@@ -56,7 +56,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import threading
 import time
 import uuid
@@ -136,7 +135,6 @@ MAX_ACTORS = 4  # cast actors sent to Generate (one picture each)
 ROOT_DIR = "start-images"
 RESULT_FILE = "image.png"
 SOURCE_FILE = "source.png"
-JOB_ID_RE = re.compile(r"^start_[0-9a-f]{16}$")
 
 STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "composing", "done", "failed",
           "cancelled")  # fmt: skip

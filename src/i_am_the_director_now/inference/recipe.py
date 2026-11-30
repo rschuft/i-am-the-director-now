@@ -79,7 +79,6 @@ LONGEST_DEFAULT_S = 20
 PREDICT_LENGTH_DEFAULT = True  # predict each segment's length from its prompt (off: every segment is the longest)
 LENGTHS: tuple[int, ...] = tuple(range(LENGTH_MIN_FRAMES, LENGTH_MAX_FRAMES + 1, LENGTH_STEP_FRAMES))
 SEGMENT_LENGTHS: tuple[int, ...] = LENGTHS  # every published length a request may carry (the pre-D6 288 among them)
-LENGTH_HEAD = "ltx-2.5-duration-head"  # the upstream head the prediction comes from (recorded per segment)
 # Post-S13 W38c (the supervisor's decision: stay inside the trained range, never extrapolate): no render exceeds 481
 # frames (8 * 60 + 1). LTX-2.5's temporal RoPE positions are seconds (pixel frame / fps, ltx_core/tools.py:168-173)
 # divided by ``positional_embedding_max_pos[0]`` = 20 (the checkpoint config; upstream's default,

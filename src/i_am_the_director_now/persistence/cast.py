@@ -13,7 +13,6 @@ from typing import Any
 
 from i_am_the_director_now.persistence.store import SqliteSceneStore
 
-ACTOR_COLUMNS = ("actor_id", "name", "trigger", "trigger_origin", "lora_id", "lora_training", "created_at", "updated_at")
 PHOTO_COLUMNS = (
     "photo_id", "actor_id", "position", "file", "sha256", "width", "height", "faces_json", "box_json", "box_origin",
     "framing", "orientation", "crop_file", "crop_sha256", "crop_width", "crop_height", "upscaled", "view",

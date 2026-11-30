@@ -46,7 +46,7 @@ director, lora}\\``, ``lora\\ltx-2.5\\``, and (L6) the top-level ``image\\``, ``
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 DOWNLOADED, OVERRIDES, IMAGE, LORA = "downloaded", "overrides", "image", "lora"
@@ -199,11 +199,6 @@ def place(source: str, *parts: str) -> str:
     return "\\".join((".local", "models", OVERRIDES if source == OVERRIDE else DOWNLOADED, *parts)) + "\\"
 
 
-def shown_ref(ref: str) -> str:
-    """A bundle identity ref (``overrides/transformer/x``, ``downloaded/ltx/...``) as a clone-relative path."""
-    return "\\".join((".local", "models", *PurePosixPath(ref).parts))
-
-
 def lora_name(folder: str, base: str) -> str:
     """The LoRA's folder name in its base: the old name without the base prefix and a ``-lora`` suffix
     (``qwen-image-edit-2511-lightning-lora`` -> ``lightning``); the old name when nothing is left."""
@@ -249,5 +244,3 @@ def image_destination(models: Path, folder: str) -> str:
     return shown(image_root(overrides_root(models)) / folder, models)
 
 
-def move_note(destination: str) -> str:
-    return f"move to {destination}"

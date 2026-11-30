@@ -81,10 +81,6 @@ function withSceneToBe(form: FormData, opening: SceneToBe | null): void {
   if (opening.frame && !opening.startImage) form.append("frame", JSON.stringify(opening.frame));
 }
 
-export function fetchKeyframes(): Promise<KeyframesView> {
-  return call<KeyframesView>("/api/keyframes");
-}
-
 export function uploadKeyframe(file: File, opening: boolean): Promise<KeyframeView> {
   const form = new FormData();
   form.append("image", file, file.name || "keyframe");

@@ -5,7 +5,7 @@
 // queue waits behind, and how many waiting directions a Stop, a new scene or a delete cleared (playback
 // never clears the queue). The server decides everything; these helpers only word it.
 
-import type { QueueCleared, QueueEntry, QueueView, StateSnapshot } from "./api";
+import type { QueueCleared, QueueEntry, QueueView } from "./api";
 
 export type EntryState = "next" | "directing" | "ready" | "waiting";
 
@@ -15,10 +15,6 @@ const REASON_TEXT: Record<string, string> = {
   delete: "the scene was deleted",
   opening_failed: "the opening failed",
 };
-
-export function queueOf(snapshot: StateSnapshot | null): QueueView | null {
-  return snapshot?.queue ?? null;
-}
 
 /** Something waits (or a failed direction holds the queue): the strip is shown and Stop has work to do. */
 export function queueHasWork(view: QueueView | null | undefined): boolean {

@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-MOVEMENT_PROMPT_FILE = "director.movement.default.md"  # under config/
 MOVEMENT_USER_TEXT = ("The first image is where the shot starts; the second image is its last frame. Write the "
                       "movement that leads from the first to the second.")  # fmt: skip
 MOVEMENT_MAX_TOKENS = 220

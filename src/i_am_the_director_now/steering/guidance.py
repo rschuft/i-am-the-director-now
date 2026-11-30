@@ -37,9 +37,7 @@ from typing import Any
 
 from i_am_the_director_now.steering.prompt_loader import normalize_prompt, validate_prompt
 
-GUIDANCE_DIR = "guidance"
 TASKS_DIR, MODELS_DIR = "tasks", "models"
-REQUESTS_DIR = "requests"  # the shipped request texts guides are appended to (not guides; no Owner override)
 
 # Tasks with a guide.
 HOLD_END_STILL = "hold-end-still"  # the end-frame hold's end state (single picture: the hold reference + the end state)

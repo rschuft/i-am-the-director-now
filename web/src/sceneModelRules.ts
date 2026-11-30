@@ -14,8 +14,6 @@
 
 import type { RevisionView, SceneModelView } from "./api";
 
-export const SWITCHING_PHASE = "switching_model";
-export const SWITCHING_TEXT = "switching model…";
 export const OFFICIAL_NAME = "official LTX transformer (Ingredients)";
 export const NO_OVERRIDES_TEXT = "no overrides";
 
