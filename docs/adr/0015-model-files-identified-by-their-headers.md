@@ -28,9 +28,12 @@ Chosen: every candidate is opened and classified from its safetensors header (an
 GGUF header. A fixed table of weight formats says what each stored tensor decodes to; a supported format decodes,
 tensor by tensor, to the default component's names, shapes and dtypes inside the pinned loader, so the locked recipe
 applies unchanged. The director's model and its vision projector are told apart by GGUF header. A LoRA's kind, base
-model and trigger are detected from its header. An image LoRA's role (outpaint, fast sampling) falls back to its file name only when
-its header and model card say nothing (`imagegen/detect.py`, `OUTPAINT_NAME`, `FAST_NAME`). An unexplained, partial or ambiguous file is shown with its reason
+model and trigger are detected from its header. An image LoRA's role (outpaint) falls back to its file name only when
+its header and model card say nothing (`imagegen/detect.py`, `OUTPAINT_NAME`). An unexplained, partial or ambiguous file is shown with its reason
 and not used; the last known good selection stays.
+
+Amended by W52 (2026-11-30): the fast-sampling role (a step-distilled LoRA's step count, from its header or its file
+name) went with the image family it served; an image LoRA's role is outpaint or none.
 
 Extended by S14 (2026-11-29): NVFP4 files are recognized by format and kept 4-bit (ADR 0016).
 

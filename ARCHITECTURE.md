@@ -333,4 +333,5 @@ intended design.
 
 Release hardening: W48b settled the licence (MIT, ADR 0025), the test fixtures (generated, fictional people), the
 attribution of the format readers and the README's install criteria; W51 let the image model run on smaller
-cards, offloaded (ADR 0026); the remaining public material is tracked separately and is not part of this map.
+cards, offloaded (ADR 0026); W52 made FLUX.2 [klein] the one image model (another family's files are refused like any
+unknown file); the remaining public material is tracked separately and is not part of this map.

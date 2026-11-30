@@ -62,8 +62,7 @@ While a picture is made this way, its status line says so ("this card is small, 
 card's memory is too short for it, the edit is refused in plain words without stopping the video model (stopping it
 would free no video memory). A capped 5090 is not a slower card: a real card
 with less memory is also slower, which the measurement cannot show. Larger sizes, longer segments and LoRA training
-were not measured on less memory and are *untested* there; a Qwen-Image-Edit model of your own loads as before
-(*untested* on less memory).
+were not measured on less memory and are *untested* there.
 
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor

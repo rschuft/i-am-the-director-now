@@ -58,9 +58,9 @@ Chosen: model CPU offload, chosen from the measured peaks by the image child's o
   the render's room check passes; every other release is as before.
 * **Generate and Fit** hold the whole GPU: whole when it fits, else offloaded; the host RAM short is a plain failure.
   The measurement-only VRAM cap reaches them too (`vram_cap_gib` in their job only when it is set).
-* **Qwen-Image-Edit** (a user-installed Fit model) loads as before: it already loads its parts one phase at a time and
-  its FP8 transformer alone is about 20 GiB, so the model CPU offload would not lower its peak. Untested on the GPU (no
-  Qwen model is installed on the measuring PC).
+* **The other image family** (a user-installed Fit model) loaded as before, never offloaded. Removed by W52
+  (2026-11-30, the project owner's decision): that family and its loader are gone, so FLUX.2 [klein] is the one image
+  model and every image job follows the rules above.
 * LoRAs are fused into the CPU-held transformer one weight at a time on the GPU, so the fused weights, and the pictures,
   are the whole load's bit for bit.
 * While a picture is made offloaded, its status line says so in plain words ("Making the picture (this card is small,

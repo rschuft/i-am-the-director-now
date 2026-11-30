@@ -95,8 +95,9 @@ first found is an override. *Settings* → *Models* shows each entry's source (*
 for a model each of its parts.
 
 **The model folder names the base.** The app still detects each LoRA's model family from its file and checks it
-against its model: a Qwen LoRA in the klein model's `lora\` (or an LTX LoRA there) is not used, and Settings and the
-doctor say where it belongs.
+against its model: an LTX LoRA in the klein model's `lora\` is not used, and Settings and the doctor say where it
+belongs. FLUX.2 [klein] is the one image family: a model or LoRA of another image model placed by hand is refused
+like any file the app cannot run, with the reason.
 
 **Old layouts keep working.** The video model's files in `.local\models\downloaded\ltx\`, the director's in
 `downloaded\director\`, the slot folders `overrides\transformer\`, `text_encoder\`, `video_vae\`, `audio_vae\`,
@@ -152,12 +153,11 @@ not-used lists. Across the tabs no switch says "(default)", a strength's note is
 found (...)" is now "Automatic: ...".
 
 **Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
-several director pairs (each in its own `director\<name>\` folder), several image-edit models, several image LoRAs of
-one role (fast sampling) - its row has a dropdown ("Automatic: <the one used>" first). With no pick the **first
+several director pairs (each in its own `director\<name>\` folder), several image models - its row has a dropdown ("Automatic: <the one used>" first). With no pick the **first
 found** is used: your files first, then the system's (since W39 the system's file is offered beside a usable file of
 yours too, tried last, so a selection without a pick is what it was), 4-bit NVFP4 files after the others,
-case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by family,
-Qwen-Image-Edit, one you installed yourself, then FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
+case-insensitive name order (image models and their LoRAs: yours before the system's). Picks are saved with the
+preferences. A video
 pick applies at the **next scene start** (the scene's model switch; a scene never switches models midway), an
 image pick at the **next image job**, the director pick at the **next launch**.
 
@@ -166,7 +166,7 @@ override). It is never silent: the reason is shown in Models in use and recorded
 (`provenance.models` in the segment's part manifest: the picks and each fallback note).
 
 **LoRAs on and off.** Every LoRA has a switch in Models in use (a plain video LoRA's is remembered per model file,
-see *The Video tab*). What the app picks by role is on by default (an image fast-sampling LoRA for Fit). A LoRA of no known role (for
+see *The Video tab*). What the app picks by role is on by default. A LoRA of no known role (for
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
@@ -181,28 +181,24 @@ actor, into every render. A trained LoRA (in a `trained\` folder, or whose heade
 never fused into every render: only its actor's segments use it.
 
 **Image LoRAs per use.** An image LoRA has a switch for each use - **Generate**, **Fit** and **Keyframe edits** (an end keyframe edited with the image model, post-S13 W41; the
-end-frame hold's end pictures before it, under the same switch) - shown as one row of switches under the LoRA; a use its
-model cannot serve is shown disabled with the reason (a Qwen-Image-Edit LoRA for Generate or Keyframe edits: those use
-FLUX.2 [klein] only). With no switch set:
+end-frame hold's end pictures before it, under the same switch) - shown as one row of switches under the LoRA. With no
+switch set:
 
 | LoRA | Generate | Fit | Keyframe edits |
 | --- | --- | --- | --- |
 | yours (override), no known role | on | **off** | on |
 | system, no known role | off | off | off |
-| fast-sampling (Lightning) | - | on | - |
 
 (The reference sheets' use, and the camera-angle role, went with the Cast's reference sheet maker, removed on
 2026-11-29: a camera-angle LoRA is now one of no known role.)
 
 Fit keeps the photo's look, so a LoRA that changes the look is off for Fit unless you switch it on. A LoRA that is on
 for a use is fused into that use's jobs at the strength set in *Settings* → *Models* (see "Strength" below), else its
-`image-model.toml` strength, else its role's (1.0); FLUX.2 [klein] takes
-LoRAs too (a LoRA in the original FLUX.2 naming, as ai-toolkit writes it, is mapped by diffusers' own
-converter). **The steps follow the fast-sampling LoRA applied**: Lightning 8-step -> 8 steps, 4-step -> 4 (true CFG
-1.0, Lightning's scheduler); none -> the model's own full-step settings from its model card (Qwen-Image-Edit-2511: 40
-steps, true CFG 4.0, negative prompt " ", the model folder's scheduler; FLUX.2 [klein]: 4 steps, guidance 1.0). The
-keyframe edits' resident klein is fused when it loads; when the LoRAs on for Keyframe edits change it is loaded again with
-the new set (never a stale fusion). Each job's record lists the LoRAs it applied (with the use), the steps and CFG, and
+`image-model.toml` strength, else its role's (1.0); a LoRA in the original FLUX.2 naming, as ai-toolkit
+writes it, is mapped by diffusers' own converter. Every job runs FLUX.2 [klein]'s settings from its model card (4
+steps, guidance 1.0, the model folder's scheduler); a step-distilled ("Lightning", "turbo") LoRA gets no role of its
+own and is a LoRA of no known role. The keyframe edits' resident klein is fused when it loads; when the LoRAs on for Keyframe edits change it is loaded again with
+the new set (never a stale fusion). Each job's record lists the LoRAs it applied (with the use), the steps, and
 every LoRA of the model it skipped, with why. A switch set by an earlier version (one switch for every use) still counts for every
 use but Fit until you set a use's switch; that switch then takes its place. Fit keeps its default until
 you set Fit's own switch.

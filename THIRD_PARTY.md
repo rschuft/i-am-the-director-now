@@ -90,12 +90,11 @@ read from each folder's `.cache\huggingface`, licenses from the model cards, rea
 | FLUX.2 [klein] 4B (`Flux2KleinPipeline`) | `black-forest-labs/FLUX.2-klein-4B` @ e7b7dc27f91deacad38e78976d1f2b499d76a294 | 14.88 GiB | Apache-2.0 |
 | FLUX.2 [klein] 4B outpaint LoRA (fal; approved by the project owner) | `fal/flux-2-klein-4B-outpaint-lora` @ b11770ac6a3cf9325dcf81742c12b1c4e257880f, `flux-outpaint-lora.safetensors` (76,039,072 bytes, SHA-256 `9623927f2471613e0c9d7810da3c39f0b277a448193b223ea3cee67d5750974a`, Hub LFS record, verified before it was placed) | 0.071 GiB | Apache-2.0 |
 
-Post-S13 W37 (2026-11-29) removed the three Qwen-Image-Edit-2511 downloads (the model, fal's Multiple-Angles LoRA and
-lightx2v's Lightning LoRAs), used by the Cast's reference sheets, which W37 removed too; the app no longer fetches
-them (W49 removed the start-up deletion of the files it had fetched). A Qwen-Image-Edit model and its
-Lightning LoRAs the user installs under `.local\models\overrides\image\` still serve Fit; their sampling
-settings are the authors' (ModelTC/Qwen-Image-Lightning `generate_with_diffusers.py`, Apache-2.0, read 2026-11-23):
-the scheduler config values are restated in `imagegen/recipe.py`; no code is copied.
+Post-S13 W37 (2026-11-29) removed the three image-edit downloads the Cast's reference sheets used (another image-edit
+model, fal's Multiple-Angles LoRA and step-distilled LoRAs for that model), with the reference sheets; the app no
+longer fetches them (W49 removed the start-up deletion of the files it had fetched). W52 (2026-11-30) removed that
+model family from the app: FLUX.2 [klein] is the one image model, and the sampling settings restated from that family's
+authors are gone from `imagegen/recipe.py`.
 
 ## Vendored source (post-S13 C2c)
 
