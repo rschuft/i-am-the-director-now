@@ -111,7 +111,13 @@ describe("Make the video", () => {
     expect(makeVideoBlocked(board([beat(1, "draft")], { scope: "new" }))).toBe("Choose the starting picture first.");
     expect(makeVideoBlocked(board([beat(1, "draft", { text: " " })]))).toBe("Beat 1 has no words yet: write what happens.");
     expect(makeVideoBlocked(board([beat(1, "done")]))).toBe("Every beat's video is made: write a new beat to continue.");
-    expect(makeVideoBlocked(board([beat(1, "done"), beat(2, "queued")]))).toBe("Beat 2 is already on its way to the video model.");
+    expect(makeVideoBlocked(board([beat(1, "done"), beat(2, "queued")]))).toBe(
+      "Beat 2 is already on its way to the video model: wait for it, or Stop the queue to change the beats that wait.",
+    );
+    expect(makeVideoBlocked(board([beat(1, "done"), beat(2, "rendering"), beat(3, "queued")]))).toBe(
+      "Beat 2 is already on its way to the video model: wait for it, or Stop the queue to change the beats that wait.",
+    );
+    expect(makeVideoBlocked(board([beat(1, "done"), beat(2, "rendering")]))).toBe("Beat 2's video is being made: wait for it.");
     expect(makeVideoBlocked(board([beat(1, "draft", { picture: making })]))).toBe("Beat 1's end picture is being made: wait for it.");
     expect(makeVideoBlocked(board([beat(1, "draft", { keyframe_other_size: true })]))).toContain("another size");
     expect(makeVideoBlocked(board([beat(1, "draft")], { can_render: false }))).toContain("opening failed");

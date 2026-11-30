@@ -21,7 +21,11 @@ export function takeOf(r: HistoryRevision, slots: SlotView[] | undefined): TakeI
 
 /** Why a redo cannot be submitted now (null: it can). The server decides; this only explains a disabled button. */
 export function redoBlocked(snapshot: StateSnapshot | null, slot: SlotView): string | null {
-  if (!snapshot || snapshot.epoch_status !== "ready") return "The scene is not ready yet.";
+  // W47s: the specific fact and what to do (it said "The scene is not ready yet.").
+  if (!snapshot) return "The scene is still loading: redo a segment once it shows.";
+  if (snapshot.epoch_status === "initializing") return "The scene's opening is being made: redo a segment after it is published.";
+  if (snapshot.epoch_status === "failed") return "The scene's opening failed: start it again first.";
+  if (snapshot.epoch_status !== "ready") return "There is no scene yet: add a starting image first.";
   if (snapshot.renders_paused) return snapshot.renders_paused;
   const r = snapshot.rendering;
   // A latest redo runs before the waiting directions (they continue from the new take); a render in

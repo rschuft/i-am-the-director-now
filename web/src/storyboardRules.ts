@@ -164,8 +164,11 @@ export function makeVideoBlocked(view: StoryboardView): string | null {
     if (view.start.other_size) return `The starting picture is ${view.start.width}x${view.start.height}: use it again at the next scene's size.`;
   } else if (!view.can_render) return "The scene's opening failed: start it again first.";
   else if (view.render_all.length === 0) {
-    const sent = view.beats.find((b) => SENT.has(b.state));
-    if (sent) return `Beat ${sent.index} is already on its way to the video model.`;
+    // W47s: what to do as well. Stop (the queue's) takes back only the beats that wait; one being made finishes.
+    const rendering = view.beats.find((b) => b.state === "rendering");
+    const queued = view.beats.find((b) => b.state === "queued");
+    if (queued) return `Beat ${(rendering ?? queued).index} is already on its way to the video model: wait for it, or Stop the queue to change the beats that wait.`;
+    if (rendering) return `Beat ${rendering.index}'s video is being made: wait for it.`;
     return "Every beat's video is made: write a new beat to continue.";
   }
   const sending = new Set(toSend(view));

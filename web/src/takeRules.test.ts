@@ -41,7 +41,9 @@ describe("takes of a segment", () => {
     expect(redoBlocked(snap({ pending_revision: 7 }), slots[1])).toBeNull(); // a latest redo supersedes it
     expect(redoBlocked(snap({ active: { revision: 7, stage: "render", kind: "continuation" } }), slots[1])).toMatch(/latest/);
     expect(redoBlocked(snap({ pending_revision: 7 }), slots[0])).toMatch(/earlier segment/);
-    expect(redoBlocked(snap({}, "initializing"), slots[0])).toMatch(/not ready/);
+    expect(redoBlocked(snap({}, "initializing"), slots[0])).toBe("The scene's opening is being made: redo a segment after it is published.");
+    expect(redoBlocked(snap({}, "failed"), slots[0])).toBe("The scene's opening failed: start it again first.");
+    expect(redoBlocked(null, slots[0])).toBe("The scene is still loading: redo a segment once it shows.");
   });
 
   it("labels redos, takes and the pinned note", () => {
