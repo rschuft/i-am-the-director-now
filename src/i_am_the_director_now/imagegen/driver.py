@@ -23,8 +23,8 @@ a resident model never renders with a stale fusion. Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
 ``done``); a view's kind is ``view_kind`` (``kind`` is the event's own name in ``training.driver.Events``).
 
-**Memory.** The RTX 5090's 32 GiB and this machine's ~61 GiB of RAM decide how a family loads (measured in L1c,
-``dev/cast_l1c/RESULTS.md``); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
+**Memory.** The RTX 5090's 32 GiB and the target PC's ~61 GiB of RAM decide how a family loads (measured on the
+target PC); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
 
 * **flux2-klein** (4B transformer 7.2 GiB + Qwen3-4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU, as
   the card runs it. The transformer and the text encoder are built empty and filled tensor by tensor from

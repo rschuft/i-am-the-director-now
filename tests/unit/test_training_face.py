@@ -1,7 +1,7 @@
 """The ``face`` background setting, "Face and hair only" (post-S13 W14): the loss counts only the head.
 
-The Owner (2026-11-27): "... specify that we want the face only and remove everything other than face and hair." The
-rule (``training/backgrounds.py``, predeclared in ``dev/train_w14/PREDECLARED.md`` before the code): the photo's face
+The request: "... specify that we want the face only and remove everything other than face and hair." The
+rule (``training/backgrounds.py``, predeclared before the code): the photo's face
 box (the face its chosen box holds, else its only face) widened 0.7 face heights up, 1.0 face width either side of its
 centre and 0.1 face heights below the chin, mapped into the crop and clipped; a 32 px cell is inside when its centre
 is; the loss counts the cells that are inside and the person's (``mask``'s rule). A photo without a face box, or with
@@ -57,10 +57,6 @@ def test_the_setting_its_label_and_its_predeclared_rule() -> None:
                                        "head": {"above": 0.7, "side": 1.0, "below": 0.1, "cells": "centre"},
                                        "min_fraction": 0.03}  # fmt: skip
     assert backgrounds.rule_for("face") == backgrounds.face_rule() and backgrounds.rule_for("mask") == backgrounds.mask_rule()
-    text = Path(__file__).resolve().parents[2].joinpath("dev", "train_w14", "PREDECLARED.md").read_text(encoding="utf-8")
-    for fixed in ("`FACE_ABOVE = 0.7`", "`FACE_SIDE = 1.0`", "`FACE_BELOW = 0.1`", "`FACE_MIN_FRACTION = 0.03`",
-                  "at least **11 cells**"):  # fmt: skip
-        assert fixed in text
 
 
 def test_the_minimum_is_eleven_of_336_cells() -> None:

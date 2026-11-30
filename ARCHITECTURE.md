@@ -283,8 +283,8 @@ Working rules for a change:
 | Page rules | `web/src/*.test.ts(x)` | Pure functions and a few components | vitest in `web/` |
 
 A test run refuses to import another checkout's `src` (`tests/conftest.py`, `tests/checkout.py`). `pytest -n auto` is
-opt-in. Measurement harnesses live in `dev/<unit>/` with their predeclared rule and results; they are evidence, not
-tests.
+opt-in. The few measurement tools that GPU smokes still use (the identity yardstick, the darkness measure, the path
+guard) live beside them in `tests/windows_gpu/`; they are evidence tooling, not tests.
 
 ## 9. Known gaps (review of 2026-11-29)
 

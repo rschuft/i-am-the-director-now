@@ -22,7 +22,7 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 # The validated render profiles, one per size. A preference is
 # one of these, never free-form; ``action_s`` is the measured warm action render time on the target
-# PC (recipe.MEASURED_ACTION_S, docs/build-provenance.md D5d), for a ``action_frames`` (12 s) segment.
+# PC (recipe.MEASURED_ACTION_S), for a ``action_frames`` (12 s) segment.
 # Segments are 2 s up to the longest-segment setting (W38: 20 s by default); ``action_s_per_10s`` scales that time to a
 # 10 s part by its frame count, a fixed unit (an estimate the page labels as such; the real time of each part is in its
 # record).

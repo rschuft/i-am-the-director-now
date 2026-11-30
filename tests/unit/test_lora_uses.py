@@ -242,7 +242,7 @@ def test_hold_stills_fuse_the_loras_on_for_them_and_load_again_when_the_switches
 
 
 def test_fusing_loras_adds_their_measured_host_need_to_kleins_load(monkeypatch) -> None:
-    """dev/lora_l8 (STILLS): the Owner's t2gloss LoRA (369,644,360 bytes) made klein's load lower available RAM by 2.71 GiB
+    """Measured (arm STILLS): the user's t2gloss LoRA (369,644,360 bytes) made klein's load lower available RAM by 2.71 GiB
     against 2.09 without it (+0.62 GiB): 2.0x the file, rounded up to 0.1 GiB, keeps the 0.7 GiB margin."""
     from types import SimpleNamespace
 

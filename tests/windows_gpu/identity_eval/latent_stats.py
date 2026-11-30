@@ -7,8 +7,8 @@ cell and is left out) and of the first generated frames ``P .. P+2``, and the on
 makes the second set match the first; :func:`apply` maps every generated frame ``P .. F-1`` through it and copies
 the pinned frames unchanged. The reference is the frames just played, never the scene's first frame.
 
-H1's decode-only what-ifs (``worker_hook.py``, ``IATDN_H1_WHATIF=1``) decode a render's stage latents mapped
-through each form and measure the join with ``join_probe.py``; ``worker_hook.py`` also records every stage's
+H1's decode-only what-ifs (a worker hook, no longer in the tree) decoded a render's stage latents mapped
+through each form and measured the join with ``join_probe.py``; the hook also recorded every stage's
 :meth:`Affine.summary` (``<job>.latents.json``). The forms (:data:`FORMS`):
 
 * ``mean``: per-channel offset only (gain 1): matches the channel means.
@@ -17,7 +17,7 @@ through each form and measure the join with ``join_probe.py``; ``worker_hook.py`
 * ``channel``: a gain and an offset per channel: matches every channel's mean and variance.
 
 H1 measured that none of them makes the decoded join meet the predeclared thresholds on the census joins, so the
-product has no such correction (docs/build-provenance.md "Hand-off continuity (post-S13 H1)").
+product has no such correction.
 """
 
 from __future__ import annotations

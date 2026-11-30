@@ -55,8 +55,8 @@ width = 768
 height = 448
 stage1_width = 384
 stage1_height = 224
-# Owner decision (post-S13 E): a published segment is 12 s; a continuation renders 313 frames
-# (24 prefix frames + the anchor + 288 new), a segment without a prefix 289 (build-provenance E).
+# A published segment is 12 s; a continuation renders 313 frames
+# (24 prefix frames + the anchor + 288 new), a segment without a prefix 289.
 action_frames = 288
 continuation_render_frames = 313
 opening_render_frames = 289

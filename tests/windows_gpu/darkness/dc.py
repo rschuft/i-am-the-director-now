@@ -1,10 +1,8 @@
-"""Slice DC (dev evidence only): does darkness build up across chained segments?
+"""The darkness measurement (DC): does darkness build up across chained segments?
 
-Every arm, fixture, seed, script, end state and metric constant of the slice lives here and is predeclared in
-``PREDECLARED.md`` before any DC GPU run. ``prepare.py`` copies DK's two fixture openings, ``edit_dc.py`` makes the K2 /
-K2a end frames with the product's image-edit driver, ``render_dc.py`` renders chain steps in-process on the product's
-GPU adapter (``LtxAdapter.render``) with the product's continuation mechanics and packaging, ``run.py`` wraps either in
-memwatch (+ an nvidia-smi sampler), ``analyze.py`` measures and judges.
+Every arm, fixture, seed, script, end state and metric constant of the measurement lives here, fixed before any DC GPU
+run. ``analyze.py`` measures and judges; the scripts that prepared, edited and rendered the chains are no longer in the
+tree.
 """
 
 from __future__ import annotations
@@ -13,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
+REPO = HERE.parents[2]
 OUT = REPO / ".local" / "cache" / "darkness-dc"
 FIXTURES_DIR = OUT / "fixtures"
 EDITS = OUT / "edits"
@@ -21,7 +19,7 @@ CHAINS = OUT / "chains"
 RUNS = OUT / "runs"
 READ = OUT / "read"
 DK_FIXTURES = REPO / ".local" / "cache" / "darkness-dk" / "fixtures"  # read only: DK's normalized openings
-DK_FIXTURE_SHA256 = {  # DK PREDECLARED / fixtures.json
+DK_FIXTURE_SHA256 = {  # DK's predeclared fixtures
     "trail": "b7da29a32ac1e5e31114f1f26b47d22146fa765cbf716f5a466661eb00f0bb07",
     "table": "67a4c2bc2985deddf90e7075550f83a9f20a2607522f6cc14215da64c5f5184c",
 }

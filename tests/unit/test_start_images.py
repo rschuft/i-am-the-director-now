@@ -356,7 +356,8 @@ def test_the_prompts_come_from_the_guidance_files_and_an_override_replaces_them(
                    "hair, skin tone, age and build exactly as in their picture. Show them in the scene described above, "
                    "in its own setting and light.")  # S1b's W1, one sentence per actor
     (tmp_path / "w1" / "tasks").mkdir(parents=True)  # the measured wording, as the measurement sent it (an override)
-    shutil.copyfile(REPO / "dev" / "start_s1" / "wording-W1.md", tmp_path / "w1" / "tasks" / "start-generate.md")
+    shutil.copyfile(REPO / "tests" / "fixtures" / "guidance" / "start-generate-measured.md",
+                    tmp_path / "w1" / "tasks" / "start-generate.md")
     measured = start_prompts.load(GuideLibrary(SHIPPED, tmp_path / "w1"), start_prompts.GENERATE_TASK)
     assert measured.file.endswith("(override)") and not measured.errors
     for text, cast in (("A woman sits on a bench.", ["Wren"]), ("Two hikers.", ["Ada", "Bo"]), ("A lake.", [])):

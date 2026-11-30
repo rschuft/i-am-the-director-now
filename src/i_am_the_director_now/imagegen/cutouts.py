@@ -18,7 +18,7 @@ photo's own resolution) and exits. The job then pastes each cut-out box onto a s
 (:func:`cut_photo`) and prepares the picture from it. When the step fails, the job uses the original photos, says so
 in its result and records why (``sources_mode``: what was used; ``sources_reason``).
 
-The default is the measured one, ``cutout`` (``dev/sheets_c2f/RESULTS.md``). The setting was made for the reference
+The default is the measured one, ``cutout`` (a predeclared measurement on reference sheets). The setting was made for the reference
 sheet's views (C2f) and is kept since W37 for Generate, which read it from the start; its key keeps its first name.
 """
 
@@ -35,7 +35,7 @@ ORIGINAL = "original"
 CUTOUT = "cutout"
 MODES = (ORIGINAL, CUTOUT)
 LABELS = {ORIGINAL: "Original photos", CUTOUT: "Cut out (the person on plain grey)"}
-# The default: cutout, by the predeclared measurement (dev/sheets_c2f/RESULTS.md: mean S 0.603 vs 0.550,
+# The default: cutout, by the predeclared measurement (mean S 0.603 vs 0.550,
 # one halo view per sheet, outfit/build/age/skin kept 40/40 vs 38/40). It applies where the preference is not stored;
 # a stored choice wins. Without BiRefNet a job uses the original photos and says why.
 DEFAULT_MODE = CUTOUT

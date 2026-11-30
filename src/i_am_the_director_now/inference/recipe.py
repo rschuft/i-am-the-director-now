@@ -34,11 +34,10 @@ HEIGHT = 448
 FPS = 24
 # User-selectable render sizes, each a two-stage size (multiples of 64, stage 1
 # half of it). MEASURED_ACTION_S: the measured warm render time of one 12 s segment (a 313-frame
-# continuation) on the target PC (docs/build-provenance.md "Seamless segments").
+# continuation) on the target PC.
 # Every segment of one scene renders at that scene's size. Adds 1280x704 and 1536x896:
 # offered because the whole I1 chain rendered at each with at least 16 GiB of VRAM headroom and at
-# least 16 GiB of RAM available (the times: the chain's median warm continuation, docs/build-provenance.md
-# "Higher-resolution renders").
+# least 16 GiB of RAM available (the times: the chain's median warm continuation).
 SIZES: tuple[tuple[int, int], ...] = ((576, 320), (768, 448), (1024, 576), (1280, 704), (1536, 896))
 DEFAULT_SIZE: tuple[int, int] = (WIDTH, HEIGHT)
 MEASURED_ACTION_S: dict[tuple[int, int], float] = {
@@ -70,7 +69,7 @@ ACTION_MODES = ("seeded_opening", "continuation")
 # setting of whole seconds, LONGEST_CHOICES_S (2-20 s, 24 frames each, so on the 8-frame grid), 20 s by default; it
 # replaced D6's fixed 10 s cap. Every published length up to LENGTH_MAX_FRAMES (20 s) is valid in a request, whatever
 # the setting is now, so a segment made under another setting (or 288 frames, 12 s, before D6) stays valid.
-# Basis: docs/architecture.html "Segment length and parts (D6)".
+# Basis: docs/architecture.html "Segment length and parts".
 LENGTH_STEP_FRAMES = 8
 LENGTH_MIN_FRAMES = 48  # 2 s
 LENGTH_MAX_FRAMES = 480  # 20 s: the longest the setting offers (W38; D6 capped every segment at 240, 10 s)
@@ -152,7 +151,7 @@ MAX_LTX_PROMPT_CHARS = 4000
 # Seeded opening and continuation start: the normalized upload or the committed anchor replaces
 # latent frame 0, so it is the literal first frame.
 ANCHOR_REPLACE_STRENGTH = 1.0
-# There is no soft frame-0 guide mode. Measured (S03b-S03d, docs/build-provenance.md): a
+# There is no soft frame-0 guide mode. Measured on the target PC: a
 # frame-0 ImageGuide at any strength tried (0.8, 0.5, 0.3) reproduces the image as the
 # opening frame; the pinned model cannot place the image's subject in a new setting. A seed
 # prompt therefore describes motion that starts from the image (S03e).
@@ -169,7 +168,6 @@ ANCHOR_REPLACE_STRENGTH = 1.0
 # first frame is pixel frame 25 of the render, the frame that follows the anchor, so no frame
 # repeats and none is skipped. A source without a usable action tail (an image-only scene's first
 # segment, or a scene whose previous action is unreadable) uses the anchor alone as frame 0.
-# Basis: docs/build-provenance.md "Motion prefix" and "Seamless segments".
 MOTION_PREFIX_FRAMES = 24  # 1 s of played frames; a multiple of 8 so prefix + anchor = 8k + 1 frames
 MOTION_PREFIX_STRENGTH = 1.0  # upstream chunk carry strength (frozen latents)
 MOTION_PREFIX_MAX_FRAMES = 48
@@ -180,7 +178,6 @@ AUDIO_EDGE_FADE_S = 0.008
 # slightly from the anchor that actually played (about 31-33 dB). That difference, added to the
 # first new frames and faded out over this many frames (raised cosine), carries the picture across the
 # join: the first published frame continues from the real anchor, and the correction is gone 1/3 s later.
-# Basis: docs/build-provenance.md "Seamless segments".
 SEAM_RESIDUAL_FRAMES = 8
 
 # --- Scene reference guide ----------------------------------------------------
@@ -192,7 +189,7 @@ SEAM_RESIDUAL_FRAMES = 8
 # just before the shot)") and lowers it to VideoConditionByKeyframeIndex: one latent frame of
 # extra clean tokens the clip attends to, never an output frame. Without it a continuation sees
 # only the previous clip's tail, so small appearance deviations compound along the chain.
-# Basis for the values: docs/build-provenance.md "Scene reference guide".
+# The values were measured on the target PC.
 REFERENCE_GUIDE_FRAME_IDX = -121  # 5 s before the clip (RoPE time only): "the scene earlier", not the next frame
 REFERENCE_GUIDE_STRENGTH = 1.0  # clean keyframe tokens (denoise mask 1 - strength = 0)
 
@@ -202,8 +199,8 @@ REFERENCE_GUIDE_STRENGTH = 1.0  # clean keyframe tokens (denoise mask 1 - streng
 # ImageConditioningInput.guide at the LAST render frame (frames - 1), strength 1.0. In a continuation with a motion
 # prefix (313 frames) that is the last published frame; in a render without one (289 frames) it is the frame the
 # segment drops. It is a guide target only: the canonical anchor is still the packaged action's exact last frame.
-# Basis: DC arm CK2a (dev/darkness_dc/RESULTS.md: it stops within-segment darkening and identity loss on stay-put
-# scenes) with FLUX.2 [klein] (dev/anchor_am/RESULTS.md); the binding and strength are DK's / DC's
+# Basis: DC arm CK2a (measured: it stops within-segment darkening and identity loss on stay-put
+# scenes) with FLUX.2 [klein] (measured beside the idle worker); the binding and strength are DK's / DC's
 # (upstream's keyframe example strength). Absent (the default): the request is exactly what it always was.
 HOLD_GUIDE_STRENGTH = 1.0
 
@@ -224,14 +221,13 @@ def hold_guide_frame_idx(frames: int) -> int:
 # The packet copy needs a closed GOP at the tail: every render therefore encodes an IDR at published frame
 # REDO_TAIL_START (one extra keyframe, the picture is unchanged). A take made before that has none and can only be
 # redone while it is the scene's latest segment (a latest redo replaces the whole segment and pins nothing).
-# Basis: docs/build-provenance.md "Redo a segment".
 REDO_TAIL_FRAMES = MOTION_PREFIX_FRAMES + 1  # 25: the motion prefix's 24 frames + its anchor
 REDO_TAIL_STRENGTH = 1.0  # H1's guide strength (clean keyframe tokens)
 # 263: the first kept frame of a pre-D6 (288-frame) segment; every length has its own (redo_tail_start).
 REDO_TAIL_START = SEGMENT_FRAMES - REDO_TAIL_FRAMES
 # The body's audio crosses into the old take's audio over this long (raised cosine) at the splice.
 REDO_AUDIO_CROSSFADE_S = AUDIO_EDGE_FADE_S
-# Post-measurement switch (docs/build-provenance.md): the body redo of an earlier segment is offered as experimental
+# Post-measurement switch: the body redo of an earlier segment is offered as experimental
 # (labelled, with the limitation shown) when its predeclared seam rule did not pass on every measured take.
 REDO_BODY_EXPERIMENTAL = True
 REDO_BODY_NOTE = ("The start and the end of this segment stay exactly as they are (the next segment still joins it "
@@ -282,7 +278,6 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # the fp8-cast block linears, BF16 elsewhere) by DITHERED (stochastic) rounding, with a fixed
 # seed per weight key so every fill is reproducible. Plain round-to-nearest (upstream's FP8 path
 # without Triton) loses most of a small delta: FP8 e4m3 keeps 3 mantissa bits.
-# Basis: docs/build-provenance.md "Launch-time LoRAs (I3)".
 LORA_FUSE_RULE = "iatdn-dither-v1"
 LORA_DITHER_SEED = 20261119
 # S14: on an NVFP4 transformer (kept 4-bit, inference/nvfp4.py) nothing is fused: every LoRA is applied at run time,

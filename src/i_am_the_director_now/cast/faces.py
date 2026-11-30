@@ -2,7 +2,7 @@
 
 The pinned model (``models/face_detector.py``) runs on a copy of the photo scaled to at most
 :data:`DETECT_WIDTH` pixels wide: YuNet scores large faces low (a ~500 px face scores ~0.65 at full
-resolution and ~0.9 at 768 px wide, docs/build-provenance.md R1), so a big photo is detected small and the
+resolution and ~0.9 at 768 px wide, measured), so a big photo is detected small and the
 boxes are scaled back to the photo's pixels. Faces come largest first, each with YuNet's five landmarks
 (right eye, left eye, nose tip, right and left mouth corner) and its score; only faces at or above
 :data:`SCORE_FLOOR` are kept. Nothing here is a recognizer: which face is the actor is the user's click.

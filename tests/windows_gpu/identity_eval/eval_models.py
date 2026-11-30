@@ -17,7 +17,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 MODEL_DIR = REPO / ".local" / "cache" / "eval-models"
 _ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo"
 
@@ -75,7 +75,7 @@ def verified(model: EvalModel) -> Path:
     """The model's local path if present and matching its pinned size and SHA-256, else ModelUnavailable."""
     path = model.path
     if not path.is_file():
-        raise ModelUnavailable(f"{model.name} is missing: run python -I dev/identity_eval/fetch_models.py")
+        raise ModelUnavailable(f"{model.name} is missing: run python -I tests/windows_gpu/identity_eval/fetch_models.py")
     if path.stat().st_size != model.size or sha256_file(path) != model.sha256:
         raise ModelUnavailable(f"{path} does not match its pinned SHA-256 {model.sha256}")
     return path

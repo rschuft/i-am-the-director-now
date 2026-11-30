@@ -6,7 +6,7 @@
 
 /** The camera moves of the direction row's menu: the menu's label and the sentence it adds (plain prose; the
  * vendored LTX-2.5 guide: "If the camera moves, say how and when it moves"). The wording is the one LTX-2.5 followed
- * better in W20's GPU smoke (dev/camera_w20/RESULTS.md): the pans, the tilt up and the orbit say where the view goes. */
+ * better in the GPU smoke of the camera lines: the pans, the tilt up and the orbit say where the view goes. */
 export const CAMERA_MOVES: readonly { id: string; label: string; line: string }[] = [
   { id: "push-in", label: "Push in", line: "The camera slowly pushes in." },
   { id: "pull-back", label: "Pull back", line: "The camera slowly pulls back." },

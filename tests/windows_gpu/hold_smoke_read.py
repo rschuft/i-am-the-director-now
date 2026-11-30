@@ -3,7 +3,7 @@
 usage: .venv\\Scripts\\python.exe -I tests\\windows_gpu\\hold_smoke_read.py --out <the smoke's out dir> --sheets <dir>
 
 Reads ``<out>/smoke.json`` and the published segments. Measures every segment with DC's measure (read only:
-``dev/darkness_dc/analyze.py`` ``measure_clip`` on the frozen I1 yardstick, ``dev/identity_eval``, thresholds hash
+``darkness/analyze.py`` ``measure_clip`` on the frozen I1 yardstick, ``identity_eval/``, thresholds hash
 checked on load) and reports, as DC does for its chains: D_k = the segment's end window (its last 24 frames) minus the
 opening's frame 0, whole-frame mean L* and gated face skin L*; S_k = the median SFace cosine of the end window's kept
 faces to the opening's frame-0 face. Information only (no rule): set beside DC's CK2a / C0 and AM's klein chain.
@@ -22,17 +22,17 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-DC_DIR = REPO / "dev" / "darkness_dc"
+DC_DIR = HERE / "darkness"
 sys.path.insert(0, str(DC_DIR))
 
-import analyze as dca  # noqa: E402  (DC's measures, read only; it puts dev/ and dev/darkness_dk on the path)
+import analyze as dca  # noqa: E402  (DC's measures, read only; it puts tests/windows_gpu on the path)
 import dc  # noqa: E402
 from identity_eval.faces import FaceModels  # noqa: E402
 from identity_eval.media_io import load_rgb  # noqa: E402
 from identity_eval.sheets import grid  # noqa: E402
 from identity_eval.thresholds import load as load_thresholds  # noqa: E402
 
-# DC's / AM's table chain means (D frame, D face) per segment, for the side-by-side (dev/anchor_am/RESULTS.md M1).
+# DC's / AM's measured table chain means (D frame, D face) per segment, for the side-by-side (AM M1).
 DC_TABLE = {
     "C0": {"frame": (1.8, 3.5, 3.0, 4.3, 6.0, 6.6), "face": (-8.0, -1.4, -10.7, -19.0, -33.5, -38.1)},
     "CK2a": {"frame": (1.7, 1.8, 1.7, 1.8, 1.2, 1.5), "face": (2.6, 0.8, 2.8, 0.0, 0.6, 3.4)},

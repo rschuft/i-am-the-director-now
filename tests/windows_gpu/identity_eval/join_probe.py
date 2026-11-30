@@ -2,7 +2,7 @@
 
 Promoted from the gate-E architecture consultation's probe (``summary.py`` / ``rawhf.py``). A continuation
 renders 313 frames: the regenerated prefix (pixel frames 0..24, the played tail and the anchor) and the new
-frames from 25 on. ``worker_hook.py`` saves the worker's raw decoded frames 0..27 of every continuation as
+frames from 25 on. A worker hook (no longer in the tree) saved the worker's raw decoded frames 0..27 of every continuation as
 ``<job>.head.npy`` (uint8 RGB, before the seam residual and before H.264). The join step compares, in that one
 decode, the first new frames 25..27 with the regenerated prefix frames 13..24, whole frame:
 
@@ -21,7 +21,7 @@ Predeclared H1 classes (the dispatch's words, frozen here before any H1 GPU run)
 
 Usage (CPU only)::
 
-    python -I dev/identity_eval/join_probe.py [--json out.json] ARM=<run dir> [ARM=<run dir> ...]
+    python -I tests/windows_gpu/identity_eval/join_probe.py [--json out.json] ARM=<run dir> [ARM=<run dir> ...]
 
 prints one row per join (``<run>/sidecar/<job>.head.npy`` for every published continuation).
 """
@@ -118,7 +118,7 @@ EPOCH_FIXTURE = {"e0001": "table", "e0002": "portrait"}  # the protocol's scene 
 
 
 def run_joins(run: Path) -> list[dict]:
-    """Every join of a run directory (``run_chain.py`` layout) with its step, class and threshold verdict."""
+    """Every join of a run directory (the chain runner's layout) with its step, class and threshold verdict."""
     published = sorted(p for p in (run / "roots" / "media" / "published").iterdir() if (p / "action.mp4").exists())
     rows = []
     for epoch, fixture in EPOCH_FIXTURE.items():

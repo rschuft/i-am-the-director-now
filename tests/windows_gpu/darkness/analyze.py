@@ -1,10 +1,10 @@
 """DC analysis: per-frame tone of every chain segment, C0's chain noise, the decomposition, verdicts, plots, sheets.
 
-usage: python -I dev/darkness_dc/analyze.py [--noise-only]
+usage: python -I tests/windows_gpu/darkness/analyze.py [--noise-only]
 
 Measures every packaged segment (``chains/<arm>/<fixture>_<seed>/s<k>/staged/<job>/action.mp4``) once (cached in
 ``read/clips/``): per frame the mean CIELAB L*, a*, b*, C* and the L* deviation, and the gated YuNet face's skin L*
-(DK's measure, the frozen I1 gate) with its SFace embedding in the windows the rules read. Then (``PREDECLARED.md``):
+(DK's measure, the frozen I1 gate) with its SFace embedding in the windows the rules read. Then (DC's predeclared rules):
 
 * per chain: F0, head/tail/end windows, D_k, W_k, H_k, the seam step, the control pseudo-jumps J_k, S_k, the bounce
   per segment;
@@ -29,9 +29,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
-sys.path.insert(0, str(REPO / "dev"))
-sys.path.insert(0, str(REPO / "dev" / "darkness_dk"))
+REPO = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "src"))
 
@@ -418,7 +417,7 @@ def costs() -> dict:
 
 
 def app_cost(c: dict) -> dict:
-    """Per segment as the app would pay it (PREDECLARED 'Cost per segment')."""
+    """Per segment as the app would pay it (DC's predeclared cost per segment)."""
     r = c["render"]
     loads = [v["load_s"] for v in c["edit_runs"].values() if v["load_s"] is not None]
     imgs = [s for v in c["edit_runs"].values() for s in v["per_image_s"]]

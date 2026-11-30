@@ -1,4 +1,4 @@
-"""The H1 hand-off tooling (dev/identity_eval): the join probe's measures and predeclared classes, and the latent
+"""The H1 hand-off tooling (tests/windows_gpu/identity_eval): the join probe's measures and predeclared classes, and the latent
 statistics behind the decode-only continuity what-ifs. Evaluation tooling only; CPU."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "dev"))
+sys.path.insert(0, str(REPO / "tests" / "windows_gpu"))
 
 from identity_eval import join_probe as J  # noqa: E402
 

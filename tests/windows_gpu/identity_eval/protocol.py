@@ -11,7 +11,7 @@ run makes the job ids, and therefore the job seeds (``coordinator.job_seed``), i
 the runner records them and the scorer checks two runs used the same ones.
 
 Fixtures: the two adults of the tracked CC0 images, the same ones D5d drifted on. The descriptions are
-the ones the Owner's override director wrote for them (D5d ``prompts_d5d.py``, verbatim).
+the ones an override director wrote for them in D5d, verbatim.
 
 Directions: a head turn away and back, a requested scarf (an appearance change: the reply's Changes line
 names the look, so every later prompt describes the scarf), a camera move (a pull back to a wider shot:

@@ -48,8 +48,8 @@ START_GENERATE = "start-generate"  # the starting image's Generate prompt (likew
 TASKS = (DRAFT_RESTYLE, VIDEO_DIRECTION, START_FIT, START_GENERATE)
 LTX_FAMILY = "ltx"  # the video model's guide (models/ltx.md)
 
-# Per task, the kinds of SHIPPED guides composed into its request ("tasks", "models"; the PE evaluation's decision,
-# dev/guidance_pe/RESULTS.md). A task not listed composes no shipped guide. User overrides apply to every task.
+# Per task, the kinds of SHIPPED guides composed into its request ("tasks", "models"; the PE evaluation's decision:
+# the guides measured no improvement). A task not listed composes no shipped guide. User overrides apply to every task.
 SHIPPED_TASKS: dict[str, frozenset[str]] = {}
 ALL_KINDS = frozenset({"tasks", "models"})
 

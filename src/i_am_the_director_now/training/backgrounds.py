@@ -42,7 +42,7 @@ today's captions, and the job records why.
 
 **The loss mask (``mask``).** The background step computes the same foreground probability for each
 crop and turns it into one boolean per latent token (the VAE's 32x32-pixel cell of a one-frame clip), by the
-predeclared rule (``dev/train_c2d/PREDECLARED.md``): the probability dilated by :data:`MASK_DILATE_PX` pixels (a grey
+predeclared rule (fixed before any GPU run): the probability dilated by :data:`MASK_DILATE_PX` pixels (a grey
 max filter: hair wisps and the soft edge the matte under-calls), averaged per cell, a cell is the person's when the
 average is at least :data:`MASK_TOKEN_COVERAGE` (upstream's own mask preprocessing averages the same way but keeps a
 cell only above 0.5, which drops edge and hair cells). **Coverage guard:** a crop whose person cells are fewer than
@@ -52,7 +52,7 @@ each sample's loss by its masked fraction, so a few cells would carry that photo
 the crop with the cells outside the loss dimmed and tinted (a guarded crop: the crop as it is). The pixels and the
 captions are not changed.
 
-**The face and the hair (``face``).** Predeclared in ``dev/train_w14/PREDECLARED.md`` before the code. A photo's
+**The face and the hair (``face``).** Predeclared before the code. A photo's
 face box (:func:`face_box`) is the detected face its chosen crop box holds (``cast/geometry.face_in``), else its only
 detected face; a photo without one has no face box (a box the user drew is a crop box, not a face box). The head
 region (:func:`head_region`) widens it by :data:`FACE_ABOVE` face heights above (the crown and the hair),
@@ -97,9 +97,9 @@ LABELS = {
     MASK: "Mask (learn the person only)",
     FACE: "Face and hair only",
 }
-# The default (2026-11-24): mask, on the Owner's instruction ("Expect masking to be the default
-# unless it doesn't work"), decided by the supervisor after the C2d rule (dev/train_c2d/RESULTS.md, "Supervisor
-# decision"): the predeclared rule failed, but measured against the Owner's words the masked training works (no scene
+# The default: mask, on the project owner's instruction ("Expect masking to be the default
+# unless it doesn't work"), decided after the C2d rule: the predeclared rule failed, but measured against the
+# project owner's words the masked training works (no scene
 # leakage, identity not lower, it trains, binds and renders). It applies to trainings that start without a stored
 # setting: the setting is one app-wide preference (PREFERENCE_KEY); a stored choice always wins and is never
 # rewritten, and finished jobs and trained LoRAs are not touched. Without BiRefNet a masked training trains unmasked
@@ -137,7 +137,7 @@ PALETTE = (  # VARIED: (name used in the caption, sRGB), one per photo in the tr
 )
 NEED_VRAM_GIB = 6.0  # what the background step's process needs free on the GPU (C2c: 2.9 GiB reserved, + margin)
 
-# The loss mask (predeclared in dev/train_c2d/PREDECLARED.md before any GPU run; see the module).
+# The loss mask (predeclared before any GPU run; see the module).
 MASK_BLOCK_PX = 32  # one latent token of a still: the video VAE's spatial factor (the driver checks the latent grid)
 MASK_DILATE_PX = 8  # the foreground probability's grey dilation radius (a 17x17 max filter)
 MASK_TOKEN_COVERAGE = 0.10  # a cell is the person's when its mean dilated probability reaches this
@@ -148,7 +148,7 @@ MASK_DIM = 0.35  # the prepared image: cells outside the loss at this brightness
 MASK_TINT = (170, 60, 200)  # ... blended with this colour
 MASK_TINT_SHARE = 0.35
 
-# The head region of "face" (predeclared in dev/train_w14/PREDECLARED.md before the code; see the module).
+# The head region of "face" (predeclared before the code; see the module).
 FACE_ABOVE = 0.7  # face heights above the face box's top (the crown and the hair)
 FACE_SIDE = 1.0  # face widths either side of the face box's centre (the hair at the sides)
 FACE_BELOW = 0.1  # face heights below the face box's bottom (just under the chin)

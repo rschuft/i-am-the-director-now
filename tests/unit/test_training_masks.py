@@ -1,6 +1,6 @@
 """The ``mask`` background setting (post-S13 C2d): the loss counts only the person's tokens.
 
-The rule (``training/backgrounds.py``, predeclared in ``dev/train_c2d/PREDECLARED.md``): the person's probability
+The rule (``training/backgrounds.py``, predeclared before any GPU run): the person's probability
 dilated by 8 px, averaged per 32x32-pixel latent cell, a cell is the person's from a mean of 0.10; a crop whose person
 cells are fewer than 5 % of its cells trains unmasked (the coverage guard). The job runs it in the background step's
 process (the fake driver of ``training_fakes.py`` runs the real rule on an ellipse) and hands the masks file to the

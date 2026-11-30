@@ -3,7 +3,7 @@ modes and the caption rule, the job's hand-off ordering with the background step
 route, and the vendored model code (no network, nothing executed from the download folder).
 
 The background step's process is the fake driver of ``training_fakes.py`` (it paints each crop's outer band in the
-item's colour); the real BiRefNet runs only in the opt-in GPU evidence (``dev/train_c2c``).
+item's colour); the real BiRefNet runs only in opt-in GPU evidence.
 """
 
 from __future__ import annotations

@@ -28,7 +28,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CLONE = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(CLONE / "dev" / "w40_hold_region"))
 
 import guard  # noqa: E402
 

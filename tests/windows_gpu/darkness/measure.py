@@ -3,7 +3,7 @@
 * **Frame tone**: per frame the mean CIELAB L*, a*, b* over every pixel (sRGB -> XYZ -> Lab, D65, the same formulas
   as colour-science; :func:`lab` is checked against ``colour`` by ``analyze.py --selfcheck``).
 * **Face tone**: per frame the largest YuNet face, kept only when it passes the frozen I1 gate
-  (``dev/identity_eval/thresholds.json``: detector score, size, inside the frame); its L*, a*, b* are the I1
+  (``identity_eval/thresholds.json``: detector score, size, inside the frame); its L*, a*, b* are the I1
   yardstick's own skin measure (``identity_eval.metrics.skin_lab``: median over three skin patches of SFace's aligned
   crop).
 * **Identity**: SFace cosine of each kept face to the clip's frame-0 face (and, for the table fixture, to the tracked

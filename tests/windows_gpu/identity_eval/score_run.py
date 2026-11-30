@@ -2,7 +2,7 @@
 
 Usage::
 
-    python -I dev/identity_eval/score_run.py --out <dir> --run A=<run dir>[:<memwatch dir>] [--run B=...]
+    python -I tests/windows_gpu/identity_eval/score_run.py --out <dir> --run A=<run dir>[:<memwatch dir>] [--run B=...]
         [--cost-baseline A]
 
 Per run and fixture: every published segment (``media/published/<bundle>/action.mp4``) scored at the

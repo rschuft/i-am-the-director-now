@@ -9,7 +9,7 @@ time (Redo). What follows describes the machinery as the end-frame hold built it
 The image-edit backend is the one the starting images use (``imagegen/detect.py`` finds what the user installed,
 ``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
 **FLUX.2 [klein]** (:data:`FAMILY`): AM measured it resident beside the loaded, idle LTX worker
-(``dev/anchor_am/RESULTS.md`` M2) while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. (Qwen-Image-Edit
+while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. (Qwen-Image-Edit
 was removed in W37.)
 
 **The edit** (:func:`plan`): the picture to edit as image 1, DC's edit prompt with the
@@ -70,13 +70,13 @@ _log = logging.getLogger("i_am_the_director_now.imagegen.still")
 
 FAMILY = "flux2-klein"
 RECIPE_ID = "iatdn-end-still-v1"
-# DC's edit prompt (dev/darkness_dc/dc.py EDIT_PROMPT) with the input named as klein's pipeline names it (AM).
+# DC's measured edit prompt with the input named as klein's pipeline names it (AM).
 # The style follows the picture (the product accepts artwork as a starting image): "the same style as
 # image 1" instead of a fixed "Photorealistic.", which turned a drawn or painted scene into a photograph.
 EDIT_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. Keep the same lighting, the same "
                "exposure and colours, the same framing and camera position, the same person, the same clothing, "
                "the same background and the same style as image 1.")  # fmt: skip
-# W41: the keyframe edit's prompt, W40 phase 2's POSE_PROMPT (dev/w40_hold_region/phase2.py): with it klein moved the
+# The keyframe edit's prompt, the measured pose-following wording: with it klein moved the
 # pose to the end state and kept her face, where EDIT_PROMPT kept the reference's framing and so its pose.
 KEYFRAME_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. The person's pose and position in the "
                    "frame change to match this, and the whole person stays in view. Keep the same person with the same "
@@ -84,15 +84,15 @@ KEYFRAME_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}
                    "place and background, and the same style as image 1.")  # fmt: skip
 EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
 SIZE_MULTIPLE = 16
-# Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
-# worker at 768x448 (dev/anchor_am/RESULTS.md): the device peaked at 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX
+# Memory (GiB). HEADROOM / HOST_FLOOR: the project's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
+# worker at 768x448: the device peaked at 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX
 # render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
-# KLEIN_HOST_LOAD (host RAM): the hold measurement (dev/hold_hr/RESULTS.md) measured klein's load in the product beside the
+# KLEIN_HOST_LOAD (host RAM): the hold measurement (HR) measured klein's load in the product beside the
 # resident LTX worker (official default bundle) and the director at 50 ms: available RAM fell by 7.62-8.28 GiB over
 # 4 loads (klein child working set peak 8.2-8.4 GiB: its single 7.2 GiB transformer file mapped while it loads), from
 # 15.5-16.5 GiB; HR set 9.0 = the largest fall + 0.7 GiB. Loads klein's transformer and text encoder by
 # positional per-tensor reads (imagegen/driver.py load_positional: nothing mapped): beside the resident worker and
-# the director (dev/warm_w1, run W1-H) available RAM fell by 2.17-2.20 GiB over 4 loads and a preload (child working
+# the director (run W1-H) available RAM fell by 2.17-2.20 GiB over 4 loads and a preload (child working
 # set peak 1.6-2.1 GiB), and klein alone fell 1.27-1.75 GiB against the mapped loader's 7.12-8.30 (W1-K, the same
 # PNG bytes). 3.0 = the largest in-situ fall (2.20) + 0.7 GiB, rounded up to 0.1: a load needs 9.0 GiB available
 # instead of 15.0, and the 6 GiB floor still holds through it.
@@ -101,7 +101,7 @@ HOST_FLOOR_GIB = 6.0
 KLEIN_HOST_LOAD_GIB = 3.0
 KLEIN_LOAD_PEAK_GIB = 20.7
 # Fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
-# klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (dev/lora_l8, arm STILLS, klein alone): with
+# klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (arm STILLS, klein alone): with
 # the user's t2gloss LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
 # without it, +0.62 GiB = 1.80x the file. 2.0x the LoRA files' size (rounded up to 0.1 GiB) is added to the load need, so
 # the 0.7 GiB margin over the measured fall (KLEIN_HOST_LOAD_GIB) still holds with LoRAs. The device peak with the LoRA

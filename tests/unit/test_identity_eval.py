@@ -1,7 +1,7 @@
-"""The I1 identity/ageing yardstick (dev/identity_eval): frozen thresholds, verdicts, measures, protocol.
+"""The I1 identity/ageing yardstick (tests/windows_gpu/identity_eval): frozen thresholds, verdicts, measures, protocol.
 
 Evaluation tooling only: the app must never import it (or OpenCV). The face-model tests need the two
-OpenCV Zoo models fetched by ``dev/identity_eval/fetch_models.py`` and skip without them.
+OpenCV Zoo models fetched by ``tests/windows_gpu/identity_eval/fetch_models.py`` and skip without them.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "dev"))
+sys.path.insert(0, str(REPO / "tests" / "windows_gpu"))
 
 from identity_eval import protocol as P  # noqa: E402
 from identity_eval import thresholds  # noqa: E402
@@ -161,7 +161,7 @@ def test_face_models_separate_the_two_fixtures() -> None:
     try:
         models = FaceModels()
     except ModelUnavailable:
-        pytest.skip("eval models not fetched (dev/identity_eval/fetch_models.py)")
+        pytest.skip("eval models not fetched (tests/windows_gpu/identity_eval/fetch_models.py)")
     table, portrait = (reference_embedding(models, load_rgb(p)) for p in REFERENCE_IMAGES.values())
     assert cosine(table, table) == pytest.approx(1.0)
     assert cosine(table, portrait) < thresholds.load().identity["T"]

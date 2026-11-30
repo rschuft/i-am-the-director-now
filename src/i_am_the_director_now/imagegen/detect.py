@@ -81,8 +81,8 @@ FAST_SAMPLING, OTHER_ROLE = "fast-sampling", "other"
 OUTPAINT = "outpaint"
 OUTPAINT_NAME = re.compile(r"(?i)outpaint")
 OUTPAINT_TAGS = frozenset({"outpainting", "outpaint"})
-# The file-name rule for a step-distilled LoRA without step metadata (predeclared in
-# dev/cast_l2/PREDECLARED.md): a distillation word, and the step count before "step(s)".
+# The file-name rule for a step-distilled LoRA without step metadata (predeclared before its
+# measurement): a distillation word, and the step count before "step(s)".
 FAST_NAME = re.compile(r"(?i)(lightning|turbo|hyper|lcm)")
 FAST_STEPS = re.compile(r"(?i)(\d+)[-_ ]?steps?\b")
 STEP_METADATA = ("steps", "num_inference_steps", "distill_steps")

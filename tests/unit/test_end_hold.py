@@ -338,11 +338,11 @@ def test_klein_stays_resident_after_an_edit_and_the_lane_decides_the_room(tmp_pa
 def test_klein_loads_beside_the_resident_worker_when_the_floor_survives_its_measured_load(tmp_path, avail,
                                                                                          loads) -> None:  # fmt: skip
     """Post-S13 W1 (after HR): klein's host need is its measured load fall beside the resident LTX worker and the
-    director with the bounded positional loader (at most 2.20 GiB, dev/warm_w1 W1-H) plus HR's 0.7 GiB margin, rounded
+    director with the bounded positional loader (at most 2.20 GiB, run W1-H) plus HR's 0.7 GiB margin, rounded
     up to 0.1: 3.0, so a load needs 9.0 GiB available (HR's mapped load needed 15.0) and the 6 GiB floor still holds."""
     import math
 
-    measured_fall = 2.203  # dev/warm_w1 W1-H: the largest of 4 loads and a preload beside the resident worker
+    measured_fall = 2.203  # run W1-H: the largest of 4 loads and a preload beside the resident worker
     assert stills.HOST_FLOOR_GIB == 6.0
     assert stills.KLEIN_HOST_LOAD_GIB == math.ceil((measured_fall + 0.7) * 10) / 10 == 3.0
     assert stills.HOST_FLOOR_GIB + stills.KLEIN_HOST_LOAD_GIB - measured_fall >= stills.HOST_FLOOR_GIB + 0.7
@@ -402,7 +402,7 @@ def _jpeg_bytes() -> bytes:
 
 def test_the_edits_keep_the_pictures_own_style_and_the_keyframe_edit_lets_the_pose_follow() -> None:
     """Post-S13 W1e: the product accepts artwork as a starting image; the edit asks for image 1's style. W41: the
-    keyframe edit's prompt is W40 phase 2's pose-following one (dev/w40_hold_region/phase2.py POSE_PROMPT)."""
+    keyframe edit's prompt is the measured pose-following one."""
     for template in (stills.EDIT_PROMPT, stills.KEYFRAME_PROMPT):
         prompt = stills.edit_prompt("she sits down", template)
         assert "photorealistic" not in prompt.lower() and prompt.endswith("the same style as image 1.")

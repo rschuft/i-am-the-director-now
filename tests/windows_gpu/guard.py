@@ -1,4 +1,4 @@
-"""W40 (dev evidence only): a fail-closed path guard for a GPU run on a clone with junctioned ``.local`` folders.
+"""A fail-closed path guard for a GPU run on a clone with junctioned ``.local`` folders.
 
 An audit hook (``sys.addaudithook``) refuses, in the process it is installed in, every open / listing / directory
 walk of a protected path, decided by NAME only (nothing is resolved): the main checkout's own state folders

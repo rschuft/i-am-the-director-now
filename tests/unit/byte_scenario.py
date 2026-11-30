@@ -1,8 +1,8 @@
 """A fixed scene script whose worker requests must stay byte for byte the same (post-S13 I8: without an Ingredients
 scene nothing changes; W37: nor once Ingredients was removed).
 
-Only API that the pre-I8 build (a5f46b1) has too, so ``dev/switch_i8/byte_identity.py`` runs it against either source
-tree and ``test_scene_model.py`` compares the requests with the ones the pre-I8 build encoded (``GOLDEN``). Three
+Only API that the pre-I8 build (a5f46b1) has too, so it runs against either source tree, and
+``test_scene_model.py`` compares the requests with the ones the pre-I8 build encoded (``GOLDEN``). Three
 scenes: a seeded scene with four directions (one direct), an image-only scene with a direction, a seeded scene. W49
 removed identity hold, whose switches the script made between them: the two renders it had switched on are now
 compared with the bytes 8174f20 encoded with identity hold off. Upload ids come from a counting ``uuid.uuid4``; the

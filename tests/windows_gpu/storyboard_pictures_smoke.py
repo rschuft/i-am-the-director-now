@@ -19,8 +19,7 @@ length prediction), the director on, 768x448.
 
 Per step: wall times, the director's time, the edit's own time, the request's guide, the device-memory peak
 (``nvidia-smi -lms 250``; less than 1.5 GiB free ends the run, exit 98). Writes ``<out>/run.json``, the published
-actions and the pictures. ``guard.py`` (W40) refuses protected paths in this process. Measures and sheets:
-``dev/w44_storyboard/analyze.py`` afterwards (CPU).
+actions and the pictures. ``guard.py`` refuses protected paths in this process.
 """
 
 from __future__ import annotations
@@ -36,7 +35,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CLONE = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(CLONE / "dev" / "w40_hold_region"))
 
 import guard  # noqa: E402
 

@@ -1,6 +1,6 @@
 """Fetch and verify the yardstick's two OpenCV Zoo face models into .local/cache/eval-models/.
 
-Usage: .venv\\Scripts\\python.exe -I dev\\identity_eval\\fetch_models.py
+Usage: .venv\\Scripts\\python.exe -I tests\\windows_gpu\\identity_eval\\fetch_models.py
 """
 
 from __future__ import annotations

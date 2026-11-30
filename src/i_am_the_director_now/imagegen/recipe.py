@@ -25,8 +25,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-# Fast-sampling LoRA step counts the app uses, in order of preference, when installed (
-# dev/cast_l2/RESULTS.md, measured on reference sheets): Lightning-8, then Lightning-4; neither: the family's
+# Fast-sampling LoRA step counts the app uses, in order of preference, when installed (measured on reference
+# sheets): Lightning-8, then Lightning-4; neither: the family's
 # full-step recipe.
 FAST_STEPS: tuple[int, ...] = (8, 4)
 FAST_LORA_STRENGTH = 1.0

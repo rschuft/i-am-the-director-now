@@ -161,10 +161,10 @@ charset-normalizer 3.5.2 (MIT, cp312 win_amd64 wheel `780fbe7c…4a96bc`); diffu
 Development only: pytest (MIT), pytest-xdist 3.8.0 (MIT) with execnet 2.1.2 (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
 wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the
 system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0). The identity/ageing yardstick in
-`dev/identity_eval/` (evaluation tooling; the app never imports it) uses opencv-python-headless, a runtime
-dependency since post-S13 L1a (above).
+`tests/windows_gpu/identity_eval/` (evaluation tooling; the app never imports it) uses opencv-python-headless, also a
+runtime dependency (above).
 
-Evaluation models (fetched into `.local/cache/eval-models/` by `dev/identity_eval/fetch_models.py`,
+Evaluation models (fetched into `.local/cache/eval-models/` by `tests/windows_gpu/identity_eval/fetch_models.py`,
 never committed; the app uses only its own pinned copy of the YuNet file, above), from the official OpenCV Zoo (https://github.com/opencv/opencv_zoo),
 read 2026-11-19:
 

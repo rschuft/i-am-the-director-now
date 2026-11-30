@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 FFMPEG_CONFIG = REPO / ".local" / "config" / "ffmpeg.json"  # what bootstrap recorded (tool paths only)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

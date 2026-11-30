@@ -2,7 +2,7 @@
 
 H1's own held-scene smoke lived here (post-S13 H1, "Preserve styling"); W41 superseded the end-frame hold with keyframe
 directions, and its smoke is ``keyframe_smoke.py`` (``hold_smoke_read.py`` still reads an H1 run's ``smoke.json``).
-The dev harnesses import :class:`GpuSampler` and :func:`mark` from here.
+The GPU smokes import :class:`GpuSampler` and :func:`mark` from here.
 """
 
 from __future__ import annotations
