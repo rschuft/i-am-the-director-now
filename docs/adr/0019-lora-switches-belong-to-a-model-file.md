@@ -16,7 +16,8 @@ with it. What does a LoRA switch apply to?
 
 * Choosing a model file must not require re-setting LoRA switches by hand each time.
 * The model selection in the app and in the GPU worker must be the same.
-* Identity hold's adapter must never be switched off by accident.
+* Identity hold's adapter must never be switched off by accident. (Amended by W49, 2026-11-29: identity hold and its
+  adapter were removed, so this driver no longer applies.)
 
 ## Considered Options
 
@@ -28,8 +29,13 @@ with it. What does a LoRA switch apply to?
 Chosen: Settings > Models shows one Model file choice and, under it, the plain video LoRAs with their switches for
 that file. A switch is stored as `lora-with:<video model>:<transformer file>:<LoRA>`. The selection reads the
 switches of the transformer file it uses in place of the LoRA's global value, and the same picks are handed to the
-GPU worker. The reference adapter has no switch: identity hold is its control, a stored value for it is ignored and
-the API refuses a new one. The official file is offered beside the user's files.
+GPU worker. The official file is offered beside the user's files.
+
+Amended by W49 (2026-11-29, the Owner: "Remove both. Let's keep the usage of this app straight forward."): identity
+hold and the MSR reference adapter were removed, and with them the clause "the reference adapter has no switch:
+identity hold is its control, a stored value for it is ignored and the API refuses a new one" and the picks among the
+reference adapters (`lora:<kind>`). An MSR file left in a LoRA folder is refused as a LoRA with non-LoRA tensors, so
+it has no switch either.
 
 ### Consequences
 

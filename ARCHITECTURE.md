@@ -8,7 +8,7 @@ This file is the **structural map and the index of rules**. It says where things
 * [`docs/architecture.html`](docs/architecture.html) stays the canonical text of requirements and contracts. This
   file states no requirement of its own. Where the two disagree, `docs/architecture.html` governs and this file is the
   one to repair.
-* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (24 records, linked below).
+* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (24 records, linked below; 0020 deprecated by W49).
 * `docs/work-packages.json` and `docs/build-provenance.md` are the history of how it was built and measured.
 
 Keeping them from drifting: this file replaces the layout tree in `docs/architecture.html` ("Repository layout and
@@ -77,11 +77,11 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | Package | Responsibility | Imports today (other packages) |
 |---|---|---|
 | `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes`, `end_hold` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
-| `application/`: `runtime` (the public entry), `runtime_*`, `models_in_use`, `storage`, `scene_model`, `tone_hold` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
+| `application/`: `runtime` (the public entry), `runtime_*`, `models_in_use`, `storage`, `scene_model` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
-| `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4, the reference adapter (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
+| `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
 | `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
-| `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, retired files, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `training` (two modules) and `imagegen` (one) |
+| `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `training` (two modules) and `imagegen` (one) |
 | `persistence/` | The SQLite store, migrations, startup recovery, cast and training rows | `domain`, `steering`; `inference.recipe` and `media.bundle` (in `recovery.py`) |
 | `server/` | The FastAPI app, the request guard, routes per area, request bodies and forms, JSON views, the media library, the event stream | the runtime and the packages whose views it serves; never torch (tested: `tests/unit/test_api.py::test_api_process_never_imports_torch`) |
 | `imagegen/` | The image model: detection, recipe, driver child, Fit and Generate jobs, keyframe edits | `models`, `media`, `childproc`, `training`, and one module each of `cast`, `domain`, `inference`, `persistence`, `steering`, `settings` |
@@ -155,10 +155,10 @@ an earlier picture that changed since is marked, never remade. Make the video se
 directions into the same queue, with their movement words; the new scene's is the scene start with beat 1 as the
 opening ([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
 
-**References and identity hold.** A scene has up to five reference pictures (uploads or cast actors). Each revision
-takes the set as it was when it was typed. The director describes them; with identity hold on and a usable reference
-adapter the render carries them in slot order and the worker runs on the bundle with the adapter fused. An actor's
-LoRA is fused only into the segments that actor is in
+**References.** A scene has up to five reference pictures (uploads or cast actors). Each revision takes the set as it
+was when it was typed. The director describes them for the scene's appearance; the render request names them in its
+optional `references` key, which the worker ignores (W49 removed identity hold, which conditioned renders on them
+through a reference adapter). An actor's LoRA is fused only into the segments that actor is in
 ([ADR 0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md)).
 
 **Redo and takes.** A segment is a slot; a redo is a new revision of that slot, published only while the take it
@@ -204,7 +204,7 @@ reports a bundle published without its commit, and reconciles staging and leases
   config\       user edits of prompts and guides (a missing file means the shipped default), ffmpeg.json
   data\         state.sqlite3
   media\        uploads\  staging\  published\  trash\      the reclaimer's managed areas
-                keyframes\{drafts,previews,work,<job id>}\  holds\  exports\  remux\  sheets\  start-images\
+                keyframes\{drafts,previews,work,<job id>}\  holds\  exports\  remux\  start-images\
   cast\<actor>\ photos and crops
   training\     job folders
   logs\
@@ -244,8 +244,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | FP8 is the default; NVFP4 is picked, kept 4-bit, never the default | `inference/nvfp4.py` | Arch "Compute"; [0016](docs/adr/0016-fp8-default-nvfp4-kept-four-bit.md) |
 | A model is downloaded only after asking and loaded only when a job needs it | `models/downloads.py`, `inference/client.py` | Arch "No video model ahead of need (W18)"; [0017](docs/adr/0017-models-fetched-and-loaded-only-when-needed.md) |
 | An actor's LoRA is fused only into that actor's segments | `domain/lora_bindings.py` | Arch "Cast LoRAs per segment (L1)"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
-| A video LoRA's switch belongs to one model file; the reference adapter has no switch; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Settings > Models > Video simplified (post-S13 W39)"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
-| A retired download's files go by exact path and size; nothing is listed or walked | `models/retired.py` | Arch "Ingredients, the reference sheet maker and the Qwen image-edit downloads removed (W37)"; [0020](docs/adr/0020-retired-downloads-removed-by-exact-path.md) |
+| A video LoRA's switch belongs to one model file; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Settings > Models > Video simplified (post-S13 W39)"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
 | A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `application/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
 | A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `application/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
 

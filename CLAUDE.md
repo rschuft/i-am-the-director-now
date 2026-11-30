@@ -122,9 +122,9 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - One narrow smoke with real assets; re-run expensive checks only after relevant inference or model changes.
 - Model access from a side clone (a local procedure): junctions `<clone>\.local\{models,tools,upstream}` to the main
   checkout's `.local\...` (`mklink /J`), the main `.local\cache\model-hashes.json` copied, an own FFmpeg record.
-  Remove the junctions (`cmd /c rmdir`) before any pytest run and before deleting the clone, and run no retired-file
-  removal while they exist: drive GPU work through `start_scene_runtime(scratch_settings(...))` drivers, never
-  `python -m i_am_the_director_now` or `start.ps1` in a junctioned clone.
+  Remove the junctions (`cmd /c rmdir`) before any pytest run and before deleting the clone: drive GPU work through
+  `start_scene_runtime(scratch_settings(...))` drivers, never `python -m i_am_the_director_now` or `start.ps1` in a
+  junctioned clone.
 - Defects that show only on the owner's model selection (his overrides and plain LoRAs) do not reproduce on the
   official files: reproduce on his selection first, then A/B with `IATDN_DISABLE_OVERRIDES=1` and the plain LoRAs
   switched off through the app's picks.
@@ -136,8 +136,6 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   cut sheets to the upper body (`dev/w41_keyframes/analyze.py` `UPPER`), and never test clothing changes.
 - Same seed, prompt and inputs give bit-identical decoded video across processes; compare streams with
   `ffmpeg -map 0:v:0 -c copy -f md5 -` (the near-silent audio differs slightly run to run).
-- The identity-hold (reference adapter) bundle's load raises the worker's working set to about 40 GiB: plan memory
-  before an identity-hold GPU run.
 - A Windows commit-charge trap: safetensors `safe_open` and torch `UntypedStorage.from_file(shared=False)` charge the
   whole file to commit; past the limit slicing the storage is an access violation, not an exception. Check commit,
   not only available RAM.
@@ -184,7 +182,7 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   `takes.py`, `end_hold.py`): every module there imports only the stdlib, `domain.*`, `steering.scene_context` and
   `steering.typed_words`, imports inside functions included (`tests/unit/test_scene_runtime.py::test_domain_is_pure`);
   pass recipe facts in through `CoordinatorConfig`. The runtime and every module that needs another package live in
-  `application/` (`runtime*.py`, `models_in_use.py`, `storage.py`, `scene_model.py`, `tone_hold.py`); other packages
+  `application/` (`runtime*.py`, `models_in_use.py`, `storage.py`, `scene_model.py`); other packages
   import the runtime from `application/runtime.py`. The app process never imports torch.
 - The media reclaimer plans inside the runtime lock and removes on the `scene-gc` thread after it: a test that
   checks the disk, the asset rows or `media_status()` after a publish, an epoch change or a discard first calls

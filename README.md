@@ -73,7 +73,6 @@ goes ahead (see *Models the app downloads when something needs them* below). To 
 |---|---|---|
 | `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, *End pictures* (the storyboard's, and editing an *End picture*) | 16 GB |
 | `flux2-klein-4b-outpaint` | The outpaint LoRA that makes *Fit* → *Outpaint* reliable | 76 MB |
-| `licon-msr-v2` | Identity hold (the reference adapter) | 2.2 GB |
 | `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated) | 42 GB |
 | `duration-head`, `birefnet`, `face-detector` | Automatic segment lengths (gated), background removal, the Cast's face boxes | 4 MB, 444 MB, 0.2 MB |
 
@@ -90,7 +89,6 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 | A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at the longest length (Settings), and its notes say so; asked again at the next scene |
 | *End picture…* → *Edit with the image model*, or a storyboard beat's end picture | FLUX.2 [klein] 4B (16 GB) | press *Edit* (or *Make the end picture*) again once it is there | no picture; *Upload* and *Pick a frame* still set one |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
-| *Identity hold* turned on | Licon MSR V2 | it turns on after the download, without restarting the app | it stays off |
 | A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
 | The app restarted with directions waiting in a scene that never answered the length question | the length model (4 MB) | the waiting directions render after the download, with predicted lengths | they render at the longest length (Settings), and their notes say so |
 | *Train LoRA* | the dev transformer, the training environment (about 80 MB of Python packages and the LTX-2 trainer, built once) and, for most Photo backgrounds, BiRefNet and the director | the training starts after the download | no training |
@@ -171,10 +169,6 @@ plays it), sound and full screen.
 - **References**: up to five images of who is in the scene (four people and one background). Name
   them to use the names in directions; photos with the same name are one person. Add actors from the
   Cast here too. A change applies from the next segment.
-  - **Identity hold on/off** at the top of the panel, and with the new scene's references: the same
-    switch as in Settings → Identity and look (turn it on or off in either; the other shows it). It
-    applies from the next segment. Where it cannot be used now, the line under it says why (for example
-    no reference adapter yet), as Settings does.
   - **Adding a picture**: after *Choose image* the row shows the picture (its thumbnail and file name,
     and a note if it was reduced) before you press *Add*; *Choose another* picks a different one and
     *Cancel* empties the row without adding anything.
@@ -182,22 +176,14 @@ plays it), sound and full screen.
     with several, the card shows the picture with a marker on each face ("Several people: pick the one
     this is for") and you click the person it is for. Until then the whole picture is used, so it never
     holds up a direction. With no face found, drag on the picture to draw a box around the person. The
-    director and identity hold then see only that person. You can change the pick or the box later.
+    director then sees only that person. You can change the pick or the box later.
   - **Face & hair** (a switch beside each person's role, off by default: on each reference and each
     actor in the scene, and already when you add one or choose the new scene's references and actors):
     the director
     describes only the person's face, hair, age, build and glasses, never the picture's clothes (it looks
-    at the whole person, so the age and build stay as they are), and identity hold uses only the face and
-    hair (through the reference adapter: one sheet of the person's face views on white, the head about half
-    the frame high, so the scene keeps its own framing). Their clothes then come from the scene itself or from
-    your words. Use it when a reference's outfit should not come into the scene. With no face found in
-    the picture it stays on and the card says so: the director still describes only the face and hair,
-    but identity hold uses the whole picture (or the box you draw).
-  - **Faces of the starting image** (with *Identity hold* on): a scene started without references takes
-    each face the face detector finds in its starting image (up to four) as a reference of its own, named
-    Person 1, Person 2, ... from left to right, with Face & hair on and marked "From the starting image".
-    Remove one or change its box like any reference; once removed, it does not come back in that scene.
-    With no face found, no face detector or identity hold off, the whole starting image is used, as before.
+    at the whole person, so the age and build stay as they are). Their clothes then come from the scene itself or
+    from your words. Use it when a reference's outfit should not come into the scene. With no face found in the
+    picture it stays on and the card says so: the director still describes only the face and hair.
 - **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.
 - **History**: each direction as typed, the prompt it rendered with, what happened, and the video model
   and your own model files (overrides, video LoRAs) the scene rendered on. From here you
@@ -291,17 +277,13 @@ seconds).
   by default); and **Show tips** (on by default): short hints under the controls on how to get the best
   results, such as describing the movement that leads to an end picture. Off hides them all; nothing else
   changes.
-- **Identity and look**: *Identity hold* (condition renders on the reference images; the same switch
-  is in the References panels) and *Hold opening look* (keep the opening's brightness and colour). Both
-  are experimental and off: neither stopped faces drifting in its measurement.
 - **Models**: the **Video** tab shows the video model's choices first: one **Model file** dropdown (each file
   with whose it is, its format and size; *Automatic* first; "Saved · used from the next scene" after a change), a
   **Text encoder** dropdown when there is a choice, the chosen file's own notes, and **LoRAs with this model
-  file** (a switch and a strength each; the switches are remembered per model file; the identity hold adapter
-  follows Identity hold). Everything else (the other parts, paths, formats, rules) waits under **More**. Model files
-  and switches apply from the next scene; a video LoRA's strength from the next segment (the video model reloads,
-  so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's
-  `manifest.toml` is only the fallback when none is set here.
+  file** (a switch and a strength each; the switches are remembered per model file). Everything else (the other
+  parts, paths, formats, rules) waits under **More**. Model files and switches apply from the next scene; a video
+  LoRA's strength from the next segment (the video model reloads, so that segment starts later), an image LoRA's
+  from the next image job. A `strength` in a LoRA's `manifest.toml` is only the fallback when none is set here.
 - **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text. The director
   works in two requests per direction (the prompt, then the scene description when something changed), so
   an edit of the director system prompt keeps its reply form's labels (`Changes:`, `Prompt:`, `People:`,
@@ -388,8 +370,9 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 
 ## Known limitations
 
-- Faces and identity drift over a longer scene; identity hold and the Cast's LoRAs slow it, they do not
-  stop it.
+- Faces and identity drift over a longer scene; the Cast's LoRAs slow it, they do not stop it. Reference
+  pictures only describe the scene for the director: nothing holds a face to them (identity hold was removed,
+  2026-11-29).
 - A join is continuous but not always invisible: fine detail can change slightly across it.
 - A segment's length is predicted from its action; slow or travelling actions can be cut short.
 - Redoing an earlier segment can show a small step where the kept last second begins.
@@ -402,14 +385,9 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - The director's second request (the scene description) adds about 2-10 s to a direction that changes the
   scene (median 4.2 s measured).
 - *Camera… → Handheld* was not confirmed: its shake is not visible on the contact sheets of its GPU check.
-- The Cast's reference sheet maker and identity hold through *Ingredients* were removed (2026-11-29): identity
-  hold is the reference adapter (Licon MSR) only. Scenes made with *Ingredients* still open, with their history;
-  their new segments render on the default model. At its first start after the update the app deletes the
-  Qwen image-edit and *Ingredients* model files it downloaded (only those, at their exact places and sizes), their
-  download records and their folders, and says so in *Settings* → *Storage* (a folder holding a file of yours stays,
-  named there).
-- With identity hold on, a beat with a keyframe ends on the keyframe's pose and expression but not always on its
-  exact framing (one GPU check: the last frame was close to the keyframe, reframed slightly).
+- The Cast's reference sheet maker, identity hold (through *Ingredients* and through the Licon MSR reference
+  adapter) and *Hold opening look* were removed (2026-11-29) to keep the app straightforward. A Licon MSR file left
+  in a LoRA folder is refused there, never loaded.
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 

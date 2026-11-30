@@ -37,7 +37,7 @@ long as its segment's media; a draft is kept while the page or a waiting, render
 
 ### Consequences
 
-* Good: the user decides the end pose; identity hold and a keyframe compose.
+* Good: the user decides the end pose; identity hold and a keyframe composed (until W49 removed identity hold).
 * Good: the keyframe is made outside the render's GPU turn, so no image model shares the render's memory.
 * Bad: the words must describe the movement that leads to the keyframe, or the render dissolves onto it (measured).
 * Bad: edits and previews are GPU work beside the coordinator's transactions and need their own exclusion and holds.

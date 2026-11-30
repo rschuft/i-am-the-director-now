@@ -65,15 +65,13 @@ Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICEN
 trains (`.local\models\overrides\video\ltx-2.5\trained\`; before post-S13 L7 `.local\training\loras\`) are derivatives of LTX-2.x** and fall under that license; they are the user's own
 files and never leave the machine.
 
-### Optional identity-hold LoRA (fetched by the maintainers, Owner-approved; since post-S13 L7 a system LoRA of the video model, recorded in `models.lock.json` as `licon-msr-v2`, in `.local/models/downloaded/video/ltx-2.5/lora/`; never committed)
-
-| Model | Repository / file | License | SHA-256 |
-|---|---|---|---|
-| Licon MSR V2 (LoRA + reference-slot embedding) | `LiconStudio/LTX-2.5-Multiple-Subject-Reference` @ aa19b48f, `LTX-2.5-Licon-MSR-V2.safetensors` (2,215,094,328 bytes) | Apache-2.0 (model card and repository metadata, read 2026-11-19) | `7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713` |
+### Identity hold's LoRAs: removed
 
 Post-S13 W37 (2026-11-29) removed identity hold through Lightricks' LTX-2.5 IC-LoRA Ingredients (post-S13 I7) and its
-download (`ic-lora-ingredients`); the app no longer fetches or uses it, and its start deletes the file it fetched at its
-exact place and size.
+download (`ic-lora-ingredients`), and W49 (2026-11-29) identity hold itself with the Licon MSR V2 reference adapter
+(`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, Apache-2.0) and its download (`licon-msr-v2`) and the port of its
+ComfyUI plugin (`inference/msr.py`, with the plugin's licence copy). The app no longer fetches, ports or uses any of
+them.
 
 ### Image-edit models (never committed; post-S13 L1c, L6)
 
@@ -92,26 +90,10 @@ read from each folder's `.cache\huggingface`, licenses from the model cards, rea
 
 Post-S13 W37 (2026-11-29) removed the three Qwen-Image-Edit-2511 downloads (the model, fal's Multiple-Angles LoRA and
 lightx2v's Lightning LoRAs), used by the Cast's reference sheets, which W37 removed too; the app no longer fetches
-them, and its start deletes the files it fetched at their exact places and sizes. A Qwen-Image-Edit model and its
+them (W49 removed the start-up deletion of the files it had fetched). A Qwen-Image-Edit model and its
 Lightning LoRAs the owner installs himself under `.local\models\overrides\image\` still serve Fit; their sampling
 settings are the authors' (ModelTC/Qwen-Image-Lightning `generate_with_diffusers.py`, Apache-2.0, read 2026-11-23):
 the scheduler config values are restated in `imagegen/recipe.py`; no code is copied.
-
-## Ported source
-
-`src/i_am_the_director_now/inference/msr.py` is a port of the "Multi-Reference Guide" (and the slot
-embedding of the "IC-LoRA Loader") of **ComfyUI-LTX2.5-MSR** by LiconStudio,
-https://github.com/liconstudio/ComfyUI-LTX2.5-MSR, `nodes.py` at commit
-`03061c18f8a79d26f3c63931dd8e28f5e5d872a6`, licensed under the Apache License 2.0 (copy:
-`docs/licenses/ComfyUI-LTX2.5-MSR.LICENSE.txt`; the plugin has no NOTICE file). Changes: re-expressed
-against the pinned ltx-core / ltx-pipelines API (a custom conditioning item instead of ComfyUI's
-`append_keyframe`, the pipeline's own VAE encoder, per-stage factories); audio references, tiled
-encoding and the dilated small-grid path are not ported. The module header lists each reproduced
-line. The plugin delegates positions and resizing to ComfyUI (GPL-3.0); none of that code is used or
-reproduced (post-S13 I5b): positions come from the pinned ltx-core `get_pixel_coords` (Apache-2.0), and the
-centre crop and bilinear resize from torchvision `center_crop` (BSD-3-Clause) and torch `interpolate`. On 960
-size combinations the result equals the I5 version bit for bit in 956; the other 4 (a source exactly half a
-pixel off the target aspect) shift the crop by one pixel (evidence in `docs/build-provenance.md`, I5b).
 
 ## Vendored source (post-S13 C2c)
 

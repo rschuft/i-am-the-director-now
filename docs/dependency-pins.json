@@ -264,7 +264,7 @@
       "gated": false,
       "optional": true,
       "target": "downloaded/video/ltx-2.5/lora/licon-msr-v2",
-      "note": "post-S13 L7: Licon MSR V2 (reference adapter, post-S13 I5), Apache-2.0; fetched by the maintainers in I5 (Owner-approved), recorded as a system LoRA of the video model ltx-2.5; fetched only on request",
+      "note": "post-S13 L7: Licon MSR V2 (reference adapter, post-S13 I5), Apache-2.0; fetched by the maintainers in I5 (Owner-approved), recorded as a system LoRA of the video model ltx-2.5; fetched only on request. Removed from the app in post-S13 W49 (identity hold removed): no longer in models.lock.json; kept here as the record of what was pinned",
       "files": [
         "LTX-2.5-Licon-MSR-V2.safetensors"
       ]

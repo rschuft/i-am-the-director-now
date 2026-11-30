@@ -28,7 +28,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0017 | [Models are downloaded and loaded only when an operation needs them, after asking](0017-models-fetched-and-loaded-only-when-needed.md) | 2026-11-27 |
 | 0018 | [An actor's LoRA is fused only into the segments that actor is in](0018-an-actors-lora-enters-only-its-segments.md) | 2026-11-26 |
 | 0019 | [A video LoRA's on/off switch belongs to one model file](0019-lora-switches-belong-to-a-model-file.md) | 2026-11-29 |
-| 0020 | [Files of a retired download are removed by exact path and size, never by listing](0020-retired-downloads-removed-by-exact-path.md) | 2026-11-29 |
+| 0020 | [Files of a retired download are removed by exact path and size, never by listing](0020-retired-downloads-removed-by-exact-path.md) (deprecated by W49) | 2026-11-29 |
 | 0021 | [A direction may carry an end keyframe the user made and approved with the words](0021-keyframe-directions.md) | 2026-11-29 |
 | 0022 | [A storyboard is a draft of keyframe directions rendered through the existing queue](0022-storyboard-over-the-direction-queue.md) | 2026-11-29 |
 | 0023 | [One owner decides what may use the GPU](0023-one-owner-of-gpu-work.md) | 2026-11-29 |
@@ -44,7 +44,8 @@ project owner for every record here.
 
 Each record cites code by path and symbol name, not by line (lines drift), and names the tests whose assertions
 confirm it. A later change that amends a decision is written into the record as a dated "Amended by" sentence; a
-decision that no longer holds gets `status: superseded by NNNN` and stays in place.
+decision that no longer holds gets `status: superseded by NNNN` and stays in place; one removed with no successor
+gets `status: deprecated` with a line naming the change and its reason (0020, W49).
 
 ## Adding a record
 

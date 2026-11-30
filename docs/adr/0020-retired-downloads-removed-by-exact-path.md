@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: deprecated
 date: 2026-11-29
 decision-makers: the project owner
 ---
+
+Deprecated by W49 (2026-11-29): the start-up deletion of the retired downloads was removed (`models/retired.py`, its
+callers, its note in Settings > Storage, and the retired reference sheets' removal at start), the Owner: "Remove
+both. Let's keep the usage of this app straight forward." The Owner is the only user and his machine's leftovers are
+deleted directly; any retirement path for other installs is release-hardening work. The record stays as written.
 
 # Files of a retired download are removed by exact path and size, never by listing
 

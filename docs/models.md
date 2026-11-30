@@ -14,7 +14,7 @@ contained in its own folder under its kind (`video`, `language`, `image`):
                     changed by hand
         video\ltx-2.5\                 the video model (LTX-2.5 distilled)
             transformer\  text_encoder\  video_vae\  audio_vae\  spatial_upscaler\
-            lora\<lora name>\          its LoRAs (MSR)
+            lora\<lora name>\          its LoRAs (none the app downloads since W49)
             training\                  the pinned dev transformer the Cast trains actor LoRAs from (training only,
                                        never rendered with; downloaded when a training first needs it)
         language\gemma-4-E2B\          the director's language model and its vision projector (original names)
@@ -40,8 +40,7 @@ are checked before a file is moved into its place, the lock and `bundles.json` a
 this PC already has is used), then the training starts; *Cancel* downloads and trains nothing. The same rule holds for
 every other system model: the length model (a scene's automatic segment lengths), FLUX.2 [klein] 4B and its outpaint
 LoRA (an *End keyframe*'s edit, *Generate*, *Fit* → *Outpaint*), BiRefNet (the training's backgrounds, *Generate*'s
-cut-out actors), Licon MSR V2 (*Identity hold*, used without a restart: the models are selected again) and the face
-detector (the Cast's and the references' face boxes,
+cut-out actors) and the face detector (the Cast's and the references' face boxes,
 from the OpenCV Zoo). The README lists when each is asked for and what *No* means. One download runs at a time; a
 stopped or failed download leaves nothing in a model's place (*Retry* downloads it again), and nothing starts on its
 own after a restart. A model you put in the overrides tree (your own image-edit model) counts: then nothing is asked.
@@ -146,18 +145,15 @@ strength, "your file" or "official"); a row never moves or renames when switched
 strength set here differs from what Reset brings back; the strength sentence is said once under the list. The
 switches are **remembered per model file** (`lora-with:<video model>:<model file>:<LoRA>` in the picks): a switch
 changed while a file is chosen applies whenever that file is used; with none stored for it the LoRA's own switch
-(`lora-on:ltx-2.5:<LoRA>`, set before W39 or through the API) or its default applies. The identity hold adapter (MSR)
-has no switch here: "Identity hold adapter: on or off with Identity hold (Settings > Identity and look)", with its
-strength; a stored `lora-on:ltx-2.5:licon-msr-v2 = off` is ignored by the selection (it stays in the database without
-effect, so it can never turn identity hold off) and the API refuses a new one. Actor LoRAs keep their rows below the
-list. Everything else is under **More** (collapsed): the video model folder and its parts with their sources, each
+(`lora-on:ltx-2.5:<LoRA>`, set before W39 or through the API) or its default applies. Actor LoRAs keep their rows
+below the list. Everything else is under **More** (collapsed): the video model folder and its parts with their sources, each
 candidate's format or refusal, Model ids, the GPU worker's sentence, How models are chosen, the old-layout and
 not-used lists. Across the tabs no switch says "(default)", a strength's note is said once per tab, and "First
 found (...)" is now "Automatic: ...".
 
 **Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
-several director pairs (each in its own `director\<name>\` folder), several image-edit models, several LoRAs of one
-role (MSR, fast sampling) - its row has a dropdown ("Automatic: <the one used>" first). With no pick the **first
+several director pairs (each in its own `director\<name>\` folder), several image-edit models, several image LoRAs of
+one role (fast sampling) - its row has a dropdown ("Automatic: <the one used>" first). With no pick the **first
 found** is used: your files first, then the system's (since W39 the system's file is offered beside a usable file of
 yours too, tried last, so a selection without a pick is what it was), 4-bit NVFP4 files after the others,
 case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by family,
@@ -170,13 +166,12 @@ override). It is never silent: the reason is shown in Models in use and recorded
 (`provenance.models` in the segment's part manifest: the picks and each fallback note).
 
 **LoRAs on and off.** Every LoRA has a switch in Models in use (a plain video LoRA's is remembered per model file,
-see *The Video tab*; the MSR adapter's is Identity hold). What the app picks by role is on by default
-(MSR by its role; an image fast-sampling LoRA for Fit). A LoRA of no known role (for
+see *The Video tab*). What the app picks by role is on by default (an image fast-sampling LoRA for Fit). A LoRA of no known role (for
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
 fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA of no declared role
-(not MSR, no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
+(no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
 video LoRA**: fused into every render while its switch is on, like the model's other LoRAs, and never an actor's (the
 *Cast* does not offer it; its strength is set in Settings only). An actor given such a LoRA by an earlier version keeps
 that binding as stored, but it applies neither the actor's strength nor the actor's segments to it: the *Cast* says
@@ -239,7 +234,7 @@ holds a valid file. To run once on the downloaded official files without moving 
 It ignores the whole overlay: the image-edit models and LoRAs under `overrides\image\` (and in the old places; the
 system's `downloaded\image\` stays in use), every video and language model part under `overrides\`, the LoRAs
 under `overrides\` (`overrides-lora` names them alone) and the actors' trained LoRAs (`trained` names them alone; they
-are then not even listed). The system's LoRAs (`downloaded\video\ltx-2.5\lora\`: MSR) and the old
+are then not even listed). The system's LoRA folder (`downloaded\video\ltx-2.5\lora\`) and the old
 `lora\ltx-2.5\` stay in use. To leave out every video LoRA but the trained ones, name them:
 `IATDN_DISABLE_OVERRIDES=lora` (or switch them off in Settings); `image` names the image overlay alone.
 
@@ -289,9 +284,8 @@ in memory"), or why it is refused.
 **NVFP4 is kept 4-bit.** Every other format is decoded while the model loads (below); an NVFP4 layer is not: it stays
 4-bit in the transformer's RAM and each layer is expanded only while it runs, so the file is never converted and the
 RAM the transformer holds is smaller (the official file: 20.0 GiB retained instead of 26.6 GiB). LoRAs on an NVFP4
-transformer (plain, an actor's, the identity hold's MSR adapter) are applied while rendering instead of being fused
-into the weights, which would lose most of their effect at 4 bits; their factors stay in RAM (about 2 GiB for MSR,
-about 13 GiB for a rank-768 plus a rank-128 LoRA), so with large LoRAs an NVFP4 transformer can use more RAM than the
+transformer (plain, an actor's) are applied while rendering instead of being fused into the weights, which would
+lose most of their effect at 4 bits; their factors stay in RAM (about 13 GiB for a rank-768 plus a rank-128 LoRA), so with large LoRAs an NVFP4 transformer can use more RAM than the
 FP8 one. An NVFP4 file is used only when you pick it in the Model file dropdown while another candidate works (a slot
 keeps what it used before); alone in a slot it is used.
 
@@ -335,8 +329,7 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 A LoRA changes the video transformer a little (for example to keep one person's
 face, or a style). Video LoRAs are fused when the GPU worker loads (a plain video LoRA into every render, an actor
 LoRA only into the segments its actor is in, see *Binding an identity LoRA to a person*); each has an on/off switch
-(and MSR a
-picker when there are several) in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
+in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
 inside it: drop the `.safetensors` file **directly** into `.local\models\overrides\video\ltx-2.5\lora\` (its name
 without `.safetensors` is its id), or into **its own folder** there:
 
@@ -348,12 +341,12 @@ without `.safetensors` is its id), or into **its own folder** there:
         manifest.toml          (optional)
 ```
 
-The system's own (MSR) is in `.local\models\downloaded\video\ltx-2.5\lora\`. (The old places,
+The system's LoRA folder, `.local\models\downloaded\video\ltx-2.5\lora\`, is read too (the app downloads none into it
+since W49). (The old places,
 `.local\models\lora\ltx-2.5\` and `.local\models\overrides\lora\`, are still read, flagged "move to".)
 
-**No manifest needed.** The app reads what it needs from the file's header: the **kind** (an MSR reference
-adapter by its `reference_slot_embedding` tensors, otherwise LoRA factor pairs of no declared role: a plain video LoRA, unless
-it is trained in the app or its `manifest.toml` says `kind = "identity"`), the **base model** (header metadata such as
+**No manifest needed.** The app reads what it needs from the file's header: the **kind** (LoRA factor pairs of no
+declared role: a plain video LoRA, unless it is trained in the app or its `manifest.toml` says `kind = "identity"`), the **base model** (header metadata such as
 `modelspec.architecture`, kohya's `ss_base_model_version` or `model_version`) and the **trigger** (`modelspec.
 trigger_phrase`, the most frequent tag of kohya's `ss_tag_frequency`, or kohya's `<repeats>_<trigger>` dataset
 folder); the strength is set in the app (see "Strength" below), 1.0 by default. What was detected, and from where, is shown in `diagnostics.models` and kept in
@@ -371,34 +364,21 @@ source = "https://..."               # provenance
 notes = "..."                        # free text
 ```
 
-- **How many:** at most 4 load: two actor (`identity`) LoRAs and one `reference-adapter`;
-  a plain video LoRA counts only towards the 4.
+- **How many:** at most 4 load, two actor (`identity`) LoRAs among them; a plain video LoRA counts only towards
+  the 4.
   Folders and files are taken in name order (yours, then the old places, then the system's; a name already taken
   by a higher folder is *replaced*); one more than that
-  is refused with the reason and the app starts without it. For the reference adapter your
-  pick in Settings goes first.
+  is refused with the reason and the app starts without it.
 - **Formats:** the usual LTX LoRA files: `<module>.lora_A.weight` /
   `lora_B.weight` or `lora_down.weight` / `lora_up.weight` pairs, with or without
   the `diffusion_model.` prefix, with or without `alpha` (folded in as alpha / rank).
   Refused by name: LoKr, LoHa, DoRA, full-weight or difference patches, kohya
   `lora_unet_...` names, and any text-encoder or VAE tensors (only the transformer
-  takes LoRAs). A `reference-adapter` may carry extra tensors; an `identity` LoRA may not.
-  The one reference adapter this build can use is **Licon MSR V2**
-  (`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, file `LTX-2.5-Licon-MSR-V2.safetensors`,
-  Apache-2.0), a system download: turning *Identity hold* on asks to download it into
-  `.local\models\downloaded\video\ltx-2.5\lora\licon-msr-v2\` and uses it without a restart (or fetch it ahead with
-  `.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch --bundle licon-msr-v2`). Its slot embedding drives
-  *Identity hold*. Like an `identity` LoRA (fused only into its actor's segments) it is fused only where it is used:
-  **only while Identity hold is on**: with the switch off the renders are exactly those without the
-  folder (the same GPU bundle id).
-  Identity hold's second mechanism, Lightricks' LTX-2.5 IC-LoRA Ingredients (a `reference-sheet` LoRA), was
-  removed on 2026-11-29 (W37): such a LoRA (kind `reference-sheet` in its `manifest.toml`, or Lightricks'
-  `reference_downscale_factor` header metadata) is refused with the reason and never loaded. At its first start
-  after the update the app deletes the Ingredients file it downloaded (and the one in the old place
-  `.local\models\overrides\lora\ic-lora-ingredients\`), each only at its exact place and size, with the
-  records beside it (the Hugging Face download records, the `manifest.toml` that declares `kind = "reference-sheet"`)
-  and then its folder; a folder with anything else in it (such as a `manifest.toml` of another kind you wrote) stays,
-  and *Settings* → *Storage* names it.
+  takes LoRAs). Extra non-LoRA tensors are refused.
+  Identity hold was removed on 2026-11-29: its Ingredients IC-LoRA (W37; kind `reference-sheet` in its
+  `manifest.toml`, or Lightricks' `reference_downscale_factor` header metadata) and its Licon MSR V2 reference
+  adapter (W49; a `kind = "reference-adapter"` manifest, or its `reference_slot_embedding` tensors) are refused with
+  the reason and never loaded.
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -420,7 +400,7 @@ notes = "..."                        # free text
 ### Strength
 
 Every LoRA's strength is set in the app: a number field under each LoRA in *Settings* → *Models* (video and image
-LoRAs, yours and the system's, such as MSR), and on an actor's card in the *Cast* for the actor's LoRA.
+LoRAs, yours and the system's), and on an actor's card in the *Cast* for the actor's LoRA.
 Type a number from -10 to 10 with up to 3 decimals (most LoRAs work within -2 to 2; some slider-concept LoRAs expect
 the wider range, with values such as 0.097) and press Enter, or leave the field: that saves it. The field shows two
 decimals (1.00, 0.80), and three when the value has a third (0.097). An entry that is not such a number is not saved:

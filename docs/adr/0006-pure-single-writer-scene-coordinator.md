@@ -32,7 +32,7 @@ the critical section; each step's changes are saved in one database transaction 
 Amended by W46b (2026-11-29): the package is the boundary. `domain/` holds the coordinator and the pure rules beside
 it (types, references, LoRA bindings, storyboards, takes, the end-hold record) and every module there imports only the
 standard library, `domain` itself and `steering.scene_context` / `steering.typed_words`; the runtime and every module
-that needs another package (`runtime*`, `models_in_use`, `storage`, `scene_model`, `tone_hold`) live in
+that needs another package (`runtime*`, `models_in_use`, `storage`, `scene_model`; `tone_hold` until W49) live in
 `application/`, whose `runtime.py` is the entry other packages import.
 
 ### Consequences
