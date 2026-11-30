@@ -687,3 +687,20 @@ def test_a_record_without_actors_is_exactly_as_before() -> None:
     assert same["change"] is None
 
 
+
+
+def test_opencv_is_imported_only_by_the_cast_detector_and_the_background_step() -> None:
+    """OpenCV is a runtime dependency for the Cast's face detector (``cast/faces.py``, imported when the Cast first
+    detects) and the training's background step (``vendored/foreground.py``, imported only in its child process);
+    starting the app imports it nowhere. (W48d moved this check here from the removed identity yardstick's tests.)"""
+    import subprocess
+    import sys
+
+    texts = {p: p.read_text(encoding="utf-8") for p in (REPO / "src").rglob("*.py")}
+    assert sorted(p.name for p, t in texts.items() if "import cv2" in t) == ["faces.py", "foreground.py"]
+    code = (
+        "import sys, i_am_the_director_now.__main__, i_am_the_director_now.server.api, i_am_the_director_now.application.runtime;"
+        "print('cv2' in sys.modules)"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True, creationflags=0x08000000)
+    assert out.stdout.split() == ["False"]

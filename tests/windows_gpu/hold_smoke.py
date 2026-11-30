@@ -1,8 +1,7 @@
 """The GPU smokes' shared helpers: the device-memory sampler with its headroom guard, and memwatch phase marks.
 
-H1's own held-scene smoke lived here (post-S13 H1, "Preserve styling"); W41 superseded the end-frame hold with keyframe
-directions, and its smoke is ``keyframe_smoke.py`` (``hold_smoke_read.py`` still reads an H1 run's ``smoke.json``).
-The GPU smokes import :class:`GpuSampler` and :func:`mark` from here.
+The keyframe, storyboard and supersede smokes import :class:`GpuSampler` and :func:`mark` from here. (The file keeps the
+name of the H1 held-scene smoke that once lived in it; that smoke and the end-frame hold it measured are gone.)
 """
 
 from __future__ import annotations

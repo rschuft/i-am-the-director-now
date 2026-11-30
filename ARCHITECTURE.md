@@ -283,8 +283,9 @@ Working rules for a change:
 | Page rules | `web/src/*.test.ts(x)` | Pure functions and a few components | vitest in `web/` |
 
 A test run refuses to import another checkout's `src` (`tests/conftest.py`, `tests/checkout.py`). `pytest -n auto` is
-opt-in. The few measurement tools that GPU smokes still use (the identity yardstick, the darkness measure, the path
-guard) live beside them in `tests/windows_gpu/`; they are evidence tooling, not tests.
+opt-in. The helpers the GPU smokes share (the host-memory guard `memwatch.py`, the device-memory sampler
+`hold_smoke.py`, the path guard `guard.py`, `scratch_roots.py`, `smoke_picks.py`) live beside them in `tests/windows_gpu/`;
+they are evidence tooling, not tests.
 
 ## 9. Known gaps (review of 2026-11-29)
 

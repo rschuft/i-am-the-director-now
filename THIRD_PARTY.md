@@ -160,18 +160,7 @@ charset-normalizer 3.5.2 (MIT, cp312 win_amd64 wheel `780fbe7c…4a96bc`); diffu
 
 Development only: pytest (MIT), pytest-xdist 3.8.0 (MIT) with execnet 2.1.2 (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
 wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the
-system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0). The identity/ageing yardstick in
-`tests/windows_gpu/identity_eval/` (evaluation tooling; the app never imports it) uses opencv-python-headless, also a
-runtime dependency (above).
-
-Evaluation models (fetched into `.local/cache/eval-models/` by `tests/windows_gpu/identity_eval/fetch_models.py`,
-never committed; the app uses only its own pinned copy of the YuNet file, above), from the official OpenCV Zoo (https://github.com/opencv/opencv_zoo),
-read 2026-11-19:
-
-| Model | Zoo commit | License | SHA-256 |
-|---|---|---|---|
-| YuNet face detector `face_detection_yunet_2023mar.onnx` | f12e1279 | MIT | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
-| SFace face recognizer `face_recognition_sface_2021dec.onnx` | ba91a3b9 | Apache-2.0 | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
+system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0).
 
 ## The LoRA trainer's environment (post-S13 L1b; installed on the first training, never committed)
 

@@ -2,8 +2,7 @@
 
 * **Model.** ``face_detection_yunet_2023mar.onnx`` from the official OpenCV Zoo (MIT, Shiqi Yu), the Git LFS
   object last changed in opencv/opencv_zoo commit ``f12e1279`` (2023-06-06); its SHA-256 and size are the LFS
-  pointer's ``oid``/``size`` there. The identity yardstick
-  (``tests/windows_gpu/identity_eval/eval_models.py``) pins the same file. No other model is involved: no person detector, no recognizer.
+  pointer's ``oid``/``size`` there. No other model is involved: no person detector, no recognizer.
 * **Location.** The app-owned model area ``.local\\models\\downloaded\\face-detector\\`` (:attr:`Settings.
   face_detector_dir`); never the override folders.
 * **Fetch.** ``python -m i_am_the_director_now.models fetch`` (``bootstrap.ps1 -Models``) downloads it once (only when
