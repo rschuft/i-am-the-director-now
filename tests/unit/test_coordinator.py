@@ -37,6 +37,7 @@ from i_am_the_director_now.domain.types import (
     StageAnchor,
     StartContinuationDirection,
     StartOpeningDirection,
+    StopRender,
 )
 
 
@@ -394,9 +395,11 @@ def test_new_upload_supersedes_everything_and_drops_stale_results() -> None:
     assert snap.epoch == 2 and snap.mode is SeedMode.SEEDED_OPENING and snap.head_anchor is None
     assert snap.head_bundle_id is None and snap.context.epoch == 2 and snap.context.recent_beats == ()
     assert snap.record(ra).status is Phase.SUPERSEDED and snap.record(rb).status is Phase.SUPERSEDED
-    assert snap.active.revision == ra and snap.active.stale  # cannot be interrupted, will be dropped
-    # The new opening is directed at once (CPU lane is free); the GPU waits for the stale job.
-    (direct,) = step.effects
+    assert snap.active.revision == ra and snap.active.stale  # stopped (W47), its result will be dropped
+    # W47: the render of the replaced scene is stopped at once; the new opening is directed at once (CPU lane is
+    # free); the GPU waits for the stopped job's outcome.
+    stop, direct = step.effects
+    assert isinstance(stop, StopRender) and stop.job_id == render_a.job.job_id
     assert isinstance(direct, StartOpeningDirection) and direct.epoch == 2
     step = sim.direct(direct)
     assert step.effects == ()  # GPU still busy with the stale render
@@ -410,6 +413,56 @@ def test_new_upload_supersedes_everything_and_drops_stale_results() -> None:
     # Revisions are monotonic across epochs; the old head is gone with its epoch.
     assert ra < rb < r_open
     assert sim.c.snapshot().head_anchor is None and old_head.sha256 == UPLOAD_B
+
+
+def test_a_new_scene_stops_the_replaced_scenes_render_once_and_discards_its_outcome() -> None:
+    """W47 (the Owner's decision of 2026-11-29): the render of the scene a new starting picture replaces is stopped
+    (an inline StopRender in the scene start's step, recorded on its superseded phase); a second new scene before the
+    stopped render answered does not stop it again; its outcome (the renderer's failure) is discarded with its
+    staging, and only then does the GPU take the new opening."""
+    sim = Sim()
+    literal_ready(sim, UPLOAD_B)
+    ra = sim.instruct("set the table").revision
+    sim.direct(sim.last(StartContinuationDirection))
+    render_a = sim.last(RenderAction)
+    step = sim.seed(UPLOAD_A, SEED)
+    stops = [e for e in step.effects if isinstance(e, StopRender)]
+    assert [s.job_id for s in stops] == [render_a.job.job_id] and stops[0].lane is Lane.INLINE
+    assert stops[0].reason == "superseded by a new starting image"
+    superseded = [e for e in step.events if e.kind == "revision.phase" and e.revision == ra][-1]
+    assert superseded.data["phase"] == "superseded" and superseded.data["stopped"] == "render"
+    step = sim.direct(sim.last(StartOpeningDirection))
+    assert step.effects == ()  # the GPU waits for the stopped render's outcome
+    step = sim.seed(UPLOAD_B, SEED)  # yet another scene: the render is already stopping
+    assert not any(isinstance(e, StopRender) for e in step.effects)
+    step = sim.send(JobFailed(render_a.effect_id, "render", "RenderCancelled: CANCELLED: job was cancelled",
+                              sim.tick()))  # fmt: skip
+    assert [e.kind for e in step.events][0] == "job.discarded"
+    assert [e.job_id for e in step.effects if isinstance(e, DiscardStaging)] == [render_a.job.job_id]
+    assert sim.c.snapshot().active is None and sim.c.snapshot().record(ra).status is Phase.SUPERSEDED
+    assert sim.c.snapshot().record(ra).error is None  # superseded, not failed: the stop is no error of its own
+
+
+def test_a_new_scene_while_a_segment_is_packaged_lets_the_packaging_end_and_publishes_nothing() -> None:
+    """W47: past its render (packaging) the transaction is not stopped (it is short); its result is discarded when
+    it arrives, so nothing of it is published, and the new opening renders after it."""
+    sim = Sim()
+    literal_ready(sim, UPLOAD_B)
+    ra = sim.instruct("set the table").revision
+    sim.direct(sim.last(StartContinuationDirection))
+    render_a = sim.last(RenderAction)
+    (pkg,) = [e for e in sim.render(render_a).effects if isinstance(e, PackageAction)]
+    step = sim.seed(UPLOAD_A, SEED)
+    assert not any(isinstance(e, StopRender) for e in step.effects)
+    superseded = [e for e in step.events if e.kind == "revision.phase" and e.revision == ra][-1]
+    assert superseded.data["phase"] == "superseded" and "stopped" not in superseded.data
+    sim.direct(sim.last(StartOpeningDirection))
+    step = sim.package(pkg)
+    assert not any(isinstance(e, PublishBundle) for e in step.effects)
+    assert [e.job_id for e in step.effects if isinstance(e, DiscardStaging)] == [render_a.job.job_id]
+    (render_open,) = [e for e in step.effects if isinstance(e, RenderAction)]
+    assert render_open.job.epoch == 2 and not any(e.kind == "bundle.published" and e.revision == ra
+                                                  for e in sim.events)  # fmt: skip
 
 
 def test_late_director_result_from_a_previous_epoch_is_dropped() -> None:

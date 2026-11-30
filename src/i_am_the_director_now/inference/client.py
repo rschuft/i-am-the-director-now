@@ -33,6 +33,7 @@ from typing import IO, Any
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.protocol import (
+    CancelRequest,
     Complete,
     ErrorMessage,
     LengthRequest,
@@ -47,6 +48,7 @@ from i_am_the_director_now.inference.protocol import (
 BUNDLE_MISSING_MESSAGE = "The LTX-2.5 video model is not downloaded or does not verify: starting a scene asks to download it"
 WORKER_MODULE = "i_am_the_director_now.inference.worker"
 _QUEUE_LIMIT = 256
+_CANCELS_KEPT = 16  # W47: cancelled job ids kept (a render of one is refused)
 _DRAIN_S = 10.0  # bound on reading a dead worker's remaining stderr
 
 log = logging.getLogger("i_am_the_director_now.gpu_worker_client")
@@ -71,6 +73,11 @@ class WorkerCrashed(WorkerError):
 
 class WorkerTimeout(WorkerError):
     """A job exceeded its deadline; the worker was terminated."""
+
+
+class RenderCancelled(WorkerError):
+    """W47: the render was stopped by :meth:`GpuWorkerClient.cancel` (in the worker at its next check point, or here
+    before its request was sent); the worker keeps running with its models."""
 
 
 class WorkerJobError(WorkerError):
@@ -230,6 +237,10 @@ class GpuWorkerClient:
         # W45 (F9): the job whose request was sent and whose answer is awaited (None: between jobs). stop() then
         # terminates the tree at once: the worker reads its next request only after the job.
         self._in_flight: str | None = None
+        # W47: the render in flight (a ``cancel`` goes to the worker only for it), and the jobs cancelled (the latest
+        # few; a render of one is refused before its request is sent).
+        self._rendering: str | None = None
+        self._cancels: dict[str, None] = {}
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -424,6 +435,27 @@ class GpuWorkerClient:
 
     # -- jobs ------------------------------------------------------------------------
 
+    def cancel(self, job_id: str) -> bool:
+        """W47: stop the render of ``job_id``, at once and without waiting. In flight: a ``cancel`` line goes to the
+        worker, which stops it at its next check point and answers ``CANCELLED`` (its :meth:`render` then raises
+        :class:`RenderCancelled`); not sent yet: its :meth:`render` is refused with :class:`RenderCancelled`. The worker
+        keeps its models. Returns whether a cancel went to a running worker. Never blocks on the job: the line is
+        written under the lifecycle lock, as the shutdown line is (the worker's stdin thread always reads)."""
+        with self._lock:
+            self._cancels[job_id] = None
+            while len(self._cancels) > _CANCELS_KEPT:
+                self._cancels.pop(next(iter(self._cancels)))
+            child = self._child
+            if self._rendering != job_id or child is None or child.poll() is not None:
+                return False
+            try:
+                child.stdin.write(protocol.encode(CancelRequest(job_id)))
+                child.stdin.flush()
+            except Exception:  # noqa: BLE001 - the worker is going away: the render ends as a crash instead
+                return False
+        log.info("GPU worker asked to stop %s", job_id)
+        return True
+
     def render(
         self,
         request: RenderRequest,
@@ -436,11 +468,19 @@ class GpuWorkerClient:
         try:
             child, ready, reader = self._worker_for(request.model_bundle_id, request.job_id)
             with self._lock:
+                # W47: the request is written under the lifecycle lock, so a cancel() either finds it not sent (and the
+                # render is refused here) or follows it on the pipe.
+                if request.job_id in self._cancels:
+                    raise RenderCancelled(f"job {request.job_id} was cancelled before it was sent")
                 self._state, self._last_job_id, self._in_flight = "busy", request.job_id, request.job_id
-            try:
-                child.stdin.write(protocol.encode(request))
-                child.stdin.flush()
-            except OSError:
+                self._rendering = request.job_id
+                try:
+                    child.stdin.write(protocol.encode(request))
+                    child.stdin.flush()
+                    sent = True
+                except OSError:
+                    sent = False
+            if not sent:
                 self._crashed(request, "stdin closed")
             deadline = time.monotonic() + timeout_s
             while True:
@@ -462,11 +502,18 @@ class GpuWorkerClient:
                 if isinstance(item, Complete) and item.job_id == request.job_id:
                     return self._completed(request, ready, item)
                 if isinstance(item, ErrorMessage) and item.job_id == request.job_id:
+                    if item.code == "CANCELLED" and not item.fatal:
+                        with self._lock:
+                            self._state, self._message = "ready", f"stopped {request.job_id}"
+                        raise RenderCancelled(f"{item.code}: {item.message}")
                     self._failed(item)
                 self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
         finally:
             with self._lock:
                 self._in_flight = None
+                if self._rendering == request.job_id:
+                    self._rendering = None
+                self._cancels.pop(request.job_id, None)
             self._job_lock.release()
 
     def _worker_for(self, bundle_id: str, job_id: str) -> tuple[ManagedChild, Ready, _Reader]:

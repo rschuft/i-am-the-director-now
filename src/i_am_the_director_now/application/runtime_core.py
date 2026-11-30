@@ -74,6 +74,7 @@ from i_am_the_director_now.domain.types import (
     SessionRecord,
     StateEvent,
     Step,
+    StopRender,
     TakeSelected,
 )
 from i_am_the_director_now.inference import recipe
@@ -302,6 +303,9 @@ class SceneRuntime(
         # W45 (F4): what each holder's last journaled heartbeat wrote (its media ids, the earliest deadline stored).
         self._lease_journal: dict[str, tuple[frozenset[str], float]] = {}
         self._effect_inputs: dict[int, tuple[str, tuple[str, ...]]] = {}  # effect id -> (role, input paths)
+        # W47: the renders a new starting picture stopped (job ids, until their outcome is delivered): one not sent to
+        # the renderer yet is never sent.
+        self._stopped: dict[str, str] = {}
         self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
         self._gc_due: str | None = None
         self.gc_last: dict[str, Any] | None = None
@@ -497,6 +501,9 @@ class SceneRuntime(
         step = self._coordinator.handle(event)  # SubmissionRejected propagates, nothing changed
         for effect in step.effects:
             if effect.lane is Lane.INLINE:  # before observers see the step: no half-cleaned state
+                if isinstance(effect, StopRender):  # W47: never waits (the render's outcome arrives later)
+                    self._stop_render(effect)
+                    continue
                 assert isinstance(effect, DiscardStaging)
                 self._run_inline(effect)
         self._absorb(step)

@@ -46,11 +46,12 @@ from i_am_the_director_now.domain.types import (
     StartContinuationDirection,
     StartDirectionSplit,
     StartOpeningDirection,
+    StopRender,
 )
 from i_am_the_director_now.application.runtime_keyframes import RECORD_KEY, _KeyframeGpu
 from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.client import WorkerCrashed
+from i_am_the_director_now.inference.client import RenderCancelled, WorkerCrashed
 from i_am_the_director_now.inference.protocol import (
     LengthRequest,
     PinnedTail,
@@ -289,6 +290,33 @@ class JobsMixin:
         step = self._deliver(event)
         if crashed:
             self._crash_rerun(step)
+        if isinstance(effect, RenderAction):
+            with self._lock:
+                self._stopped.pop(effect.job.job_id, None)  # its outcome is delivered (discarded when it was stopped)
+
+    def _stop_render(self, effect: StopRender) -> None:
+        """W47: a new starting picture replaced the scene this render is for: stop it now, without waiting (inline, in
+        the scene start's step). The renderer stops it at its next check point and its ``render`` raises; a render not
+        sent yet is never sent (:meth:`_check_stopped`). Its outcome then arrives as a failure the coordinator discards
+        as a superseded job's, with its staging; a renderer that cannot stop a render lets it finish (discarded the same
+        way)."""
+        self._stopped[effect.job_id] = effect.reason
+        while len(self._stopped) > 16:  # bounded; each is popped once its outcome is delivered
+            self._stopped.pop(next(iter(self._stopped)))
+        try:
+            sent = or_cannot(lambda: self.renderer.cancel(effect.job_id), None)
+        except Exception as exc:  # noqa: BLE001 - the render then runs to its end and is discarded
+            _log.warning("render %s not stopped: %s: %s", effect.job_id, type(exc).__name__, exc)
+            return
+        _log.info("render %s stopped (%s): %s", effect.job_id, effect.reason,
+                  "sent to the worker" if sent else "not in flight" if sent is False else "this renderer cannot stop it")  # fmt: skip
+
+    def _check_stopped(self, job: Any) -> None:
+        """Raise when the render of ``job`` was stopped (W47) before it reached the renderer."""
+        with self._lock:
+            reason = self._stopped.get(job.job_id)
+        if reason is not None:
+            raise RenderCancelled(f"job {job.job_id} was stopped before it was sent ({reason})")
 
     def _elapsed(self, started: float) -> float:
         return round((self._clock() - started) * 1000.0, 1)
@@ -296,6 +324,7 @@ class JobsMixin:
     def _gpu_step(self, effect: Effect, started: float) -> object:
         if isinstance(effect, RenderAction):
             job = effect.job
+            self._check_stopped(job)  # W47: stopped while it waited on the lane (nothing starts or loads for it)
             switched = self._switch_renderer(effect, job)  # the scene's bundle, before anything else
             out_dir = self._staging_dir(job.job_id)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -395,6 +424,7 @@ class JobsMixin:
                                          "strength": guide.strength}  # fmt: skip
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
             self._loading_model(effect.effect_id, job)  # no length prediction said it: the render loads the model
+            self._check_stopped(job)  # W47: stopped during the length prediction (the renderer refuses it too)
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s,
                                             on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
             self._rendered_generation = self._worker_generation()  # this worker's models are loaded now

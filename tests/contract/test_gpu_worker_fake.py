@@ -23,6 +23,7 @@ from i_am_the_director_now.inference import protocol, recipe
 from i_am_the_director_now.inference.client import (
     WORKER_MODULE,
     GpuWorkerClient,
+    RenderCancelled,
     WorkerConfig,
     WorkerCrashed,
     WorkerJobError,
@@ -30,8 +31,9 @@ from i_am_the_director_now.inference.client import (
     WorkerUnavailable,
     worker_environment,
 )
+from i_am_the_director_now.inference import fake_pipeline
 from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_OUTPUT_NAME, FAKE_STARTUP_ENV
-from i_am_the_director_now.inference.protocol import ErrorMessage, Ready, RenderRequest
+from i_am_the_director_now.inference.protocol import CancelRequest, ErrorMessage, Ready, RenderRequest
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects and process APIs")
 
@@ -563,3 +565,126 @@ def test_closing_the_app_with_a_render_in_flight_ends_the_worker_at_once(tmp_pat
         h.client.stop()
     assert closed_in < 10.0, closed_in
     assert _gone([status.pid, status.worker_pid])
+
+
+# --- W47: a render stopped by a cancel ----------------------------------------------------------------------------
+
+
+def _render_in_thread(harness, request, errors: list, progress: list, timeout_s: float = 300.0) -> threading.Thread:  # noqa: ANN001
+    def run() -> None:
+        _capture(lambda: harness.render(request, timeout_s=timeout_s, on_progress=progress.append), errors)
+
+    thread = threading.Thread(target=run, name="w47-render")
+    thread.start()
+    return thread
+
+
+def _until(predicate, what: str, timeout_s: float = 60.0) -> None:  # noqa: ANN001
+    deadline = time.monotonic() + timeout_s
+    idle = threading.Event()
+    while not predicate():
+        assert time.monotonic() < deadline, what
+        idle.wait(0.02)  # polling the worker's progress (another thread's list) until a deadline
+
+
+def test_a_cancel_stops_a_render_in_flight_and_the_worker_keeps_its_models(harness) -> None:
+    """W47: a ``cancel`` reaches the worker while it renders; the render stops at its next step (a 2-minute fake
+    diffusion ends within seconds), answers CANCELLED, and the same worker generation serves the next render."""
+    first = harness.render(harness.request())
+    errors: list[BaseException] = []
+    progress: list = []
+    request = harness.request(prompt="[fake:long] The person sets the table.")
+    thread = _render_in_thread(harness, request, errors, progress)
+    _until(lambda: any(p.phase == "diffusion" and p.step for p in progress), "no diffusion step reported")
+    began = time.monotonic()
+    assert harness.client.cancel(request.job_id) is True
+    thread.join(30)
+    stopped_in = time.monotonic() - began
+    assert not thread.is_alive() and stopped_in < 5.0, stopped_in  # not the 120 s render
+    assert len(errors) == 1 and isinstance(errors[0], RenderCancelled) and "CANCELLED" in str(errors[0])
+    steps = [p.step for p in progress if p.phase == "diffusion" and p.step]
+    assert steps and max(steps) < fake_pipeline.LONG_STEPS
+    assert not any(p.phase in ("decode", "encode") for p in progress)  # stopped at a step, before its output
+    assert not (Path(request.output_dir) / FAKE_OUTPUT_NAME).exists()  # nothing written
+    status = harness.client.status()
+    assert status.state == "ready" and status.generation == 1 and status.restarts == 0
+    after = harness.render(harness.request())
+    assert after.worker_pid == first.worker_pid and after.load_count == first.load_count == 1
+    assert after.jobs_completed == 2  # the stopped render is no completed job
+    assert "cancel received for " + request.job_id in "\n".join(harness.client.log_tail())
+
+
+def test_a_cancel_for_a_job_not_in_flight_never_reaches_a_render(harness) -> None:
+    """W47: a cancel for a render not sent yet refuses it without contacting the worker; one for a job that already
+    ended is not sent; a stray cancel line for an unknown job is ignored by the worker (no answer, no harm)."""
+    done = harness.render(harness.request())
+    assert harness.client.cancel(done.job_id) is False  # it ended: nothing is sent
+    pending = harness.request()
+    assert harness.client.cancel(pending.job_id) is False
+    with pytest.raises(RenderCancelled, match="before it was sent"):
+        harness.render(pending)
+    with harness.client._lock:  # noqa: SLF001 - a cancel for a job the worker never saw, straight on the pipe
+        harness.client._child.stdin.write(protocol.encode(CancelRequest("job_9999")))  # noqa: SLF001
+        harness.client._child.stdin.flush()  # noqa: SLF001
+    after = harness.render(harness.request())
+    assert after.worker_pid == done.worker_pid and after.jobs_completed == 2
+    status = harness.client.status()
+    assert status.generation == 1 and status.restarts == 0 and status.state == "ready"
+    assert pending.job_id not in "\n".join(harness.client.log_tail())  # the refused render never reached the worker
+
+
+def test_a_render_request_is_unchanged_by_the_cancel_message() -> None:
+    """A request the worker accepts is byte for byte the earlier request when no cancel is involved: the cancel is a
+    message of its own, never a field of the render request."""
+    request = RenderRequest.continuation(anchor_path=os.path.realpath(IMAGES / "portrait.jpg"), job_id="job_0001",
+                                         revision=1, model_bundle_id=FAKE_BUNDLE, prompt="The person sets the table.",
+                                         seed=1, output_dir=os.path.realpath(IMAGES))  # fmt: skip
+    data = json.loads(protocol.encode(request))
+    assert "cancel" not in json.dumps(data) and data["type"] == "render"
+    line = protocol.encode(CancelRequest("job_0001"))
+    assert json.loads(line) == {"protocol": protocol.PROTOCOL_VERSION, "type": "cancel", "job_id": "job_0001"}
+    assert protocol.decode_server_message(line) == CancelRequest("job_0001")
+
+
+def test_a_new_starting_picture_stops_the_render_in_the_worker_and_the_new_scene_starts(tmp_path) -> None:
+    """W47 end to end with the real worker process: a scene's opening renders (a long fake diffusion); a new starting
+    picture stops it in the worker within a step, the same worker stays up, and the new scene (image only) is
+    published; nothing of the stopped opening is."""
+    from tests.unit.test_scene_runtime import GPU, FakeDirector, FakeMedia
+
+    from i_am_the_director_now.application.runtime import SceneRuntime
+    from i_am_the_director_now.domain.types import Phase
+
+    h = Harness(tmp_path)
+    media = FakeMedia(h.media)
+    first, second = h.media / "start.png", h.media / "next.png"
+    shutil.copy(IMAGES / "portrait.jpg", first)
+    shutil.copy(IMAGES / "person_beside_table.jpg", second)
+    h.client._probe = lambda: GPU  # noqa: SLF001 - the fake worker serves the runtime's bundle id
+    rt = SceneRuntime(director=FakeDirector(), renderer=h.client, media=media, gpu_bundle_id=GPU)
+    try:
+        r_old = rt.submit_seed(first, "[fake:long] she looks up", direct=True)
+        rt.wait_until(lambda s: s.active is not None and (s.active.progress or {}).get("phase") == "diffusion"
+                      and (s.active.progress or {}).get("step"), 60.0)  # fmt: skip
+        h.track()
+        worker = h.client.status().worker_pid
+        job = rt.snapshot().active.job_id
+        began = time.monotonic()
+        r_new = rt.submit_seed(second)
+        record = rt.wait_for_revision(r_new, 60.0)
+        replaced_in = time.monotonic() - began
+        assert record.status is Phase.PUBLISHED and record.epoch == 2
+        assert replaced_in < 10.0, replaced_in  # the opening would have rendered for 2 minutes
+        assert rt.store.load_record(r_old).status is Phase.SUPERSEDED
+        assert not (media.staging_root / job).exists()
+        assert [e.data["bundle_id"] for e in rt.events_after(0) if e.kind == "bundle.published"] == [
+            record.result.bundle_id]  # fmt: skip
+        status = h.client.status()
+        assert status.worker_pid == worker and status.generation == 1 and status.state == "ready"
+        assert f"cancel received for {job}" in "\n".join(h.client.log_tail())
+        assert rt.faults == []
+    finally:
+        rt.close()
+        h.track()
+        h.client.stop()
+    assert _gone(h.pids)

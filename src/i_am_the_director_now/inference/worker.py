@@ -8,6 +8,10 @@ at a time until ``shutdown`` or end of input. Logs go to stderr only.
 Stdin is read on its own thread (:class:`Inbox`). The worker loads no model ahead of a request (post-S13 W18: W1's
 warm-up is gone): its first render fills the models it uses and reports that as its ``loading`` phase.
 
+A ``cancel`` (post-S13 W47) is taken off stdin by that thread at once (:meth:`Worker.intercept`), while the render it
+names runs; the render's progress callback then stops it at its next check point (a finished denoising step, or the
+start of its next phase, never inside a model load) with :class:`~.engine.RenderCancelled`, answered ``CANCELLED``.
+
 Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure; a native
 crash exits with its NTSTATUS (the client reports it in hex) after faulthandler's stack dump.
 """
@@ -29,6 +33,7 @@ from i_am_the_director_now.inference import protocol, recipe
 from i_am_the_director_now.inference.engine import (
     BadRequest,
     Engine,
+    RenderCancelled,
     StartupFailure,
     WorkerFailure,
     host_rss_bytes,
@@ -36,6 +41,7 @@ from i_am_the_director_now.inference.engine import (
 )
 from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_STARTUP_ENV, FakePipeline
 from i_am_the_director_now.inference.protocol import (
+    CancelRequest,
     Complete,
     ErrorMessage,
     LengthRequest,
@@ -62,6 +68,11 @@ MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published 
 EXIT_OK = 0
 EXIT_STARTUP = 2
 EXIT_FATAL = 4
+
+# W47: how many cancelled job ids the worker keeps (a cancel that arrived after its render ended is never used), and
+# the progress phases at which a cancel is never honoured (inside a model fill; ``accepted`` is checked explicitly).
+_CANCELS_KEPT = 16
+UNCHECKED_PHASES = ("loading", "accepted")
 
 log = logging.getLogger("i_am_the_director_now.gpu_worker")
 
@@ -227,8 +238,10 @@ class Inbox:
     descriptor with ``os.read``, never through ``sys.stdin``'s buffered reader: a daemon thread blocked inside that
     reader holds its lock, and the interpreter's shutdown then aborts (measured: exit 0xC0000005)."""
 
-    def __init__(self, fd: int) -> None:
+    def __init__(self, fd: int, *, intercept: Any = None) -> None:
         self._fd = fd
+        # W47: a line ``intercept`` takes (returns True: a cancel) is handled on this thread and never queued.
+        self._intercept = intercept
         self._items: queue.Queue[Any] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="gpu-worker-stdin", daemon=True)
         self._thread.start()
@@ -259,7 +272,7 @@ class Inbox:
                         skipping = False
                     elif len(line) > limit:
                         self._put(_TOO_LONG)
-                    else:
+                    elif self._intercept is None or not self._intercept(line):
                         self._put(line)
             if pending and not skipping:
                 self._put(_TOO_LONG)  # an unterminated last line
@@ -279,6 +292,34 @@ class Worker:
         self.generation = generation
         self.roots = roots
         self.jobs_completed = 0
+        # W47: the jobs a ``cancel`` named (the render in flight, or one already ended: then it is never used), the
+        # latest few, filled by the stdin thread and read by the render's progress callback.
+        self._cancel_lock = threading.Lock()
+        self._cancelled: dict[str, None] = {}
+
+    def intercept(self, line: bytes) -> bool:
+        """On the stdin thread: a ``cancel`` line is recorded at once (True: consumed); every other line is left for
+        :meth:`serve` (False), a malformed one included."""
+        if b'"cancel"' not in line:
+            return False
+        try:
+            message = protocol.decode_server_message(line)
+        except ProtocolError:
+            return False
+        if not isinstance(message, CancelRequest):
+            return False
+        with self._cancel_lock:
+            self._cancelled[message.job_id] = None
+            while len(self._cancelled) > _CANCELS_KEPT:
+                self._cancelled.pop(next(iter(self._cancelled)))
+        log.info("cancel received for %s", message.job_id)
+        return True
+
+    def _check_cancel(self, job_id: str) -> None:
+        with self._cancel_lock:
+            cancelled = job_id in self._cancelled
+        if cancelled:
+            raise RenderCancelled(f"job {job_id} was cancelled")
 
     def ready(self) -> None:
         e = self.engine
@@ -315,6 +356,8 @@ class Worker:
             if isinstance(message, ShutdownRequest):
                 log.info("shutdown requested")
                 return EXIT_OK
+            if isinstance(message, CancelRequest):  # a cancel the stdin thread did not take (no intercept): no job runs
+                continue
             if isinstance(message, LengthRequest):
                 self.length(message)
                 continue
@@ -332,16 +375,22 @@ class Worker:
             check_reference_adapter(request, self.engine)
             output_dir = check_request_paths(request, self.roots)
             self.out.send(Progress(request.job_id, "accepted"))
+            self._check_cancel(request.job_id)
             read_before = io_read_bytes()
             started = time.perf_counter()
             result = self.engine.render(
-                request, output_dir, lambda phase, step=None, steps=None: self._progress(request.job_id, phase, step, steps)
-            )
+                request, output_dir,
+                lambda phase, step=None, steps=None: self._progress(request.job_id, phase, step, steps, check=True),
+            )  # fmt: skip
             total_ms = (time.perf_counter() - started) * 1000.0
             read_bytes = max(0, io_read_bytes() - read_before)
             media = str(result.media_path)
             if not protocol.is_within(media, request.output_dir) or not result.media_path.is_file():
                 raise WorkerFailure(f"engine did not produce its output inside output_dir: {media}")
+        except RenderCancelled as exc:
+            log.info("job %s stopped: %s", request.job_id, exc)
+            self._error(request.job_id, exc.code, str(exc), False)
+            return None
         except WorkerFailure as exc:
             log.error("job %s failed: %s %s", request.job_id, exc.code, exc)
             self._error(request.job_id, exc.code, str(exc), exc.fatal)
@@ -350,6 +399,9 @@ class Worker:
             log.exception("job %s failed", request.job_id)
             self._error(request.job_id, "INTERNAL", f"{type(exc).__name__}: {exc}", False)
             return None
+        finally:
+            with self._cancel_lock:
+                self._cancelled.pop(request.job_id, None)
         self.jobs_completed += 1
         e = self.engine
         self.out.send(
@@ -423,14 +475,19 @@ class Worker:
         self.out.send(LengthResult(request.job_id, seconds, None if seconds is not None else failure or "unknown",
                                    head, ms))  # fmt: skip
 
-    def _progress(self, job_id: str, phase: str, step: int | None = None, steps: int | None = None) -> None:
-        if phase not in protocol.PHASES:
-            return
-        try:
-            message = Progress(job_id, phase, step, steps)
-        except ProtocolError:  # a malformed step count is dropped; the phase itself is still reported
-            message = Progress(job_id, phase)
-        self.out.send(message)
+    def _progress(self, job_id: str, phase: str, step: int | None = None, steps: int | None = None, *,
+                  check: bool = False) -> None:  # fmt: skip
+        """Report the phase or step. ``check`` (a render's callback): then stop the render if it was cancelled - after
+        a finished step or at a phase's start, never at ``loading`` (a model unit is being filled: stopping there could
+        leave it half filled)."""
+        if phase in protocol.PHASES:
+            try:
+                message = Progress(job_id, phase, step, steps)
+            except ProtocolError:  # a malformed step count is dropped; the phase itself is still reported
+                message = Progress(job_id, phase)
+            self.out.send(message)
+        if check and phase not in UNCHECKED_PHASES:
+            self._check_cancel(job_id)
 
     def _error(self, job_id: str | None, code: str, message: str, fatal: bool) -> None:
         self.out.send(ErrorMessage(job_id, code, message, fatal))
@@ -464,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         out.send(ErrorMessage(None, "INTERNAL", f"{type(exc).__name__}: {exc}", True))
         return EXIT_STARTUP
     worker = Worker(engine, out, args.generation, roots)
-    inbox = Inbox(sys.stdin.fileno())
+    inbox = Inbox(sys.stdin.fileno(), intercept=worker.intercept)
     worker.ready()
     try:
         return worker.serve(inbox)

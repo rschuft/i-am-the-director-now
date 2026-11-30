@@ -137,6 +137,7 @@ from i_am_the_director_now.inference.engine import (
     FatalDevice,
     LengthPrediction,
     ProgressFn,
+    RenderCancelled,
     RenderOOM,
     RenderResult,
     StartupFailure,
@@ -1271,6 +1272,11 @@ class LtxAdapter:
         except torch.cuda.OutOfMemoryError as exc:
             log.error("CUDA out of memory: %s", exc)
             failure = ("OOM", str(exc)[:500])
+        except RenderCancelled as exc:
+            # W47: stopped by a cancel between two steps or at a phase's start (the worker's progress callback):
+            # upstream unwinds its stage (the streaming model closes its scheduler); the cleanup below frees the memory.
+            log.info("render %s stopped: %s", request.job_id, exc)
+            failure = ("CANCELLED", str(exc)[:500])
         except WorkerFailure:
             raise
         except Exception as exc:  # noqa: BLE001 - classified after cleanup below
@@ -1288,6 +1294,8 @@ class LtxAdapter:
         log.info("mem %s done: %s", request.job_id, memory_line(device, registry))
         if failure is not None:
             code, message = failure
+            if code == "CANCELLED":
+                raise RenderCancelled(message)
             usable = self._device_usable()
             if code == "OOM":
                 raise RenderOOM(message, fatal=not usable)

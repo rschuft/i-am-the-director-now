@@ -312,7 +312,10 @@ def test_a_redo_keeps_its_takes_keyframe(krig: KeyframeRig) -> None:
     assert request.end_guide is not None and _sha(Path(request.end_guide.path)) == view["sha256"]
     assert redo.keyframe["from_job"] == take.job_id and redo.recipe[RECORD_KEY]["guided"] is True
     assert redo.keyframe["file"] == f"keyframes/{take.job_id}/keyframe.png"
-    # A body redo's pinned end already ends on the keyframe: recorded and kept, never guided twice.
+    # A body redo's pinned end already ends on the keyframe: recorded and kept, never guided twice. The plan binds the
+    # keyframe into a folder of a job id the runtime does not know: the redo's reclaimer run (W46b: on scene-gc, its
+    # keyframe collector after it) must have ended first, or it may remove that folder while the plan writes into it.
+    assert rt.wait_reclaimed()
     body_job = SimpleNamespace(job_id="e0001-r000099-action", keyframe=redo.keyframe, profile=take.render_profile,
                                redo=SimpleNamespace(mode=RedoMode.BODY))  # fmt: skip
     path, rec = rt._keyframe_plan(body_job)  # noqa: SLF001 - the plan is the contract under test

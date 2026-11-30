@@ -8,7 +8,9 @@ environment, which only a test harness sets (the client drops any inherited
 Prompt markers drive failure paths: ``[fake:oom]`` (recoverable OOM), ``[fake:fatal]``
 (lost CUDA context), ``[fake:crash]`` (process dies mid-job), ``[fake:uncaught]`` (an exception
 outside ``Exception`` escapes the worker: a traceback, exit 1), ``[fake:hang]`` (never
-finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises startup.
+finishes), ``[fake:long]`` (W47: a long diffusion, one step every :data:`LONG_STEP_S` for up to
+:data:`LONG_STEPS` steps, so a ``cancel`` stops it at a step). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` |
+``fail`` exercises startup.
 ``IATDN_GPU_WORKER_FAKE_ADAPTER`` = ``<id>@<sha256>`` makes the fake hold that reference adapter
 , so a request with ``reference_adapter`` passes the worker's check; its output JSON echoes the request.
 A ``length`` request is answered without a model: :func:`fake_seconds` of the prompt (deterministic:
@@ -41,6 +43,8 @@ FAKE_ADAPTER_ENV = "IATDN_GPU_WORKER_FAKE_ADAPTER"
 FAKE_OUTPUT_NAME = "fake-render.json"
 FAKE_DIFFUSION_STEPS = 11  # 8 stage-1 + 3 stage-2 steps, the real distilled schedule
 FAKE_HEAD = "fake-duration-head@000000000000"
+LONG_STEPS = 600  # ``[fake:long]``: at most this many steps (2 minutes; within protocol.MAX_STEPS), each a step's GPU time
+LONG_STEP_S = 0.2
 
 
 def fake_seconds(prompt: str) -> float:
@@ -88,11 +92,14 @@ class FakePipeline:
         # Stray output from libraries must never reach the protocol stream.
         print("fake pipeline: stray print() to stdout", flush=True)
         os.write(1, b"fake pipeline: stray write to fd 1\n")
+        steps = LONG_STEPS if "[fake:long]" in prompt else FAKE_DIFFUSION_STEPS
         for phase in ("conditioning", "diffusion", "decode", "encode"):
             progress(phase)
             if phase == "diffusion":  # the distilled schedule's step count, as the real engine reports it
-                for step in range(1, FAKE_DIFFUSION_STEPS + 1):
-                    progress(phase, step, FAKE_DIFFUSION_STEPS)
+                for step in range(1, steps + 1):
+                    if steps == LONG_STEPS:
+                        threading.Event().wait(LONG_STEP_S)  # the simulated step's GPU time (never set)
+                    progress(phase, step, steps)
         media = output_dir / FAKE_OUTPUT_NAME
         media.write_text(
             json.dumps({"fake": True, "note": "fake pipeline output, not media", "request": request.to_json()}),

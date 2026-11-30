@@ -9,8 +9,8 @@ What it owns:
 
 * **Scene epochs.** Every starting image opens a new epoch and supersedes everything of the
   previous one: the queued opening, the waiting directions (the queue is cleared and the count
-  reported), an in-flight director call and the active GPU job (it cannot be interrupted; its result is discarded
-  when it arrives).
+  reported), an in-flight director call and the active GPU job (W47: a render is stopped at once, ``StopRender``; a
+  job past its render ends by itself; either way its result is discarded when it arrives).
 * **Seed mode.** Image only -> literal anchor: the normalized upload is committed as A0 at
   once, published as an anchor-only bundle (no video). Image + seed prompt -> seeded opening: the
   director resolves the seed prompt against the upload, the opening renders from it (frame-0

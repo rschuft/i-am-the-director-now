@@ -838,6 +838,20 @@ class DiscardStaging:
     lane: ClassVar[Lane] = Lane.INLINE
 
 
+@dataclass(frozen=True)
+class StopRender:
+    """Stop the render of ``job_id`` now (post-S13 W47, the Owner's decision of 2026-11-29: "I would let queued renders
+    finish their work unless the task is for the current item, then interrupt it to let the replacement start"). A new
+    starting picture replaced the scene whose segment this render makes. Run inline and never waits: the render ends
+    early, its outcome arrives as for any render and is discarded as a superseded job's (``job.discarded``), and its
+    staging goes with it. A renderer that cannot stop a render lets it run to its end (discarded the same way)."""
+
+    effect_id: int
+    job_id: str
+    reason: str
+    lane: ClassVar[Lane] = Lane.INLINE
+
+
 Effect = (
     StartOpeningDirection
     | StartContinuationDirection
@@ -847,6 +861,7 @@ Effect = (
     | StageAnchor
     | PublishBundle
     | DiscardStaging
+    | StopRender
 )
 
 

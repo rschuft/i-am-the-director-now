@@ -116,6 +116,7 @@ ERROR_CODES = (
     "CUDA_UNAVAILABLE",  # startup: no usable CUDA device
     "CUDA_FATAL",  # the CUDA context is no longer usable; the worker exits
     "INTERNAL",  # anything else
+    "CANCELLED",  # W47: the render was stopped by a ``cancel`` (never fatal; nothing was written)
 )
 MEDIA_FORMAT_MP4 = "mp4/h264+aac"
 MEDIA_FORMAT_FAKE = "fake/json"  # test-only fake pipeline, never a playable file
@@ -810,6 +811,32 @@ class ShutdownRequest:
         return cls()
 
 
+@dataclass(frozen=True)
+class CancelRequest:
+    """Stop the render ``job_id`` (post-S13 W47, the Owner's decision of 2026-11-29: a render for a scene a new starting
+    picture replaced stops at once). The worker honours it at the render's next check point - after a finished
+    denoising step, or where the render enters its next phase (never inside a model load) - and answers that render
+    with ``error`` code ``CANCELLED`` (not fatal: the worker keeps its models and serves the next request). Sent only
+    while that render is in flight; a cancel for any other job is ignored and gets no answer. It is a message of its
+    own: a render request is byte for byte what it was before."""
+
+    job_id: str
+    type: str = field(default="cancel", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = ("protocol", "type", "job_id")
+
+    def __post_init__(self) -> None:
+        _job_id(self.job_id)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "cancel", "job_id": self.job_id}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> CancelRequest:
+        _exact_keys(data, cls.KEYS, "cancel")
+        return cls(_job_id(data["job_id"]))
+
+
 # --- worker -> server --------------------------------------------------------------------
 
 
@@ -1054,10 +1081,11 @@ class ErrorMessage:
         )
 
 
-ServerMessage = RenderRequest | LengthRequest | ShutdownRequest
+ServerMessage = RenderRequest | LengthRequest | ShutdownRequest | CancelRequest
 WorkerMessage = Ready | Progress | Complete | LengthResult | ErrorMessage
 
-_SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "length": LengthRequest, "shutdown": ShutdownRequest}
+_SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "length": LengthRequest, "shutdown": ShutdownRequest,
+                                 "cancel": CancelRequest}  # fmt: skip
 _WORKER_TYPES: dict[str, Any] = {"ready": Ready, "progress": Progress, "complete": Complete,
                                  "length_result": LengthResult, "error": ErrorMessage}  # fmt: skip
 

@@ -50,6 +50,13 @@ class FatalDevice(WorkerFailure):
     fatal = True
 
 
+class RenderCancelled(WorkerFailure):
+    """W47: the render was stopped by a ``cancel`` at one of its check points (the worker's progress callback raises
+    it); never fatal: the engine keeps its models and serves the next request."""
+
+    code = "CANCELLED"
+
+
 class StartupFailure(WorkerFailure):
     """The engine could not become ready (bundle or device); always fatal."""
 

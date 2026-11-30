@@ -365,3 +365,19 @@ def test_diffusion_progress_may_count_steps() -> None:
     with pytest.raises(ProtocolError):
         decode_worker_message(_line({"protocol": 1, "type": "progress", "job_id": "j", "phase": "diffusion", "step": True,
                                      "steps": 11}))  # fmt: skip
+
+
+def test_a_cancel_names_one_job_and_is_answered_by_a_cancelled_error() -> None:
+    """W47: ``cancel`` is a server message of its own (only its job id); the worker's answer to the stopped render is
+    the non-fatal error code CANCELLED."""
+    from i_am_the_director_now.inference.protocol import CancelRequest
+
+    line = encode(CancelRequest("job_0042"))
+    assert line == b'{"protocol":1,"type":"cancel","job_id":"job_0042"}\n'
+    assert decode_server_message(line) == CancelRequest("job_0042")
+    for bad in ({"protocol": 1, "type": "cancel"}, {"protocol": 1, "type": "cancel", "job_id": "job_1", "x": 1},
+                {"protocol": 1, "type": "cancel", "job_id": "no spaces allowed"}):  # fmt: skip
+        with pytest.raises(ProtocolError):
+            decode_server_message(_line(bad))
+    answer = decode_worker_message(encode(ErrorMessage("job_0042", "CANCELLED", "job job_0042 was cancelled", False)))
+    assert answer == ErrorMessage("job_0042", "CANCELLED", "job job_0042 was cancelled", False)

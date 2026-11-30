@@ -89,7 +89,8 @@ class RendererPort(Protocol):
     """The GPU worker (``inference.client.GpuWorkerClient``).
 
     Optional: ``predict_length`` (with ``predicts_length``); ``status``, ``serving``, ``start``, ``stop``,
-    ``switch_to``, ``select``, ``adopt`` raise :class:`Unsupported` in a renderer without a worker of its own."""
+    ``switch_to``, ``select``, ``adopt`` raise :class:`Unsupported` in a renderer without a worker of its own;
+    ``cancel`` (W47) raises it in a renderer that cannot stop a render (its renders then run to their end)."""
 
     predicts_length: bool
 
@@ -114,6 +115,11 @@ class RendererPort(Protocol):
     def select(self, bundle_id: str) -> None: ...
 
     def adopt(self, bundle_id: str, variants: Mapping[str, Any] | None = None, *, keep: bool = False) -> None: ...
+
+    def cancel(self, job_id: str) -> bool:
+        """W47: stop the render of ``job_id`` without waiting (its ``render`` then raises); whether it reached a
+        running render."""
+        ...
 
 
 @runtime_checkable
@@ -335,6 +341,9 @@ class RendererCannot:
 
     def adopt(self, bundle_id: str, variants: Mapping[str, Any] | None = None, *, keep: bool = False) -> None:
         raise Unsupported("this renderer cannot adopt bundles")
+
+    def cancel(self, job_id: str) -> bool:
+        raise Unsupported("this renderer cannot stop a render")
 
 
 class DirectorCannot:
