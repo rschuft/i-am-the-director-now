@@ -44,10 +44,12 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_picks  # noqa: E402
+
 import storyboard_smoke as w42  # noqa: E402
 
 SIZE = (768, 448)
-TRANSFORMER = "REEDMix-ltx25-sunbeam2-int8-convrot-Sample.safetensors"  # as W44's, W45's and W46a's smokes
+TRANSFORMER = smoke_picks.transformer()  # IATDN_SMOKE_TRANSFORMER (unset: no pick)
 OLD_WORDS = "She slowly turns her head toward the mountains and smiles, then looks back at the camera."
 NEW_WORDS = "She lifts her chin, looks at the camera and nods once, calm and friendly."
 STOP_AFTER_STEP = 2
@@ -172,9 +174,7 @@ def main() -> int:
     code = 1
     try:
         runtime.set_segment_length(longest_s=10, predict=False)
-        runtime.set_model_pick("transformer", TRANSFORMER)
-        for key in w42.LORAS_OFF:
-            runtime.set_model_pick(key, "off")
+        smoke_picks.apply(runtime, TRANSFORMER, w42.LORAS_OFF)
         mark("old opening")
         r_old = runtime.submit_seed(first, OLD_WORDS, size=SIZE, direct=True)
         old_job = runtime.snapshot().record(r_old).job_id

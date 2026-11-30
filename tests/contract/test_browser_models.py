@@ -222,12 +222,12 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         page.set_viewport_size({"width": 1280, "height": 900})
         page.goto(app.base + "/")
         section = _open_models(page, "image")
-        row = section.get_by_test_id("model-lora-on:flux2-klein-4b:t2i")
-        expect(section.get_by_test_id("models-group-image-loose")).to_contain_text("t2i")  # no klein model here
+        row = section.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss")
+        expect(section.get_by_test_id("models-group-image-loose")).to_contain_text("t2gloss")  # no klein model here
         row.scroll_into_view_if_needed()
-        uses = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-uses")
+        uses = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-uses")
         expect(uses.get_by_role("switch")).to_have_text(["Generate: on", "Fit: off", "End pictures: on"])  # W39, W41
-        fit = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-fit")
+        fit = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-use-fit")
         expect(fit).to_have_attribute("aria-checked", "false")
         angles = section.get_by_test_id("model-image-model-loras").get_by_test_id(
             "model-lora-on:qwen-image-edit-2511:qwen-angles")  # post-S13 U1: under its model
@@ -242,8 +242,8 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         fit.click()
         expect(fit).to_have_text("Fit: on")
         expect(fit).to_have_attribute("aria-checked", "true")
-        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-generate")).to_have_text("Generate: on")
-        assert app.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2i:fit": "on"}
+        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-use-generate")).to_have_text("Generate: on")
+        assert app.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2gloss:fit": "on"}
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "l8-02-fit-on")
         page.close()

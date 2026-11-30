@@ -94,7 +94,7 @@ def camera_lora(root: Path, name: str = "angles-lora", *, readme: str | None = C
     return folder
 
 
-def klein_lora(root: Path, name: str = "t2i", file: str = "style_klein4b") -> Path:
+def klein_lora(root: Path, name: str = "t2gloss", file: str = "style_klein4b") -> Path:
     """Post-S13 L6: a FLUX.2 [klein] LoRA in the original FLUX.2 naming, as ai-toolkit writes it (``diffusion_model.``
     prefix, ``double_blocks`` / ``single_blocks``, ``lora_A`` / ``lora_B``, no alpha), like the Owner's."""
     folder = root / name

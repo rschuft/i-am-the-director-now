@@ -21,7 +21,8 @@ to image where there's no starting upload at all, it just generates."
   (:func:`effective_fit_mode`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
   needs no margins: it is done at once without the model (an exact fit), in either mode.
 * **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
-  :data:`T2I_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to the scene's.
+  :data:`TEXT_TO_IMAGE_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to
+  the scene's.
   Picked cast actors go with it as reference images: per actor its best face picture (``imagegen/sources.py``, chosen
   and scaled to a head-and-shoulders picture; cut out on the studio grey when the Cast's "Actors' photos for Generate"
   says ``cutout`` and BiRefNet verifies, ``imagegen/cutouts.py``), and the prompt says who is in which picture.
@@ -40,8 +41,8 @@ an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which
 
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the Owner's image-model pick when it
 is installed and can do the mode, else the first found in the mode's family order: Fit :data:`FIT_FAMILIES`, Generate
-:data:`T2I_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a usable
-model the mode is unavailable, with the reason. Each mode takes the model's LoRAs that are on for it
+:data:`TEXT_TO_IMAGE_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a
+usable model the mode is unavailable, with the reason. Each mode takes the model's LoRAs that are on for it
 (``detect.default_use``: by default Fit takes only the fast-sampling LoRA, Lightning-8 with Qwen, and no LoRA that changes
 the look; Generate takes the Owner's own LoRAs), and the steps follow the fast-sampling LoRA applied
 (``recipe.sampling``: none, the family's full-step recipe). The record lists each LoRA applied and each one skipped, why.
@@ -127,7 +128,8 @@ FIT_GREEN_TONE: str | None = start_compose.GLOBAL
 FIT_GREEN_BLEND_PX = 64
 GREEN_FAMILY = "flux2-klein"
 _UNSET: Any = object()
-T2I_FAMILIES = detect.USE_FAMILIES[detect.GENERATE]  # the families whose driver makes a picture from text alone
+# the families whose driver makes a picture from text alone
+TEXT_TO_IMAGE_FAMILIES = detect.USE_FAMILIES[detect.GENERATE]
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
 MAX_ATTEMPT = 9999
@@ -156,8 +158,8 @@ PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes 
 INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
 NO_IMAGE_MODEL = (f"No image model is installed: making the picture asks to download one ({detect.KLEIN_LABEL}); your "
                   f"own image-edit model (a diffusers folder) goes in {detect.OWN_IMAGE_MODEL_PLACE}")  # fmt: skip
-NO_T2I = (f"Making a picture from words needs {detect.KLEIN_LABEL} (Qwen-Image-Edit only edits pictures): Generate "
-          "asks to download it.")  # fmt: skip
+NO_TEXT_TO_IMAGE = (f"Making a picture from words needs {detect.KLEIN_LABEL} (Qwen-Image-Edit only edits pictures): "
+                    "Generate asks to download it.")  # fmt: skip
 NO_CUTOUT = ("The actors' photos are set to be cut out, but the background-removal model (BiRefNet) is not installed: "
              "press Generate again to download it, or choose Original photos in the Cast.")  # fmt: skip
 KLEIN_MODEL = "flux2-klein-4b"  # W16: what Generate and Fit's outpaint download (models/downloads.py)
@@ -280,14 +282,14 @@ def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
         return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
     if mode != GENERATE:
         raise ValueError(mode)
-    able = replace(found, models=tuple(m for m in found.models if m.family in T2I_FAMILIES))
+    able = replace(found, models=tuple(m for m in found.models if m.family in TEXT_TO_IMAGE_FAMILIES))
     wanted = picks.get(detect.IMAGE_MODEL_PICK)
-    other = next((m for m in found.models if m.id == wanted and m.family not in T2I_FAMILIES), None)
+    other = next((m for m in found.models if m.id == wanted and m.family not in TEXT_TO_IMAGE_FAMILIES), None)
     if other is not None:
         picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
-    chosen = able.choose(T2I_FAMILIES, recipe.FAST_STEPS, picks, detect.GENERATE)
+    chosen = able.choose(TEXT_TO_IMAGE_FAMILIES, recipe.FAST_STEPS, picks, detect.GENERATE)
     if chosen is None:
-        return None, [], NO_T2I if found.models else NO_IMAGE_MODEL
+        return None, [], NO_TEXT_TO_IMAGE if found.models else NO_IMAGE_MODEL
     if other is not None:
         notes.append(f"the picked image model {other.id} only edits pictures; using {chosen.model.id} to make one "
                      "from words")  # fmt: skip

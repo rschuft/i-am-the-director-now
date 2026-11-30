@@ -34,11 +34,12 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_picks  # noqa: E402
 import storyboard_smoke as w42  # noqa: E402
 
 NO_WINDOW = 0x08000000
 SIZE = (768, 448)
-TRANSFORMER = "REEDMix-ltx25-sunbeam2-int8-convrot-Sample.safetensors"
+TRANSFORMER = smoke_picks.transformer()  # IATDN_SMOKE_TRANSFORMER (unset: no pick)
 
 
 def alive(pid: int | None) -> bool:
@@ -80,9 +81,7 @@ def main() -> int:
     code = 1
     try:
         runtime.set_segment_length(longest_s=10, predict=False)
-        runtime.set_model_pick("transformer", TRANSFORMER)  # the Owner's REEDMix file, as W44's smoke
-        for key in w42.LORAS_OFF:
-            runtime.set_model_pick(key, "off")
+        smoke_picks.apply(runtime, TRANSFORMER, w42.LORAS_OFF)
         revision = runtime.submit_seed(image, "She stands up and turns to face the camera.", size=SIZE, direct=True)
         result["revision"] = revision
         deadline = time.monotonic() + 600.0

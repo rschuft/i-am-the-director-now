@@ -9,7 +9,7 @@ usage (from the clone root, in the foreground, under memwatch)::
 The app's real path on a scratch ``IATDN_STATE_ROOT`` (``scratch_roots.scratch_settings``): ``start_scene_runtime``
 (the resident CPU director on llama.cpp, the LTX GPU worker process with the model selection the clone's junctioned
 ``.local\\models`` gives, ``imagegen.still.KleinStills`` with the installed FLUX.2 [klein]), driven through
-:class:`SceneRuntime` exactly as the API drives it. The plain LoRAs ``driftwood`` and ``sunbeam-2-base`` are switched
+:class:`SceneRuntime` exactly as the API drives it. The plain LoRAs named in ``IATDN_SMOKE_LORAS_OFF`` are switched
 off through the app's picks (they break scenes, W38c); identity hold off, directions not split, 10 s segments (the
 longest 10 s, no length prediction), the director on:
 
@@ -47,6 +47,8 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_picks  # noqa: E402
+
 SEED_PROMPT = "She sits on the rock and looks calmly at the camera."
 EDIT = "she stands up beside the rock, facing the camera"
 # W41b: a direction that describes the movement to its keyframe, as the Owner would type it. W41's first smoke typed
@@ -55,7 +57,7 @@ EDIT = "she stands up beside the rock, facing the camera"
 DIRECTION_1 = ("She stands up from the rock, takes a step to the right beside it, turns to face the camera and then stands "
                "still with her hands at her sides.")  # fmt: skip
 DIRECTION_2 = "She walks a few steps along the path toward the camera."
-LORAS_OFF = ("lora-on:ltx-2.5:driftwood", "lora-on:ltx-2.5:sunbeam-2-base")
+LORAS_OFF = smoke_picks.loras_off()  # the plain LoRAs named in IATDN_SMOKE_LORAS_OFF (none: none off)
 LONGEST_S = 10
 TIMEOUT_S = 1800.0  # a hang bound, not an expected duration
 NO_WINDOW = 0x08000000

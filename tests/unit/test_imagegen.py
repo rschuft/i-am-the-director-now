@@ -53,13 +53,13 @@ def test_an_empty_or_absent_slot_offers_nothing(tmp_path) -> None:
 
 def test_unsupported_pipelines_partial_downloads_and_loose_files_are_refused_with_the_reason(tmp_path) -> None:
     slot = tmp_path / "image"
-    fakes.diffusers_folder(slot, "t2i", {**fakes.QWEN_INDEX, "_class_name": "QwenImagePipeline"}, fakes.QWEN_CONFIG)
+    fakes.diffusers_folder(slot, "t2gloss", {**fakes.QWEN_INDEX, "_class_name": "QwenImagePipeline"}, fakes.QWEN_CONFIG)
     partial = fakes.diffusers_folder(slot, "partial", fakes.QWEN_INDEX, fakes.QWEN_CONFIG)
     (partial / "text_encoder" / "model-00001.safetensors.incomplete").write_bytes(b"x")
     (slot / "loose.safetensors").write_bytes(b"x")
     found = detect.scan(slot)
     reasons = {r.id: r.reason for r in found.rejected}
-    assert "QwenImagePipeline is not one the app can run" in reasons["t2i"]
+    assert "QwenImagePipeline is not one the app can run" in reasons["t2gloss"]
     assert "unfinished download" in reasons["partial"]
     assert "its own folder" in reasons["loose.safetensors"]
     assert found.models == ()

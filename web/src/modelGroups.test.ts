@@ -51,7 +51,7 @@ function group(id: string, title: string, components: ModelComponent[] = []): Mo
 const use: LoraUse = {
   use: "generate",
   label: "Generate",
-  key: "lora-use:flux2-klein-4b:t2i:generate",
+  key: "lora-use:flux2-klein-4b:t2gloss:generate",
   on: true,
   default_on: true,
   default_why: "its role",
@@ -161,7 +161,7 @@ describe("LoRAs under their model", () => {
     expect(isLora(component("video-model:ltx-2.5", { parts }))).toBe(false);
     expect(isLora(component("transformer"))).toBe(false);
     expect(isLora(component("refused:.local\\models\\overrides\\image\\broken"))).toBe(false); // a refused model
-    expect(loraBase(component("lora-on:flux2-klein-4b:t2i"))).toBe("flux2-klein-4b");
+    expect(loraBase(component("lora-on:flux2-klein-4b:t2gloss"))).toBe("flux2-klein-4b");
     expect(loraBase(component("lora:ingredients"))).toBeNull();
   });
 
@@ -169,14 +169,14 @@ describe("LoRAs under their model", () => {
     const qwen = component("image-model", { path: ".local\\models\\overrides\\image\\qwen-image-edit-2511", parts });
     const klein = component("stills-model", { path: ".local\\models\\downloaded\\image\\flux2-klein-4b", parts, state: "in use" });
     const angles = component("lora-on:qwen-image-edit-2511:qwen-angles", { role: "camera-angle", uses: [use] });
-    const t2i = component("lora-on:flux2-klein-4b:t2i", { role: "other", uses: [use] });
+    const t2gloss = component("lora-on:flux2-klein-4b:t2gloss", { role: "other", uses: [use] });
     const other = component("lora-on:flux2-klein-9b:x", { role: "other", uses: [use] });
     const missing = component("image-lora:qwen-image-edit:fast-sampling", { source: "none", state: "none", notes: ["none"] });
     const refusedModel = component("refused:.local\\models\\overrides\\image\\broken", { state: "refused", notes: ["no index"] });
-    const layout = arrangeGroup({ components: [qwen, missing, angles, t2i, other, klein, refusedModel] });
+    const layout = arrangeGroup({ components: [qwen, missing, angles, t2gloss, other, klein, refusedModel] });
     expect(layout.rows.map((r) => [r.component.id, r.loras.map((l) => l.id)])).toEqual([
       ["image-model", ["image-lora:qwen-image-edit:fast-sampling", "lora-on:qwen-image-edit-2511:qwen-angles"]],
-      ["stills-model", ["lora-on:flux2-klein-4b:t2i"]],
+      ["stills-model", ["lora-on:flux2-klein-4b:t2gloss"]],
       ["refused:.local\\models\\overrides\\image\\broken", []],
     ]);
     expect(layout.loose.map((l) => l.id)).toEqual(["lora-on:flux2-klein-9b:x"]);

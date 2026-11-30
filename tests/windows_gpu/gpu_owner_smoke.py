@@ -6,8 +6,8 @@ usage (from the clone root, in the foreground, under memwatch)::
         tests\\windows_gpu\\gpu_owner_smoke.py --root <scratch state root> --out <out> --image <fixture png>
 
 The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as W42/W44/W45's smokes): the real GPU
-worker and the image model with the clone's junctioned models; the transformer picked by name and the plain LoRAs off
-(a scratch root has no picks). In order:
+worker and the image model with the clone's junctioned models; the transformer picked by name (``--transformer`` or
+``IATDN_SMOKE_TRANSFORMER``) and the plain LoRAs off (``IATDN_SMOKE_LORAS_OFF``; a scratch root has no picks: ``smoke_picks.py``). In order:
 
 1. an end-picture edit (FLUX.2 [klein]) of the new scene's starting picture, made on the GPU lane;
 2. the scene's opening sent with that end picture, the words as typed: a render guided by it (``recipe["keyframe"]``);
@@ -37,10 +37,10 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_picks  # noqa: E402
 import storyboard_smoke as w42  # noqa: E402
 
 SIZE = (768, 448)
-TRANSFORMER = "REEDMix-ltx25-sunbeam2-int8-convrot-Sample.safetensors"  # as W44's and W45's smokes
 END = "She sits upright in the chair, both hands resting on her knees, looking straight at the camera."
 WORDS = "She straightens up in the chair, rests both hands on her knees and looks at the camera."
 
@@ -50,7 +50,10 @@ def main() -> int:
     ap.add_argument("--root", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--image", type=Path, required=True)
+    ap.add_argument("--transformer", default=None,
+                    help="the transformer file to pick by name (default: IATDN_SMOKE_TRANSFORMER; neither: no pick)")
     args = ap.parse_args()
+    transformer = smoke_picks.transformer(args.transformer)
     if w42.port_listeners(w42.PORT):
         print(f"W46a STOP: port {w42.PORT} is listening", flush=True)
         return 4
@@ -71,7 +74,7 @@ def main() -> int:
     image = settings.scratch / "start.png"
     shutil.copyfile(args.image, image)
     result: dict = {"junctions": links, "image": str(args.image), "size": list(SIZE),
-                    "picks": {"transformer": TRANSFORMER, **{k: "off" for k in w42.LORAS_OFF}}}  # fmt: skip
+                    "picks": {"transformer": transformer, **{k: "off" for k in w42.LORAS_OFF}}}  # fmt: skip
     t0 = time.perf_counter()
     runtime = start_scene_runtime(settings)
     client = runtime.renderer
@@ -79,9 +82,7 @@ def main() -> int:
     code = 1
     try:
         runtime.set_segment_length(longest_s=10, predict=False)
-        runtime.set_model_pick("transformer", TRANSFORMER)
-        for key in w42.LORAS_OFF:
-            runtime.set_model_pick(key, "off")
+        smoke_picks.apply(runtime, transformer, w42.LORAS_OFF)
         # 1. The end picture: an image-model edit of the new scene's starting picture.
         began = time.perf_counter()
         job = runtime.start_keyframe_edit("start", END, opening=True, size=SIZE, image=image)

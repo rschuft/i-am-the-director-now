@@ -42,7 +42,7 @@ GREEN = (0, 255, 0)
 def installed(tmp_path: Path, *, outpaint: bool = True, qwen: bool = True, readme: str | None = None,
               file: str = "flux-outpaint-lora") -> detect.ImageModels:  # fmt: skip
     """The Owner's machine in small: the system's klein (with the outpaint LoRA in its lora\\ folder) and Qwen (with
-    Lightning), and his own klein LoRA t2i in the overrides."""
+    Lightning), and his own klein LoRA t2gloss in the overrides."""
     models = tmp_path / "models"
     fakes.image_slot(models / "downloaded", qwen=qwen, lora=False)
     if qwen:
@@ -82,7 +82,7 @@ def test_the_outpaint_role_comes_from_the_file_name_or_the_card(tmp_path, file, 
     assert (x.role, x.family, x.source, x.model) == (detect.OUTPAINT, "flux2-klein", "system", KLEIN)
     assert x.sha256 == fakes.OUTPAINT_LFS_SHA and x.revision == "b11770ac6a3cf9325dcf81742c12b1c4e257880f"
     assert "role outpaint" in x.evidence
-    assert lora(found, "t2i").role == detect.OTHER_ROLE  # a LoRA of no known role stays one
+    assert lora(found, "t2gloss").role == detect.OTHER_ROLE  # a LoRA of no known role stays one
 
 
 def test_the_outpaint_lora_is_never_on_for_any_use_whatever_the_switches_say(tmp_path) -> None:
@@ -109,10 +109,10 @@ def test_no_job_but_fits_outpaint_ever_takes_it(tmp_path) -> None:
     today = start_jobs.choose_for(found, start_jobs.FIT, switches, green=False)[0]
     for chosen in (generate, stills, today):
         assert "outpaint" not in [y.id for y in chosen.applied] and chosen.outpaint is None
-    assert [y.id for y in generate.applied] == [y.id for y in stills.applied] == ["t2i"]  # the Owner's LoRA as before
+    assert [y.id for y in generate.applied] == [y.id for y in stills.applied] == ["t2gloss"]  # the Owner's LoRA as before
     green = start_jobs.choose_for(found, start_jobs.FIT, {}, green=True)[0]
-    assert green.model.id == KLEIN and [y.id for y in green.applied] == ["outpaint"]  # t2i: Fit's default, off
-    assert dict(green.skipped)["t2i"].startswith("off for Fit by default")
+    assert green.model.id == KLEIN and [y.id for y in green.applied] == ["outpaint"]  # t2gloss: Fit's default, off
+    assert dict(green.skipped)["t2gloss"].startswith("off for Fit by default")
     assert recipe.lora_record(recipe.job_loras(green)) == [
         {"id": "outpaint", "role": "outpaint", "strength": 1.1, "steps": None, "sha256": fakes.OUTPAINT_LFS_SHA,
          "revision": "b11770ac6a3cf9325dcf81742c12b1c4e257880f", "use": "fit"}]  # fmt: skip
@@ -120,8 +120,8 @@ def test_no_job_but_fits_outpaint_ever_takes_it(tmp_path) -> None:
 
 def test_the_owners_fit_switch_still_adds_his_lora_and_a_picked_qwen_gives_way_to_klein(tmp_path) -> None:
     found = installed(tmp_path)
-    on = start_jobs.choose_for(found, start_jobs.FIT, {"lora-use:flux2-klein-4b:t2i:fit": "on"}, green=True)[0]
-    assert [y.id for y in on.applied] == ["t2i", "outpaint"]
+    on = start_jobs.choose_for(found, start_jobs.FIT, {"lora-use:flux2-klein-4b:t2gloss:fit": "on"}, green=True)[0]
+    assert [y.id for y in on.applied] == ["t2gloss", "outpaint"]
     picked = start_jobs.choose_for(found, start_jobs.FIT, {detect.IMAGE_MODEL_PICK: QWEN}, green=True)
     assert picked[0].model.id == KLEIN and any("has none" in n for n in picked[1])
     assert start_jobs.choose_for(found, start_jobs.FIT, {detect.IMAGE_MODEL_PICK: QWEN}, green=False)[0].model.id == QWEN
@@ -147,7 +147,7 @@ def test_settings_shows_the_outpaint_lora_without_switches_and_refuses_one(tmp_p
     detect.installed = lambda settings: found
     try:
         keys = miu.switch_keys(ctx)
-        assert not any(":outpaint" in k for k in keys) and "lora-use:flux2-klein-4b:t2i:fit" in keys
+        assert not any(":outpaint" in k for k in keys) and "lora-use:flux2-klein-4b:t2gloss:fit" in keys
     finally:
         detect.installed = original
 
@@ -272,7 +272,7 @@ def test_fits_outpaint_on_the_green_path_fuses_only_the_outpaint_lora_and_blends
     job = proc.job
     assert job["family"] == "flux2-klein" and job["model"]["id"] == KLEIN and job["use"] == "fit"
     assert [(x["id"], x["role"], x["strength"]) for x in job["loras"]] == [("outpaint", "outpaint", 1.1)]
-    assert {x["id"] for x in job["loras_skipped"]} == {"t2i"} and "inpaint" not in job and job["prompts"] is None
+    assert {x["id"] for x in job["loras_skipped"]} == {"t2gloss"} and "inpaint" not in job and job["prompts"] is None
     fit = fit_box(*src, *SIZE)
     plan = start_compose.outpaint_passes(fit, max_margin)
     assert len(job["views"]) == len(plan) == passes
@@ -425,9 +425,9 @@ def test_the_api_refuses_a_switch_for_the_outpaint_lora(tmp_path) -> None:
         assert row["uses"] == [] and row["role"] == "outpaint"
         r = c.put("/api/settings/model-pick", json={"key": "lora-use:flux2-klein-4b:outpaint:fit", "choice": "off"})
         assert r.status_code == 409 and "has no switch" in r.text
-        assert c.put("/api/settings/model-pick", json={"key": "lora-use:flux2-klein-4b:t2i:fit",
+        assert c.put("/api/settings/model-pick", json={"key": "lora-use:flux2-klein-4b:t2gloss:fit",
                                                        "choice": "on"}).status_code == 200  # fmt: skip
-        assert rig.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2i:fit": "on"}
+        assert rig.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2gloss:fit": "on"}
 
 
 # --- F3b: the model's output matched to the photo before it is restored ---------------------------------------------

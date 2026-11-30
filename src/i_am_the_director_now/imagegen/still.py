@@ -101,7 +101,7 @@ KLEIN_HOST_LOAD_GIB = 3.0
 KLEIN_LOAD_PEAK_GIB = 20.7
 # Fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
 # klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (dev/lora_l8, arm STILLS, klein alone): with
-# the Owner's t2i LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
+# the Owner's t2gloss LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
 # without it, +0.62 GiB = 1.80x the file. 2.0x the LoRA files' size (rounded up to 0.1 GiB) is added to the load need, so
 # the 0.7 GiB margin over the measured fall (KLEIN_HOST_LOAD_GIB) still holds with LoRAs. The device peak with the LoRA
 # stayed under KLEIN_LOAD_PEAK_GIB (18.98 GiB reserved).

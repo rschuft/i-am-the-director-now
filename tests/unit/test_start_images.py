@@ -616,10 +616,10 @@ def test_generate_takes_the_owners_klein_lora_at_full_strength_and_a_switch_turn
     _wait(runner)
     job = seen[0].job
     assert job["family"] == "flux2-klein" and [(x["id"], x["role"], x["strength"]) for x in job["loras"]] == [
-        ("t2i", "other", 1.0)]
+        ("t2gloss", "other", 1.0)]
     assert not any("takes no LoRA" in n for n in job["selection_notes"])
     seen.clear()
-    runner2, _ = _runner(tmp_path / "b", seen=seen, prefs={picks.PREFERENCE_KEY: {"lora-on:flux2-klein-4b:t2i": "off"}})
+    runner2, _ = _runner(tmp_path / "b", seen=seen, prefs={picks.PREFERENCE_KEY: {"lora-on:flux2-klein-4b:t2gloss": "off"}})
     fakes.klein_lora(tmp_path / "b" / "models" / "image" / "flux2-klein-4b" / "lora")
     runner2.start(start_jobs.GENERATE, size=SIZE, text="A woman with short red hair on a bench by a cabin.")
     _wait(runner2)
@@ -699,7 +699,7 @@ def test_refusals_change_nothing_and_say_why(tmp_path) -> None:
 
     qwen_only, _ = _runner(tmp_path / "qwen", slot_kw={"flux": False})
     generate = next(m for m in qwen_only.view()["modes"] if m["id"] == "generate")
-    assert not generate["available"] and generate["note"] == start_jobs.NO_T2I
+    assert not generate["available"] and generate["note"] == start_jobs.NO_TEXT_TO_IMAGE
     with pytest.raises(start_jobs.StartRejected, match="only edits pictures"):
         qwen_only.start(start_jobs.GENERATE, size=SIZE, text="a lake")
     none, _ = _runner(tmp_path / "none", slot_kw={"flux": False, "qwen": False})

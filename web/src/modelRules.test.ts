@@ -95,7 +95,7 @@ describe("models in use", () => {
     const fit: LoraUse = {
       use: "fit",
       label: "Fit",
-      key: "lora-use:flux2-klein-4b:t2i:fit",
+      key: "lora-use:flux2-klein-4b:t2gloss:fit",
       on: false,
       default_on: false,
       default_why: "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit",

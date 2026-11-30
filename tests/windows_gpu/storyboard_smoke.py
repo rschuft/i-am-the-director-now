@@ -11,7 +11,7 @@ The app's real path on a scratch ``IATDN_STATE_ROOT`` (``scratch_roots.scratch_s
 the clone's junctioned ``.local\\models`` gives, ``imagegen.still.KleinStills`` with the installed FLUX.2 [klein]),
 driven through :class:`SceneRuntime` exactly as the API drives it (the new scene's Render all as ``POST /api/seed``
 ``storyboard=new`` does it: ``storyboard_opening``, the exact starting picture, ``storyboard_started``). The plain LoRAs
-``driftwood`` and ``sunbeam-2-base`` are switched off through the app's picks (W38c); 10 s segments at most (no length
+named in ``IATDN_SMOKE_LORAS_OFF`` are switched off through the app's picks (W38c); 10 s segments at most (no length
 prediction), the director on, 768x448.
 
 ``board``: a new scene's storyboard of three beats, its keyframes made before anything renders:
@@ -50,8 +50,10 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_picks  # noqa: E402
+
 SIZE = (768, 448)
-LORAS_OFF = ("lora-on:ltx-2.5:driftwood", "lora-on:ltx-2.5:sunbeam-2-base")
+LORAS_OFF = smoke_picks.loras_off()  # the plain LoRAs named in IATDN_SMOKE_LORAS_OFF (none: none off)
 LONGEST_S = 10
 TIMEOUT_S = 1800.0  # a hang bound, not an expected duration
 NO_WINDOW = 0x08000000

@@ -109,8 +109,8 @@ USE_LABELS = {GENERATE: "Generate", FIT: "Fit", STILLS: "End pictures"}  # W41: 
 # The image-edit families in "first found" order when nothing is picked (Fit's, start_jobs.FIT_FAMILIES).
 FAMILY_ORDER = ("qwen-image-edit", "flux2-klein")
 # The families whose job serves a use: Fit takes either (start_jobs.FIT_FAMILIES), Generate only a family that makes a
-# picture from words (start_jobs.T2I_FAMILIES), the end-frame hold's stills only FLUX.2 [klein] (imagegen/still.py:
-# Qwen does not fit beside the LTX worker).
+# picture from words (start_jobs.TEXT_TO_IMAGE_FAMILIES), the end-frame hold's stills only FLUX.2 [klein]
+# (imagegen/still.py: Qwen does not fit beside the LTX worker).
 USE_FAMILIES = {GENERATE: ("flux2-klein",), FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}
 # The uses the old single switch is NOT carried to (read or written): Fit keeps its
 # default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.

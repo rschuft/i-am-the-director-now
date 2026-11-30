@@ -7,8 +7,8 @@ usage (from the clone root, in the foreground, under memwatch)::
 
 The app's real path on a scratch ``IATDN_STATE_ROOT`` as W42's smoke (``storyboard_smoke.py``): ``start_scene_runtime``
 (the resident CPU director on llama.cpp, the LTX GPU worker, ``imagegen.still.KleinStills``), driven through
-:class:`SceneRuntime` exactly as the API drives it. The Owner's REEDMix transformer and text encoder (the transformer
-picked by name), the plain LoRAs ``driftwood`` and ``sunbeam-2-base`` switched off (W38c), 10 s segments at most (no
+:class:`SceneRuntime` exactly as the API drives it. The user's own transformer and text encoder (the transformer
+picked by name: ``IATDN_SMOKE_TRANSFORMER``), the plain LoRAs named in ``IATDN_SMOKE_LORAS_OFF`` switched off (W38c), 10 s segments at most (no
 length prediction), the director on, 768x448.
 
 1. A new scene's storyboard of three beats built only through the new flow: each beat's words (``add_beat``), then its
@@ -42,10 +42,12 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_picks  # noqa: E402
+
 import storyboard_smoke as w42  # noqa: E402
 
 SIZE = (768, 448)
-TRANSFORMER = "REEDMix-ltx25-sunbeam2-int8-convrot-Sample.safetensors"
+TRANSFORMER = smoke_picks.transformer()  # IATDN_SMOKE_TRANSFORMER (unset: no pick)
 TIMEOUT_S = 1800.0  # a hang bound, not an expected duration
 # The beats: only the movement, as the user writes it (the director turns each into the moment it ends on).
 BEATS = (
@@ -137,9 +139,7 @@ def main() -> int:
     try:
         result["split"] = runtime.set_split_directions(False)
         result["segment_length"] = runtime.set_segment_length(longest_s=w42.LONGEST_S, predict=False)
-        runtime.set_model_pick("transformer", TRANSFORMER)
-        for key in w42.LORAS_OFF:
-            runtime.set_model_pick(key, "off")
+        smoke_picks.apply(runtime, TRANSFORMER, w42.LORAS_OFF)
         result["model_picks"] = runtime.model_picks()
         view = runtime.set_storyboard_start(size=SIZE, image=image)
         start_id = view["start"]["id"]

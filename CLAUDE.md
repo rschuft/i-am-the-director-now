@@ -131,7 +131,10 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - "The owner's picks" live in his database (protected): a scratch root has none. There, without picks, each slot takes
   its candidates in case-insensitive name order, so with two transformer overrides the first by name wins (not
   necessarily his). Pick the file by name in the driver (`runtime.set_model_pick("transformer", <file name>)`), switch
-  his plain LoRAs off the same way when the dispatch says so, and record the picks in the run's evidence.
+  his plain LoRAs off the same way when the dispatch says so, and record the picks in the run's evidence. The GPU
+  smokes take those names at run time (`tests/windows_gpu/smoke_picks.py`: `IATDN_SMOKE_TRANSFORMER`,
+  `IATDN_SMOKE_LORAS_OFF`, or a smoke's `--transformer`): never commit the names of the owner's own files; tests,
+  docs and fixtures use made-up names (post-S13 W48b).
 - Image edits can change clothing on their own (the image model's known behaviour). Keep that out of evidence:
   cut sheets to the upper body (`dev/w41_keyframes/analyze.py` `UPPER`), and never test clothing changes.
 - Same seed, prompt and inputs give bit-identical decoded video across processes; compare streams with

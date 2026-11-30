@@ -238,7 +238,7 @@ def test_an_override_lora_of_the_same_name_replaces_the_system_one(site) -> None
 
 def test_an_image_base_folder_in_the_old_overrides_lora_is_no_refused_ltx_lora(site) -> None:  # noqa: F811
     """The L6-noted misleading note: overrides\\lora\\<image base>\\ was reported as a refused LTX LoRA."""
-    folder = site.settings.models_overrides_dir / "lora" / "flux2-klein-4b" / "t2i"
+    folder = site.settings.models_overrides_dir / "lora" / "flux2-klein-4b" / "t2gloss"
     tmo.write_safetensors(folder / "x.safetensors", GOOD)
     gpu = select_bundle(site.settings, "ltx", picks={})
     assert not [s for s in gpu.slots if "flux2-klein-4b" in s.slot]
