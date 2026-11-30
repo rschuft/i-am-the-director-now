@@ -23,7 +23,6 @@ import {
 import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
 import { entryDeleteAction } from "./deleteRules";
-import { holdNote, holdPill } from "./holdRules";
 import { historyKeyframeText } from "./keyframeRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
 import { historyReferencesText } from "./referenceRules";
@@ -575,15 +574,6 @@ function HistoryItem({
           </span>
         )}
         <span className="pill">{pillText(r, snapshot)}</span>
-        {holdPill(r.hold) && (
-          <span
-            className={`pill ${holdPill(r.hold)?.held ? "pill-held" : "pill-unheld"}`}
-            data-testid="history-hold"
-            title={holdNote(r.hold) ?? undefined}
-          >
-            {holdPill(r.hold)?.text}
-          </span>
-        )}
         {r.keyframe && (
           <span className="history-keyframe" data-testid="history-keyframe" title={historyKeyframeText(r.keyframe) ?? undefined}>
             {r.keyframe.url ? (
@@ -641,11 +631,6 @@ function HistoryItem({
         </p>
       )}
       {isDirect(r) && <p className="field-note">Director off: sent to LTX exactly as typed.</p>}
-      {holdNote(r.hold) && (
-        <p className="field-note" data-testid="history-hold-note">
-          {holdNote(r.hold)}
-        </p>
-      )}
       {historyModelLine(r) && (
         <p className="field-note" data-testid="history-model">
           {historyModelLine(r)}

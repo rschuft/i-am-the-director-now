@@ -28,12 +28,11 @@ from i_am_the_director_now.application.storage import DELETE_ACTORS, DELETE_HIST
 from i_am_the_director_now.inference import client as client_module
 from i_am_the_director_now.persistence import migrations, store as store_module
 from i_am_the_director_now.persistence.cast import CastRows
-from i_am_the_director_now.persistence.migrations import MIGRATIONS, SCHEMA_VERSION, Migration, backup_files
+from i_am_the_director_now.persistence.migrations import BASELINE_VERSION, MIGRATIONS, Migration, backup_files, migrate
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.persistence.training import TrainingRows
 from i_am_the_director_now.settings import Settings
 
-from . import schema_undo
 from .test_lora_delete import _client, _trained_actor
 from .test_lora_references import RefRig
 from .test_scene_runtime import GPU
@@ -41,6 +40,23 @@ from .test_startup_launch import REPO, RecordingClient
 
 STARTUP_LOG = "i_am_the_director_now.startup"
 STAMP = "20261128T101500123456Z"
+
+# Post-S13 W48a: the schema is one baseline; these tests run a build with one later additive migration (``NEXT``), so a
+# start that migrates (from the baseline) writes and then removes its backup exactly as a real later migration would.
+NEXT = Migration(BASELINE_VERSION + 1, "test: a later additive column", ("ALTER TABLE preferences ADD COLUMN note TEXT",))
+CURRENT = NEXT.version
+
+
+@pytest.fixture(autouse=True)
+def later_build(monkeypatch) -> None:
+    real_migrate, real_refusal = migrations.migrate, migrations.refusal
+    monkeypatch.setattr(store_module, "migrate", lambda conn, path, clock: real_migrate(conn, path, (*MIGRATIONS, NEXT),
+                                                                                        clock=clock))  # fmt: skip
+    monkeypatch.setattr(store_module, "refusal", lambda path: real_refusal(path, (*MIGRATIONS, NEXT)))
+    monkeypatch.setattr(migrations, "refusal", lambda path, migrations_=None: real_refusal(path, (*MIGRATIONS, NEXT)))
+    monkeypatch.setattr(store_module, "SCHEMA_VERSION", CURRENT)
+    monkeypatch.setattr(migrations, "SCHEMA_VERSION", CURRENT)
+
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -66,16 +82,14 @@ def _launch(settings: Settings, monkeypatch) -> object:
     return runtime_startup.start_scene_runtime(settings)
 
 
-def _database(db: Path, *, level: int = SCHEMA_VERSION, fps: int = 24) -> None:
-    """A database at ``level`` with one preference (the newest migrations undone, as an older build left it)."""
-    store = SqliteSceneStore.open(db, MediaRoots(db.parent / "u", db.parent / "s", db.parent / "p"))
-    store.save_preferences({"fps": fps})
-    store.close()
+def _database(db: Path, *, level: int = CURRENT, fps: int = 24) -> None:
+    """A database at ``level`` (the baseline, or this build's ``CURRENT``) with one preference, as a start left it."""
+    db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db, isolation_level=None)
     try:
-        for version in range(SCHEMA_VERSION, level, -1):
-            for statement in getattr(schema_undo, f"UNDO_V{version}"):
-                conn.execute(statement)
+        conn.execute("PRAGMA journal_mode = WAL")
+        migrate(conn, db, (*MIGRATIONS, NEXT)[: level - BASELINE_VERSION + 1])
+        conn.execute("INSERT INTO preferences (key, value, schema_version) VALUES ('fps', ?, ?)", (str(fps), level))
     finally:
         conn.close()
 
@@ -106,19 +120,19 @@ def test_a_start_that_migrates_deletes_its_backup_once_the_database_passed_its_c
                                                                                       caplog) -> None:  # fmt: skip
     settings = _settings(tmp_path)
     db = settings.state_db_file
-    _database(db, level=SCHEMA_VERSION - 1)
+    _database(db, level=CURRENT - 1)
     with caplog.at_level(logging.INFO, logger=STARTUP_LOG):
         runtime = _launch(settings, monkeypatch)
     try:
         report = runtime.store.migration
-        assert (report.from_version, report.applied) == (SCHEMA_VERSION - 1, (SCHEMA_VERSION,))
-        assert report.backup is not None and report.backup.name.startswith(f"state.sqlite3.v{SCHEMA_VERSION - 1}-")
+        assert (report.from_version, report.applied) == (CURRENT - 1, (CURRENT,))
+        assert report.backup is not None and report.backup.name.startswith(f"state.sqlite3.v{CURRENT - 1}-")
         assert not report.backup.exists() and backup_files(db) == []  # it did its job: gone at this start
-        assert runtime.store.schema_version() == SCHEMA_VERSION and runtime.store.check() is None
+        assert runtime.store.schema_version() == CURRENT and runtime.store.check() is None
         assert runtime.store.load_preferences()["fps"] == 24  # the history came through the migration
     finally:
         runtime.close()
-    assert f"removed 1 database backup(s): the database opened and passed its checks at schema {SCHEMA_VERSION}" \
+    assert f"removed 1 database backup(s): the database opened and passed its checks at schema {CURRENT}" \
         in caplog.text  # fmt: skip
 
 
@@ -126,15 +140,15 @@ def test_a_failing_migration_keeps_the_backup_and_the_log_names_it(tmp_path, mon
     settings = _settings(tmp_path)
     db = settings.state_db_file
     _database(db)
-    broken = Migration(SCHEMA_VERSION + 1, "test: broken", ("CREATE TABLE half (x INTEGER)", "THIS IS NOT SQL"))
-    real = store_module.migrate
-    monkeypatch.setattr(store_module, "migrate", lambda conn, path, clock: real(conn, path, (*MIGRATIONS, broken),
+    broken = Migration(CURRENT + 1, "test: broken", ("CREATE TABLE half (x INTEGER)", "THIS IS NOT SQL"))
+    real = migrations.migrate
+    monkeypatch.setattr(store_module, "migrate", lambda conn, path, clock: real(conn, path, (*MIGRATIONS, NEXT, broken),
                                                                                 clock=clock))  # fmt: skip
     with caplog.at_level(logging.INFO, logger=STARTUP_LOG), pytest.raises(sqlite3.OperationalError):
         _launch(settings, monkeypatch)
     (kept,) = backup_files(db)
-    assert kept.name.startswith(f"state.sqlite3.v{SCHEMA_VERSION}-")
-    assert _level(db) == _level(kept) == SCHEMA_VERSION  # the failed migration changed nothing; the backup is whole
+    assert kept.name.startswith(f"state.sqlite3.v{CURRENT}-")
+    assert _level(db) == _level(kept) == CURRENT  # the failed migration changed nothing; the backup is whole
     assert f"the database could not be opened or migrated: its backup(s) are kept next to it: {kept.name}" in caplog.text
 
 
@@ -143,7 +157,7 @@ def test_a_failing_start_after_the_migration_keeps_the_backup(tmp_path, monkeypa
     stays, because the migrated database was never known good."""
     settings = _settings(tmp_path)
     db = settings.state_db_file
-    _database(db, level=SCHEMA_VERSION - 1)
+    _database(db, level=CURRENT - 1)
 
     def broken_cast(*a, **k):  # noqa: ANN002, ANN003, ANN202
         raise RuntimeError("the cast cannot start")
@@ -152,7 +166,7 @@ def test_a_failing_start_after_the_migration_keeps_the_backup(tmp_path, monkeypa
     with pytest.raises(RuntimeError, match="the cast cannot start"):
         _launch(settings, monkeypatch)
     (kept,) = backup_files(db)
-    assert _level(db) == SCHEMA_VERSION and _level(kept) == SCHEMA_VERSION - 1  # migrated; the way back is kept
+    assert _level(db) == CURRENT and _level(kept) == CURRENT - 1  # migrated; the way back is kept
 
 
 # --- backups an earlier update left -------------------------------------------------------------------------------
@@ -162,9 +176,9 @@ def test_backups_an_earlier_update_left_go_at_a_good_start_and_nothing_else(tmp_
     settings = _settings(tmp_path)
     db = settings.state_db_file
     _database(db)
-    old = [_backup_of(db, SCHEMA_VERSION - 2, "20261101T080000000000Z"),
-           _backup_of(db, SCHEMA_VERSION - 1, "20261120T080000000000Z")]  # fmt: skip
-    others = ["notes.bak", "state.sqlite3.bak", f"other.sqlite3.v{SCHEMA_VERSION}-{STAMP}.bak"]  # not the app's backups
+    old = [_backup_of(db, CURRENT - 2, "20261101T080000000000Z"),
+           _backup_of(db, CURRENT - 1, "20261120T080000000000Z")]  # fmt: skip
+    others = ["notes.bak", "state.sqlite3.bak", f"other.sqlite3.v{CURRENT}-{STAMP}.bak"]  # not the app's backups
     for name in others:
         (db.parent / name).write_bytes(b"mine")
     (db.parent / f"state.sqlite3.v1-{STAMP}.bak.d").mkdir()  # nor a folder
@@ -194,7 +208,7 @@ def test_a_start_whose_database_fails_its_check_keeps_every_backup(tmp_path, mon
     db = settings.state_db_file
     _database(db)
     _break_a_check(db)
-    old = [_backup_of(db, SCHEMA_VERSION - 1)]
+    old = [_backup_of(db, CURRENT - 1)]
     with caplog.at_level(logging.INFO, logger=STARTUP_LOG):
         runtime = _launch(settings, monkeypatch)
     try:
@@ -218,14 +232,14 @@ def test_the_store_check(tmp_path) -> None:
     store = SqliteSceneStore.open(db, roots)
     try:
         assert store.check() is None
-        store._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
-        assert store.check() == (f"the database is at schema {SCHEMA_VERSION - 1} (recorded {SCHEMA_VERSION}), "
-                                 f"not {SCHEMA_VERSION}")  # fmt: skip
-        store._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        kept = _backup_of(db, SCHEMA_VERSION - 1)
-        store._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+        store._conn.execute(f"PRAGMA user_version = {CURRENT - 1}")
+        assert store.check() == (f"the database is at schema {CURRENT - 1} (recorded {CURRENT}), "
+                                 f"not {CURRENT}")  # fmt: skip
+        store._conn.execute(f"PRAGMA user_version = {CURRENT}")
+        kept = _backup_of(db, CURRENT - 1)
+        store._conn.execute(f"PRAGMA user_version = {CURRENT + 1}")
         assert store.settle_backups()[0] == [] and kept.is_file()  # a failed check keeps it
-        store._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        store._conn.execute(f"PRAGMA user_version = {CURRENT}")
         assert store.settle_backups() == ([kept], None) and not kept.exists()
     finally:
         store.close()
@@ -240,14 +254,14 @@ def test_a_restored_backup_starts_and_leaves_no_backup(tmp_path, monkeypatch) ->
     was restored from nor the one this start wrote."""
     settings = _settings(tmp_path)
     db = settings.state_db_file
-    _database(db, level=SCHEMA_VERSION - 1, fps=30)
-    kept = _backup_of(db, SCHEMA_VERSION - 1)  # kept by a start whose check failed
+    _database(db, level=CURRENT - 1, fps=30)
+    kept = _backup_of(db, CURRENT - 1)  # kept by a start whose check failed
     db.unlink()
     _database(db, fps=12)  # the database the failed start left (another history)
     shutil.copyfile(kept, db)  # the restore: the backup copied back over the database
     runtime = _launch(settings, monkeypatch)
     try:
-        assert runtime.store.migration.applied == (SCHEMA_VERSION,) and runtime.store.load_preferences()["fps"] == 30
+        assert runtime.store.migration.applied == (CURRENT,) and runtime.store.load_preferences()["fps"] == 30
         assert backup_files(db) == []
     finally:
         runtime.close()
@@ -262,13 +276,14 @@ def test_the_doctor_names_a_backup_only_when_one_exists(tmp_path) -> None:
     db = settings.state_db_file
     _database(db)
     conn = sqlite3.connect(db)
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")  # a newer version started on it
+    conn.execute("INSERT INTO schema_version VALUES (?, 'a newer build', 'x')", (CURRENT + 1,))
+    conn.execute(f"PRAGMA user_version = {CURRENT + 1}")  # a newer version started on it
     conn.commit()
     conn.close()
     newer = doctor.check_database(ctx)
     assert newer.status == doctor.FAIL and ".bak" not in newer.fix and doctor.NO_BACKUP in newer.fix
     assert newer.fix.startswith("update the app again")
-    kept = _backup_of(db, SCHEMA_VERSION)  # the newer version's start did not pass its checks
+    kept = _backup_of(db, CURRENT)  # the newer version's start did not pass its checks
     newer = doctor.check_database(ctx)
     assert newer.fix.startswith(f"update the app again, or copy the backup {kept.name} over state.sqlite3")
 
@@ -285,7 +300,7 @@ def test_delete_history_removes_the_backups_and_no_longer_keeps_them(tmp_path) -
     p = _places(tmp_path)
     db = p.data / "state.sqlite3"
     _database(db)
-    backups = [_backup_of(db, SCHEMA_VERSION - 1), _backup_of(db, SCHEMA_VERSION - 2, "20261101T080000000000Z")]
+    backups = [_backup_of(db, CURRENT - 1), _backup_of(db, CURRENT - 2, "20261101T080000000000Z")]
     (p.data / "notes.bak").write_bytes(b"mine")
     ctx = Context(jobs={}, actors={}, bound=frozenset())
     category = {c["id"]: c for c in storage.measure(p, scenes=0)}["database-backups"]
@@ -306,7 +321,7 @@ def test_delete_history_waits_with_the_backups_too(tmp_path) -> None:
     p = _places(tmp_path)
     db = p.data / "state.sqlite3"
     _database(db)
-    kept = _backup_of(db, SCHEMA_VERSION - 1)
+    kept = _backup_of(db, CURRENT - 1)
     ctx = Context(jobs={}, actors={}, bound=frozenset(), history_busy="Wait until the render finishes.")
     report = storage.run(DELETE_HISTORY, p, ctx)
     assert report["blocked"] == "Wait until the render finishes." and report["removed"] == 0 and kept.is_file()

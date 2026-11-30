@@ -65,8 +65,8 @@ What it owns:
   revision takes the set as it is when the revision is submitted (a later change applies from the next
   one) and records it (``SessionRecord.references``), marking a set that differs from the previous
   revision's as a user-supplied change; the director describes the references for the scene's
-  appearance, and a render's job carries them for the worker request's optional ``references`` key
-  (which the worker ignores). No references: the starting image is the implicit
+  appearance, and a render's job carries them for its bundle (their actors' identity LoRAs; the images are not
+  sent to the worker). No references: the starting image is the implicit
   reference 1 and everything is exactly as before.
 * **Identity LoRA bindings** (:mod:`.lora_bindings`). A subject reference may be bound to an
   identity LoRA the launch loaded (``CoordinatorConfig.identity_loras``); the binding is part of the

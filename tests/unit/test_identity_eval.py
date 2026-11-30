@@ -140,17 +140,6 @@ def test_protocol_revision_widens_only_the_portrait_opening_and_freezes_the_fals
     assert P.FALSIFIERS == {"scarf_neck_red_min": 0.15, "camera_face_ratio_max": 0.85}
 
 
-def test_the_chain_size_option_takes_two_stage_sizes_only() -> None:
-    import argparse
-
-    from identity_eval.run_chain import parse_size
-
-    assert parse_size("1536x896") == (1536, 896) and parse_size("768X448") == (768, 448)
-    for bad in ("1280x720", "1280", "x704", "0x64", "-64x64", "1280x704x2"):
-        with pytest.raises(argparse.ArgumentTypeError):
-            parse_size(bad)
-
-
 def test_the_scarf_falsifier_reads_the_neck_band() -> None:
     from identity_eval.score_run import red_fraction
 

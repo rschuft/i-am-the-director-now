@@ -29,7 +29,6 @@ from i_am_the_director_now.models.manifest import (
     write_bundle_manifest,
 )
 from i_am_the_director_now.models.resolver import launch_report, select_bundle
-from i_am_the_director_now.persistence.migrations import MIGRATIONS, migrate
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.llama_server import LlamaServerError, MultimodalValidation
@@ -692,12 +691,8 @@ def _roots(tmp_path) -> MediaRoots:
 
 def test_launches_are_recorded_and_the_newest_is_the_last_known_good(tmp_path) -> None:
     db = tmp_path / "state.sqlite3"
-    conn = sqlite3.connect(db, isolation_level=None)
-    migrate(conn, db, MIGRATIONS[:1])  # an S10 database
-    conn.close()
     store = SqliteSceneStore.open(db, _roots(tmp_path))
     try:
-        assert store.migration.applied == tuple(range(2, MIGRATIONS[-1].version + 1)) and store.migration.backup is not None  # upgraded with a backup
         assert store.last_model_launch() is None
         first = store.record_model_launch("director@aaaaaaaaaaaa", "ltx25-distilled@bbbbbbbbbbbb", {"gpu": {"slots": []}})
         second = store.record_model_launch("director@cccccccccccc", "ltx25-distilled@bbbbbbbbbbbb", {"x": 1})

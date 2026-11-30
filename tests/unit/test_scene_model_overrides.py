@@ -62,7 +62,7 @@ def _shown_model(scene: dict) -> dict:
     return next(r for r in scene["revisions"] if r["kind"] in ("seeded_opening", "literal_anchor"))["scene_model"]
 
 
-def test_a_scene_without_ingredients_renders_on_the_users_overrides_and_its_record_lists_them(models, tmp_path) -> None:  # noqa: ANN001
+def test_a_scene_renders_on_the_users_overrides_and_its_record_lists_them(models, tmp_path) -> None:  # noqa: ANN001
     """Part 1 of W25: the recorded bundle is the selection WITH the overrides and the render used it (wording only)."""
     _text_encoder(models)
     _plain_lora(models)
@@ -73,7 +73,7 @@ def test_a_scene_without_ingredients_renders_on_the_users_overrides_and_its_reco
     try:
         opening, shown = _scene(rig)
         record = scene_models.SceneModel.from_json(rt.store.session(opening.epoch).model)
-        assert record.bundle_id == with_overrides.bundle_id == rig.launch.bundle_id and not record.ingredients
+        assert record.bundle_id == with_overrides.bundle_id == rig.launch.bundle_id
         # The render: the scene's bundle with the LoRAs given to no actor fused (L1b), its files the overrides.
         sent = rig.request(opening.revision).model_bundle_id
         assert lora_bindings.cast_of(rig.launch.options.cast_bundles, sent)[0] == record.bundle_id
@@ -88,7 +88,7 @@ def test_a_scene_without_ingredients_renders_on_the_users_overrides_and_its_reco
     model = _shown_model(shown)
     assert model["overrides_text"] == LISTED and model["video_model"] == "ltx-2.5"
     assert [(p["label"], p["name"]) for p in model["overrides"]] == [("Text encoder", TE_NAME), ("Video LoRA", LORA_NAME)]
-    assert model["bundle_id"] == record.bundle_id and model["note"] is None
+    assert model["bundle_id"] == record.bundle_id and "note" not in model
     # The same labels as Settings > Models' rows.
     assert miu.part_label("text_encoder") == miu.ROLE_LABELS["text_encoder"]
     assert miu.part_label("lora:video") == miu.PLAIN_LORA and f"{miu.PLAIN_LORA} {LORA_NAME}" == "Video LoRA sunbeam-2-base"
@@ -107,16 +107,14 @@ def test_a_scene_without_overrides_records_none(models, tmp_path) -> None:  # no
     assert _shown_model(shown)["overrides_text"] == "" and _shown_model(shown)["overrides"] == []
 
 
-def test_a_scene_of_an_earlier_build_names_no_model_and_stays_as_stored(models, tmp_path) -> None:  # noqa: ANN001
-    """An earlier build's record (no override list) is read as it is stored (never rewritten) and claims nothing: its
-    notice names no model files (W26, the Owner clears his history: no special wording for old scenes)."""
+def test_a_record_without_its_parts_names_no_model_and_stays_as_stored(models, tmp_path) -> None:  # noqa: ANN001
+    """A record without an override list is read as it is stored (never rewritten) and claims nothing (W26)."""
     _text_encoder(models)
     rig = StrengthRig(tmp_path / "rig", models)
     rt = rig.start()
     try:
         opening = rig.published(rt.submit_seed(rig.image, SEED))
-        old = {"bundle_id": rig.launch.bundle_id, "model": "default", "ingredients": False, "wanted": True,
-               "reason": NOT_INSTALLED}  # fmt: skip
+        old = {"bundle_id": rig.launch.bundle_id}
         assert rt.store.set_scene_model(opening.epoch, old)
         with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
             assert c.get("/").status_code == 200
@@ -126,45 +124,31 @@ def test_a_scene_of_an_earlier_build_names_no_model_and_stays_as_stored(models, 
         rt.close()
     model = _shown_model(shown)
     assert model["overrides"] is None and model["overrides_text"] is None and model["video_model"] is None
-    assert model["note"] == f"{scene_models.RELEASED_PREFIX}: {NOT_INSTALLED}."
-    assert "default" not in model["note"] and "overrides" not in model["note"] and "rendered on" not in model["note"]
     assert model["bundle_id"] == rig.launch.bundle_id  # the id stays for the history's Details
 
 
 def test_a_lora_downloaded_with_the_app_is_no_override() -> None:
-    sheet = SimpleNamespace(id="ic-lora-ingredients", kind="reference-sheet")
-    own = SimpleNamespace(id="sheet-of-mine", kind="reference-sheet")
-    bundle = SimpleNamespace(identity=(), loras=(sheet, own), model=None, slots=(
-        SimpleNamespace(slot="lora/ltx-2.5/ic-lora-ingredients", status="selected", source="system"),
-        SimpleNamespace(slot="lora/ltx-2.5/sheet-of-mine", status="selected", source="override")))  # fmt: skip
-    assert miu.scene_parts(bundle) == ("ltx-2.5", (("lora:reference-sheet", "sheet-of-mine"),))
-    assert miu.part_label("lora:reference-sheet") == miu.KIND_LABELS["reference-sheet"] == "Ingredients IC-LoRA"
+    system = SimpleNamespace(id="shipped", kind="identity")
+    own = SimpleNamespace(id="actor-of-mine", kind="identity")
+    bundle = SimpleNamespace(identity=(), loras=(system, own), model=None, slots=(
+        SimpleNamespace(slot="lora/ltx-2.5/shipped", status="selected", source="system"),
+        SimpleNamespace(slot="lora/ltx-2.5/actor-of-mine", status="selected", source="override")))  # fmt: skip
+    assert miu.scene_parts(bundle) == ("ltx-2.5", (("lora:identity", "actor-of-mine"),))
+    assert miu.part_label("lora:identity") == miu.KIND_LABELS["identity"] == "Actor LoRA"
+    assert miu.KIND_LABELS == {"identity": "Actor LoRA"}  # W48a: the removed kinds are no labels any more
 
 
-# An earlier build's reason (I8), as its records hold it.
-NOT_INSTALLED = "the official LTX transformer is not installed or does not verify"
-
-
-def test_the_record_round_trips_and_its_notes_never_call_overrides_default() -> None:
+def test_the_record_round_trips_and_never_calls_overrides_default() -> None:
     gpu = "ltx25-distilled@0123456789ab"
-    plain = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, video_model="ltx-2.5", overrides=PARTS)
-    none = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, video_model="ltx-2.5", overrides=())
-    released = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, True, NOT_INSTALLED, "ltx-2.5", PARTS)
-    official = scene_models.SceneModel(gpu, scene_models.OFFICIAL, True, True, None, "ltx-2.5", PARTS)
-    for model in (plain, none, released, official):
+    plain = scene_models.SceneModel(gpu, video_model="ltx-2.5", overrides=PARTS)
+    none = scene_models.SceneModel(gpu, video_model="ltx-2.5", overrides=())
+    for model in (plain, none):
         assert scene_models.SceneModel.from_json(model.to_json()) == model
     assert scene_models.overrides_text(plain) == LISTED and scene_models.overrides_text(none) == ""
-    assert scene_models.note(plain) is None and scene_models.note(none) is None
-    assert scene_models.note(released) == (f"{scene_models.RELEASED_PREFIX}: {NOT_INSTALLED}. It rendered "
-                                           f"on ltx-2.5 with your overrides: {LISTED}.")  # fmt: skip
-    assert scene_models.note(scene_models.SceneModel(gpu, scene_models.DEFAULT, False, True, "why", "ltx-2.5", ())) == (
-        f"{scene_models.RELEASED_PREFIX}: why. It rendered on the default model (ltx-2.5, no overrides).")
-    assert scene_models.note(official) == f"{scene_models.OFFICIAL_NOTE} It kept your overrides: {LISTED}."
-    # An earlier build's record: nothing listed (None, not an empty list), nothing claimed; an unreadable list too.
-    old = {"bundle_id": gpu, "model": "default", "ingredients": False, "wanted": False, "reason": None}
+    # A record without its parts: nothing listed (None, not an empty list), nothing claimed; an unreadable list too.
+    old = {"bundle_id": gpu}
     assert scene_models.SceneModel.from_json(old).overrides is None
     assert scene_models.SceneModel.from_json({**old, "overrides": [{"kind": 1}]}).overrides is None
     assert scene_models.SceneModel.from_json(old).to_json() == old  # stored again unchanged
     assert scene_models.in_sentence("LTX transformer") == "LTX transformer"
-    assert scene_models.in_sentence("Video VAE") == "video VAE" and scene_models.in_sentence("Ingredients IC-LoRA") == (
-        "Ingredients IC-LoRA")  # fmt: skip
+    assert scene_models.in_sentence("Video VAE") == "video VAE"

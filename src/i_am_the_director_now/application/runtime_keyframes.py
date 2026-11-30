@@ -678,7 +678,7 @@ class KeyframesMixin:
         with self._lock:
             if chosen.bundle_id != self.snapshot().gpu_bundle_id or applied:
                 self._deliver(GpuBundleRequested(
-                    chosen.bundle_id, f"keyframe preview of the next scene ({chosen.model} model)", self._clock(),
+                    chosen.bundle_id, "keyframe preview of the next scene (default model)", self._clock(),
                     tuple(self.identity_loras) if applied else None, self._cast_bundles_now() if applied else None))  # fmt: skip
 
     def _direct_preview(self, job: _KeyframeJob) -> None:
@@ -745,12 +745,8 @@ class KeyframesMixin:
             common: dict[str, Any] = dict(job_id=spec.job_id, revision=0, model_bundle_id=spec.gpu_bundle_id,
                                           prompt=spec.prompt, seed=spec.seed, output_dir=os.path.realpath(folder),
                                           width=job.width, height=job.height, fps=spec.profile.fps)  # fmt: skip
-            sent, _ = self._verified_references(spec.references)
             # W45 (F1): what the render reads besides its start is kept until it is done too.
-            self._hold_keyframe(job, *(r.path for r in spec.references),
-                                None if spec.reference is None else spec.reference.path)  # fmt: skip
-            if sent:
-                common["references"] = sent
+            self._hold_keyframe(job, None if spec.reference is None else spec.reference.path)
             image = str(job.base_path)
             as_opening = job.opening or job.approximate
             choice = None if as_opening else self.media.motion_prefix(Path(image), str(job.base_sha256))

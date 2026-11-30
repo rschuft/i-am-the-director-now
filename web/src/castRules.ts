@@ -382,22 +382,9 @@ export function orphanLoraText(l: { name: string | null; restore_name: string; r
   return `Restore actor recreates ${who}, ${photo}, the LoRA bound.${note}`;
 }
 
-/** What the tile of a photo made by the LoRA says about training (a LoRA is never trained on its own
- * output). */
-export const PORTRAIT_NOT_TRAINED = "Not used for training (made by the LoRA)";
-
-/** The training set's count line ("9 photos ready · 8 needed"), saying how many photos made by the LoRA
- * are left out. */
-export function trainingSetText(set: { ready: number; needed: number; good: number; portraits?: number }): string {
-  const parts = [`${set.ready} photo${set.ready === 1 ? "" : "s"} ready · ${set.needed} needed${set.ready >= set.good ? "" : ` · ${set.good}+ recommended`}`];
-  const n = set.portraits ?? 0;
-  if (n > 0) parts.push(`${n} made by the LoRA not counted`);
-  return parts.join(" · ");
-}
-
-/** The text a photo made by the LoRA (P1's withdrawn portrait) carries in the Cast. */
-export function portraitPhotoText(portrait: { lora_id: string } | null | undefined): string | null {
-  return portrait ? `Made by LoRA ${portrait.lora_id}` : null;
+/** The training set's count line ("9 photos ready · 8 needed"). */
+export function trainingSetText(set: { ready: number; needed: number; good: number }): string {
+  return `${set.ready} photo${set.ready === 1 ? "" : "s"} ready · ${set.needed} needed${set.ready >= set.good ? "" : ` · ${set.good}+ recommended`}`;
 }
 
 // --- layout and the training result ---------------------------------------------------

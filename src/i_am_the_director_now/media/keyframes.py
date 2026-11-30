@@ -9,13 +9,13 @@
   renders it again), and while the page holds it unsent (this launch); otherwise the media collector removes it.
 * ``<job id>\\keyframe.png`` + ``keyframe.json`` - the keyframe a render was guided by, copied there when the render
   starts (its record names the request's source and hashes). It lives exactly as long as its segment's media (the S12
-  lease and GC rules decide those, as for the end-frame hold's stills): :meth:`KeyframeFiles.prune_jobs` removes a
+  lease and GC rules decide those): :meth:`KeyframeFiles.prune_jobs` removes a
   folder whose job has neither a published bundle nor staging any more, and never one of a job in flight.
 * ``previews\\<p_id>\\preview.mp4`` - an unheld render of a typed action from the real start, never published; kept
   until the direction is submitted or discarded (and never past a scene change or the app's stop).
 * ``work\\<id>\\`` - the image model's job files of one edit or load (removed when it ends). An in-flight work folder
-  is registered (:meth:`work_dir`) and never removed by a prune (W40 found the end-frame hold's ``HoldStills.prune``
-  deleting an in-flight klein folder under ``media\\holds``: the klein load's folder there was not a live job).
+  is registered (:meth:`work_dir`) and never removed by a prune (W40 found an earlier prune deleting an in-flight
+  klein folder that was not a live job's).
 
 None of these files is ever an anchor, a reference or part of a published bundle.
 """

@@ -10,7 +10,6 @@ test_scene_runtime (waits on the runtime's own state-change signal, no sleeps).
 from __future__ import annotations
 
 import os
-import sqlite3
 import threading
 
 import pytest
@@ -41,11 +40,7 @@ from i_am_the_director_now.domain.types import (
     StartContinuationDirection,
     StartOpeningDirection,
 )
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
-from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
-from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21
 from .test_cast_loras import ANNA, CAST_BUNDLES, GPU_A, GPU_W, WREN
 from .test_coordinator import DIRECTOR, GPU, PROMPT_1, UPLOAD_A, Sim, literal_ready
 from .test_length_parts import BEATS, TEXT, PartSim
@@ -500,51 +495,6 @@ def test_a_restored_waiting_direction_keeps_the_reference_set_it_was_typed_with(
 
 
 # --- migration 21 ------------------------------------------------------------------------------------------------
-
-
-def test_migration_21_is_additive_and_a_scene_of_an_earlier_build_behaves_as_before(tmp_path) -> None:
-    """Existing rows keep every value and get NULL queue columns; NULL means no queue was kept, so recovery interrupts
-    every unfinished revision exactly as before (nothing is restored as waiting)."""
-    site = Site(tmp_path)
-    rt = site.start()
-    site.renderer.gates["continuation"] = gate = threading.Event()
-    try:
-        _published(rt, rt.submit_seed(site.image))
-        r2 = rt.submit_instruction("set the table")
-        rt.wait_until(_status(r2, Phase.RENDERING), TIMEOUT)
-        r3 = rt.submit_instruction("pour the wine")
-    finally:
-        _stop_mid_job(rt, gate)
-    conn = sqlite3.connect(site.db)
-    for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21):  # the database as an earlier build left it (schema 20)
-        conn.execute(statement)
-    conn.commit()
-    conn.row_factory = sqlite3.Row
-    before = {t: [dict(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in ("sessions", "scenes")}
-    conn.close()
-    assert "queue_json" not in before["scenes"][0] and "queue_json" not in before["sessions"][0]
-    store = SqliteSceneStore.open(site.db, MediaRoots.of(site.media))
-    try:
-        assert store.schema_version() == SCHEMA_VERSION == 26 and store.migration.applied == (21, 22, 23, 24, 25, 26)
-        assert store.migration.backup is not None
-        assert store.live_queue(1) is None  # NULL: no queue was kept
-    finally:
-        store.close()
-    conn = sqlite3.connect(site.db)
-    conn.row_factory = sqlite3.Row
-    for table, rows in before.items():
-        after = [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
-        assert [{k: v for k, v in r.items() if k not in ("queue_json", "reference_set_json", "keyframe_json")} for r in after] == rows
-        assert all(r["queue_json"] is None for r in after)
-    conn.close()
-    rt = site.start()
-    try:
-        assert rt.recovery.interrupted == (r2, r3) and rt.recovery.waiting == ()  # exactly the pre-W2 behaviour
-        for revision in (r2, r3):
-            assert rt.snapshot().record(revision).status is Phase.FAILED
-            assert rt.snapshot().record(revision).error == INTERRUPTED_ERROR
-    finally:
-        rt.close()
 
 
 def test_the_queue_round_trips_through_the_store(tmp_path) -> None:

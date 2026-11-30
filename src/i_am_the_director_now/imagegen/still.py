@@ -12,11 +12,11 @@ The image-edit backend is the one the starting images use (``imagegen/detect.py`
 (``dev/anchor_am/RESULTS.md`` M2) while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. (Qwen-Image-Edit
 was removed in W37.)
 
-**The edit** (:func:`plan`): the scene's hold reference (``domain/end_hold.py``) as image 1, DC's edit prompt with the
+**The edit** (:func:`plan`): the picture to edit as image 1, DC's edit prompt with the
 director's end-state clause (:data:`EDIT_PROMPT`, AM's klein wording), the klein recipe (4 steps, guidance 1.0,
 ``imagegen/recipe.py``), at about one megapixel with the scene's aspect (:func:`edit_size`: 1344x784 for 768x448),
 seeded with the render's own seed. The output is then normalized like an upload to the scene's size
-(``media/hold_stills.py``) and guides the render's last frame.
+(``media/keyframes.py``) and guides the render's last frame.
 
 **Memory custody** (the Owner's 2026-11-23 approval: the image model may share the RTX 5090 during a held scene when it
 fits safely). Before the model is loaded: host RAM available must exceed the app's 6 GiB floor plus klein's load
@@ -126,8 +126,14 @@ ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX 
              f"slice. To edit keyframes, install {detect.KLEIN_LABEL}: {detect.KLEIN_DOWNLOAD}.")  # fmt: skip
 
 
+# Why no edit can be made now (:class:`StillUnavailable` ``code``).
+NO_IMAGE_MODEL = "no_image_model"  # no image model that can make the edit beside the LTX worker is installed
+MEMORY = "memory"  # it does not fit in memory beside the render right now
+
+
 class StillUnavailable(Exception):
-    """No still now (nothing loaded or a model refused to load); ``code`` is an ``end_hold`` release reason."""
+    """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL` or
+    :data:`MEMORY`."""
 
     def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None) -> None:
         super().__init__(message)
@@ -381,11 +387,10 @@ class KleinStills:
 
     def make(self, job: StillJob, *, keep_resident: bool) -> StillOutcome:
         """Make ``job``'s end still (raises :class:`StillUnavailable` / :class:`StillFailed`)."""
-        from i_am_the_director_now.domain import end_hold
 
         chosen, note = self.selection()
         if chosen is None:
-            raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
+            raise StillUnavailable(NO_IMAGE_MODEL, note)
         with self._lock:
             output = job.work_dir / "edit.png"
             sample = recipe.sampling(FAMILY, None if chosen.fast is None else chosen.fast.steps)
@@ -401,11 +406,10 @@ class KleinStills:
         the same memory checks and residency rule as a still for a scene of ``width`` x ``height``; it stays resident
         only when that rule allows. Already resident: nothing to do. Raises :class:`StillUnavailable` /
         :class:`StillFailed`."""
-        from i_am_the_director_now.domain import end_hold
 
         chosen, note = self.selection()
         if chosen is None:
-            raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
+            raise StillUnavailable(NO_IMAGE_MODEL, note)
         model = chosen.model
         with self._lock:
             loras = recipe.job_loras(chosen)
@@ -421,7 +425,6 @@ class KleinStills:
              keep_resident: bool) -> StillOutcome:  # fmt: skip
         """One driver job (its views; none for a preload) under the memory checks and the residency rule; call with
         the lock held. A resident klein fused with another LoRA set is stopped first and loaded again."""
-        from i_am_the_director_now.domain import end_hold
 
         model = chosen.model
         loras = recipe.job_loras(chosen)
@@ -439,7 +442,7 @@ class KleinStills:
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
                                    "host_need_gib": need, "was_resident": loaded}  # fmt: skip
         if avail is not None and avail < need:
-            raise StillUnavailable(end_hold.MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
+            raise StillUnavailable(MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
                                    figures)  # fmt: skip
         work_dir.mkdir(parents=True, exist_ok=True)
         body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "scheduler": sample["scheduler"], "views": views,
@@ -464,7 +467,7 @@ class KleinStills:
                         if result.get(k) is not None})  # fmt: skip
         if result.get("no_fit"):
             self._stop("it does not fit on the device")
-            raise StillUnavailable(end_hold.MEMORY, f"VRAM: {result.get('free_gib_before')} GiB free, klein needs "
+            raise StillUnavailable(MEMORY, f"VRAM: {result.get('free_gib_before')} GiB free, klein needs "
                                    f"{KLEIN_LOAD_PEAK_GIB} + {HEADROOM_GIB} GiB headroom", figures)  # fmt: skip
         if not result.get("ok"):
             self._stop("the still job failed")

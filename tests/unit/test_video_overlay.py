@@ -303,11 +303,9 @@ def test_under_a_state_root_a_trained_lora_is_shown_below_it_never_as_an_absolut
         r"<state>\models\overrides\video\ltx-2.5\trained\actor_x-1"  # fmt: skip
 
 
-def test_an_msr_reference_adapter_or_an_ic_lora_reference_sheet_is_a_refused_row(site) -> None:  # noqa: F811
-    """W37 / W49: an IC-LoRA reference sheet (Ingredients) and the MSR reference adapter are refused, never loaded or
-    fused; Settings shows each as a refused row with its reason."""
-    from i_am_the_director_now.models.lora import RETIRED_IC_LORA
-
+def test_a_lora_of_a_removed_kind_is_a_refused_row(site) -> None:  # noqa: F811
+    """A manifest naming a kind the app no longer has (the reference-sheet IC-LoRA, W37; the MSR reference adapter,
+    W49) is refused, never loaded or fused; Settings shows each as a refused row with its reason."""
     move_to_new_layout(site)
     models = models_of(site)
     sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "ic-lora-ingredients", "reference-sheet")
@@ -316,7 +314,7 @@ def test_an_msr_reference_adapter_or_an_ic_lora_reference_sheet_is_a_refused_row
     rows = _video_rows(site, plain)
     assert rows["refused:lora/ltx-2.5/licon-msr"]["state"] == "refused"
     refused = slot(plain, "lora/ltx-2.5/ic-lora-ingredients")
-    assert refused.status == "rejected" and RETIRED_IC_LORA in refused.reason
+    assert refused.status == "rejected" and "kind 'reference-sheet' is not one of identity" in refused.reason
     assert plain.loras == () and plain.cast_loras == ()
 
 

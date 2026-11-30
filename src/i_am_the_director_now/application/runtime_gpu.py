@@ -446,7 +446,7 @@ class GpuOwner:
         self.set_activity(GPU_LOADING_IMAGE)
         try:
             # W41: the load's work folder lives under keyframes\work, registered in flight: the collector never
-            # removes it mid-load (before, it sat under media\holds, where HoldStills.prune took it for a dead job).
+            # removes it mid-load (before, it sat where a prune took it for a dead job's).
             made = stills.preload(width, height, self._work_dir(job_id))
             row.update(residency=made.residency, load_s=made.load_s, figures=made.figures,
                        ms=round((self._clock() - started) * 1000.0, 1))  # fmt: skip

@@ -48,10 +48,7 @@ ROLE_LABELS = {
     "transformer": "LTX transformer", "text_encoder": "Text encoder", "video_vae": "Video VAE",
     "audio_vae": "Audio VAE", "spatial_upscaler": "Spatial upscaler",
 }  # fmt: skip
-# "reference-sheet": the Ingredients IC-LoRA (removed in W37), kept only to name it in an earlier scene's record.
-# "reference-adapter": the MSR reference adapter (removed in W49), kept likewise.
-KIND_LABELS = {"reference-sheet": "Ingredients IC-LoRA", "reference-adapter": "MSR reference adapter",
-               "identity": "Actor LoRA"}  # fmt: skip
+KIND_LABELS = {"identity": "Actor LoRA"}
 ORDER_NOTE = ("With no pick, a model file is chosen automatically: your files first, then the official ones, "
               f"each in {picks_module.ORDER_RULE}, and 4-bit NVFP4 files last (one is used when you pick it, or "
               "when nothing else is there); image-edit models by Fit's family order (Qwen-Image-Edit, then FLUX.2 "

@@ -173,23 +173,6 @@ def test_limits_two_identity_four_in_all(site) -> None:
     assert recipe.LORA_MAX == 4 and recipe.LORA_MAX_PER_KIND == {"identity": 2}
 
 
-def test_an_ic_lora_reference_sheet_is_refused_and_never_fused(site) -> None:
-    """Post-S13 W37 removed identity hold through the IC-LoRA Ingredients: such a LoRA (a manifest kind
-    "reference-sheet", or Lightricks' header metadata) is refused with the reason, never loaded, so never fused into
-    every render as a plain video LoRA would be; the bundles keep the ids they have without the folder."""
-    from i_am_the_director_now.models.lora import RETIRED_IC_LORA
-
-    empty = select_bundle(site.settings, "ltx").bundle_id
-    add_lora(site, "sheet", kind="reference-sheet", strength=1.0)
-    tmo.write_safetensors(site.slot("lora") / "ic" / "ic.safetensors", GOOD, metadata={"reference_downscale_factor": "1"})
-    plain = select_bundle(site.settings, "ltx")
-    assert plain.bundle_id == empty and plain.loras == () and plain.cast_loras == ()
-    reports = lora_reports(plain)
-    assert reports["lora/sheet"].status == "rejected" and RETIRED_IC_LORA in reports["lora/sheet"].reason
-    assert reports["lora/ic"].status == "rejected" and RETIRED_IC_LORA in reports["lora/ic"].reason
-    assert "reference_sheet" not in plain.to_json()
-
-
 def test_a_disabled_slot_is_ignored_and_keeps_the_empty_slot_id(site) -> None:
     empty = select_bundle(site.settings, "ltx").bundle_id
     add_lora(site, "me")

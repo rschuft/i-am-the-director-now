@@ -48,7 +48,7 @@ def test_a_lora_of_no_declared_role_is_fused_into_every_bundle_and_is_no_actors(
     gpu = select_bundle(site.settings, "ltx")
     sunbeam = next(lo for lo in gpu.loras if lo.id == "sunbeam")
     assert ml.plain_lora(sunbeam) and not ml.actor_lora(sunbeam) and sunbeam.kind == "identity"  # recorded as before
-    assert dict(sunbeam.detected)["kind"] == "LoRA factor pairs only, no reference metadata, no role declared"
+    assert dict(sunbeam.detected)["kind"] == "LoRA factor pairs only, no role declared"
     assert [lo.id for lo in gpu.cast_loras] == ["anna"] and ml.actor_lora(gpu.cast_loras[0])
     assert [lo.id for lo in identity_loras_of(gpu)] == ["anna"]  # what the Cast and the reference slots offer
     report = next(r for r in gpu.slots if r.slot.endswith("/sunbeam"))

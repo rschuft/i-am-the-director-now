@@ -153,7 +153,6 @@ class _Revision:
     ref_images: tuple[ReferenceImage, ...] = ()  # its usable user-supplied images (slot order)
     appearance_references: str | None = None  # the set the director composed the appearance from
     recipe: dict[str, Any] | None = None  # the render recipe record
-    hold_requested: bool | None = None  # an earlier build's hold toggle (H1; never set now, kept as read)
     keyframe: dict[str, Any] | None = None  # the direction's end keyframe as submitted (W41)
     slot: int | None = None  # a redo's segment slot (None: its own slot)
     redo: dict[str, Any] | None = None  # how the redo was made (RedoSpec.record())
@@ -192,7 +191,6 @@ class _Revision:
             prompts=dict(self.prompts) or None,
             references=self.references,
             recipe=self.recipe,
-            hold_requested=self.hold_requested,
             keyframe=None if self.keyframe is None else dict(self.keyframe),
             slot=self.slot,
             redo=self.redo,
@@ -213,7 +211,7 @@ class _Revision:
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
-            recipe=r.recipe, hold_requested=r.hold_requested, keyframe=r.keyframe, slot=r.slot, redo=r.redo,
+            recipe=r.recipe, keyframe=r.keyframe, slot=r.slot, redo=r.redo,
             part=r.part,
             appearance_people=r.appearance_people, queue=r.queue,
         )  # fmt: skip

@@ -47,8 +47,6 @@ export interface RevisionView {
   size?: Size;
   prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
   references?: RevisionReferences | null; // its effective reference set; null: an earlier build's
-  hold_requested?: boolean | null; // an earlier build's Preserve styling toggle (H1), as recorded
-  hold?: RenderHold | null; // what an earlier build's render did about it (held, or released and why)
   keyframe?: RevisionKeyframe | null; // W41: the end keyframe it was sent with (its thumbnail once rendered)
   slot?: number; // the segment slot it belongs to (its own revision unless it is a redo)
   redo?: RedoRecord | null; // how a redo made this take (null: not a redo)
@@ -116,13 +114,8 @@ export interface SegmentLengthSetting {
 /** The GPU bundle a scene renders on, chosen when it starts. */
 export interface SceneModelView {
   bundle_id: string;
-  model: "default" | "official"; // "official": an earlier build's scene that used Ingredients (removed in W37)
-  ingredients: boolean; // an earlier build's: the scene used Ingredients (on the official LTX transformer)
-  wanted: boolean; // an earlier build's: Ingredients was on when the scene started
-  reason: string | null; // an earlier build's: why a wanted Ingredients was released
-  note: string | null; // what the page says about it (null: nothing, the scene's usual model as always)
   // W25: what the bundle was made of when the scene started, in Settings > Models' names. null (or absent): the
-  // scene's record does not say (an earlier build's scene).
+  // scene's record does not say.
   video_model?: string | null; // the video model whose parts it renders ("ltx-2.5")
   overrides?: SceneModelPart[] | null; // the user's own files it included ([]: none)
   overrides_text?: string | null; // the same as one plain list ("text encoder my-te.safetensors, video LoRA x")
@@ -171,24 +164,11 @@ export interface RedoInfo {
   tail_frames: number;
 }
 
-/** What one render of an earlier build did about the end-frame hold (H1, superseded by W41's keyframes). */
-export interface RenderHold {
-  requested: boolean;
-  held: boolean;
-  reason: string | null; // the release reason code; null when held
-  reason_text: string | null;
-  detail?: string | null;
-  end_state?: string | null; // the director's end-state sentence
-  reference?: { source: "start" | "anchor"; revision: number | null; note: string } | null;
-  residency?: "resident" | "unload" | null;
-}
-
 /** A revision's effective reference set, as its session record keeps it. */
 export interface RevisionReferences {
   source: "user" | "implicit";
   set_sha256: string;
   change: "user_supplied" | null;
-  attached: boolean;
   slots: {
     slot: number;
     ref_id: string;

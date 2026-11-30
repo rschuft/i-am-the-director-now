@@ -1,9 +1,8 @@
 """LoRA auto-detection (post-S13 L1a): the manifest became optional; kind, base model and trigger come from the header.
 
-Synthetic header-only files (tests/unit/test_lora_slot.py's tiny transformer): kohya identity metadata, an MSR slot
-embedding (refused since W49 removed the MSR reference adapter) and Lightricks' IC-LoRA metadata (the keys the real Ingredients 0.9 header carries:
-``reference_downscale_factor`` and ``model_version``). The Owner's override folders are never written: detections are
-recorded in the app's database.
+Synthetic header-only files (tests/unit/test_lora_slot.py's tiny transformer): kohya identity metadata and an MSR slot
+embedding (refused since W49 removed the MSR reference adapter). The Owner's override folders are never written:
+detections are recorded in the app's database.
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ SLOT = {f"diffusion_model.reference_slot_embedding.{n}": ("F32", s) for n, s in
          ("net.2.bias", [128]))}  # fmt: skip
 KOHYA = {"ss_tag_frequency": json.dumps({"10_ohwx woman": {"ohwx woman": 24, "smiling": 7, "outdoors": 3}}),
          "ss_base_model_version": "ltx2.5", "ss_dataset_dirs": json.dumps({"10_ohwx woman": {"n_repeats": 10}})}  # fmt: skip
-INGREDIENTS = {"reference_downscale_factor": "1", "model_version": "2.5", "license": "LTX-2.x Community License"}
 
 
 def _file(site, name: str, tensors: dict, metadata: dict | None = None, folder: bool = True) -> Path:
@@ -69,12 +67,7 @@ def test_detect_reads_kind_base_model_and_trigger_from_the_header(tmp_path) -> N
                                                         metadata={"reference_slot_embedding_dim": "128"}))  # fmt: skip
     with pytest.raises(ml.LoraRejected, match="5 non-LoRA tensor"):  # W49: the MSR adapter is no LoRA kind any more
         ml.detect(msr)
-    sheet = read_safetensors_header(tmo.write_safetensors(tmp_path / "i.safetensors", GOOD, metadata=INGREDIENTS))
-    with pytest.raises(ml.LoraRejected, match="IC-LoRA reference sheet"):  # W37: Ingredients is refused, never loaded
-        ml.detect(sheet)
-    with pytest.raises(ml.LoraRejected, match="IC-LoRA reference sheet"):
-        ml.detect(bare_header(tmp_path), {"kind": "reference-sheet"})
-    manifest = ml.detect(sheet, {"kind": "identity", "strength": 0.5, "trigger": "t"})
+    manifest = ml.detect(bare_header(tmp_path), {"kind": "identity", "strength": 0.5, "trigger": "t"})
     assert (manifest.kind, manifest.strength, manifest.trigger) == ("identity", 0.5, "t")
     assert manifest.evidence["kind"] == manifest.evidence["strength"] == "manifest.toml"
 
@@ -93,7 +86,6 @@ def test_unrecognisable_files_are_refused_naming_the_file_and_what_is_missing(si
 def test_manifest_free_folders_and_loose_files_load_with_detected_values(site) -> None:
     _file(site, "anna", GOOD, KOHYA)
     _file(site, "msr-v2", {**GOOD, **SLOT}, folder=False)
-    _file(site, "ingredients", GOOD, INGREDIENTS, folder=False)
     loaded = _loaded(site)
     anna = loaded["anna"]
     assert (anna.kind, anna.trigger, anna.strength, anna.ref) == ("identity", "ohwx woman", 1.0,
@@ -101,15 +93,12 @@ def test_manifest_free_folders_and_loose_files_load_with_detected_values(site) -
     assert dict(anna.detected)["kind"].startswith("LoRA factor pairs only")
     assert "msr-v2" not in loaded  # W49: refused (non-LoRA tensors)
     assert "non-LoRA tensor" in lora_reports(select_bundle(site.settings, "ltx"))["lora/msr-v2.safetensors"].reason
-    assert "ingredients" not in loaded  # W37: an IC-LoRA reference sheet is refused
-    assert "IC-LoRA reference sheet" in lora_reports(select_bundle(site.settings, "ltx"))["lora/ingredients.safetensors"].reason
     report = lora_reports(select_bundle(site.settings, "ltx"))["lora/anna"]
     assert report.status == ov.SELECTED and report.manifest["trigger"] == "ohwx woman"
     assert report.manifest["detected"]["trigger"].startswith("header ss_tag_frequency")
     assert anna.to_json()["detected"]["kind"].startswith("LoRA factor pairs")
     # Nothing was written into the Owner's override folders.
-    assert sorted(p.name for p in site.slot("lora").rglob("*")) == ["anna", "ingredients.safetensors", "lora.safetensors",
-                                                                    "msr-v2.safetensors"]  # fmt: skip
+    assert sorted(p.name for p in site.slot("lora").rglob("*")) == ["anna", "lora.safetensors", "msr-v2.safetensors"]
 
 
 def test_a_full_manifest_keeps_its_values_and_the_bundle_id(site) -> None:
@@ -143,14 +132,13 @@ def test_a_loose_file_and_a_folder_of_the_same_name_conflict(site) -> None:
 
 def test_detections_are_recorded_in_the_apps_database(site, tmp_path) -> None:
     _file(site, "anna", GOOD, KOHYA)
-    _file(site, "ingredients", GOOD, INGREDIENTS, folder=False)
     gpu = select_bundle(site.settings, "ltx")
     media = tmp_path / "media"
     store = SqliteSceneStore.open(tmp_path / "state.sqlite3", MediaRoots(media / "u", media / "s", media / "p"))
     try:
         record_lora_detections(store, gpu)
         rows = {r["lora_id"]: r for r in CastRows(store).lora_detections()}
-        assert set(rows) == {"anna"}  # W37: the refused IC-LoRA reference sheet is not loaded, so not recorded
+        assert set(rows) == {"anna"}
         assert (rows["anna"]["kind"], rows["anna"]["trigger"]) == ("identity", "ohwx woman")
         record_lora_detections(store, gpu)  # again: one row per file and id
         assert len(CastRows(store).lora_detections()) == 1

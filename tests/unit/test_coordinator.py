@@ -171,7 +171,7 @@ def test_literal_upload_commits_a0_and_publishes_it_as_an_anchor_only_bundle() -
     published = [e for e in sim.events if e.kind == "bundle.published"]
     assert [e.data["kind"] for e in published] == ["anchor"]
     record = snap.record(r0)
-    assert record.result.action_id is None and record.result.idle_id is None
+    assert record.result.action_id is None
     assert record.result.next_anchor_sha256 == UPLOAD_B and record.instruction is None
     assert step.commit is not None and step.commit[1] == staged.job.job_id
 

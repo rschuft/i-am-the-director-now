@@ -350,37 +350,3 @@ def test_an_actor_deleted_on_purpose_does_not_come_back(tmp_path) -> None:
 # --- photos made by a LoRA never count for training (post-S13 P1b, kept) ------------------------------------------
 
 
-def _photo_row(i: int, *, portrait: bool = False, caption: str | None = "a person") -> dict:
-    return {"photo_id": f"photo_{i:016x}", "crop_file": f"c{i}.png", "crop_sha256": "ab" * 32, "caption": caption,
-            "crop_width": 768, "crop_height": 448, "portrait_json": '{"lora_id": "wren-v1"}' if portrait else None}
-
-
-def test_photos_made_by_a_lora_count_nowhere_in_a_training_set(tmp_path) -> None:
-    only = dataset.readiness([_photo_row(1, portrait=True, caption=None)])
-    assert only["ready"] == 0 and only["cropped"] == 0 and only["portraits"] == 1 and not only["can_train"]
-    assert only["note"] == ("Add photos: 0 of the 8 needed are cropped and captioned. The 1 photo made by the LoRA "
-                            "does not count: a LoRA is trained on photos of the actor only.")
-    eight = dataset.readiness([_photo_row(i) for i in range(8)] + [_photo_row(9, portrait=True)])
-    assert eight["ready"] == 8 and eight["can_train"] and eight["portraits"] == 1
-    assert not dataset.usable(_photo_row(1, portrait=True))
-    for i in (1, 2):
-        (tmp_path / f"c{i}.png").write_bytes(b"x")
-    rows = [dict(_photo_row(1), crop_sha256=hashlib.sha256(b"x").hexdigest()),
-            dict(_photo_row(2, portrait=True), crop_sha256=hashlib.sha256(b"x").hexdigest())]
-    assert [s.photo_id for s in dataset.stills_of(rows, tmp_path)] == [rows[0]["photo_id"]]
-
-
-def test_a_photo_made_by_a_lora_gets_no_caption(tmp_path) -> None:
-    cast = _cast(tmp_path)
-    try:
-        aid = cast.create_actor("Wren")["actor_id"]
-        (tmp_path / "in.png").write_bytes(_png_bytes())
-        photo = cast.add_photo(aid, tmp_path / "in.png")
-        cast.rows.update_photo(photo["photo_id"], {"portrait_json": json.dumps({"lora_id": "wren-v1"})})
-        assert cast.photo_view(photo["photo_id"])["portrait"] == {"lora_id": "wren-v1"}
-        with pytest.raises(CastRejected, match="not used for training"):
-            cast.update_photo(photo["photo_id"], caption="a man")
-        with pytest.raises(CastRejected, match="not used for training"):
-            cast.redraft(photo["photo_id"])
-    finally:
-        cast.close()

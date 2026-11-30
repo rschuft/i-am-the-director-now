@@ -23,13 +23,7 @@ from i_am_the_director_now.domain.types import (
     StartContinuationDirection,
     StartOpeningDirection,
 )
-from i_am_the_director_now.inference.protocol import (
-    ProtocolError,
-    ReferenceInput,
-    RenderRequest,
-    decode_server_message,
-    encode,
-)
+from i_am_the_director_now.inference.protocol import ProtocolError, RenderRequest, decode_server_message, encode
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.steering.director import (
     CAST_HEADER,
@@ -351,30 +345,14 @@ def _plain(**kw) -> RenderRequest:
     )  # fmt: skip
 
 
-def test_the_references_key_is_optional_validated_and_absent_means_the_old_bytes() -> None:
-    assert encode(_plain()) == GOLDEN
-    items = (ReferenceInput("C:\\m\\uploads\\upload_0000000000000001.png", "subject", "Anna", 1),
-             ReferenceInput("C:\\m\\uploads\\upload_0000000000000002.png", "background", "Kitchen", 2))  # fmt: skip
-    with_refs = _plain(references=items)
-    line = encode(with_refs)
-    data = json.loads(line)
-    assert data["references"] == [i.to_json() for i in items]
-    assert {k: v for k, v in data.items() if k != "references"} == json.loads(GOLDEN)
-    assert decode_server_message(line) == with_refs
-    for bad in (
-        lambda: ReferenceInput("C:\\m\\x.png", "prop", "A", 1),
-        lambda: ReferenceInput("C:\\m\\x.png", "subject", "", 1),
-        lambda: ReferenceInput("C:\\m\\x.png", "subject", "A\x07", 1),
-        lambda: ReferenceInput("C:\\m\\x.gif", "subject", "A", 1),
-        lambda: ReferenceInput("relative.png", "subject", "A", 1),
-        lambda: _plain(references=(items[1],)),  # slots must be 1..n in order
-        lambda: _plain(references=()),
-    ):
-        with pytest.raises(ProtocolError):
-            bad()
-    raw = json.loads(line)
-    raw["references"][0]["extra"] = 1
-    with pytest.raises(ProtocolError):
+def test_a_request_carries_no_references_key_and_one_naming_it_is_refused() -> None:
+    """Post-S13 W48a removed the optional ``references`` key (the worker ignored it): a request is the old bytes, and
+    one naming the key is refused as an unknown key."""
+    assert encode(_plain()) == GOLDEN and decode_server_message(GOLDEN) == _plain()
+    raw = json.loads(GOLDEN)
+    raw["references"] = [{"path": "C:\\m\\uploads\\upload_0000000000000001.png", "role": "subject", "label": "Anna",
+                          "slot": 1}]  # fmt: skip
+    with pytest.raises(ProtocolError, match="references"):
         decode_server_message(json.dumps(raw))
 
 

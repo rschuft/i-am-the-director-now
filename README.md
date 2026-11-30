@@ -364,6 +364,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `WARN  models.duration-head`, `models.face-detector`, `models.image` | Nothing to do: the app downloads each, after asking, the first time something needs it (or fetch it now with the command shown) |
 | The first segment takes longer than the next ones; its progress says *loading the video model…* | Expected: the video model loads when the first segment needs it (and after a model switch), not at launch, so *Fit* and *Generate* get the GPU first. The segments after it reuse the loaded model |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |
+| `FAIL  database: The scene database ... is from an earlier build of the app` | The database was made before this build's schema: stop the app and move `state.sqlite3` out of `.local\data` (or delete it); the next start makes a new, empty one. The app never removes it for you |
 | `FAIL  database: schema version N is newer` | You went back to an older version after the new one had started: update again (`scripts\update.ps1`). No backup is kept once an update started cleanly; the doctor names one only when a failed start kept it |
 | Bootstrap fails with `Filename too long` | Enable Windows long paths, or clone into a shorter folder such as `C:\src` |
 | `[update] Local changes in the clone` | Commit, stash or revert them |

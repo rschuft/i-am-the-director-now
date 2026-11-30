@@ -8,8 +8,6 @@ import {
   noImageNote,
   orphanLoraText,
   photoPending,
-  portraitPhotoText,
-  PORTRAIT_NOT_TRAINED,
   sceneUseText,
   trainingSetText,
 } from "./castRules";
@@ -76,10 +74,8 @@ describe("the reference image and LoRAs without an actor", () => {
     expect(orphanLoraText({ ...base, owner: { name: "Wren" } })).toBe("Belongs to Wren: choose it in Wren's LoRA list.");
   });
 
-  it("photos made by a LoRA are marked and never counted for training", () => {
-    expect(PORTRAIT_NOT_TRAINED).toBe("Not used for training (made by the LoRA)");
-    expect(portraitPhotoText({ lora_id: "wren-v1" })).toBe("Made by LoRA wren-v1");
-    expect(trainingSetText({ ready: 0, needed: 8, good: 15, portraits: 1 })).toBe("0 photos ready · 8 needed · 15+ recommended · 1 made by the LoRA not counted");
+  it("counts the training set's photos", () => {
+    expect(trainingSetText({ ready: 0, needed: 8, good: 15 })).toBe("0 photos ready · 8 needed · 15+ recommended");
     expect(trainingSetText({ ready: 16, needed: 8, good: 15 })).toBe("16 photos ready · 8 needed");
   });
 });

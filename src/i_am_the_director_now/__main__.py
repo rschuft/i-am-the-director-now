@@ -5,6 +5,9 @@ browser there; the GPU worker starts with the first operation that needs the vid
 console stops the server gracefully: the lifespan closes the scene runtime, which stops the
 GPU worker (clean ``shutdown``) and the CPU director; the exit code is then 0.
 
+A scene database this build does not open (from an earlier build: post-S13 W48a) stops the launch at once with a plain
+message (exit 2); the file stays as it was.
+
 One copy per port: the port is taken before anything else starts (logs, the scene runtime, the
 director, the GPU worker), so a second launch stops at once. When the copy holding the port is this app, it says so,
 opens that app's page with ``--open`` (as a normal start would) and exits 0; any other program on the port: exit 3.
@@ -31,6 +34,7 @@ from i_am_the_director_now import __version__  # noqa: E402
 from i_am_the_director_now.childproc import rotate_logs  # noqa: E402
 from i_am_the_director_now.doctor import probe_app  # noqa: E402
 from i_am_the_director_now.models.overrides import OverrideSettingError, disabled_slots  # noqa: E402
+from i_am_the_director_now.persistence.migrations import refusal as database_refusal  # noqa: E402
 from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
 from i_am_the_director_now.settings import DEFAULT_PORT, STATE_ROOT_ENV, StateRootError, load_settings  # noqa: E402
@@ -89,6 +93,12 @@ def main(argv: list[str] | None = None) -> int:
         settings = load_settings(port=args.port)  # so does an unusable IATDN_STATE_ROOT (never a .local fallback)
     except (OverrideSettingError, StateRootError) as exc:
         log.error("%s", exc)
+        return 2
+    # Post-S13 W48a: a database from an earlier build (or one this build does not know) stops the launch with what to
+    # do; the file is only read, never changed, moved or deleted (the user removes it).
+    refused = database_refusal(settings.state_db_file)
+    if refused is not None:
+        log.error("%s", refused)
         return 2
     url = f"http://{settings.host}:{settings.port}/"
     sock = claim_port(settings.host, settings.port)  # before the logs rotate and anything starts

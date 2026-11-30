@@ -217,7 +217,7 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         nxt = app.record(lambda r: r.instruction == "they look at each other")
         done = app.runtime.wait_for_revision(nxt.revision, player.TIMEOUT)
         assert done.references["change"] == "user_supplied" and len(done.references["slots"]) == 5
-        assert [r.label for r in app.renderer.requests[-1].references] == ["Benjamin", "Anna", "Room", "Carla", "Dora"]
+        assert [s["label"] for s in done.references["slots"]] == ["Benjamin", "Anna", "Room", "Carla", "Dora"]
 
         # 6. Remove them all: the starting image is reference 1 again.
         for _ in range(5):

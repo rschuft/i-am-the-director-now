@@ -1456,7 +1456,7 @@ def test_a_scene_of_an_earlier_build_resumes_whole_and_continues_from_its_action
                             str(directory / "anchor.png"), revision, "render_last_frame")  # fmt: skip
         context = context.with_committed_beat(context_revision=revision + 1, revision=revision, requested=words,
                                               appearance=None, appearance_origin=None)  # fmt: skip
-        result = RevisionResult(job, f"{job}/action.mp4", f"{job}/idle.mp4", anchor.anchor_id, anchor.sha256, "ltx")
+        result = RevisionResult(job, f"{job}/action.mp4", anchor.anchor_id, anchor.sha256)
         record = SessionRecord(revision=revision, epoch=1, kind=kind, instruction=words, resolved_prompt=words,
                                direction_mode=DirectionMode.DIRECT, director_failure=None, gpu_bundle_id=GPU,
                                cpu_director_id=None, director_prompt_sha256=None, context_revision=context.context_revision,

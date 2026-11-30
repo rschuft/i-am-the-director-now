@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +35,6 @@ from i_am_the_director_now.domain.types import (
     PackageAction,
     PublishBundle,
     RedoMode,
-    ReferenceImage,
     RenderAction,
     RenderOutcome,
     RenderProfile,
@@ -54,7 +53,6 @@ from i_am_the_director_now.inference.protocol import (
     LengthRequest,
     PinnedTail,
     Progress,
-    ReferenceInput,
     RenderRequest,
 )
 from i_am_the_director_now.media.prefix import first_frame
@@ -86,9 +84,7 @@ class JobsMixin:
             entry = ("director", (effect.anchor.path, *(r.path for r in effect.references)))
         elif isinstance(effect, RenderAction):
             reference = () if effect.job.reference is None else (effect.job.reference.path,)
-            images = tuple(r.path for r in effect.job.references)
-            entry = ("gpu", (effect.job.conditioning_path, *reference, *images,
-                             str(self._staging_dir(effect.job.job_id))))  # fmt: skip
+            entry = ("gpu", (effect.job.conditioning_path, *reference, str(self._staging_dir(effect.job.job_id))))
         elif isinstance(effect, StageAnchor):
             entry = ("gpu", (effect.anchor.path, str(self._staging_dir(effect.job.job_id))))
         elif isinstance(effect, PackageAction):
@@ -329,11 +325,6 @@ class JobsMixin:
             common = dict(job_id=job.job_id, revision=job.revision, model_bundle_id=job.gpu_bundle_id,
                           prompt=job.prompt, seed=job.seed, output_dir=os.path.realpath(out_dir),
                           width=job.profile.width, height=job.profile.height, fps=job.profile.fps)  # fmt: skip
-            # The revision's reference images (verified now) ride in the optional ``references``
-            # key; without any the key is absent and the request is exactly what it was before references.
-            sent, dropped = self._verified_references(job.references)
-            if sent:
-                common["references"] = sent
             recipe_rec: dict[str, Any] = {"reference_mode": "none"}
             # W41: the direction's end keyframe guides the render's last frame (copied into the job's folder first).
             # Recorded only for a direction that has one.
@@ -389,12 +380,6 @@ class JobsMixin:
                                                      reference_path=reference.path, **common)  # fmt: skip
                 record = {**choice.record, "reference": reference.record}
                 recipe_rec["reference_mode"] = reference.record.get("mode", "none")
-            if job.references:
-                kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
-                record = {**record, "references": {
-                    "sent": [{"slot": item.slot, "ref_id": r.ref_id, "sha256": r.sha256} for item, r in zip(sent, kept)],
-                    "dropped": dropped,
-                }}  # fmt: skip
             if keyframe_rec is not None and keyframe_rec.get("guided"):
                 guide = request.end_guide
                 assert guide is not None
@@ -435,23 +420,6 @@ class JobsMixin:
         staged = self.media.stage_anchor(job.job_id, Path(effect.anchor.path), width=job.profile.width,
                                          height=job.profile.height)  # fmt: skip
         return AnchorStaged(effect.effect_id, staged.sha256, self._elapsed(started), self._clock())
-
-    @staticmethod
-    def _verified_references(images: Sequence[ReferenceImage]) -> tuple[tuple[ReferenceInput, ...], list[dict[str, Any]]]:
-        """The reference images whose file still matches its SHA-256 (slot order), and those left out and why."""
-        sent: list[ReferenceInput] = []
-        dropped: list[dict[str, Any]] = []
-        for ref in images:
-            try:
-                ok = _sha256_file(Path(ref.path)) == ref.sha256
-                reason = "its image no longer matches its SHA-256"
-            except OSError:
-                ok, reason = False, "its image is missing"
-            if ok:
-                sent.append(ReferenceInput(os.path.realpath(ref.path), ref.role, ref.label, len(sent) + 1))
-            else:
-                dropped.append({"ref_id": ref.ref_id, "sha256": ref.sha256, "reason": reason})
-        return tuple(sent), dropped
 
     def _publish(self, effect: PublishBundle) -> object:
         started = self._clock()

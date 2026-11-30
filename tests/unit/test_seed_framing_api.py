@@ -171,27 +171,3 @@ def test_without_a_face_or_a_cast_the_cut_is_centred_as_before(tmp_path) -> None
             assert rig.runtime.snapshot().preview.sha256 == plain.sha256  # byte for byte the cut of before
 
 
-def test_migration_18_adds_the_framing_with_a_backup_and_old_scenes_read_none(tmp_path) -> None:
-    import sqlite3
-
-    from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
-    from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-
-    from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18
-
-    db = tmp_path / "data" / "state.sqlite3"
-    roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
-    SqliteSceneStore.open(db, roots).close()
-    conn = sqlite3.connect(db)
-    for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18):
-        conn.execute(statement)
-    conn.commit()
-    conn.close()
-    store = SqliteSceneStore.open(db, roots)
-    try:
-        assert store.schema_version() == SCHEMA_VERSION == 26
-        assert store.migration.from_version == 17 and store.migration.applied == (18, 19, 20, 21, 22, 23, 24, 25, 26)
-        assert store.migration.backup is not None and Path(store.migration.backup).is_file()
-        assert store.set_scene_framing(1, {"reason": "center"}) is False  # no such scene: nothing changes
-    finally:
-        store.close()

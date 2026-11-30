@@ -192,7 +192,7 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     # W16c: the gated video model not downloaded yet is a WARN (the app asks at the first scene): start.ps1 starts.
     # W17: so is the director's model (the first direction, scene start or caption asks): nothing is printed.
     assert [c.status for c in checks] == [WARN, WARN, WARN, WARN,
-                                          *(OK for _ in (*IMAGE_SPECS, *VIDEO_OPTION_SPECS)), OK]
+                                          *(OK for _ in (*IMAGE_SPECS, *VIDEO_OPTION_SPECS)), OK, OK]
     assert lines == []
     assert "the app asks to download it" in checks[0].detail and "-Models" in checks[0].fix
 
@@ -344,17 +344,53 @@ def test_database_schema_version(tmp_path) -> None:
     db.parent.mkdir(parents=True)
 
     def at(version: int) -> Check:
-        conn = sqlite3.connect(db)
+        conn = sqlite3.connect(db, isolation_level=None)
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, description TEXT, "
+                     "applied_at TEXT)")  # fmt: skip
+        conn.execute("INSERT OR REPLACE INTO schema_version VALUES (?, 'x', 'x')", (version,))
         conn.execute(f"PRAGMA user_version = {version}")
-        conn.commit()
         conn.close()
         return doctor.check_database(ctx)
 
     assert at(SCHEMA_VERSION).detail.endswith("(current)")
-    older = at(SCHEMA_VERSION - 1)
-    assert older.status == OK and "migrates" in older.detail
     newer = at(SCHEMA_VERSION + 1)
     assert newer.status == FAIL and "newer" in newer.detail
+    # Post-S13 W48a: a database of an earlier build (schema 1 to 26) is refused with what to do; never migrated.
+    db.unlink()
+    before = at(26)
+    data = db.read_bytes()
+    assert before.status == FAIL and "is from an earlier build of the app (schema 26)" in before.detail
+    assert before.fix.startswith("Remove it first: stop the app, then move state.sqlite3 out of")
+    assert db.read_bytes() == data and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]
+    db.unlink()
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE something (x INTEGER)")
+    conn.commit()
+    conn.close()
+    unknown = doctor.check_database(ctx)
+    assert unknown.status == FAIL and "no schema version this build of the app knows" in unknown.detail
+    db.write_bytes(b"")
+    assert doctor.check_database(ctx).status == OK  # an empty file: the next start creates the tables
+
+
+def test_preflight_stops_start_on_an_earlier_builds_database(tmp_path) -> None:
+    """Post-S13 W48a: start.ps1's preflight prints the refusal (read-only), so the start stops with what to do."""
+    root = _clone(tmp_path)
+    _install_models(root)
+    ctx = _ctx(root, port=_free_port())
+    db = ctx.settings.state_db_file
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db, isolation_level=None)
+    conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, description TEXT, applied_at TEXT)")
+    conn.execute("INSERT INTO schema_version VALUES (13, 'x', 'x')")
+    conn.execute("PRAGMA user_version = 13")
+    conn.close()
+    data = db.read_bytes()
+    lines: list[str] = []
+    checks = doctor.run_preflight(ctx, lambda c: lines.append(c.line()))
+    assert [c.name for c in checks if c.status == FAIL] == ["database"]
+    assert len(lines) == 1 and "earlier build of the app (schema 13)" in lines[0] and "-> fix: Remove it first" in lines[0]
+    assert db.read_bytes() == data
 
 
 def test_media_tree_against_the_ceiling(tmp_path, monkeypatch) -> None:

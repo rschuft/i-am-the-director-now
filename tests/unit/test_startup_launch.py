@@ -312,12 +312,40 @@ def recorder(monkeypatch, tmp_path):
     monkeypatch.setattr(entry, "uvicorn_config", rec.config)
     monkeypatch.setattr(entry, "load_settings",
                         lambda port: SimpleNamespace(host="127.0.0.1", port=port, state_root=None,
+                                                    state_db_file=tmp_path / "data" / "state.sqlite3",
                                                     run_logs=lambda: ("w.log", "d.log")))
     monkeypatch.setattr(entry, "rotate_logs", lambda paths: rec.rotated.append(tuple(paths)))
     monkeypatch.setattr(entry, "configure_logging", lambda: None)
     # Post-S13 MC1: the entry point takes its port first; here a stand-in (no real port, never the app's 8765).
     monkeypatch.setattr(entry, "claim_port", lambda host, port: SimpleNamespace(port=port, close=lambda: None))
     return rec
+
+
+def test_main_refuses_an_earlier_builds_database_before_anything_starts(monkeypatch, recorder, tmp_path,
+                                                                      caplog) -> None:  # fmt: skip
+    """Post-S13 W48a: a database from an earlier build stops the launch with the plain message (exit 2) before the
+    port is taken or the logs rotate; the file stays byte for byte."""
+    import logging
+    import sqlite3
+
+    db = tmp_path / "data" / "state.sqlite3"
+    db.parent.mkdir()
+    conn = sqlite3.connect(db, isolation_level=None)
+    conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, description TEXT, applied_at TEXT)")
+    conn.execute("INSERT INTO schema_version VALUES (26, 'an earlier build', 'x')")
+    conn.execute("PRAGMA user_version = 26")
+    conn.close()
+    before = db.read_bytes()
+    claimed: list[int] = []
+    monkeypatch.setattr(entry, "claim_port", lambda host, port: claimed.append(port))
+    logger = logging.getLogger("i_am_the_director_now")
+    monkeypatch.setattr(logger, "propagate", True)
+    with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
+        assert entry.main(["--port", "9100"]) == 2
+    assert "is from an earlier build of the app (schema 26)" in caplog.text and "Remove it first" in caplog.text
+    assert "Traceback" not in caplog.text
+    assert claimed == [] and recorder.rotated == [] and recorder.configured == []
+    assert db.read_bytes() == before and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]
 
 
 def test_main_returns_zero_after_ctrl_c_and_has_no_warm_up_option(monkeypatch, recorder, capsys) -> None:

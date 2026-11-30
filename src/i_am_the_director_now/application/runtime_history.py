@@ -341,7 +341,7 @@ class HistoryMixin:
         return HistoryDeleted(self.store.plan_revision(revision), at=at)
 
     def _asset_sizes(self, plan: Deletion) -> dict[str, int]:
-        """Bytes on disk of each asset the plan removes (with a bundle's end still); absent: not on disk."""
+        """Bytes on disk of each asset the plan removes (with a bundle's keyframe); absent: not on disk."""
         rows = {row["id"]: row for row in self.store.assets() if row["id"] in set(plan.assets)}
         sizes: dict[str, int] = {}
         for asset_id, row in rows.items():
@@ -352,7 +352,6 @@ class HistoryMixin:
             if os.path.lexists(path):
                 sizes[asset_id] = tree_bytes(path)
                 if asset_id.startswith("bundle:"):
-                    sizes[asset_id] += tree_bytes(self._hold_stills.root / asset_id.partition(":")[2])
                     sizes[asset_id] += tree_bytes(self._keyframes.root / asset_id.partition(":")[2])
         return sizes
 

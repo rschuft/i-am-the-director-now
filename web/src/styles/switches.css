@@ -76,11 +76,3 @@
   color: var(--accent);
 }
 
-.history-item .pill.pill-held {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.history-item .pill.pill-unheld {
-  color: var(--muted);
-}

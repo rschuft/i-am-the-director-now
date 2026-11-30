@@ -17,8 +17,7 @@ The app detects and proposes; the user only corrects:
 
 The **reference image of the actor's LoRA** (``cast/lora_references.py``, saved with the LoRA) lets an
 actor bound to a LoRA join scenes and Generate without a cropped photo of their own (:meth:`CastLibrary.scene_material`);
-the actor's own cropped photos win when there are any. A photo marked ``portrait_json`` (made by a LoRA in P1's
-withdrawn portrait feature) stays an ordinary photo, never trained on and never captioned.
+the actor's own cropped photos win when there are any.
 
 Files live in the cast folder only (outside the media tree, so the media reclaimer never removes them); rows in
 SQLite (``persistence/cast.py``). Nothing here logs a name, a caption or a photo path.
@@ -75,8 +74,6 @@ STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
 PLAIN_LORA_STATUS = "now a video LoRA used in every render; set its strength in Settings"
 NO_DIRECTOR = ("captions are drafted by the director, whose model is not downloaded yet: the app asks to download it "
                "when a caption is drafted")  # W17: the launch started without the director's model
-PORTRAIT_NO_CAPTION = ("a photo made by the actor's LoRA is not used for training, so it has no caption (captions "
-                       "are what the trainer reads)")
 _STOP = object()
 
 
@@ -524,8 +521,8 @@ class CastLibrary:
         self.rows.update_photo(photo_id, changes)
         if row["crop_file"] and row["crop_file"] != crop_name:
             (self.root / row["actor_id"] / row["crop_file"]).unlink(missing_ok=True)
-        if row["caption_origin"] != "edited" and crop_sha != row["crop_sha256"] and not row.get("portrait_json"):
-            self._enqueue(photo_id)  # a portrait is never trained on, so it gets no caption
+        if row["caption_origin"] != "edited" and crop_sha != row["crop_sha256"]:
+            self._enqueue(photo_id)
 
     def _write_crop(self, row: dict[str, Any], box: geo.Box, size: tuple[int, int]) -> tuple[str, str]:
         with Image.open(self.path_of(row)) as opened:
@@ -557,8 +554,6 @@ class CastLibrary:
                 if view != geo.FULL:
                     changes.update(view=view, view_origin="user")
             redraft = False
-            if caption is not None and row.get("portrait_json"):
-                raise CastRejected(PORTRAIT_NO_CAPTION)
             if caption is not None:
                 text = " ".join(caption.split())
                 if len(text) > 1000 or any(ch in text for ch in "<>{}"):
@@ -578,8 +573,6 @@ class CastLibrary:
         with self._lock:
             self._check_open()
             row = self._photo_row(photo_id)
-            if row.get("portrait_json"):
-                raise CastRejected(PORTRAIT_NO_CAPTION)
             if not row["crop_sha256"]:
                 raise CastRejected("choose the photo's box first: captions describe its crop")
             self.rows.update_photo(photo_id, {"caption": None, "caption_origin": None, "caption_error": None})
@@ -654,7 +647,7 @@ class CastLibrary:
             if self._closed:
                 return
             row = self.rows.photo(photo_id)
-            if row is None or not row["crop_sha256"] or row["caption_origin"] == "edited" or row.get("portrait_json"):
+            if row is None or not row["crop_sha256"] or row["caption_origin"] == "edited":
                 return
             self._status[photo_id] = STATUS_DRAFTING
             crop, crop_sha = self.path_of(row, "crop_file"), row["crop_sha256"]
@@ -689,8 +682,7 @@ class CastLibrary:
             if self.captioner is None or self._closed:
                 return 0
             waiting = [row["photo_id"] for row in self.rows.photos()
-                       if row["crop_sha256"] and not row["caption"] and row["caption_origin"] != "edited"
-                       and not row.get("portrait_json")]  # fmt: skip
+                       if row["crop_sha256"] and not row["caption"] and row["caption_origin"] != "edited"]
             for photo_id in waiting:
                 self._enqueue(photo_id)
             return len(waiting)
@@ -744,9 +736,6 @@ class CastLibrary:
             "caption_origin": row["caption_origin"], "caption_status": caption_status,
             "caption_error": row["caption_error"],
             "training_caption": f"{trigger} {row['caption']}" if row["caption"] else None,
-            # A photo made by the actor's LoRA (the withdrawn portrait feature: its LoRA id), or None;
-            # never trained on (``training_set`` does not count it) and never captioned.
-            "portrait": _loads(row.get("portrait_json"), None),
         }  # fmt: skip
 
     def actor_view(self, actor_id: str, loaded: Sequence[str] = ()) -> dict[str, Any]:

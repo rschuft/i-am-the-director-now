@@ -77,7 +77,6 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.gc import CEILING_BYTES, MediaReclaimer
-from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.media.leases import Lease, LeaseBook, from_iso_utc, iso_utc
 from i_am_the_director_now.persistence.recovery import RecoveryReport, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
@@ -253,9 +252,7 @@ class SceneRuntime(
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
         self._tell_director_length()  # W38: the director writes for the longest segment (context)
-        # Where an earlier build's end-frame hold kept its stills (H1; read and pruned only) and where keyframe
-        # directions keep their keyframes, edits and previews (W41).
-        self._hold_stills = HoldStills.for_media(media)
+        # Where keyframe directions keep their keyframes, edits and previews (W41).
         self._init_keyframes(media)
         self._init_storyboards()
         self._jobs: dict[str, _JobState] = {}

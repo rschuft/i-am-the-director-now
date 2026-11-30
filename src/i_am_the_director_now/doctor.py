@@ -8,7 +8,7 @@ exit code is 1 when any check FAILs. Nothing is installed, downloaded, repaired 
 
 Options: ``--deep`` re-hashes every model file (about 75 GB; the default compares sizes with
 the verified manifest), ``--port N`` (default 8765), ``--preflight`` (start.ps1: only the checks
-a launch cannot survive - model bundles and the port - printed only when they fail; and the app
+a launch cannot survive - model bundles, the port and the scene database - printed only when they fail; and the app
 already running on the port, printed too, with exit code :data:`EXIT_ALREADY_RUNNING` so that start.ps1 starts no
 second copy).
 ``IATDN_STATE_ROOT`` (a test seam, see :mod:`.settings`) moves the database and media checks to
@@ -650,23 +650,31 @@ NO_BACKUP = "no backup is kept once an update has started cleanly"
 
 
 def check_database(ctx: Context) -> Check:
-    from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION, backup_files
+    from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION, SchemaTooNew, backup_files, refusal
 
     db = ctx.settings.state_db_file
     if not db.is_file():
         return Check("database", OK, "no scene database yet (the first start creates it)")
     backups = backup_files(db)
     try:
-        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
-        try:
-            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        finally:
-            conn.close()
+        # Post-S13 W48a: an earlier build's database (or one of no schema this build knows) is refused, read-only.
+        refused = refusal(db)
+        version = SCHEMA_VERSION if refused is None else refused.level
+        if refused is None:
+            conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+            try:
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            finally:
+                conn.close()
     except sqlite3.Error as exc:
         away = f"move {db.name} away (the next start begins with no history)"
         fix = (f"stop the app; copy the backup {backups[-1].name} over {db.name}, or {away}" if backups
                else f"stop the app and {away}")  # fmt: skip
         return Check("database", FAIL, f"cannot read {db.name}: {exc}", fix)
+    if refused is not None and not isinstance(refused, SchemaTooNew):
+        return Check("database", FAIL, refused.fact, refused.fix)
+    if version == 0:
+        return Check("database", OK, "an empty scene database (the next start creates its tables)")
     if version == SCHEMA_VERSION:
         return Check("database", OK, f"schema version {version} (current)")
     if version < SCHEMA_VERSION:
@@ -798,10 +806,11 @@ def already_running(checks: list[Check]) -> bool:
 
 
 def run_preflight(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
-    """What start.ps1 needs before launching: the model bundles and the port. Prints only failures and
+    """What start.ps1 needs before launching: the model bundles, the port and the scene database (post-S13 W48a: one
+    from an earlier build stops the start, read-only). Prints only failures and
      the app already running on the port, which start.ps1 then does not start again."""
     setting = check_overrides_setting(ctx)
-    checks = check_models(ctx) + [check_port(ctx)] + ([setting] if setting is not None else [])
+    checks = check_models(ctx) + [check_port(ctx), check_database(ctx)] + ([setting] if setting is not None else [])
     for check in checks:
         if check.status == FAIL or already_running([check]):
             emit(check)
@@ -812,7 +821,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m i_am_the_director_now.doctor")
     parser.add_argument("--deep", action="store_true", help="re-hash every model file (about 75 GB)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--preflight", action="store_true", help="start.ps1: models and port only")
+    parser.add_argument("--preflight", action="store_true", help="start.ps1: models, port and database only")
     args = parser.parse_args(argv)
 
     def emit(check: Check) -> None:

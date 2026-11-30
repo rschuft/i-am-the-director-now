@@ -32,10 +32,6 @@ At most :data:`~..inference.recipe.LORA_MAX` LoRAs load, two actor (identity) Lo
 are taken in name order; one over a limit, or one that fails a check, is refused with its reason and the app
 starts without it.
 
-**An IC-LoRA reference sheet** (Lightricks' Ingredients: metadata ``reference_downscale_factor``, or a manifest
-``kind = "reference-sheet"``) is refused with :data:`RETIRED_IC_LORA` since post-S13 W37 removed it from identity hold:
-it is never loaded, so never fused into every render as a plain video LoRA would be.
-
 Formats (decided from the safetensors header; no weights are read):
 
 * Factor pairs ``<module>.lora_A.weight`` / ``.lora_B.weight`` or ``.lora_down.weight`` /
@@ -79,14 +75,10 @@ LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: one LTX LoRA folder in place of al
 MANIFEST_NAME = "manifest.toml"
 IDENTITY = "identity"
 KINDS = (IDENTITY,)
-RETIRED_SHEET_KIND = "reference-sheet"  # an IC-LoRA reference sheet (Ingredients): refused since W37
-RETIRED_IC_LORA = ("is an IC-LoRA reference sheet (Lightricks' Ingredients), which the app no longer uses (removed on "
-                   "2026-11-29: identity hold uses the MSR reference adapter): it is not loaded; delete its folder")
 _REQUIRED = ("base_model", "strength", "kind")  # required in older manifests; now detected when absent
 _ALLOWED = {*_REQUIRED, "trigger", "source", "notes"}
 DEFAULT_STRENGTH = 1.0
 NOT_DECLARED = "not declared (its factors fit the LTX-2.5 transformer)"
-SHEET_METADATA = "reference_downscale_factor"
 LORA_SUFFIX = ".safetensors"
 _PARTIAL = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
@@ -331,8 +323,6 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
             raise LoraRejected(f"manifest.toml strength must be a number in {low:g}..{high:g}, not {strength!r}")
         if not low <= strength <= high:
             raise LoraRejected(f"manifest.toml strength {strength:g} is outside {low:g}..{high:g}")
-    if data.get("kind") == RETIRED_SHEET_KIND:
-        raise LoraRejected(RETIRED_IC_LORA)
     if "kind" in data and data["kind"] not in KINDS:
         raise LoraRejected(f"manifest.toml kind {data['kind']!r} is not one of {', '.join(KINDS)}")
     for key in ("trigger", "source", "notes"):
@@ -413,22 +403,18 @@ def detect(header: SafetensorsHeader, manifest: dict[str, Any] | None = None) ->
     evidence: dict[str, str] = {}
     names = list(header.tensors)
     extras = [n for n in names if not n.endswith(FACTOR_SUFFIXES)]
-    if manifest.get("kind") == RETIRED_SHEET_KIND:
-        raise LoraRejected(RETIRED_IC_LORA)
     if "kind" in manifest:
         kind, evidence["kind"] = manifest["kind"], "manifest.toml"
     elif not any(n.endswith(FACTOR_SUFFIXES) for n in names):
         raise LoraRejected("is not recognised as a LoRA: it has no LoRA factor pairs (<module>.lora_A/lora_B or "
                            "lora_down/lora_up)")  # fmt: skip
-    elif SHEET_METADATA in metadata:
-        raise LoraRejected(RETIRED_IC_LORA)
     elif extras:
         raise LoraRejected(
             f"has {len(extras)} non-LoRA tensor(s) (e.g. {extras[0]}), so it is not recognised as a LoRA (factor "
             "pairs only)"
         )
     else:
-        kind, evidence["kind"] = IDENTITY, "LoRA factor pairs only, no reference metadata, no role declared"
+        kind, evidence["kind"] = IDENTITY, "LoRA factor pairs only, no role declared"
     if "base_model" in manifest:
         base_model, evidence["base_model"] = manifest["base_model"], "manifest.toml"
     else:

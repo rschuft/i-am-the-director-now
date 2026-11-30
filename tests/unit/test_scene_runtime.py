@@ -454,7 +454,7 @@ def test_domain_is_pure() -> None:
     shared = {"i_am_the_director_now.steering.scene_context",
               "i_am_the_director_now.steering.typed_words"}  # W20: a direct prompt's lines as one paragraph
     files = sorted(Path(domain.__file__).parent.glob("*.py"))
-    assert len(files) >= 14 and "coordinator.py" in {f.name for f in files}
+    assert len(files) >= 13 and "coordinator.py" in {f.name for f in files}
     found = {}
     for path in (*files, Path(scene_context.__file__), Path(typed_words.__file__)):
         outside = {name for name in _imports(path) if name.split(".")[0] not in sys.stdlib_module_names

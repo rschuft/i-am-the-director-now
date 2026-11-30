@@ -193,11 +193,14 @@ def test_strict_decoding() -> None:
 
 
 def test_the_removed_identity_hold_keys_are_unknown_keys() -> None:
-    """Post-S13 W37 removed ``reference_sheet``, W49 ``reference_adapter`` (identity hold): a request naming either is
-    refused as an unknown key; one without them is the request it always was."""
+    """Post-S13 W37 removed ``reference_sheet``, W49 ``reference_adapter`` (identity hold), W48a ``references`` (the
+    scene's reference pictures, which the worker ignored): a request naming any is refused as an unknown key; one
+    without them is the request it always was."""
     good = RenderRequest.continuation(anchor_path=ANCHOR, **_common()).to_json()
-    assert set(good) == set(RenderRequest.KEYS)
-    for key, value in (("reference_sheet", {"path": UPLOAD}), ("reference_adapter", {"id": "licon-msr-v2", "sha256": "a" * 64})):
+    assert set(good) == set(RenderRequest.KEYS) and RenderRequest.OPTIONAL_KEYS == ("prefix", "tail")
+    picture = [{"path": UPLOAD, "role": "subject", "label": "A", "slot": 1}]
+    for key, value in (("reference_sheet", {"path": UPLOAD}), ("reference_adapter", {"id": "licon-msr-v2", "sha256": "a" * 64}),
+                       ("references", picture)):
         assert key not in RenderRequest.OPTIONAL_KEYS
         with pytest.raises(ProtocolError):
             decode_server_message(_line({**good, key: value}))

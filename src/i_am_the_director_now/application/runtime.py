@@ -25,9 +25,9 @@ submission carries the scene size (a new scene) and whether the director is off 
 Scene references: reference images come with a starting image (:meth:`SceneRuntime.submit_seed`)
 or later (:meth:`SceneRuntime.add_reference` and the other reference operations). Each is normalized into
 the managed uploads (no metadata, long side at most 2048, never cropped) before the coordinator sees the
-change; the current set is held for the scene's life, its director descriptions are cached in SQLite, and
-a render request carries the revision's set in its optional ``references`` key (verified by SHA-256 first;
-not attached to the render). Nothing here logs a label.
+change; the current set is held for the scene's life and its director descriptions are cached in SQLite; the render
+request does not carry them (W48a removed its ``references`` key, which the worker ignored). Nothing here logs a
+label.
 
 Identity hold is gone: post-S13 W37 removed Lightricks' IC-LoRA Ingredients (I7) with its per-scene switch to the
 official LTX transformer (I8), and W49 the Licon MSR reference adapter (I5, the Owner: "Remove both. Let's keep the
@@ -67,9 +67,8 @@ direction or an opening is sent with an optional end keyframe the Owner made (an
 or a frame of a segment or of a video-model preview), approved with the words in one submit. The director sees the
 start and the keyframe with the words; the render carries the keyframe as its last conditioning item (a guide at the
 last render frame, strength 1.0), copied into ``<media>\\keyframes\\<job id>`` so that it lives as long as its segment;
-``recipe_json["keyframe"]`` records what was done with it. A direction without one renders exactly as before. An
-earlier build's held segments keep their ``recipe_json["hold"]`` record and their stills under ``<media>\\holds``
-(read and pruned only). klein, resident after a keyframe edit, is released when the scene ends, when video work needs
+``recipe_json["keyframe"]`` records what was done with it. A direction without one renders exactly as before. klein,
+resident after a keyframe edit, is released when the scene ends, when video work needs
 its room, rendering is paused for a starting image or a training, and at close.
 
 The scene's GPU bundle (``application/scene_model.py``): recorded when a scene starts (:meth:`SceneRuntime

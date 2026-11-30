@@ -340,8 +340,9 @@ class JobSpec:
     # None; ``reference_note`` says which reference it is, or why there is none.
     reference: AnchorInfo | None = None
     reference_note: str | None = None
-    # The revision's user-supplied reference images (its effective set, slot order). They
-    # ride in the worker request's optional ``references`` key and are not attached to the render.
+    # The revision's user-supplied reference images (its effective set, slot order): their actors' identity LoRAs
+    # choose the render's bundle; the images themselves are not sent to the worker (W48a removed the request's
+    # ``references`` key, which the worker ignored).
     references: tuple[ReferenceImage, ...] = ()
     # A redo's new take of an existing segment (None: a new segment).
     redo: RedoSpec | None = None
@@ -846,10 +847,8 @@ class StateEvent:
 class RevisionResult:
     bundle_id: str | None = None
     action_id: str | None = None
-    idle_id: str | None = None  # only a revision of an earlier build has one
     next_anchor_id: str | None = None
     next_anchor_sha256: str | None = None
-    idle_source: str | None = None  # only a revision of an earlier build has one
 
 
 @dataclass(frozen=True)
@@ -888,9 +887,6 @@ class SessionRecord:
     # The render recipe record of its action render (RenderOutcome.recipe); None: no render, or
     # an earlier build's.
     recipe: dict[str, Any] | None = None
-    # The direction's hold toggle as the user submitted it (post-S13 H1, superseded by W41: never written now; an
-    # earlier build's revision keeps it, read as it is). What the render did is ``recipe["hold"]``.
-    hold_requested: bool | None = None
     # The direction's end keyframe as submitted (W41, ``scenes.keyframe_json``; ``domain/keyframes.py`` ``request``);
     # what the render did with it is ``recipe["keyframe"]``. None: none, or an earlier build's revision.
     keyframe: dict[str, Any] | None = None

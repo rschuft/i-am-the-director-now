@@ -208,15 +208,13 @@ class MediaMixin:
 
     def _end_reclaim(self, report: dict[str, Any] | None) -> None:
         """A run's removals are done (the caller holds the lock): record its report, and prune what lives as long as
-        the media it belongs to, as the run left it: a segment's end still (an earlier build's) and its keyframe stay
-        while its bundle or staging is there or its job runs; W41's drafts, previews and work folders by their own
-        rules."""
+        the media it belongs to, as the run left it: a segment's keyframe stays while its bundle or staging is there
+        or its job runs; W41's drafts, previews and work folders by their own rules."""
         try:
             _, staging, _ = self._holds()
             active = self.snapshot().active
             live = {*staging, *([] if active is None else [active.job_id])}
-            pruned = {"hold_stills_removed": len(self._hold_stills.prune(live)),
-                      "keyframes_removed": self._prune_keyframes(live)}  # fmt: skip
+            pruned = {"keyframes_removed": self._prune_keyframes(live)}
         except Exception as exc:  # noqa: BLE001 - a reclaimer defect never stops the scene; surfaced
             self.faults.append(f"media reclaimer (prune): {type(exc).__name__}: {exc}"[:1000])
             pruned = {}

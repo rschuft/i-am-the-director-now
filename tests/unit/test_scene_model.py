@@ -1,7 +1,6 @@
-"""The GPU bundle per scene: every scene on the launch's bundle, recorded when it starts. Post-S13 W37 removed I8's switch per scene (an Ingredients scene on the official transformer): the requests
-are still exactly the pre-I8 build's bytes, and a scene, revision or recipe an earlier build recorded with Ingredients
-(``sessions.model_json`` official or released, ``reference_mode: ingredients``) still opens, lists and shows its model
-line as it was recorded.
+"""The GPU bundle per scene: every scene on the launch's bundle, recorded when it starts. Post-S13 W37 removed I8's
+switch per scene (an Ingredients scene on the official transformer): the requests are still exactly the pre-I8 build's
+bytes. W48a removed the readers of the records an Ingredients scene left (the baseline schema starts without them).
 
 Torch-free. The runtime runs with the fake director/renderer/media of ``test_scene_runtime`` and a renderer that also
 exposes the GPU client's switch port (``serving`` / ``switch_to`` / ``select``), so the tests see when the worker would
@@ -22,13 +21,10 @@ from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.server import views
 
 from . import byte_scenario
 from .test_end_hold import FakeStills, HoldDirector
 from .test_scene_runtime import GPU, SEED, TIMEOUT, FakeMedia, FakeRenderer
-
-OFFICIAL_BUNDLE = "ltx25-distilled@5ee7c0ffee00"  # an earlier build's Ingredients scene's bundle (I8)
 
 # Encoded by the pre-I8 build (a5f46b1) from byte_scenario.run (dev/switch_i8/byte_identity.py); revisions 4 and 7,
 # which that script once rendered with identity hold on, by 8174f20 with it off (W49 removed identity hold).
@@ -130,23 +126,16 @@ def site(tmp_path):  # noqa: ANN001, ANN201
 # --- the model record --------------------------------------------------------------------------------------------
 
 
-def test_the_scene_model_record_round_trips_and_an_earlier_builds_reads_as_it_was() -> None:
-    official = scene_models.SceneModel(OFFICIAL_BUNDLE, scene_models.OFFICIAL, True, True)
-    released = scene_models.SceneModel(GPU, scene_models.DEFAULT, False, True, "the official LTX transformer is not "
-                                                                               "installed or does not verify")  # fmt: skip
-    default = scene_models.SceneModel(GPU, scene_models.DEFAULT, False)
-    for model in (official, released, default):
+def test_the_scene_model_record_round_trips() -> None:
+    default = scene_models.SceneModel(GPU)
+    listed = scene_models.SceneModel(GPU, "ltx-2.5", (("transformer", "my.safetensors"),))
+    for model in (default, listed):
         assert scene_models.SceneModel.from_json(json.loads(json.dumps(model.to_json()))) == model
-    assert scene_models.note(official) == ("This scene used Ingredients (since removed from the app), so it rendered on "
-                                           "the official LTX transformer.")  # fmt: skip
-    assert scene_models.note(released) == ("Ingredients was off for this scene: the official LTX transformer is not "
-                                           "installed or does not verify.")  # W26: unrecorded files: none named
-    assert scene_models.note(default) is None and scene_models.view(None) is None
+    assert default.to_json() == {"bundle_id": GPU}
+    assert listed.to_json() == {"bundle_id": GPU, "video_model": "ltx-2.5",
+                                "overrides": [{"kind": "transformer", "name": "my.safetensors"}]}  # fmt: skip
+    assert scene_models.view(None) is None
     assert scene_models.SceneModel.from_json(None) is None and scene_models.SceneModel.from_json({"x": 1}) is None
-    with pytest.raises(ValueError):
-        scene_models.SceneModel(GPU, scene_models.DEFAULT, True)  # Ingredients only on the official transformer
-    with pytest.raises(ValueError):
-        scene_models.SceneModel(GPU, scene_models.DEFAULT, False, False, "why")  # a reason needs a wanted Ingredients
 
 
 # --- the requests: nothing changed ---------------------------------------------------------------------------------
@@ -162,85 +151,9 @@ def test_a_default_scene_is_recorded_with_its_bundle_and_never_switches(site: Si
     rt = site.start()
     opening = site.published(rt.submit_seed(site.image, SEED))
     site.published(rt.submit_instruction("pours the wine"))
-    assert site.session_model(opening.epoch) == scene_models.SceneModel(GPU, scene_models.DEFAULT, False)
-    assert rt.scene_model_view() == {"bundle_id": GPU, "model": "default", "ingredients": False, "wanted": False,
-                                     "reason": None, "note": None, "video_model": None, "overrides": None,
+    assert site.session_model(opening.epoch) == scene_models.SceneModel(GPU)
+    assert rt.scene_model_view() == {"bundle_id": GPU, "video_model": None, "overrides": None,
                                      "overrides_text": None}  # fmt: skip
     assert site.renderer.switches == [] and all(r.model_bundle_id == GPU for r in site.renderer.requests)
     assert not any(e.kind.startswith("gpu.bundle") for e in rt.events_after(0))
     assert "model_switch" not in opening.recipe
-
-
-# --- an earlier build's Ingredients scene ---------------------------------------------------------------------
-
-
-def _earlier_ingredients_scene(site: Site) -> tuple[int, int]:
-    """A scene an earlier build rendered with Ingredients: its session's model and its opening's recipe as I7/I8
-    recorded them (written into the database the way that build left it). Returns (epoch, opening revision)."""
-    rt = site.start()
-    try:
-        opening = site.published(rt.submit_seed(site.image, SEED))
-        old = {"bundle_id": OFFICIAL_BUNDLE, "model": "official", "ingredients": True, "wanted": True, "reason": None}
-        assert rt.store.set_scene_model(opening.epoch, old)
-        recipe_json = {**opening.recipe, "reference_mode": "ingredients", "identity_hold": True, "adapter_available": True,
-                       "adapter": {"id": "ic-lora-ingredients", "sha256": "cd" * 32, "lora_strength": 1.0,
-                                   "method": "LTX-2.5 IC-LoRA Ingredients (reference sheet)"},
-                       "sheet": {"sha256": "ef" * 32, "key": "0" * 32, "version": "iatdn-sheet-v1", "width": 768,
-                                 "height": 448, "reused": False, "panels": [{"slot": 1, "kind": "face",
-                                                                             "box": [0, 0, 10, 10]}]},
-                       "reference_frames": "render", "strength": 1.0, "stages": "both",
-                       "prompt_convention": "ingredients-two-part-v1"}  # fmt: skip
-        with rt.store._transaction() as db:
-            db.execute("UPDATE scenes SET recipe_json = ?, gpu_bundle_id = ? WHERE revision = ?",
-                       (json.dumps(recipe_json), OFFICIAL_BUNDLE, opening.revision))  # fmt: skip
-        return opening.epoch, opening.revision
-    finally:
-        rt.close()
-
-
-def test_an_earlier_builds_ingredients_scene_opens_lists_and_shows_its_model_line(tmp_path) -> None:  # noqa: ANN001
-    site = Site(tmp_path)
-    epoch, revision = _earlier_ingredients_scene(site)
-    rt = site.start()  # a launch of this build: the record is read as it is
-    try:
-        model = rt.scene_model_view()
-        assert model["model"] == "official" and model["ingredients"] is True and model["bundle_id"] == OFFICIAL_BUNDLE
-        assert model["note"] == scene_models.OFFICIAL_NOTE
-        assert views.scene_models_of(rt)[epoch]["note"] == scene_models.OFFICIAL_NOTE  # the scene list's model
-        record = rt.store_record(revision)
-        assert record.recipe["reference_mode"] == "ingredients" and record.recipe["sheet"]["key"] == "0" * 32
-        assert record.gpu_bundle_id == OFFICIAL_BUNDLE
-        # Its new segments render on this build's bundle (Ingredients is gone), and the record stays as it was.
-        cont = site.published(rt.submit_instruction("pours the wine"))
-        assert site.request(cont.revision).model_bundle_id == GPU and site.renderer.switches == []
-        assert cont.recipe["reference_mode"] != "ingredients" and "sheet" not in cont.recipe
-        assert site.session_model(epoch).ingredients is True
-    finally:
-        rt.close()
-
-
-def test_the_page_shows_an_earlier_builds_ingredients_scene_in_the_state_and_the_history(tmp_path) -> None:  # noqa: ANN001
-    from fastapi.testclient import TestClient
-
-    from .test_api import BASE, Rig
-
-    site = Site(tmp_path)
-    epoch, revision = _earlier_ingredients_scene(site)
-
-    class OldRig(Rig):
-        def factory(self, settings):  # noqa: ANN001, ANN201
-            self.runtime = site.start()
-            return self.runtime
-
-    rig = OldRig(tmp_path / "app")
-    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
-        assert c.get("/").status_code == 200
-        state = c.get("/api/state").json()
-        history = c.get("/api/history").json()["revisions"]
-        scenes = c.get("/api/scenes").json()["scenes"]
-        detail = c.get(f"/api/scenes/{epoch}").json()
-    assert state["scene_model"]["model"] == "official" and state["scene_model"]["note"] == scene_models.OFFICIAL_NOTE
-    opening = next(r for r in history if r["revision"] == revision)
-    assert opening["scene_model"]["model"] == "official" and opening["gpu_bundle_id"] == OFFICIAL_BUNDLE
-    assert {s["epoch"]: s["model"]["model"] for s in scenes} == {epoch: "official"}
-    assert [r["scene_model"]["bundle_id"] for r in detail["revisions"]] == [OFFICIAL_BUNDLE]

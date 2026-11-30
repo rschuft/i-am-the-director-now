@@ -73,7 +73,7 @@ if (Test-Path -LiteralPath 'Env:IATDN_STATE_ROOT') {
     Write-Host "[start] State root (IATDN_STATE_ROOT): $env:IATDN_STATE_ROOT"  # checked by the doctor and the app
 }
 
-# Model bundles and the port: one line per problem, with its fix (python -m ...doctor --preflight).
+# Model bundles, the port and the scene database: one line per problem, with its fix (python -m ...doctor --preflight).
 & $Py -I -m i_am_the_director_now.doctor --preflight --port $Port
 if ($LASTEXITCODE -eq 3) {
     # Post-S13 MC1: the app already answers on this port (the preflight printed it): no second copy. Its page opens

@@ -1,4 +1,4 @@
-"""SQLite scene memory (S10): numbered migrations with backup, store round trips, the context builder.
+"""SQLite scene memory (S10): the baseline schema and its refusals (W48a), later migrations with backup, store round trips, the context builder.
 
 Pure stdlib sqlite3 on temporary files; no media, no services. Restart recovery through the real
 runtime is covered in test_scene_runtime.py, and over HTTP in test_api.py.
@@ -28,19 +28,21 @@ from i_am_the_director_now.domain.types import (
     UploadRef,
 )
 from i_am_the_director_now.persistence.migrations import (
+    BASELINE_VERSION,
     MIGRATIONS,
     SCHEMA_VERSION,
     Migration,
     SchemaError,
+    SchemaFromEarlierBuild,
     SchemaTooNew,
+    SchemaUnknown,
     migrate,
+    refusal,
 )
 from i_am_the_director_now.persistence.store import MediaRoots, OrphanAsset, SqliteSceneStore
 from i_am_the_director_now.steering.scene_context import ObservedFact, SceneContext
 
 PROFILE = RenderProfile(576, 320, 24, 241)
-TABLES = {"schema_version", "preferences", "sessions", "scenes", "contexts", "facts", "assets", "leases", "model_launches"}
-LEVELS = tuple(range(1, SCHEMA_VERSION + 1))
 NEXT = SCHEMA_VERSION + 1  # a synthetic migration after the real ones
 
 
@@ -64,20 +66,89 @@ def _backups(directory: Path) -> list[Path]:
     return sorted(directory.glob("*.bak"))
 
 
-# --- migrations ------------------------------------------------------------------------------
+# --- the baseline schema and its refusals (post-S13 W48a) ----------------------------------------
+
+# Exactly the baseline: every table's columns in order and every index (a later migration adds to this, never drops).
+BASELINE_COLUMNS = {
+    "actor_photos": ("photo_id", "actor_id", "position", "file", "sha256", "width", "height", "faces_json", "box_json",
+                     "box_origin", "framing", "orientation", "crop_file", "crop_sha256", "crop_width", "crop_height",
+                     "upscaled", "view", "view_origin", "caption", "caption_origin", "caption_error", "created_at",
+                     "updated_at"),
+    "actors": ("actor_id", "name", "trigger", "trigger_origin", "lora_id", "lora_training", "created_at", "updated_at"),
+    "assets": ("id", "kind", "path", "state", "bytes", "epoch", "revision", "note", "updated_at"),
+    "contexts": ("context_revision", "epoch", "anchor_revision", "summary", "created_at", "appearance",
+                 "appearance_origin", "appearance_revision", "references_sha256", "appearance_people"),
+    "crop_captions": ("crop_sha256", "director_id", "request_sha256", "caption", "created_at"),
+    "deletions": ("id", "kind", "epoch", "target", "max_epoch", "max_revision", "ended_live", "revisions", "assets",
+                  "bytes", "deleted_at"),
+    "facts": ("id", "context_revision", "kind", "text", "confidence", "provenance"),
+    "leases": ("holder", "media", "asset_id", "kind", "deadline", "updated_at"),
+    "lora_detections": ("sha256", "lora_id", "ref", "kind", "base_model", "trigger", "evidence_json", "detected_at"),
+    "model_launches": ("launch_id", "started_at", "director_bundle_id", "gpu_bundle_id", "report_json"),
+    "preferences": ("key", "value", "schema_version"),
+    "reference_descriptions": ("sha256", "role", "request_sha256", "director_id", "description", "created_at"),
+    "scene_references": ("epoch", "slot", "ref_id", "role", "label", "upload_ref", "sha256", "width", "height",
+                         "updated_at", "lora_id", "actor_id", "views_json", "person_json"),
+    "scenes": ("revision", "epoch", "kind", "status", "instruction", "resolved_prompt", "direction_mode",
+               "director_failure", "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision",
+               "settings_json", "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id",
+               "anchor_id", "anchor_sha256", "observed", "error", "timings_json", "created_at", "updated_at",
+               "appearance", "appearance_origin", "conditioning_json", "prompts_json", "references_json",
+               "recipe_json", "slot", "redo_json", "part_json", "appearance_people", "queue_json",
+               "reference_set_json", "keyframe_json"),
+    "schema_version": ("version", "description", "applied_at"),
+    "sessions": ("epoch", "seed_mode", "seed_prompt", "seed_prompt_provenance", "opening_revision", "upload_ref",
+                 "upload_sha256", "status", "head_revision", "head_bundle_id", "anchor_id", "anchor_sha256",
+                 "anchor_ref", "anchor_revision", "anchor_source", "started_at", "updated_at", "render_width",
+                 "render_height", "model_json", "framing_json", "queue_json"),
+    "storyboards": ("scope", "epoch", "storyboard_json", "updated_at"),
+    "takes": ("slot", "epoch", "revision", "updated_at"),
+    "training_jobs": ("job_id", "actor_id", "state", "step", "total", "loss", "message", "lora_id", "recipe_json",
+                      "dataset_json", "stats_json", "created_at", "updated_at", "finished_at"),
+}
+BASELINE_INDEXES = ("actor_photos_by_actor", "assets_by_state", "facts_by_context", "leases_by_asset", "scenes_by_bundle",
+                    "scenes_by_epoch", "scenes_slot", "storyboards_epoch", "training_jobs_by_actor")
+# What only removed features read or wrote (W48a dropped them from the schema).
+DROPPED = {"scenes": ("idle_id", "idle_source", "hold_requested"), "sessions": ("hold",), "assets": ("expires_at",),
+           "actor_photos": ("portrait_json",)}
 
 
-def test_fresh_database_is_created_at_the_current_schema_without_backup(tmp_path, roots) -> None:
+def _columns(conn: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
+    return {t: tuple(r[1] for r in conn.execute(f"PRAGMA table_info({t})")) for t in sorted(_tables(conn))}
+
+
+def _earlier_build(db: Path, level: int) -> bytes:
+    """A database as an earlier build left it (its own tables, schema ``level`` recorded): its bytes."""
+    conn = sqlite3.connect(db, isolation_level=None)
+    conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, description TEXT NOT NULL, "
+                 "applied_at TEXT NOT NULL)")  # fmt: skip
+    conn.executemany("INSERT INTO schema_version VALUES (?, 'an earlier build', '2026-11-29T00:00:00.000+00:00')",
+                     [(v,) for v in range(1, level + 1)])  # fmt: skip
+    conn.execute("CREATE TABLE sessions (epoch INTEGER PRIMARY KEY, hold INTEGER)")
+    conn.execute("INSERT INTO sessions VALUES (1, 1)")
+    conn.execute(f"PRAGMA user_version = {level}")
+    conn.close()
+    return db.read_bytes()
+
+
+def test_a_fresh_database_is_exactly_the_baseline_without_backup(tmp_path, roots) -> None:
     db = tmp_path / "data" / "state.sqlite3"
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.schema_version() == SCHEMA_VERSION == MIGRATIONS[-1].version
-        assert store.migration.from_version == 0 and store.migration.applied == LEVELS and store.migration.backup is None
-        assert store.journal_mode == "wal"
+        assert store.schema_version() == SCHEMA_VERSION == BASELINE_VERSION == 27
+        assert [m.version for m in MIGRATIONS] == [BASELINE_VERSION]
+        assert store.migration.from_version == 0 and store.migration.applied == (BASELINE_VERSION,)
+        assert store.migration.backup is None and store.journal_mode == "wal"
         conn = sqlite3.connect(db)
         try:
-            assert TABLES <= _tables(conn)
-            assert conn.execute("SELECT version FROM schema_version").fetchall() == [(v,) for v in LEVELS]
+            assert _columns(conn) == BASELINE_COLUMNS
+            indexes = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL "
+                                   "ORDER BY name").fetchall()  # fmt: skip
+            assert tuple(r[0] for r in indexes) == BASELINE_INDEXES
+            assert conn.execute("SELECT version FROM schema_version").fetchall() == [(BASELINE_VERSION,)]
+            assert conn.execute("SELECT COUNT(*) FROM preferences").fetchone()[0] == 0
+            for table, gone in DROPPED.items():
+                assert not set(gone) & set(_columns(conn)[table]), table
         finally:
             conn.close()
     finally:
@@ -95,6 +166,66 @@ def test_reopening_is_idempotent(tmp_path, roots) -> None:
     finally:
         again.close()
     assert _backups(tmp_path) == []
+
+
+@pytest.mark.parametrize("level", [1, 13, 26])
+def test_an_earlier_builds_database_is_refused_and_left_byte_for_byte(tmp_path, roots, level) -> None:
+    """The Owner (2026-11-29): no migration from earlier builds. The app says plainly that the database is from an
+    earlier build and must be removed first; it never deletes, renames or alters it (no log or index files beside it
+    either)."""
+    db = tmp_path / "data" / "state.sqlite3"
+    db.parent.mkdir()
+    before = _earlier_build(db, level)
+    assert refusal(db) is not None
+    with pytest.raises(SchemaFromEarlierBuild) as refused:
+        SqliteSceneStore.open(db, roots)
+    text = str(refused.value)
+    assert f"is from an earlier build of the app (schema {level})" in text and str(db.parent) in text
+    assert "Remove it first" in text and "move state.sqlite3 out of" in text and "or delete it" in text
+    assert refused.value.level == level and text == f"{refused.value.fact} {refused.value.fix}"
+    assert db.read_bytes() == before and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]
+    conn = sqlite3.connect(":memory:", isolation_level=None)  # migrate() itself refuses such a level too
+    conn.execute(f"PRAGMA user_version = {level}")
+    conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, description TEXT, applied_at TEXT)")
+    conn.execute("INSERT INTO schema_version VALUES (?, 'x', 'x')", (level,))
+    with pytest.raises(SchemaFromEarlierBuild):
+        migrate(conn, None)
+
+
+def test_a_database_of_no_known_schema_is_refused_and_left_as_it_is(tmp_path, roots) -> None:
+    unversioned = tmp_path / "a" / "state.sqlite3"
+    unversioned.parent.mkdir()
+    conn = sqlite3.connect(unversioned)
+    conn.execute("CREATE TABLE something (x INTEGER)")
+    conn.commit()
+    conn.close()
+    mismatched = tmp_path / "b" / "state.sqlite3"
+    mismatched.parent.mkdir()
+    SqliteSceneStore.open(mismatched, roots).close()
+    conn = sqlite3.connect(mismatched, isolation_level=None)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 5}")  # disagrees with its recorded version
+    conn.close()
+    text_file = tmp_path / "c" / "state.sqlite3"
+    text_file.parent.mkdir()
+    text_file.write_bytes(b"not a database, only text " * 40)
+    for db, says in ((unversioned, "holds tables but no version"), (mismatched, "does not match its recorded version"),
+                     (text_file, "cannot be read as a database")):  # fmt: skip
+        before = db.read_bytes()
+        with pytest.raises(SchemaUnknown, match=says) as refused:
+            SqliteSceneStore.open(db, roots)
+        assert "Remove it first" in str(refused.value)
+        assert db.read_bytes() == before and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]
+
+
+def test_an_empty_file_becomes_the_baseline(tmp_path, roots) -> None:
+    db = tmp_path / "state.sqlite3"
+    db.write_bytes(b"")
+    assert refusal(db) is None
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert store.schema_version() == BASELINE_VERSION
+    finally:
+        store.close()
 
 
 def test_upgrade_backs_up_the_existing_database_first(tmp_path, roots) -> None:
@@ -145,14 +276,18 @@ def test_a_newer_schema_is_refused(tmp_path, roots) -> None:
     conn.execute("INSERT INTO schema_version VALUES (?, 'from the future', 'x')", (NEXT,))
     conn.execute(f"PRAGMA user_version = {NEXT}")
     conn.close()
-    with pytest.raises(SchemaTooNew, match=f"schema {NEXT}"):
+    before = db.read_bytes()
+    with pytest.raises(SchemaTooNew, match=f"schema {NEXT}") as refused:
         SqliteSceneStore.open(db, roots)
+    assert "Update the app again" in str(refused.value) and db.read_bytes() == before
 
 
-def test_migrations_must_be_numbered_without_gaps() -> None:
+def test_migrations_are_the_baseline_then_consecutive_versions() -> None:
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    with pytest.raises(SchemaError, match="without gaps"):
-        migrate(conn, None, (Migration(2, "x", ()),))
+    with pytest.raises(SchemaError, match="consecutive"):
+        migrate(conn, None, (*MIGRATIONS, Migration(NEXT + 1, "x", ())))
+    with pytest.raises(SchemaError, match="consecutive"):
+        migrate(conn, None, ())
     with pytest.raises(SchemaError, match="autocommit"):
         migrate(sqlite3.connect(":memory:"), None)
 
@@ -187,7 +322,7 @@ def test_session_records_and_epochs_round_trip(tmp_path, roots) -> None:
             11, 3, RevisionKind.SEEDED_OPENING, Phase.RENDERING, "he smiles", resolved_prompt="He smiles, warmly.",
             direction_mode=DirectionMode.LITERAL_FALLBACK, director_failure="timeout", cpu_director_id="gemma@1",
             director_prompt_sha256=_sha("p"), boundary_anchor_sha256=start.upload.sha256,
-            job_id="e0003-r000011-opening", result=RevisionResult(idle_source="ltx"), error=None,
+            job_id="e0003-r000011-opening", result=RevisionResult(), error=None,
             timings_ms={"director_ms": 12.5, "render_ms": 3.0},
         )  # fmt: skip
         store.save_step(Step((), (), (record,), epoch_start=start))
@@ -308,14 +443,10 @@ def test_a_failed_step_writes_nothing(tmp_path, roots) -> None:
         store.close()
 
 
-def test_the_appearance_anchor_survives_a_restart_and_older_databases_migrate(tmp_path, roots) -> None:
+def test_the_appearance_anchor_survives_a_restart(tmp_path, roots) -> None:
     db = tmp_path / "state.sqlite3"
-    conn = sqlite3.connect(db, isolation_level=None)
-    migrate(conn, db, MIGRATIONS[:3])  # a database written before the anchor existed
-    conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == tuple(range(4, SCHEMA_VERSION + 1)) and store.migration.backup is not None
         start = _epoch(roots, 1, 1, None, 1)
         a0 = AnchorInfo(anchor_id_for(1), start.upload.sha256, str(roots.published / "e0001-r000001-a0idle" / "a.png"),
                         1, "upload")  # fmt: skip
@@ -346,14 +477,10 @@ def test_the_appearance_anchor_survives_a_restart_and_older_databases_migrate(tm
         store.close()
 
 
-def test_how_each_render_was_conditioned_is_recorded_and_older_databases_migrate(tmp_path, roots) -> None:
+def test_how_each_render_was_conditioned_is_recorded(tmp_path, roots) -> None:
     db = tmp_path / "state.sqlite3"
-    conn = sqlite3.connect(db, isolation_level=None)
-    migrate(conn, db, MIGRATIONS[:4])  # a database written before the motion prefix existed
-    conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == tuple(range(5, SCHEMA_VERSION + 1)) and store.migration.backup is not None
         start = _epoch(roots, 1, 1, None, 1)
         store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),
                              epoch_start=start))  # fmt: skip
@@ -373,19 +500,11 @@ def test_how_each_render_was_conditioned_is_recorded_and_older_databases_migrate
         store.close()
 
 
-def test_scene_size_direct_prompts_and_prompt_fingerprints_survive_and_older_databases_migrate(tmp_path, roots) -> None:
-    """Migration 6 (post-S13 D-ui) on a database written before it: backed up first, old rows keep NULL
-    (a pre-D-ui scene reads as the default size), new rows round-trip their size, direction mode and
-    prompt fingerprints."""
+def test_scene_size_direct_prompts_and_prompt_fingerprints_survive(tmp_path, roots) -> None:
+    """Rows round-trip their size (a start without a profile keeps NULL), direction mode and prompt fingerprints."""
     db = tmp_path / "state.sqlite3"
-    conn = sqlite3.connect(db, isolation_level=None)
-    migrate(conn, db, MIGRATIONS[:5])  # a database written before scene sizes existed
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == tuple(range(6, SCHEMA_VERSION + 1)) and store.migration.backup is not None
-        assert store.migration.backup.name.startswith("state.sqlite3.v5-")
         legacy = _epoch(roots, 1, 1, None, 1)  # an EpochStart without a profile: NULL size
         store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),
                              epoch_start=legacy))  # fmt: skip
@@ -410,8 +529,3 @@ def test_scene_size_direct_prompts_and_prompt_fingerprints_survive_and_older_dat
         assert store.load_record(3) == directed
     finally:
         store.close()
-    backup = sqlite3.connect(next(tmp_path.glob("state.sqlite3.v5-*.bak")))
-    try:
-        assert backup.execute("PRAGMA user_version").fetchone()[0] == 5  # the pre-upgrade copy
-    finally:
-        backup.close()

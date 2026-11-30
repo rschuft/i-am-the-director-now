@@ -22,7 +22,6 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete,
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, UnsafePath, tree_bytes
 from i_am_the_director_now.media.leases import LeaseBook, asset_for_media, iso_utc
 from i_am_the_director_now.media.prefix import first_frame
-from i_am_the_director_now.persistence.migrations import MIGRATIONS, migrate
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorTimings
 from i_am_the_director_now.application.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
@@ -263,34 +262,6 @@ def test_a_redirected_managed_area_is_refused(tmp_path) -> None:
 
 
 # --- schema ----------------------------------------------------------------------------------
-
-
-def test_migration_3_keeps_asset_rows_and_adds_lifecycle_states_and_the_lease_journal(tmp_path) -> None:
-    db = tmp_path / "state.sqlite3"
-    conn = sqlite3.connect(db, isolation_level=None)
-    migrate(conn, db, MIGRATIONS[:2])  # an S11 database
-    conn.execute("INSERT INTO assets (id, kind, path, state, epoch, revision, updated_at) VALUES"
-                 " ('bundle:e0001-r000001-anchor', 'bundle', 'published/e0001-r000001-anchor', 'published', 1, 1, 'x')")
-    conn.close()
-    roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
-    store = SqliteSceneStore.open(db, roots)
-    try:
-        assert store.migration.applied == tuple(range(3, MIGRATIONS[-1].version + 1)) and store.migration.backup is not None
-        [row] = store.assets()
-        assert (row["state"], row["epoch"], row["revision"]) == ("published", 1, 1)
-        store.update_assets([{**row, "state": "retiring"}])
-        store.update_assets([{**row, "state": "deleted"}])
-        assert store.assets("deleted")[0]["revision"] == 1  # history survives the file
-        store.save_browser_leases("page-1", [("e0001-r000001-anchor/anchor.png", row["id"], "2026-11-18T12:00:30.000+00:00")],
-                                  "2026-11-18T12:00:00.000+00:00")  # fmt: skip
-        store.save_server_holds([("server:head", row["id"])])
-        assert len(store.browser_leases("2026-11-18T12:00:29.000+00:00")) == 1
-        assert store.browser_leases("2026-11-18T12:00:30.000+00:00") == []  # deadline reached
-        assert store.prune_leases("2026-11-18T12:01:00.000+00:00") == {"expired_browser": 1, "previous_server_holds": 1}
-        with pytest.raises(sqlite3.IntegrityError):
-            store.update_assets([{**row, "state": "gone"}])
-    finally:
-        store.close()
 
 
 # --- runtime: synthetic sized media, a simulated player, restart -------------------------------

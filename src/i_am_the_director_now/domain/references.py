@@ -27,11 +27,11 @@ with none left, the default applies again.
 the set as a user-supplied change (:func:`record_for`). A requested appearance change never edits or
 drops a reference.
 
-**What references do**. They feed the scene's appearance description (the director describes each one), and the
-worker request carries them in its optional ``references`` key, which the worker ignores. Identity hold, which
-conditioned renders on them through a reference adapter, was removed: Ingredients in post-S13 W37, the MSR reference
-adapter in W49 (the Owner: "Remove both. Let's keep the usage of this app straight forward."). A revision of an
-earlier build that recorded ``reference_mode: msr`` or ``ingredients`` reads as stored.
+**What references do**. They feed the scene's appearance description (the director describes each one) and, through
+their actors, the identity LoRAs a render fuses; the pictures are not sent to the worker (W48a removed the request's
+``references`` key, which the worker ignored). Identity hold, which conditioned renders on them through a reference
+adapter, was removed: Ingredients in post-S13 W37, the MSR reference adapter in W49 (the Owner: "Remove both. Let's
+keep the usage of this app straight forward.").
 
 **Identity LoRA binding**. A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
@@ -63,8 +63,8 @@ pick or a new box is a reference-set change: it applies from the next segment.
 **Face only** (the Owner's request of 2026-11-27: "just preserving the face ... if I don't want the outfits to bleed
 into the scene"). A subject's switch, off by default. On, the director describes only the person's face, hair, age,
 build and glasses (a request of its own, ``director.FACE_ONLY_ROLE``, and the code rule ``steering/clothing.py`` that
-strips any clothing it still writes), and the slot's image as used (:func:`as_used`: the set's fingerprint, the render
-request's ``references``, a keyframe preview's director call) is the **face crop**: the chosen face widened to hold
+strips any clothing it still writes), and the slot's image as used (:func:`as_used`: the set's fingerprint, a keyframe
+preview's director call) is the **face crop**: the chosen face widened to hold
 the hair (``cast/geometry.face_and_hair``), without the actor's other views (they show the outfit). The switch and the
 pick are kept with the set, so each revision records them (:func:`record_for`: ``person``, ``face_only``,
 ``used_sha256``); without them the record is exactly what it was before.
@@ -468,7 +468,7 @@ def face_only(r: ReferenceImage) -> bool:
 
 
 def as_used(r: ReferenceImage) -> ReferenceImage:
-    """``r`` as a revision uses it (the set's fingerprint, the request's ``references``, a preview's director): a
+    """``r`` as a revision uses it (the set's fingerprint, a preview's director): a
     subject's face crop when Face only is on and a face is known,
     else its person crop when one was chosen, else its picture; Face only also drops an actor's other views (they show
     the outfit). The slot keeps its id, label, role, LoRA and actor. Without a pick or the switch: ``r`` itself."""

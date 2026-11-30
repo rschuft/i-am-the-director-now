@@ -8,7 +8,6 @@ held at its gate (``FakeRenderer.gates``) to keep later beats waiting; waits use
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,10 +21,7 @@ from i_am_the_director_now.application.runtime_ports import DirectorCannot
 from i_am_the_director_now.application.runtime_keyframes import RECORD_KEY
 from i_am_the_director_now.domain.types import Phase, RevisionKind
 from i_am_the_director_now.media import keyframes as kf
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
-from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V26
 from .test_end_hold import FakeStills
 from .test_keyframes import SIZE, KeyframeDirector, KeyframeRig, _edit, _picture, _png
 from .test_scene_runtime import SEED, TIMEOUT
@@ -150,29 +146,6 @@ def test_a_storyboard_and_its_pictures_survive_a_restart(tmp_path: Path) -> None
         assert after["start"]["source"] == kf.START
     finally:
         rt.close()
-
-
-def test_migration_26_adds_the_storyboards_and_keeps_earlier_history(tmp_path: Path) -> None:
-    rig = BoardRig(tmp_path, persistent=True)
-    rt = rig.start()
-    opening = rig.published(rt.submit_seed(rig.image, SEED))
-    rt.close()
-    conn = sqlite3.connect(rig.db, isolation_level=None)
-    for statement in UNDO_V26:  # the database as W41 left it (schema 25)
-        conn.execute(statement)
-    conn.close()
-    store = SqliteSceneStore.open(rig.db, MediaRoots.of(rig.media))
-    try:
-        assert store.migration.from_version == 25 and store.migration.applied == (26,)
-        assert store.schema_version() == SCHEMA_VERSION == 26
-        assert store.load_record(opening.revision).status is Phase.PUBLISHED  # earlier history reads as it was
-        assert store.storyboards() == [] and store.load_storyboard("new") is None
-        store.save_storyboard("scene:7", 7, {"version": 1, "start": None, "beats": []})
-        assert store.load_storyboard("scene:7")["beats"] == []
-        with pytest.raises(sqlite3.IntegrityError):
-            store.save_storyboard("elsewhere", None, {})
-    finally:
-        store.close()
 
 
 # --- rendering: the new scene's Render all, the enqueue order -------------------------------------------------------

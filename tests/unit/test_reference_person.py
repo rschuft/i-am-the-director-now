@@ -113,7 +113,6 @@ def test_one_face_is_picked_at_once_and_the_director_sees_only_that_person(tmp_p
     assert slot_record["sha256"] == ref.sha256 and slot_record["used_sha256"] == crop.sha256
     assert slot_record["person"] == {"faces": 1, "face": 0, "origin": "proposed", "box": list(crop.box),
                                      "sha256": crop.sha256}  # fmt: skip
-    assert rig.renderer.requests[-1].references[0].path == crop.path  # the request's references: the crop too
 
 
 def test_several_faces_wait_for_a_pick_and_never_block_a_direction(tmp_path: Path) -> None:
@@ -245,21 +244,23 @@ def test_face_only_describes_the_face_from_the_next_segment(tmp_path: Path) -> N
         assert _ref(rig).face_only is False
 
 
-def test_the_request_names_the_person_crop_then_the_face_crop_with_face_and_hair(tmp_path: Path) -> None:
+def test_the_revision_uses_the_person_crop_then_the_face_crop_with_face_and_hair(tmp_path: Path) -> None:
+    """The slot as used (the set's fingerprint): the person crop, then with Face & hair the face crop. W48a: the
+    render request carries none of them (its ``references`` key, which the worker ignored, is gone)."""
     rig = PersonRig(tmp_path, ONE)
     with _client(rig) as c:
         _start(rig, c)
         assert _add_wren(c).status_code == 200
         ref = _ref(rig)
-        _direct(rig, c, "Wren waves")
-        person = rig.renderer.requests[-1]
+        person = _direct(rig, c, "Wren waves")
         assert c.put(f"/api/references/{ref.ref_id}/face-only", json={"on": True}).status_code == 200
         face = _direct(rig, c, "Wren nods")
         held = rig.renderer.requests[-1]
     crop, head = ref.person.person, ref.person.head
-    assert [r.path for r in person.references] == [crop.path] and [r.path for r in held.references] == [head.path]
+    assert person.references["slots"][0]["used_sha256"] == crop.sha256
+    assert face.references["slots"][0]["face_only"]["sha256"] == head.sha256
     assert not held.prompt.startswith("Image 1") and face.recipe["reference_mode"] in ("none", "guide")
-    assert face.conditioning["references"]["sent"] == [{"slot": 1, "ref_id": ref.ref_id, "sha256": head.sha256}]
+    assert "references" not in face.conditioning
 
 
 # --- per revision, the queue and a restart -------------------------------------------------------------------------
@@ -358,18 +359,16 @@ def test_a_cast_actor_has_the_face_only_switch_with_the_face_the_cast_chose(tmp_
         refused = c.put(f"/api/references/{ref.ref_id}/person", json={"face": 0})
         assert refused.status_code == 409 and refused.json()["detail"] == refs.ACTOR_PICK
         dressed = _direct(rig, c, "Wren waves")
-        assert [r.path for r in rig.renderer.requests[-1].references] == [ref.path]
+        assert [str(r.path) for r in _last_director_refs(rig)] == [str(ref.path)]
         on = c.put(f"/api/references/{ref.ref_id}/face-only", json={"on": True})
         assert on.status_code == 200 and on.json()["slots"][0]["person"]["uses"] == "face"
         face = _direct(rig, c, "Wren nods")
-        held = rig.renderer.requests[-1]
     head = ref.person.head
     # The actor's face as the Cast chose it (its photo's face box, mapped into the crop), widened to the hair.
     crop = Image.open(ref.path)
     assert 0 < head.box[0] and head.box[0] + head.box[2] < crop.width and head.box[3] < crop.height
     sent = _last_director_refs(rig)[0]
     assert sent.face_only is True and sent.sha256 == ref.sha256  # W17: the actor's whole crop (age and build)
-    assert [r.path for r in held.references] == [head.path]  # the slot as used: the actor's face crop
     assert dressed.references["slots"][0]["actor_id"] == actor_id and "face_only" not in dressed.references["slots"][0]
     assert face.references["slots"][0]["face_only"]["sha256"] == head.sha256
     assert face.references["slots"][0]["actor_id"] == actor_id

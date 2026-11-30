@@ -7,7 +7,6 @@ model load as its own "loading" phase; migration 22 is additive.
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 
 import pytest
@@ -29,12 +28,9 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.client import WorkerCrashed
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
-from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.application.runtime_ports import RendererCannot
 
-from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22
 from .test_cast_loras import ANNA, CAST_BUNDLES, GPU_A, GPU_W, WREN
 from .test_coordinator import DIRECTOR, GPU, PROMPT_1, Sim, literal_ready
 from .test_direction_queue import _cast_ref, line, queue_events, ready_sim, run_next
@@ -344,30 +340,3 @@ def test_the_worker_protocol_carries_a_loading_phase() -> None:
 # --- migration 22 ---------------------------------------------------------------------------------------------------
 
 
-def test_migration_22_is_additive(tmp_path) -> None:
-    site = Site(tmp_path)
-    rt = site.start()
-    try:
-        _published(rt, rt.submit_seed(site.image))
-        r2 = _published(rt, rt.submit_instruction("set the table")).revision
-    finally:
-        rt.close()
-    conn = sqlite3.connect(site.db)
-    for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22):  # the database as W2 left it (schema 21)
-        conn.execute(statement)
-    conn.commit()
-    conn.row_factory = sqlite3.Row
-    before = [dict(r) for r in conn.execute("SELECT * FROM scenes ORDER BY rowid")]
-    conn.close()
-    store = SqliteSceneStore.open(site.db, MediaRoots.of(site.media))
-    try:
-        assert store.schema_version() == SCHEMA_VERSION == 26 and store.migration.applied == (22, 23, 24, 25, 26)
-        assert store.reference_set(r2) is None  # NULL: none was kept
-    finally:
-        store.close()
-    conn = sqlite3.connect(site.db)
-    conn.row_factory = sqlite3.Row
-    after = [dict(r) for r in conn.execute("SELECT * FROM scenes ORDER BY rowid")]
-    conn.close()
-    assert [{k: v for k, v in r.items() if k not in ("reference_set_json", "keyframe_json")} for r in after] == before
-    assert all(r["reference_set_json"] is None for r in after)

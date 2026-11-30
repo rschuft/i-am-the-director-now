@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
@@ -85,9 +84,6 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
         "prompts": record.prompts,  # the fingerprint of every built-in prompt it used
         "references": record.references,  # its effective reference set; None: an earlier build's
-        # An earlier build's Preserve styling toggle and what its render did (H1; no paths), read as recorded.
-        "hold_requested": record.hold_requested,
-        "hold": end_hold.view_of((record.recipe or {}).get(end_hold.RECORD_KEY)),
         # W41: the end keyframe it was sent with and what its render did with it (a thumbnail url once rendered).
         "keyframe": keyframe_record_view(record),
         # The segment slot it belongs to, and how a redo made it (latest | body; no paths).

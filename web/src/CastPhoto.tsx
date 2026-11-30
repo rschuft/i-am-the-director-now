@@ -11,7 +11,7 @@ import {
   setCastBox,
   setLoraReference,
 } from "./api";
-import { boxHint, captionStatusText, type Orientation, PORTRAIT_NOT_TRAINED, portraitPhotoText, syncedCaption, viewControl } from "./castRules";
+import { boxHint, captionStatusText, type Orientation, syncedCaption, viewControl } from "./castRules";
 import { FaceBoxFrame } from "./FaceBoxFrame";
 import { useModelsGate } from "./ModelsGate";
 
@@ -60,13 +60,7 @@ export function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, 
         frameHeight={FRAME_H}
         onFace={(i) => void run(() => setCastBox(photo.photo_id, { face: i, framing: "head" }))}
         onBox={(box, bucket) => run(() => setCastBox(photo.photo_id, { box, orientation: bucket }))}
-      >
-        {photo.portrait && (
-          <span className="cast-portrait-badge" data-testid="cast-photo-portrait" title={`Made by LoRA ${photo.portrait.lora_id}`}>
-            {portraitPhotoText(photo.portrait)}
-          </span>
-        )}
-      </FaceBoxFrame>
+      />
       {hint && (
         <p className="field-note cast-hint" data-testid="cast-hint">
           {hint}
@@ -163,12 +157,7 @@ export function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, 
           {photo.upscale_note}
         </p>
       )}
-      {photo.portrait && (
-        <p className="field-note" data-testid="cast-photo-not-trained">
-          {PORTRAIT_NOT_TRAINED}
-        </p>
-      )}
-      {photo.crop && !photo.portrait && (
+      {photo.crop && (
         <div className="cast-caption">
           <span className="cast-caption-head">
             <span className="cast-trigger-chip" title="Prepended by the trainer">

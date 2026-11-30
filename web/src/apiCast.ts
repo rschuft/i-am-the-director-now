@@ -39,15 +39,6 @@ export interface CastPhoto {
   caption_status: "queued" | "drafting" | "failed" | "done" | null;
   caption_error: string | null;
   training_caption: string | null;
-  portrait?: PortraitRecord | null; // a frame of a portrait rendered with the actor's LoRA
-}
-
-/** A photo made by the actor's LoRA (the withdrawn portrait feature; never trained on). */
-export interface PortraitRecord {
-  lora_id: string;
-  seed?: number;
-  frame?: number;
-  score?: number;
 }
 
 /** The reference image saved with an actor's LoRA (a real photo with its face box and crop). */
@@ -187,7 +178,6 @@ export interface TrainingSet {
   good: number;
   can_train: boolean;
   note: string | null;
-  portraits?: number; // portraits made by the LoRA, never counted (never trained on)
 }
 
 /** One LoRA training job (the running one, or an actor's last one). */

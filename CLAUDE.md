@@ -62,7 +62,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   `npx <tool>` downloads a missing tool, and `npm ci` in a fresh clone with an empty cache downloads.
 - Never run `tsc -b` in `web/`: it emits `.js` beside every `.ts`, and vite then resolves `.js` before `.tsx`.
 - The build typechecks `*.test.ts` too (vitest does not): run it after adding vitest cases.
-- Browser contracts skip without `web/dist`: build it, or copy the main `web/dist` when web source is unchanged.
+- Browser contracts skip without `web/dist` and serve whatever it holds: after any change under `web/src`, rebuild it
+  (`vite build`) before running them; copy the main `web/dist` only when web source is unchanged.
 - After a web build, write the web stamp: `python -I -m i_am_the_director_now.ops web-stamp write --node <version>`
   (the bare version, `24.19.0`, not `v24.19.0`); otherwise the doctor's `web` check fails.
 - FFmpeg for tests and GPU runs is the one recorded in the main checkout's `.local\config\ffmpeg.json` (the setup may
@@ -150,7 +151,9 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   a process exit, a log line with a deadline). Job-object kills are asynchronous: wait on the handle, not a 0 ms probe.
   A tool call that may outlive about 180 s (the full suite) runs as a started process with its output in the slice's
   tmp, waited on with `Wait-Process -Id <pid> -Timeout 170` in chunks, never a busy loop. (A harness background task
-  is accepted for its small status output in the user temp folder, never for files of your own.)
+  is accepted for its small status output in the user temp folder, never for files of your own.) A tool call's own
+  ceiling is 120 s unless its `timeout` is raised: give a call that waits 170 s a `timeout` of about 180000 ms, or it is
+  moved to the background mid-wait.
 - The Microsoft Store PowerShell lets its children escape a caller's job object: launch the app's python directly.
 - `pwsh -File script.ps1 | Out-Null` hangs when the script starts a long-lived child (the pipe stays open).
 - PowerShell binds `-n` to a script parameter by prefix: pass `--numprocesses=auto`.
@@ -169,8 +172,11 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 
 ## Code conventions and traps
 
-- A new migration: an additive, nullable column (NULL means "as before"), an `UNDO_Vn` entry in
-  `tests/unit/schema_undo.py`, and the schema version bumped in the migration tests.
+- The schema is one baseline (schema 27, `persistence/migrations.py` `BASELINE_VERSION`, post-S13 W48a); a database
+  from before it is refused with what to do, never migrated or changed. A new migration goes forward from the
+  baseline: the next number (28, ...), an additive, nullable column or a new table (NULL means "as before"), and
+  `tests/unit/test_persistence.py` `BASELINE_COLUMNS` (exactly the fresh schema) and the schema version updated with
+  it. Never edit the baseline's statements once a database exists outside the tests.
 - A new coordinator event kind the page should react to goes into `EVENT_KINDS` in `web/src/feed.ts`, or the page
   never re-reads the state.
 - A new multipart route needs its entry in `server/forms.py` `body_limit`, or requests above 64 KiB answer 413.
@@ -179,7 +185,7 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - A new route is listed in `docs/http-api.md` in the same commit; a new process, package, table, `.local` folder or
   rule updates `ARCHITECTURE.md` in the same commit.
 - `domain/` is the pure core (the coordinator, `types.py`, `references.py`, `lora_bindings.py`, `storyboard.py`,
-  `takes.py`, `end_hold.py`): every module there imports only the stdlib, `domain.*`, `steering.scene_context` and
+  `takes.py`): every module there imports only the stdlib, `domain.*`, `steering.scene_context` and
   `steering.typed_words`, imports inside functions included (`tests/unit/test_scene_runtime.py::test_domain_is_pure`);
   pass recipe facts in through `CoordinatorConfig`. The runtime and every module that needs another package live in
   `application/` (`runtime*.py`, `models_in_use.py`, `storage.py`, `scene_model.py`); other packages
@@ -222,6 +228,10 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 ## Committing, pushing and installing
 
 - Stage exact paths; one coherent commit per bounded change; never amend or rewrite history; no tags.
+- A path already staged as deleted (`git rm`) breaks a pathspec-list `git add` (`git add -- <paths>` from
+  `git status --porcelain` stops with "pathspec did not match"), and a following `; git commit` then commits only what
+  was staged before. Stage the rest with `git add -A -- <dirs or files>` (or leave the deleted paths out of the list),
+  and chain the commit with `&&`.
 - Push: fast-forward only to `origin main`, after the outgoing-diff sweep. The sweep is a local helper, not tracked
   (`.local/cache/l6/tmp/scripts/sweep.py <clone>`): it scans every line of `git diff origin/main..HEAD`, context
   included, and fails closed on user-folder paths and on any identifier containing the Hub token prefix (only two

@@ -100,6 +100,7 @@ from i_am_the_director_now.persistence.migrations import (
     MigrationReport,
     backup_files,
     migrate,
+    refusal,
     remove_backups,
 )
 from i_am_the_director_now.steering.scene_context import (
@@ -182,7 +183,6 @@ class SessionRow:
     head_bundle_id: str | None
     head_anchor: AnchorInfo | None
     size: tuple[int, int] | None = None  # the scene's render size; None: the 576x320 of pre-D-ui scenes
-    hold: bool = False  # the scene's "Hold" switch (an earlier build's scene: off)
     model: dict[str, Any] | None = None  # the scene's GPU bundle choice (scene_model.SceneModel JSON)
     framing: dict[str, Any] | None = None  # where its starting image was cut (None: centred, pre-U4)
 
@@ -240,9 +240,9 @@ def _loads(text: str | None) -> Any:
 _RECORD_COLUMNS = (
     "revision", "epoch", "kind", "status", "instruction", "resolved_prompt", "direction_mode", "director_failure",
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
-    "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
-    "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
-    "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json", "part_json",
+    "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "anchor_id",
+    "anchor_sha256", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
+    "prompts_json", "references_json", "recipe_json", "slot", "redo_json", "part_json",
     "appearance_people", "queue_json", "keyframe_json",
 )  # fmt: skip
 # A revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
@@ -257,11 +257,11 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         r.revision, r.epoch, str(r.kind), str(r.status), r.instruction, r.resolved_prompt,
         None if r.direction_mode is None else str(r.direction_mode), r.director_failure, r.gpu_bundle_id,
         r.cpu_director_id, r.director_prompt_sha256, r.context_revision, _json(r.render_profile.to_json()),
-        r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id, res.idle_id,
-        res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
+        r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id,
+        res.next_anchor_id, res.next_anchor_sha256, r.error, _json(r.timings_ms), r.appearance,
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
-        None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
+        None if r.recipe is None else _json(r.recipe),
         r.slot, None if r.redo is None else _json(r.redo), None if r.part is None else _json(r.part),
         r.appearance_people, None if r.queue is None else _json(r.queue),
         None if r.keyframe is None else _json(r.keyframe),
@@ -286,8 +286,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         boundary_anchor_sha256=row["boundary_anchor_sha256"],
         job_id=row["job_id"],
         status=Phase(row["status"]),
-        result=RevisionResult(row["bundle_id"], row["action_id"], row["idle_id"], row["anchor_id"],
-                              row["anchor_sha256"], row["idle_source"]),  # fmt: skip
+        result=RevisionResult(row["bundle_id"], row["action_id"], row["anchor_id"], row["anchor_sha256"]),
         error=row["error"],
         timings_ms={k: float(v) for k, v in json.loads(row["timings_json"]).items()},
         appearance=row["appearance"],
@@ -297,7 +296,6 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         prompts=None if row["prompts_json"] is None else json.loads(row["prompts_json"]),
         references=None if row["references_json"] is None else json.loads(row["references_json"]),
         recipe=None if row["recipe_json"] is None else json.loads(row["recipe_json"]),
-        hold_requested=None if row["hold_requested"] is None else bool(row["hold_requested"]),
         slot=row["slot"],
         redo=None if row["redo_json"] is None else json.loads(row["redo_json"]),
         part=None if row["part_json"] is None else json.loads(row["part_json"]),
@@ -331,8 +329,15 @@ class SqliteSceneStore:
 
     @classmethod
     def open(cls, db_path: Path, roots: MediaRoots, *, clock: Any = _utc_now) -> SqliteSceneStore:
-        """Open (creating if needed) and migrate the database file at ``db_path``."""
+        """Open (creating if needed) and migrate the database file at ``db_path``.
+
+        A database this build does not open (from an earlier build, of an unknown schema, or a newer build's) is
+        refused before anything opens it for writing (:func:`.migrations.refusal`, post-S13 W48a): the
+        :class:`.migrations.DatabaseRefused` raised says what to do, and the file stays exactly as it was."""
         db_path = Path(db_path)
+        refused = refusal(db_path)
+        if refused is not None:
+            raise refused
         db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False, timeout=10.0)
         try:
@@ -647,10 +652,10 @@ class SqliteSceneStore:
         width, height = (None, None) if start.profile is None else (start.profile.width, start.profile.height)
         db.execute(
             "INSERT INTO sessions (epoch, seed_mode, seed_prompt, seed_prompt_provenance, opening_revision,"
-            " upload_ref, upload_sha256, status, render_width, render_height, started_at, updated_at, hold)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " upload_ref, upload_sha256, status, render_width, render_height, started_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (start.epoch, str(start.mode), start.seed_prompt, provenance, start.revision, upload_ref,
-             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now, 0),
+             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now),
         )  # fmt: skip
         self._insert_context(db, start.context, now)
         name = PurePosixPath(upload_ref).stem
@@ -1204,7 +1209,6 @@ class SqliteSceneStore:
             head_bundle_id=row["head_bundle_id"],
             head_anchor=anchor,
             size=None if row["render_width"] is None else (row["render_width"], row["render_height"]),
-            hold=bool(row["hold"]),
             model=_loads(row["model_json"]),
             framing=_loads(row["framing_json"]),
         )

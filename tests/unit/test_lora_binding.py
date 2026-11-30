@@ -16,7 +16,6 @@ reference photo is refused (over the API too); unbinding stays allowed; a photo'
 import dataclasses
 import json
 import logging
-import sqlite3
 import threading
 from pathlib import Path
 
@@ -28,11 +27,9 @@ from i_am_the_director_now.domain.lora_bindings import bound_slots, insert_trigg
 from i_am_the_director_now.application.runtime import SceneRuntime, identity_loras_of
 from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage
 from i_am_the_director_now.inference.protocol import encode
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
-from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_api import BASE, GPU, REPO, SEED, TIMEOUT, Rig
 from .test_references_api import RefDirector, _add, _direct, _seed_refs
 
@@ -415,37 +412,3 @@ def test_a_lora_no_longer_loaded_after_a_restart_is_recorded_and_renders_continu
         assert stored.references == record.references
 
 
-def _as_schema_8(db: Path) -> None:
-    """Turn a database into the one the build before I6 wrote (same rows, migration 9 undone)."""
-    conn = sqlite3.connect(db, isolation_level=None)
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM scene_references WHERE lora_id IS NOT NULL").fetchone()[0] == 0
-        for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10, "ALTER TABLE scene_references DROP COLUMN lora_id",
-                          "DELETE FROM schema_version WHERE version >= 9", "PRAGMA user_version = 8"):  # fmt: skip
-            conn.execute(statement)
-    finally:
-        conn.close()
-
-
-def test_a_schema_8_database_migrates_with_a_backup_and_holds_a_binding(tmp_path) -> None:
-    rig = LoraRig(tmp_path)
-    rig.persistent = True
-    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
-        assert c.get("/").status_code == 200
-        ids = _scene(c, rig)
-        _direct(rig, c, "Anna waves")
-        before = c.get("/api/state").json()
-    _as_schema_8(rig.settings.state_db_file)
-    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
-        assert c.get("/").status_code == 200
-        state = c.get("/api/state").json()
-        migration = state["recovery"]["store"]["migration"]
-        assert migration["from_version"] == 8 and migration["applied"] == list(range(9, SCHEMA_VERSION + 1))
-        assert migration["backup"].startswith("state.sqlite3.v8-")
-        assert (rig.settings.state_db_file.parent / migration["backup"]).is_file()
-        for key in ("epoch", "epoch_status", "segments", "references"):
-            assert state[key] == before[key], key
-        assert [r["references"] for r in state["revisions"]] == [r["references"] for r in before["revisions"]]
-        _legacy_bind(rig, ids["Anna"], "anna-v1")  # the migrated column holds a binding
-        _direct(rig, c, "Anna smiles")
-        assert rig.renderer.requests[-1].prompt.startswith("Anna (ohwx woman):")

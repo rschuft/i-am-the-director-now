@@ -22,7 +22,7 @@ class ModelsMixin:
     # -- the scene's GPU bundle ----------------------------------------------------------------------
 
     def _restored_scene_model(self) -> scene_models.SceneModel | None:
-        """The live scene's recorded bundle choice (None: no scene, or a scene of an earlier build)."""
+        """The live scene's recorded bundle choice (None: no scene)."""
         live = self.store.live_epoch()  # none after the live scene was deleted
         row = None if live is None else self.store.session(live)
         return None if row is None else scene_models.SceneModel.from_json(row.model)
@@ -31,7 +31,7 @@ class ModelsMixin:
         """The bundle a scene starting now renders on (and keeps): the plain bundle now adopted."""
         with self._lock:
             current = self.snapshot().gpu_bundle_id
-        return scene_models.SceneModel(self._plain_bundle or current, scene_models.DEFAULT, False)
+        return scene_models.SceneModel(self._plain_bundle or current)
 
     def _with_parts(self, model: scene_models.SceneModel) -> scene_models.SceneModel:
         """``model`` with what its bundle is made of (W25: the video model and the user's files it includes), taken
@@ -46,7 +46,7 @@ class ModelsMixin:
         return dataclasses.replace(model, video_model=video_model, overrides=overrides)
 
     def scene_model_view(self) -> dict[str, Any] | None:
-        """The current scene's bundle choice as the page shows it (None: no scene, or an earlier build's scene)."""
+        """The current scene's bundle choice as the page shows it (None: no scene)."""
         with self._lock:
             if not self.snapshot().epoch:
                 return None

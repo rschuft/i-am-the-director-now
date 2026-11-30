@@ -114,7 +114,5 @@ def test_pick_the_person_and_face_only_for_a_picture_and_an_actor(edge, clips, t
         assert [(r.label, r.face_only) for r in sent] == [("Ann", True), ("Wren", True)]
         assert {r.label: r.sha256 for r in sent} == {"Ann": now["Ann"].person.person.sha256,
                                                      "Wren": now["Wren"].sha256}  # fmt: skip
-        held = app.renderer.requests[-1].references
-        assert sorted(r.path for r in held) == sorted((now["Ann"].person.head.path, now["Wren"].person.head.path))
         assert record.references["change"] == "user_supplied"
         page.close()

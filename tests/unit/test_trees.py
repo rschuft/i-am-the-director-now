@@ -69,10 +69,9 @@ def test_an_open_file_is_reported_and_the_rest_is_removed(tmp_path) -> None:
 
 
 def test_the_media_and_storage_modules_delete_trees_only_through_the_helper() -> None:
-    """The reclaimer's own removal, the keyframes and end-stills collectors, the starting images and the Storage
-    clean-ups: no ``shutil.rmtree`` of their own (the helper is the one link policy)."""
-    modules = ["media/gc.py", "media/keyframes.py", "media/hold_stills.py", "imagegen/start_jobs.py",
-               "application/storage.py"]  # fmt: skip
+    """The reclaimer's own removal, the keyframes collector, the starting images and the Storage clean-ups: no
+    ``shutil.rmtree`` of their own (the helper is the one link policy)."""
+    modules = ["media/gc.py", "media/keyframes.py", "imagegen/start_jobs.py", "application/storage.py"]
     found = {}
     for rel in modules:
         tree = ast.parse((PACKAGE / rel).read_text(encoding="utf-8"))

@@ -76,7 +76,7 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 
 | Package | Responsibility | Imports today (other packages) |
 |---|---|---|
-| `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes`, `end_hold` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
+| `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
 | `application/`: `runtime` (the public entry), `runtime_*`, `models_in_use`, `storage`, `scene_model` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
 | `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
@@ -156,9 +156,9 @@ directions into the same queue, with their movement words; the new scene's is th
 opening ([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
 
 **References.** A scene has up to five reference pictures (uploads or cast actors). Each revision takes the set as it
-was when it was typed. The director describes them for the scene's appearance; the render request names them in its
-optional `references` key, which the worker ignores (W49 removed identity hold, which conditioned renders on them
-through a reference adapter). An actor's LoRA is fused only into the segments that actor is in
+was when it was typed. The director describes them for the scene's appearance; the render request does not carry them
+(W48a removed its `references` key, which the worker ignored; W49 removed identity hold, which conditioned renders on
+them through a reference adapter). An actor's LoRA is fused only into the segments that actor is in
 ([ADR 0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md)).
 
 **Redo and takes.** A segment is a slot; a redo is a new revision of that slot, published only while the take it
@@ -185,9 +185,13 @@ paths relative to the managed roots.
 | `actors`, `actor_photos`, `crop_captions`, `lora_detections`, `training_jobs` | The cast and its trainings |
 | `preferences`, `model_launches`, `schema_version` | Settings and picks; each launch's model selection; applied migrations |
 
-Migrations are numbered (26 at this writing, `persistence/migrations.py` `MIGRATIONS`), run on open, each in one
-transaction, with a backup before the first one on an existing database; the backup is deleted once that start's
-checks pass. A new column is nullable and NULL means "as before", so earlier builds' rows keep reading. Startup
+The schema is one baseline, schema 27 (post-S13 W48a, `persistence/migrations.py` `BASELINE_VERSION`): exactly the
+columns the current code reads and writes, created in one step on an empty database. A database from an earlier build
+(schema 1 to 26), of no schema this build knows, or of a newer build is refused at start-up with a plain message (the
+fact and what to do: remove it first) by the app, start.ps1's preflight and the doctor; it is only read, never changed,
+moved or deleted (`migrations.refusal`). Later migrations are numbered from the baseline (28, 29, ...), run on open,
+each in one transaction, with a backup before the first one on an existing database; the backup is deleted once that
+start's checks pass. A new column is nullable and NULL means "as before". Startup
 recovery marks interrupted work non-publishable, restores the last committed head, context and queue, adopts or
 reports a bundle published without its commit, and reconciles staging and leases (`persistence/recovery.py`).
 
@@ -204,7 +208,7 @@ reports a bundle published without its commit, and reconciles staging and leases
   config\       user edits of prompts and guides (a missing file means the shipped default), ffmpeg.json
   data\         state.sqlite3
   media\        uploads\  staging\  published\  trash\      the reclaimer's managed areas
-                keyframes\{drafts,previews,work,<job id>}\  holds\  exports\  remux\  start-images\
+                keyframes\{drafts,previews,work,<job id>}\  exports\  remux\  start-images\
   cast\<actor>\ photos and crops
   training\     job folders
   logs\
@@ -233,7 +237,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | A new starting picture stops the render of the scene it replaces at once (nothing of it is published), and that scene's previews and end pictures (W47s); work for the scene about to start runs to its end; within a scene a render is never interrupted | `domain/coordinator_directions.py` `_supersede_epoch`, `application/runtime_jobs.py` `_stop_render`, `application/runtime_keyframes.py` `_stop_replaced_keyframe_work`, `inference/worker.py` | Arch "A new starting picture stops the replaced scene's render (W47)"; [0024](docs/adr/0024-a-new-starting-picture-stops-the-replaced-render.md) |
 | A request is never recorded as an observation | `steering/scene_context.py`, `persistence/store.py` | Arch "Grounded scene record and memory budget"; [0009](docs/adr/0009-requested-and-observed-stay-apart.md) |
 | A failed database write stops new work with a plain reason until a restart; playback goes on | `application/runtime_core.py` `_storage_failed` | Arch "Correctness fixes from the architecture pass (W45)" |
-| SQLite owns metadata, the filesystem owns media; one writer; numbered transactional migrations | `persistence/` | Arch "SQLite tables (minimal)", "Recovery"; [0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md) |
+| SQLite owns metadata, the filesystem owns media; one writer; one baseline schema, numbered transactional migrations after it; an earlier build's database is refused, never changed | `persistence/` | Arch "SQLite tables (minimal)", "Recovery"; [0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md) |
 | Media is removed by references, never by age; nothing held or leased is removed; the current scene stays whole | `media/gc.py`, `application/runtime_media.py` | Arch "Continuous playback and bounded storage"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
 | A reclaimer run is planned and journaled inside the runtime lock and carried out after it; a crash between the two converges on the next run; no new lease is taken on media a plan marked | `media/gc.py` (`MediaReclaimer.plan`, `act`), `application/runtime_media.py` | Arch "The application package and the reclaimer outside the lock (W46b)"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
 | A folder tree the app wrote is removed inside its root and never through a link | `media/trees.py` `remove_tree` | Arch "The application package and the reclaimer outside the lock (W46b)" |

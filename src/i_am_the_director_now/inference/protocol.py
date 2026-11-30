@@ -36,10 +36,9 @@ start of the render and dropped from its output, so the published segment starts
 right after the anchor. ``complete.frames`` is the produced media's frame count
 (``RenderRequest.output_frames``, always ``recipe.SEGMENT_FRAMES`` for a new segment).
 
-A request may also carry an optional ``references`` list (:class:`ReferenceInput`): the
-scene's reference images in slot order, each with its role and the user's label. Alone, the worker
-validates the key and ignores it (the render is exactly the render of the same request without it), and the
-worker never logs a label. Absent means the request it always was, byte for byte.
+Post-S13 W48a removed the optional ``references`` key (the scene's reference images with their roles and labels, which
+the worker validated and ignored: the render was the render of the same request without it): a request naming it is
+refused as an unknown key. The director still reads the reference pictures; the render never did.
 
 Post-S13 W37 removed the ``reference_sheet`` key (identity hold through the Ingredients IC-LoRA, I7) and W49 the
 ``reference_adapter`` key (identity hold through the MSR reference adapter, the Owner: "Keep the usage of this app
@@ -81,9 +80,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from i_am_the_director_now.domain.references import MAX_LABEL_CHARS as MAX_REFERENCE_LABEL_CHARS
-from i_am_the_director_now.domain.references import MAX_REFERENCES
-from i_am_the_director_now.domain.references import ROLES as REFERENCE_ROLES
 from i_am_the_director_now.inference import recipe
 
 PROTOCOL_VERSION = 1
@@ -260,40 +256,6 @@ class Conditioning:
 
 
 @dataclass(frozen=True)
-class ReferenceInput:
-    """One user-supplied reference image: accepted and ignored by this build's worker."""
-
-    path: str
-    role: str
-    label: str
-    slot: int
-
-    KEYS: ClassVar[tuple[str, ...]] = ("path", "role", "label", "slot")
-
-    def __post_init__(self) -> None:
-        checked_local_path(self.path, "reference path")
-        if not self.path.lower().endswith(_IMAGE_SUFFIXES):
-            raise ProtocolError(f"reference image must be one of {_IMAGE_SUFFIXES}: {self.path!r}")
-        if self.role not in REFERENCE_ROLES:
-            raise ProtocolError(f"reference role must be one of {REFERENCE_ROLES}")
-        if not isinstance(self.label, str) or not self.label.strip() or len(self.label) > MAX_REFERENCE_LABEL_CHARS:
-            raise ProtocolError(f"reference label must be 1..{MAX_REFERENCE_LABEL_CHARS} characters")
-        if _CONTROL_RE.search(self.label):
-            raise ProtocolError("reference label contains control characters")
-        _int({"slot": self.slot}, "slot", low=1, high=MAX_REFERENCES)
-
-    def to_json(self) -> dict[str, Any]:
-        return {"path": self.path, "role": self.role, "label": self.label, "slot": self.slot}
-
-    @classmethod
-    def from_json(cls, data: Any) -> ReferenceInput:
-        if not isinstance(data, dict):
-            raise ProtocolError("a reference must be an object")
-        _exact_keys(data, cls.KEYS, "reference")
-        return cls(data["path"], data["role"], data["label"], data["slot"])
-
-
-@dataclass(frozen=True)
 class MotionPrefix:
     """The previous action's last frames before its anchor (video extend, ``recipe.MOTION_PREFIX_*``).
 
@@ -422,8 +384,6 @@ class RenderRequest:
     seed: int
     output_dir: str
     prefix: MotionPrefix | None = None  # continuation only: the motion prefix (video extend)
-    # The scene's reference images (slot order); None: the key is absent.
-    references: tuple[ReferenceInput, ...] | None = None
     # A body redo's pinned end (the old take's last frames, guided and then kept); None: absent.
     tail: PinnedTail | None = None
     type: str = field(default="render", init=False)
@@ -432,9 +392,9 @@ class RenderRequest:
         "protocol", "type", "job_id", "revision", "mode", "model_bundle_id", "prompt", "conditioning",
         "width", "height", "fps", "frames", "seed", "output_dir",
     )  # fmt: skip
-    # Absent means no prefix / no references: a request without them is exactly the protocol-1 request it
+    # Absent means no prefix / no pinned tail: a request without them is exactly the protocol-1 request it
     # always was.
-    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "tail")
+    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "tail")
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -474,15 +434,6 @@ class RenderRequest:
                 raise ProtocolError(str(exc)) from None
             if float(self.prefix.strength) != recipe.MOTION_PREFIX_STRENGTH:
                 raise ProtocolError(f"motion prefix strength must be {recipe.MOTION_PREFIX_STRENGTH}")
-        if self.references is not None:
-            refs = tuple(self.references)
-            if not 1 <= len(refs) <= MAX_REFERENCES or not all(isinstance(r, ReferenceInput) for r in refs):
-                raise ProtocolError(f"references must hold 1..{MAX_REFERENCES} ReferenceInput items when present")
-            if [r.slot for r in refs] != list(range(1, len(refs) + 1)):
-                raise ProtocolError("reference slots must be 1..n in order")
-            if sum(1 for r in refs if r.role == "background") > 1:
-                raise ProtocolError("at most one reference is a background")
-            object.__setattr__(self, "references", refs)
         if self.tail is not None:
             if not isinstance(self.tail, PinnedTail):
                 raise ProtocolError("tail must be a PinnedTail")
@@ -565,8 +516,6 @@ class RenderRequest:
         }
         if self.prefix is not None:
             data["prefix"] = self.prefix.to_json()
-        if self.references is not None:
-            data["references"] = [r.to_json() for r in self.references]
         if self.tail is not None:
             data["tail"] = self.tail.to_json()
         return data
@@ -579,16 +528,10 @@ class RenderRequest:
             raise ProtocolError("conditioning must be a list of 1..4 items")
         if "prefix" in data and data["prefix"] is None:
             raise ProtocolError("prefix must be an object when present")
-        references = None
-        if "references" in data:
-            if not isinstance(data["references"], list):
-                raise ProtocolError("references must be a list when present")
-            references = tuple(ReferenceInput.from_json(item) for item in data["references"])
         if "tail" in data and data["tail"] is None:
             raise ProtocolError("tail must be an object when present")
         return cls(
             tail=PinnedTail.from_json(data["tail"]) if "tail" in data else None,
-            references=references,
             prefix=MotionPrefix.from_json(data["prefix"]) if "prefix" in data else None,
             job_id=_job_id(data["job_id"]),
             revision=_int(data, "revision", low=0),

@@ -61,7 +61,7 @@ def test_a_failed_opening_starts_again_as_a_new_scene_with_the_same_image_words_
         assert (opening.width, opening.height, opening.prompt) == (1024, 576, WORDS)
         session = rt.store.session(2)
         assert session.upload.sha256 == before.upload.sha256 and session.upload.path != before.upload.path
-        assert session.seed_prompt == WORDS and session.size == (1024, 576) and session.hold is False
+        assert session.seed_prompt == WORDS and session.size == (1024, 576)
         assert [(r.label, r.role, r.sha256) for r in rt.store.references(2)] == \
             [(r.label, r.role, r.sha256) for r in rt.store.references(1)]  # fmt: skip
         assert {r.path for r in rt.store.references(2)}.isdisjoint({r.path for r in rt.store.references(1)})

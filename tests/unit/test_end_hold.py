@@ -1,5 +1,5 @@
-"""What stays of the end-frame hold (post-S13 H1, superseded by W41's keyframe directions): an earlier build's
-records and stills, the last-frame guide item (now the end keyframe's), klein beside the LTX worker and the room
+"""What stays of the end-frame hold (post-S13 H1, superseded by W41's keyframe directions; W48a removed the readers of
+its records and stills): the last-frame guide item (now the end keyframe's), klein beside the LTX worker and the room
 the GPU lane checks before video work. Keyframe directions themselves: ``test_keyframes.py``.
 
 The runtime tests drive the real coordinator and :class:`SceneRuntime` with the fake director/renderer/media of
@@ -21,7 +21,6 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.application.runtime as runtime_mod
 from i_am_the_director_now.application.runtime import SceneRuntime, SubmissionRejected
 from i_am_the_director_now.domain.types import JobSpec, Phase, RenderProfile, RevisionKind, UploadRef
@@ -32,13 +31,10 @@ from i_am_the_director_now.inference.protocol import (
     Conditioning,
     MotionPrefix,
     ProtocolError,
-    ReferenceInput,
     RenderRequest,
     decode_server_message,
     encode,
 )
-from i_am_the_director_now.media.hold_stills import RECORD_FILE, STILL_FILE, HoldStills
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.director import Director, EndStateResult
@@ -47,7 +43,6 @@ from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
 from i_am_the_director_now.application.runtime_ports import StillsCannot
 
-from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
 
 REPO = Path(__file__).resolve().parents[2]
@@ -157,37 +152,6 @@ def hrig(tmp_path):  # noqa: ANN001, ANN201
     assert rig.runtime.faults == []
 
 
-def _hold(record) -> dict:  # noqa: ANN001
-    return record.recipe[end_hold.RECORD_KEY]
-
-
-
-
-# --- the runtime: held, unheld, re-base ---------------------------------------------------------------------------
-
-
-# --- switches persist -------------------------------------------------------------------------------------------
-
-
-def test_migration_13_adds_the_hold_columns_and_earlier_scenes_are_off(tmp_path) -> None:
-    rig = HoldRig(tmp_path, persistent=True)
-    rt = rig.start()
-    opening = rig.published(rt.submit_seed(rig.image, SEED))
-    rt.close()
-    assert SCHEMA_VERSION == 26
-    conn = sqlite3.connect(rig.db, isolation_level=None)
-    for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13):
-        conn.execute(statement)
-    conn.close()
-    store = SqliteSceneStore.open(rig.db, MediaRoots.of(rig.media))
-    try:
-        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26)
-        assert store.session(opening.epoch).hold is False  # a scene of an earlier build: off
-        assert store.load_record(opening.revision).hold_requested is None
-    finally:
-        store.close()
-
-
 # --- requests: byte for byte with hold off, the guide item with it on ------------------------------------------------
 
 # Encoded by the pre-H1 build (e98ffdd) from the same constructor calls (see _golden_requests).
@@ -232,7 +196,6 @@ def test_without_a_keyframe_the_requests_are_byte_for_byte_the_pre_hold_ones(hri
                                               **_kw(request)))  # fmt: skip
         assert encode(rebuilt) == encode(request)
     assert hrig.stills.jobs == [] and hrig.director.end_states == []
-    assert not (hrig.media.uploads_root.parent / "holds").exists()
     assert all("keyframe" not in r.recipe and "hold" not in r.recipe for r in rt.snapshot().records if r.recipe)
 
 
@@ -253,7 +216,7 @@ def test_the_end_guide_is_the_last_item_at_the_last_render_frame_and_recipe_lock
         data = json.loads(encode(request))
         assert set(data) == set(json.loads(encode(dataclasses.replace(request, conditioning=request.conditioning[:-1]))))
         assert RenderRequest.from_json(data) == request
-    # Only the recipe's frame and strength are accepted; with the references key too.
+    # Only the recipe's frame and strength are accepted.
     for frame_idx, strength in ((recipe.OPENING_RENDER_FRAMES - 2, 1.0), (recipe.OPENING_RENDER_FRAMES - 1, 0.5)):
         data = json.loads(encode(opening))
         data["conditioning"][-1].update(frame_idx=frame_idx, strength=strength)
@@ -261,9 +224,8 @@ def test_the_end_guide_is_the_last_item_at_the_last_render_frame_and_recipe_lock
             RenderRequest.from_json(data)
     both = RenderRequest.continuation(anchor_path=r"C:\m\a.png", end_still_path=still, job_id="j", revision=1,
                                       model_bundle_id="ltx25-distilled@0123456789ab", prompt="p", seed=1,
-                                      output_dir=r"C:\m\o",
-                                      references=(ReferenceInput(r"C:\m\r.png", "subject", "A", 1),))  # fmt: skip
-    assert both.end_guide is not None and both.end_guide.path == still and both.references is not None
+                                      output_dir=r"C:\m\o")  # fmt: skip
+    assert both.end_guide is not None and both.end_guide.path == still
     assert RenderRequest.from_json(json.loads(encode(both))) == both
 
 
@@ -322,25 +284,6 @@ def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_
 
 
 # --- storage ----------------------------------------------------------------------------------------------------
-
-
-def test_an_earlier_builds_still_lives_as_long_as_its_segments_media(tmp_path) -> None:
-    media = tmp_path / "media"
-    for area in ("published", "staging", "uploads"):
-        (media / area).mkdir(parents=True)
-    holds = HoldStills(media)
-    for job in ("e0001-r000002-action", "e0001-r000003-action", "e0001-r000004-action", "e0001-r000005-action",
-                "preload_0123456789ab"):  # the last: a klein load's folder an earlier build left there
-        folder = media / "holds" / job
-        folder.mkdir(parents=True)
-        Image.new("RGB", (768, 448), (1, 2, 3)).save(folder / STILL_FILE)
-        (folder / RECORD_FILE).write_text("{}", encoding="utf-8")
-    (media / "published" / "e0001-r000002-action").mkdir()  # its bundle exists (maybe leased): kept
-    (media / "staging" / "e0001-r000003-action").mkdir()  # in flight or not yet reclaimed: kept
-    removed = holds.prune({"e0001-r000004-action"})  # the active job: kept
-    assert sorted(removed) == ["e0001-r000005-action", "preload_0123456789ab"]
-    assert sorted(p.name for p in (media / "holds").iterdir()) == [
-        "e0001-r000002-action", "e0001-r000003-action", "e0001-r000004-action"]  # fmt: skip
 
 
 # --- klein beside the LTX worker (fake child) ---------------------------------------------------------------------
@@ -470,8 +413,6 @@ def test_klein_loads_beside_the_resident_worker_when_the_floor_survives_its_meas
     up to 0.1: 3.0, so a load needs 9.0 GiB available (HR's mapped load needed 15.0) and the 6 GiB floor still holds."""
     import math
 
-    from i_am_the_director_now.domain import end_hold as eh
-
     measured_fall = 2.203  # dev/warm_w1 W1-H: the largest of 4 loads and a preload beside the resident worker
     assert stills.HOST_FLOOR_GIB == 6.0
     assert stills.KLEIN_HOST_LOAD_GIB == math.ceil((measured_fall + 0.7) * 10) / 10 == 3.0
@@ -484,23 +425,21 @@ def test_klein_loads_beside_the_resident_worker_when_the_floor_survives_its_meas
         return
     with pytest.raises(stills.StillUnavailable) as host:
         rig.maker.make(rig.job(), keep_resident=False)
-    assert host.value.code == eh.MEMORY and rig.children == []
+    assert host.value.code == stills.MEMORY and rig.children == []
     assert str(host.value) == f"host RAM: {avail:.1f} GiB available, 9.0 GiB needed"
     assert host.value.figures == {"host_avail_gib": avail, "host_need_gib": 9.0, "was_resident": False}
 
 
 def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path) -> None:
-    from i_am_the_director_now.domain import end_hold as eh
-
     rig = KleinRig(tmp_path, avail=8.0)  # below 6 + KLEIN_HOST_LOAD_GIB (post-S13 W1: 9.0)
     with pytest.raises(stills.StillUnavailable) as host:
         rig.maker.make(rig.job(), keep_resident=True)
-    assert host.value.code == eh.MEMORY and "host RAM" in str(host.value) and rig.children == []
+    assert host.value.code == stills.MEMORY and "host RAM" in str(host.value) and rig.children == []
     rig.avail = 25.0
     rig.results.put({"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84})
     with pytest.raises(stills.StillUnavailable) as device:
         rig.maker.make(rig.job(), keep_resident=True)
-    assert device.value.code == eh.MEMORY and "VRAM" in str(device.value) and not rig.children[0].alive
+    assert device.value.code == stills.MEMORY and "VRAM" in str(device.value) and not rig.children[0].alive
     rig.results.put({"ok": False, "error": "OutOfMemoryError: CUDA out of memory"})
     with pytest.raises(stills.StillFailed, match="out of memory"):
         rig.maker.make(rig.job(), keep_resident=True)
@@ -508,7 +447,7 @@ def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path) -> No
     qwen = KleinRig(tmp_path, families=("qwen-image-edit",))
     with pytest.raises(stills.StillUnavailable) as only:
         qwen.maker.make(qwen.job(), keep_resident=True)
-    assert only.value.code == eh.NO_IMAGE_MODEL and str(only.value) == stills.ONLY_QWEN
+    assert only.value.code == stills.NO_IMAGE_MODEL and str(only.value) == stills.ONLY_QWEN
     assert qwen.maker.view()["available"] is False
 
 

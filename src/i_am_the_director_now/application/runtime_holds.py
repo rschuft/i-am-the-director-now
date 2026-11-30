@@ -8,8 +8,8 @@ class HoldsMixin:
 
     # -- the image model beside the video model ----------------------------------------------------------
     # Post-S13 W41: the end-frame hold (H1, "Preserve styling") is superseded by keyframe directions
-    # (``runtime_keyframes.py``): nothing makes an end still automatically any more. Its records still read
-    # (``domain/end_hold.py`` ``view_of``); klein, resident after a keyframe edit, is released here.
+    # (``runtime_keyframes.py``): nothing makes an end still automatically any more (W48a removed its records'
+    # readers). klein, resident after a keyframe edit, is released here.
 
     def _release_stills(self, reason: str) -> None:
         if self.stills is not None:

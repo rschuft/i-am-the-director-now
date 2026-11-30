@@ -71,7 +71,6 @@ import { currentSegment } from "./playback/machine";
 import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { advance, progressFor, type ProgressView } from "./progress";
-import { sceneModelNotice } from "./sceneModelRules";
 import {
   failedOpening,
   FAILED_PREVIEW_NOTE,
@@ -1058,16 +1057,6 @@ function DirectionBar({
       {hint && (
         <p className="field-note direction-hint" data-testid="trigger-hint">
           {hint}
-        </p>
-      )}
-      {sceneModelNotice(model.snapshot?.scene_model) && (
-        <p
-          className={sceneModelNotice(model.snapshot?.scene_model)?.released ? "renders-paused" : "field-note"}
-          role="status"
-          data-testid="scene-model"
-          data-model={model.snapshot?.scene_model?.model ?? ""}
-        >
-          {sceneModelNotice(model.snapshot?.scene_model)?.text}
         </p>
       )}
     </form>

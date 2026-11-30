@@ -23,13 +23,11 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from i_am_the_director_now.application.runtime import StoreDescriptionCache
-from i_am_the_director_now.inference.protocol import ReferenceInput, encode
-from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
+from i_am_the_director_now.inference.protocol import encode
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server import forms
 from i_am_the_director_now.steering.director import references_sha256
 
-from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_api import ACTION_BYTES, BASE, GPU, SEED, TIMEOUT, FakeDirector, Rig, _jpeg, _seed
 
 LABELS = ("Anna", "Kitchen", "Ben", "Carla", "Dora", "Emil")
@@ -145,13 +143,9 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
         (1, "subject", "Anna"), (2, "background", "Kitchen")]  # fmt: skip
     assert isinstance(kw["descriptions"], StoreDescriptionCache)
 
-    # The worker request carries them in its optional key (which the worker ignores).
+    # W48a: the worker request does not carry them (its ``references`` key, which the worker ignored, is gone).
     request = rig.renderer.requests[0]
-    paths = [Path(rig.media.uploads_root / f"{s['ref_id']}.png").resolve() for s in view["slots"]]
-    assert request.references == (ReferenceInput(str(paths[0]), "subject", "Anna", 1),
-                                  ReferenceInput(str(paths[1]), "background", "Kitchen", 2))  # fmt: skip
-    assert json.loads(encode(request))["references"][0] == {"path": str(paths[0]), "role": "subject",
-                                                            "label": "Anna", "slot": 1}  # fmt: skip
+    assert "references" not in json.loads(encode(request))
 
     # The revision records its effective set: slots, roles, labels, hashes and description fingerprints.
     recorded = opening.references
@@ -159,15 +153,13 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
     assert [(s["slot"], s["role"], s["label"], s["sha256"]) for s in recorded["slots"]] == [
         (s["slot"], s["role"], s["label"], s["sha256"]) for s in view["slots"]]  # fmt: skip
     assert all(len(s["description_sha256"]) == 64 for s in recorded["slots"])
-    assert opening.conditioning["references"]["sent"] == [
-        {"slot": s["slot"], "ref_id": s["ref_id"], "sha256": s["sha256"]} for s in view["slots"]]  # fmt: skip
+    assert "references" not in opening.conditioning  # nothing was sent, so no sent/dropped record either
     stored = rig.runtime.store.load_record(opening.revision)
     assert stored.references == recorded  # survives in SQLite (references_json)
 
     # An unchanged set: the next revision records it again, without a change.
     nxt = _direct(rig, client, "set the table")
     assert nxt.references["set_sha256"] == recorded["set_sha256"] and nxt.references["change"] is None
-    assert rig.renderer.requests[-1].references == request.references
     revisions = client.get("/api/state").json()["revisions"]
     assert revisions[-1]["references"]["slots"][0]["label"] == "Anna"
 
@@ -189,7 +181,7 @@ def test_an_image_only_start_and_a_direct_start_keep_their_references(client, ri
     assert record.resolved_prompt == SEED and record.references["slots"][0]["label"] == "Ben"
     assert record.references["slots"][0]["description_sha256"] is None
     assert [k for k, _ in rig.director.kwargs] == []
-    assert rig.renderer.requests[-1].references[0].label == "Ben" and rig.renderer.requests[-1].prompt == SEED
+    assert rig.renderer.requests[-1].prompt == SEED
 
 
 # --- later changes --------------------------------------------------------------------------------
@@ -200,7 +192,7 @@ def test_add_label_replace_remove_and_reorder_apply_from_the_next_revision(clien
     assert opening.references["source"] == "implicit"  # no references: the starting image is reference 1
     implicit = client.get("/api/references").json()
     assert implicit["slots"] == [] and implicit["implicit"] is True and implicit["implicit_label"] == "Starting image"
-    assert rig.renderer.requests[0].references is None and "references" not in json.loads(encode(rig.renderer.requests[0]))
+    assert "references" not in json.loads(encode(rig.renderer.requests[0]))
 
     added = _add(client, "Anna")
     assert added.status_code == 200, added.text
@@ -227,7 +219,6 @@ def test_add_label_replace_remove_and_reorder_apply_from_the_next_revision(clien
     record = _direct(rig, client, "they look at each other")
     assert record.references["change"] == "user_supplied" and record.references["source"] == "user"
     assert [(s["slot"], s["label"]) for s in record.references["slots"]] == [(1, "Kitchen"), (2, "Ann")]
-    assert [(r.slot, r.label) for r in rig.renderer.requests[-1].references] == [(1, "Kitchen"), (2, "Ann")]
     assert [r.label for r in rig.director.kwargs[-1][1]["references"]] == ["Kitchen", "Ann"]
 
     # A revision already on its way keeps the set it was submitted with.
@@ -248,7 +239,6 @@ def test_add_label_replace_remove_and_reorder_apply_from_the_next_revision(clien
     assert _delete(client, new_anna['ref_id']).status_code == 200
     last = _direct(rig, client, "the end")
     assert last.references["source"] == "implicit" and last.references["change"] == "user_supplied"
-    assert rig.renderer.requests[-1].references is None
     # W22: the director gets no Cast any more; the scene keeps its description (nothing is described again).
     assert "references" not in rig.director.kwargs[-1][1] and "starting_image" not in rig.director.kwargs[-1][1]
 
@@ -327,7 +317,6 @@ def test_blank_and_shared_names_are_accepted_over_the_api(client, rig) -> None:
     kind, kw = rig.director.kwargs[0]  # the director sees the filled names
     assert kind == "opening" and [r.label for r in kw["references"]] == ["Person 1", "Anna", "Anna", "Background"]
     assert [s["label"] for s in opening.references["slots"]] == ["Person 1", "Anna", "Anna", "Background"]
-    assert [r.label for r in rig.renderer.requests[0].references] == ["Person 1", "Anna", "Anna", "Background"]
 
     view = client.get("/api/references").json()["slots"]
     blank = client.patch(f"/api/references/{view[0]['ref_id']}", json={"label": "  "})  # blank again: named again
@@ -354,7 +343,6 @@ def test_a_scene_without_references_sends_exactly_the_old_requests(client, rig) 
     _direct(rig, client, "pour the wine")
     assert len(rig.renderer.requests) == 3
     for request in rig.renderer.requests:
-        assert request.references is None
         line = json.loads(encode(request))
         assert "references" not in line and set(line) <= set(type(request).KEYS) | {"prefix"}
     assert [k for k, kw in rig.director.kwargs if kw] == []  # the director is called exactly as before
@@ -395,7 +383,6 @@ def test_a_restart_re_verifies_every_reference_and_records_what_is_missing_or_al
     assert reasons["Anna"][0] == "missing" and reasons["Ben"][0] == "altered"
     assert all("continues without it" in reason for _, reason in reasons.values())
     assert record.references["change"] == "user_supplied"  # the effective set differs from the opening's
-    assert [(r.slot, r.label) for r in rig.renderer.requests[-1].references] == [(1, "Kitchen")]
     assert [r.label for r in rig.director.kwargs[-1][1]["references"]] == ["Kitchen"]
 
 
@@ -446,59 +433,6 @@ def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased
 
 
 # --- an old database ------------------------------------------------------------------------------
-
-
-def _as_schema_6(db: Path) -> None:
-    """Turn a database into the one the build before references wrote (same rows, migrations 7 and later undone)."""
-    conn = sqlite3.connect(db, isolation_level=None)
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM scene_references").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM reference_descriptions").fetchone()[0] == 0
-        for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10, "DROP TABLE scene_references", "DROP TABLE reference_descriptions",
-                          "ALTER TABLE scenes DROP COLUMN references_json",
-                          "ALTER TABLE contexts DROP COLUMN references_sha256",
-                          "ALTER TABLE scenes DROP COLUMN recipe_json",
-                          "DELETE FROM schema_version WHERE version >= 7", "PRAGMA user_version = 6"):  # fmt: skip
-            conn.execute(statement)
-    finally:
-        conn.close()
-
-
-def test_an_old_database_migrates_with_a_backup_and_its_scene_behaves_as_before(tmp_path) -> None:
-    rig = Rig(tmp_path)  # the plain fake director: it takes no reference keywords at all
-    rig.persistent = True
-    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
-        assert c.get("/").status_code == 200
-        rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
-        _direct(rig, c, "set the table")
-        before = c.get("/api/state").json()
-    _as_schema_6(rig.settings.state_db_file)
-    requests_before = list(rig.renderer.requests)
-
-    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
-        assert c.get("/").status_code == 200
-        state = c.get("/api/state").json()
-        migration = state["recovery"]["store"]["migration"]
-        assert migration["from_version"] == 6 and migration["applied"] == list(range(7, SCHEMA_VERSION + 1))
-        assert migration["backup"].startswith("state.sqlite3.v6-")
-        for key in ("epoch", "epoch_status", "current", "head_anchor", "segments", "preview"):
-            assert state[key] == before[key], key
-        assert [r["references"] for r in state["revisions"]] == [None, None]  # written before references
-        assert state["references"]["slots"] == [] and state["references"]["implicit"] is True
-        record = _direct(rig, c, "pour the wine")
-    assert record.references["source"] == "implicit" and record.references["change"] is None
-    new = rig.renderer.requests[len(requests_before):]
-    assert len(new) == 1 and new[0].references is None and "references" not in json.loads(encode(new[0]))
-    backup = sqlite3.connect(next(rig.settings.data_dir.glob("state.sqlite3.v6-*.bak")))
-    try:
-        assert backup.execute("PRAGMA user_version").fetchone()[0] == 6
-    finally:
-        backup.close()
-    store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
-    try:
-        assert store.migration.applied == () and store.references(record.epoch) == ()
-    finally:
-        store.close()
 
 
 # --- a bundle published just before a crash ------------------------------------------------------

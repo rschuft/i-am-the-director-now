@@ -136,7 +136,7 @@ class SeedMixin:
                     # Re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
                     # same base bundle: the coordinator gets them and their per-cast bundles with the request.
                     self._deliver(GpuBundleRequested(
-                        chosen.bundle_id, f"scene start ({chosen.model} model)", self._clock(),
+                        chosen.bundle_id, "scene start (default model)", self._clock(),
                         tuple(self.identity_loras) if applied else None,
                         self._cast_bundles_now() if applied else None))  # fmt: skip
                 # W45: the scene's model and framing records go in the scene start's own transaction (they were two
