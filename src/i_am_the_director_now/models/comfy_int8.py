@@ -10,7 +10,8 @@ Linear ``X`` stores
 
 Everything else (norms, biases, embeddings, unquantized projections) is stored as usual.
 
-The definition below is ComfyUI's own reader, not a reconstruction:
+The format, as ComfyUI's loader and comfy-kitchen's reference code read it (the files below were read to describe it;
+this module's code is written for this app and copies no ComfyUI code):
 
 * ComfyUI ``comfy/ops.py`` (commit 491bf3b928db565328292f83268d00af57867786) reads
   ``comfy_quant``; for ``int8_tensorwise`` it takes ``weight_scale`` as the scale and
@@ -30,7 +31,7 @@ The definition below is ComfyUI's own reader, not a reconstruction:
 So, per row ``r`` and input group ``k``: ``W[r, k*g:(k+1)*g] = (q[r, k*g:(k+1)*g] * s[r]) @ H^T``
 (float32), without ConvRot simply ``W = q * s``.
 
-Without ConvRot, ``int8_tensorwise`` is ``dequantize_int8_simple`` alone (the same reader).
+Without ConvRot, ``int8_tensorwise`` is ``dequantize_int8_simple`` alone (the same reading).
 
 ComfyUI's writer may add ``orig_dtype`` (the dtype it quantized from, e.g. ``"torch.bfloat16"``) and
 ``per_row`` (one scale per output row) to an ``int8_tensorwise`` config; ComfyUI's reader does not

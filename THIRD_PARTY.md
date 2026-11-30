@@ -110,6 +110,23 @@ inference path is kept; transformers' model base classes, timm and kornia are no
 file loader, the refiners and the training branches are removed. On the pinned weights the vendored model's output is
 bit-identical to the reviewed upstream file's (CPU, FP32, a 512x512 input; C2c evidence).
 
+## Weight formats read from ComfyUI and comfy-kitchen (post-S13 W48b check)
+
+The override weight formats (`models/comfy_int8.py`, `models/weight_formats.py`) are described
+from reading ComfyUI (https://github.com/Comfy-Org/ComfyUI, GPL-3.0) `comfy/ops.py` and `comfy/utils.py` @ 491bf3b9 and
+@ 1f13e29b, and comfy-kitchen (https://github.com/Comfy-Org/comfy-kitchen, Apache-2.0) at the commits the modules cite.
+W48b compared both modules against those files: they restate the file format (tensor names, the layer-config keys and
+their defaults, the dequantization arithmetic, the regular Hadamard matrix) and copy no code; their structure, checks
+and refusals are this app's own. No ComfyUI code is used, copied or run.
+
+Two test files transcribe comfy-kitchen's eager reference code as an independent oracle for the app's reader:
+`tests/unit/test_comfy_int8.py` (`comfy_kitchen/tensor/int8_utils.py`, `backends/eager/quantization.py` @
+a0fd1b8497867730f791aff998fb6f2520b3e45b; `tensor/w4a8_packed.py`, `backends/eager/w4a8_int8.py` @
+6022b48b7e39fdd31f0124de268a8267af46d4e0) and `tests/contract/test_weight_decode_loader.py` (the INT8 ConvRot
+writer). Copyright (c) 2025 Comfy Org, licensed under the Apache License, Version 2.0 (copy:
+`docs/licenses/Apache-2.0.txt`); each file's header lists what it takes and what changed. The app never imports
+them.
+
 ## Python packages (direct dependencies)
 
 | Package | Version | License |

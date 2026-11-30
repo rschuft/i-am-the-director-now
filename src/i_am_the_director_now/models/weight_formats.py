@@ -46,7 +46,8 @@ readings near 0 or far worse). Its decode plan still says what each kept tensor 
 shape and dtype), so the structure check is the same. Only the transformer slot reads it
 (:func:`kept_layers` / ``models.overrides.validate_ltx_file``).
 
-Sources: ComfyUI comfy/ops.py and comfy/utils.py @ 491bf3b928db565328292f83268d00af57867786 and
+Sources (read to describe the formats; the code here is this app's own and copies none of theirs): ComfyUI
+comfy/ops.py and comfy/utils.py @ 491bf3b928db565328292f83268d00af57867786 and
 @ 1f13e29b267f051b84e5c5476ee7a65badb28288 (``asym_w4a8_int8``, ``_quantization_metadata``),
 comfy-kitchen @ a0fd1b8497867730f791aff998fb6f2520b3e45b (``tensor/fp8.py``
 ``TensorCoreFP8Layout.dequantize``, ``backends/eager/quantization.py``) and

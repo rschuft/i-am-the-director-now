@@ -3,6 +3,15 @@
 Tiny synthetic tensors only. The reference quantizer below transcribes comfy-kitchen's writer
 (``quantize_int8_convrot_weight``: rotate ``W_g @ H^T``, then row-wise absmax/127 INT8) so the
 round trip checks the reader against the format's own definition.
+
+Attribution: ``reference_quantize`` / ``regular_hadamard`` and the ``up_*`` functions with ``FIXED_LUT`` below are
+transcribed from comfy-kitchen (https://github.com/Comfy-Org/comfy-kitchen), Copyright (c) 2025 Comfy Org, licensed
+under the Apache License, Version 2.0 (a copy: ``docs/licenses/Apache-2.0.txt``): ``comfy_kitchen/tensor/int8_utils.py``
+and ``backends/eager/quantization.py`` @ a0fd1b8497867730f791aff998fb6f2520b3e45b, ``tensor/w4a8_packed.py`` and
+``backends/eager/w4a8_int8.py`` @ 6022b48b7e39fdd31f0124de268a8267af46d4e0. Changes: only the 4-bit path without
+``correction`` is kept, the operand validation and the Hadamard cache are left out, the functions are renamed
+(``up_`` prefix) and shortened, and the writer rounds to nearest (no stochastic rounding). Test code only; the app
+does not import it (see THIRD_PARTY.md).
 """
 
 from __future__ import annotations

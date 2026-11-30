@@ -82,7 +82,12 @@ def write(path: Path, tensors: dict[str, torch.Tensor]) -> Path:
 
 
 def int8_convrot(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """comfy-kitchen's writer (quantize_int8_convrot_weight), transcribed: rotate per 256 group, row-wise INT8."""
+    """comfy-kitchen's writer (quantize_int8_convrot_weight), transcribed: rotate per 256 group, row-wise INT8.
+
+    Transcribed from comfy-kitchen @ a0fd1b8497867730f791aff998fb6f2520b3e45b (``backends/eager/quantization.py``,
+    ``tensor/int8_utils.py``), Copyright (c) 2025 Comfy Org, Apache License 2.0 (``docs/licenses/Apache-2.0.txt``);
+    shortened to the g256 case, nearest rounding.
+    """
     h = H4
     while h.shape[0] < 256:
         h = torch.kron(h, H4)
