@@ -347,7 +347,10 @@ class GpuOwner:
         a worker's start), plus the headroom. Without that room (or when it cannot be measured) klein is released
         first; the video work then runs, strictly after it, on this lane. W51: an offloaded klein (its weights in host
         RAM) is released before any worker's start, whose RAM that is; beside a running worker the same room check
-        decides. Returns the check's record (None: klein was not resident, nothing to decide)."""
+        decides, and W58 (ADR 0029) the host RAM too: the render takes some of its own while it encodes new words
+        (``host_memory.VIDEO_RENDER_GIB``), and the floor must survive it with klein's weights still in RAM. Returns the
+        check's record (None: klein was not resident, nothing to decide)."""
+        from i_am_the_director_now import host_memory
         from i_am_the_director_now.imagegen import still as stills
 
         if not self.resident():
@@ -360,13 +363,21 @@ class GpuOwner:
         # W51: an offloaded klein holds its weights in host RAM, which a worker's start needs: it goes first then
         offloaded = or_cannot(self._host.stills.offloaded, False)
         released = free is None or free < need or (offloaded and worker > 0.0)
+        host: dict[str, Any] = {}
+        if offloaded and not released and (memory := self._host.host_memory()) is not None:
+            host_need = round(host_memory.HOST_FLOOR_GIB + host_memory.VIDEO_RENDER_GIB, 1)
+            host = {"host_avail_gib": round(memory.avail_gib, 2), "host_need_gib": host_need}
+            released = memory.avail_gib < host_need
         if released:
             why = ("its memory goes to the video model's start" if offloaded and worker > 0.0 else
                    "no room for the video model beside it")  # fmt: skip
             self.release_stills(f"{why} ({what})")
         row = {"what": what, "free_gib": free, "need_gib": need, "worker_running": worker == 0.0,
-               "klein": "released" if released else "kept", **({"klein_offloaded": True} if offloaded else {})}  # fmt: skip
-        _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed: klein %s", what, free, need, row["klein"])
+               "klein": "released" if released else "kept", **({"klein_offloaded": True} if offloaded else {}),
+               **host}  # fmt: skip
+        _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed%s: klein %s", what, free, need,
+                          f"; host RAM {host['host_avail_gib']} GiB available, {host['host_need_gib']} needed"
+                          if host else "", row["klein"])  # fmt: skip
         return row
 
     def check_video_memory(self, bundle_id: str, what: str) -> dict[str, Any] | None:

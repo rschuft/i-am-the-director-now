@@ -43,7 +43,18 @@ make room on the card); below even the offload peak a plain refusal (:data:`CARD
 klein's weights in host RAM, so the child's fit check also needs the floor plus :data:`KLEIN_OFFLOAD_HOST_GIB` available
 (else no fit, the computer's memory named, and the W18 rule stops the worker, whose RAM that frees). Resident offloaded
 means the weights stay in host RAM between edits; the GPU hand-off releases it before a video worker starts (that RAM
-is the worker's) and keeps it beside a running worker when the render's room check passes.
+is the worker's) and keeps it beside a running worker when the render's room check passes (W58: the card's memory, and
+the host RAM the render itself takes).
+
+**Lean** (W58, the project owner; ADR 0029). Only a new prompt needs the text encoder, 7.5 of an offloaded klein's
+GiB of host RAM. The child chooses right before an offloaded load (:func:`offload_retention`, from the app's one memory
+table): **full** (as before) when the computer's RAM is large enough for the app's whole budget and the full need
+(:data:`KLEIN_OFFLOAD_HOST_GIB`) is available; otherwise **lean**: the text encoder stays in its files and each layer's
+weights are read straight to the GPU while a new prompt is encoded (``imagegen/driver.py``), the same picture bit for
+bit, and the need is :data:`KLEIN_LEAN_HOST_GIB`. No fit is answered only below that. So an edit that is short of host
+RAM beside the video worker tries, cheapest first: klein lean, then the worker's release of its optional parts (W57;
+klein loads full or lean in what is there then), and only then the worker's stop (``runtime_keyframes.py``). A resident
+klein keeps the way it loaded; the choice is made again at its next load.
 
 **Preload** (:meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
 runtime loads klein early with the same checks and the same residency rule, but no edit (a job without views), so the
@@ -144,6 +155,8 @@ LTX_WORKER_GIB = 2.6
 # (LORA_HOST_FACTOR) is still added on top, so the need is conservative.
 KLEIN_OFFLOAD_PEAK_GIB = 3.7
 KLEIN_OFFLOAD_HOST_GIB = host_memory.IMAGE_OFFLOAD_GIB
+# W58: the same for a lean offloaded load, the text encoder left in its files (``host_memory.IMAGE_OFFLOAD_LEAN_GIB``).
+KLEIN_LEAN_HOST_GIB = host_memory.IMAGE_OFFLOAD_LEAN_GIB
 WHOLE, OFFLOAD = "whole", "offload"  # how the child loaded klein (its RESULT's ``mode``)
 RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
@@ -197,10 +210,18 @@ def device_mode(free_gib: float, total_gib: float, *, load_peak_gib: float = KLE
     return OFFLOAD if free_gib - KLEIN_OFFLOAD_PEAK_GIB >= headroom_gib else None
 
 
-def offload_host_need_gib(loras: list[dict[str, Any]]) -> float:
+def offload_host_need_gib(loras: list[dict[str, Any]], retention: str = host_memory.FULL) -> float:
     """W51: the host RAM available an offloaded load needs: the floor, klein's weights held in RAM and its load
-    transient (:data:`KLEIN_OFFLOAD_HOST_GIB`) and the LoRAs' fusing (:func:`lora_host_gib`)."""
-    return round(HOST_FLOOR_GIB + KLEIN_OFFLOAD_HOST_GIB + lora_host_gib(loras), 1)
+    transient (:data:`KLEIN_OFFLOAD_HOST_GIB`; W58 lean: :data:`KLEIN_LEAN_HOST_GIB`) and the LoRAs' fusing
+    (:func:`lora_host_gib`)."""
+    weights = KLEIN_OFFLOAD_HOST_GIB if retention == host_memory.FULL else KLEIN_LEAN_HOST_GIB
+    return round(HOST_FLOOR_GIB + weights + lora_host_gib(loras), 1)
+
+
+def offload_retention(memory: host_memory.Memory | None, loras: list[dict[str, Any]]) -> str:
+    """W58: how an offloaded klein keeps its text encoder with the computer's memory now: ``host_memory.FULL`` or
+    ``LEAN`` (``host_memory.image_retention`` with the full need of these LoRAs)."""
+    return host_memory.image_retention(memory, offload_host_need_gib(loras))
 
 
 def card_too_small(total_gib: Any) -> bool:
@@ -402,6 +423,7 @@ class KleinStills:
         self._picks = picks or (lambda: {})  # the user's image picks (jobs.image_picks)
         self._fused: tuple[tuple[Any, ...], ...] | None = None  # the LoRA set the running child fused
         self._mode: str | None = None  # W51: how the running child loaded klein (WHOLE | OFFLOAD)
+        self._retention: str | None = None  # W58: how an offloaded one keeps its text encoder (full | lean)
         self._card_total = card_total
         self._card: float | None = None  # the card's whole memory, read once (it does not change)
         self._card_read = False
@@ -432,10 +454,12 @@ class KleinStills:
         with self._lock:
             resident = self._alive()
             offloaded = resident and self._mode == OFFLOAD
+            retention = self._retention if offloaded else None
         return {"available": model is not None, "note": note,
                 "model": None if model is None else {"id": model.id, "family": model.family, "revision": model.revision},
                 "loras": [] if chosen is None else [x.id for x in chosen.applied],
-                "resident": resident, "offloaded": offloaded, "last": self.last, "released": self.released}  # fmt: skip
+                "resident": resident, "offloaded": offloaded, "retention": retention, "last": self.last,
+                "released": self.released}  # fmt: skip
 
     # -- the child --------------------------------------------------------------------------------
 
@@ -468,6 +492,7 @@ class KleinStills:
         child, self._child, self._lines = self._child, None, None
         self._fused = None
         self._mode = None
+        self._retention = None
         if child is None:
             return
         try:
@@ -585,6 +610,10 @@ class KleinStills:
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
                                    "host_need_gib": need, "was_resident": loaded}  # fmt: skip
         if avail is not None and avail < need:
+            if not loaded and self.small_card():
+                # W58: too little even for the child to start; on this card it would load offloaded, so the refusal
+                # (and the worker's release before a stop) states what that needs at least: lean.
+                figures["host_need_gib"] = need = offload_host_need_gib(loras, host_memory.LEAN)
             _log.info("klein not loaded: host RAM %.1f GiB available, %.1f GiB needed", avail, need)
             raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures, host_short_gib=round(need - avail, 2))
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -608,7 +637,8 @@ class KleinStills:
                 raise
             raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
         figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle", "fused_lora_weights",
-                                                   "mode", "host_short") if result.get(k) is not None})  # fmt: skip
+                                                   "mode", "retention", "host_short")
+                        if result.get(k) is not None})  # fmt: skip
         total = result.get("total_gib")
         if isinstance(total, int | float):
             self._card, self._card_read = float(total), True  # the child's own reading of the card
@@ -616,8 +646,8 @@ class KleinStills:
             short = result.get("host_short")
             if isinstance(short, dict):  # W51: an offloaded load needs klein's weights in host RAM
                 self._stop("it does not fit in the computer's memory")
-                _log.info("klein not loaded offloaded: host RAM %s GiB available, %s GiB needed", short.get("avail_gib"),
-                          short.get("need_gib"))  # fmt: skip
+                _log.info("klein not loaded offloaded (%s): host RAM %s GiB available, %s GiB needed",
+                          result.get("retention"), short.get("avail_gib"), short.get("need_gib"))  # fmt: skip
                 lacking = round(float(short["need_gib"]) - float(short["avail_gib"]), 2)
                 raise StillUnavailable(MEMORY, host_busy_text(float(short["avail_gib"]), float(short["need_gib"])),
                                        figures, host_short_gib=lacking)  # fmt: skip
@@ -639,6 +669,12 @@ class KleinStills:
             raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])
         if not loaded:
             self._mode = OFFLOAD if result.get("mode") == OFFLOAD else WHOLE
+            if self._mode == OFFLOAD:
+                self._retention = result.get("retention") or host_memory.FULL
+                _log.info("klein loaded offloaded, %s (host RAM %s GiB available before it)", self._retention,
+                          figures["host_avail_gib"])  # fmt: skip
+        if self._mode == OFFLOAD:  # W58: also for a resident one, whose child names them only at its load
+            figures.update(mode=OFFLOAD, retention=self._retention)
         idle_free = (result.get("idle") or {}).get("free_gib")
         figures["idle_free_gib"] = idle_free  # what the device had left with klein idle (the lane decides on room)
         residency = RESIDENT if keep_resident else UNLOAD

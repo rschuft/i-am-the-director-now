@@ -70,6 +70,7 @@ def test_the_needs_are_the_measured_ones_plus_the_margin() -> None:
     assert still.HOST_FLOOR_GIB == host_memory.HOST_FLOOR_GIB == 6.0
     assert (still.KLEIN_HOST_LOAD_GIB, still.KLEIN_OFFLOAD_HOST_GIB) == (host_memory.IMAGE_LOAD_GIB,
                                                                          host_memory.IMAGE_OFFLOAD_GIB) == (3.0, 17.9)  # fmt: skip
+    assert still.KLEIN_LEAN_HOST_GIB == host_memory.IMAGE_OFFLOAD_LEAN_GIB == 10.6  # W58 (ADR 0029)
     assert still.gb is host_memory.gb and still.gb(33.3) == "33" and still.gb(3.33) == "3.3"
 
 

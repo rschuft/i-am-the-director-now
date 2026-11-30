@@ -50,14 +50,16 @@ packages require, or what a measurement showed; where nothing was measured it sa
 opening and one continuation (768x448, 5 s each), one end-picture edit with the image model, and one *Generate* and one
 *Fit* (outpaint) with it. The image model (FLUX.2 [klein]) needs about 22 GB free to load whole; on a card with less it
 is loaded in parts: its weights stay in the computer's memory and each layer goes to the card while it runs, which is
-slower but makes the same picture (bit for bit, measured) and needs about 6 GB free on the card:
+slower but makes the same picture (bit for bit, measured) and needs about 6 GB free on the card. When the computer is
+short of memory, the part that reads the words stays on disk too (*Smaller PCs* below):
 
 | Card memory (capped) | Opening and continuation | End-picture edit | *Generate* / *Fit* |
 |---|---|---|---|
 | 32 GB (not capped) | rendered; continuation 20 s | made beside the video model in 23 s | made in 24 s / 12 s |
 | 24 GiB | rendered, the same video bit for bit | made (an earlier measurement) | *untested* |
-| 16 GiB | rendered, the same video bit for bit | made in 26 s. With 64 GB of RAM the image model does not fit in the computer's memory beside the video model: this measurement was made when the app stopped the video model first (the next segment took 74-95 s instead of 20 s); it now makes room as with 12 GiB | made in 18-25 s / 18-22 s |
-| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | made in 25 s: the video model gives back 8.5 GiB of its weights instead of stopping (1 s) and keeps going the lean way; the next segment took 33 s with new words, the same video bit for bit (it took 73 s when the video model was stopped) | made in 18-30 s / 21 s |
+| 20 GiB | rendered, the same video bit for bit | made beside the video model in 23 s; the image model stayed loaded, so the next one took 9 s. The next segment took 28 s | *untested* |
+| 16 GiB | rendered, the same video bit for bit | made beside the video model in 23 s; the next segment took 28 s | made in 18-25 s / 18-22 s |
+| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | made beside the video model in 24 s; the next segment took 29-31 s (it took 73 s when the app had to stop the video model) | made in 15-30 s / 18-21 s |
 
 While a picture is made this way, its status line says so ("this card is small, so it takes longer"). When the
 card's memory is too short for it (other programs use it), the edit is refused in plain words without stopping the
@@ -73,10 +75,19 @@ way: it keeps only the transformer locked in RAM (18.1 GiB instead of 26.6) and 
 they are used. Measured on the reference PC (made to look like a 32 GB PC to the app's memory check): the same video,
 bit for bit, about 0.5-0.7 s more per segment, and 3.5-6 s more for a segment with new words (the words' part, 5.9 GB,
 read again; more with a slow disk or a cold file cache). With 48 GB (47.6 GiB) the default video model loads this way
-(it needs 30.1 GiB available); with 32 GB it does not (the 4-bit model file needs 23.5 GiB). When the image model needs
-the computer's memory beside a video model that keeps all its parts, the video model gives those parts back (8.5 GiB)
-and continues the lean way, instead of being stopped and loaded again for the next segment; it keeps all its parts
-again the next time it starts. The doctor says which way this PC runs.
+(it needs 30.1 GiB available); with 32 GB it does not (the 4-bit model file needs 23.5 GiB). The doctor says which
+way this PC runs.
+
+On a smaller card the image model's weights are in the computer's memory too: all of them (23.9 GiB available needed,
+the 6 GiB the app keeps free included) on a PC with at least 52 GiB of RAM when that much is available. Otherwise it
+runs the lean way: the part that reads the words (7.5 GiB) stays on disk and is read when the words are new, so it needs
+16.6 GiB available (a little more with your own image LoRAs). Measured: the same pictures, bit for bit; the same words
+again take 3.5-3.8 s instead of 4.4-5.0, new words 5.2-5.8 s instead of 4.3-4.7 (8.6 s beside the video model; more with
+a slow disk). On the 64 GB reference PC this fits beside the video model. Where it does not, a video model that keeps all
+its parts gives them back (8.5 GiB, about 1 s) and continues the lean way until it next starts (the next segment took
+33 s); only when that is not enough is it stopped and loaded again for the next segment. *Generate* and *Fit* always
+stop the video model first, so they need only the image model's memory: on a 32 GB PC they work when 16.6 GiB is
+available, otherwise close other programs (the app says how much it needs).
 
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor

@@ -216,6 +216,7 @@ class _Live:
     cut_model: Any = None
     out_of_memory: float | None = None  # W48b2: the image model ran out of the card's memory (its GiB; 0.0 unknown)
     slow: str | None = None  # W51: offloaded on a "small" card or a "busy" one (SLOW_LABELS); None: whole
+    retention: str | None = None  # W58: how the offloaded model keeps its text encoder (full | lean); None: whole
     host_short: dict[str, Any] | None = None  # W51: an offloaded load found too little host RAM (its figures)
 
 
@@ -919,6 +920,9 @@ class StartImageRunner:
                 live.memory[f"max_{key}"] = max(live.memory.get(f"max_{key}", 0.0), float(event[key]))
         if kind == "phase" and event.get("phase") == "loading" and event.get("mode") == "offload":
             live.slow = "small" if small_card(event.get("vram_total_gib")) else "busy"
+            live.retention = event.get("retention")
+            _log.info("start image job %s: the image model loads offloaded, %s (host RAM %s GiB available)",
+                      live.job_id, live.retention, event.get("host_avail_gib"))  # fmt: skip
         elif kind == "host_short":
             live.host_short = {"avail_gib": event.get("avail_gib"), "need_gib": event.get("need_gib")}
         elif kind == "phase" and event.get("phase") == "rendering":
@@ -966,4 +970,6 @@ class StartImageRunner:
                                   "compose_s": round(time.perf_counter() - started, 2),
                                   "wall_s": round(time.perf_counter() - live.perf, 2)}  # fmt: skip
         live.record["memory"] = dict(live.memory)
+        if live.retention is not None:
+            live.record["retention"] = live.retention
         return path

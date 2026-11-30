@@ -409,16 +409,32 @@ class PositionalSafeOpen:
     def keys(self) -> list[str]:
         return sorted(self._entries)
 
-    def get_tensor(self, key: str) -> torch.Tensor:
+    def shape(self, key: str) -> tuple[int, ...]:
+        """The tensor's shape, from the header."""
+        return tuple(int(d) for d in self._entry(key)["shape"])
+
+    def _entry(self, key: str) -> dict:
         entry = self._entries.get(key)
         if entry is None:
             raise KeyError(f"safetensors file {self._path} has no tensor {key!r}")
+        return entry
+
+    def get_tensor(self, key: str, rows: tuple[int, int] | None = None) -> torch.Tensor:
+        """The tensor, or only its ``rows`` (from, to) of the first dimension (W58: a large one read a part at a time)."""
+        entry = self._entry(key)
         dtype = _SAFETENSORS_DTYPES.get(entry["dtype"])
         if dtype is None:
             raise ValueError(f"tensor {key!r} has unsupported dtype {entry['dtype']!r}")
         start, end = (int(v) for v in entry["data_offsets"])
+        shape = list(self.shape(key))
+        if rows is not None:
+            first, last = rows
+            if not shape or not 0 <= first <= last <= shape[0] or (end - start) % max(1, shape[0]):
+                raise ValueError(f"invalid rows {rows} of {key!r} {tuple(shape)} in {self._path}")
+            row = (end - start) // max(1, shape[0])
+            start, end, shape[0] = start + first * row, start + last * row, last - first
         # Explicit CPU: upstream calls this inside ``create_shell``'s ``torch.device("meta")`` context.
-        tensor = torch.empty([int(d) for d in entry["shape"]], dtype=dtype, device="cpu")
+        tensor = torch.empty(shape, dtype=dtype, device="cpu")
         if not 0 <= start <= end or self._base + end > self._size or end - start != tensor.nbytes:
             raise ValueError(f"invalid data range for {key!r} in {self._path}")
         if tensor.nbytes:

@@ -37,6 +37,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0026 | [The image model loads offloaded on a card too small for it whole](0026-the-image-model-offloaded-on-smaller-cards.md) | 2026-11-30 |
 | 0027 | [The computer's memory is checked before the video model loads, from one measured table](0027-the-computers-memory-checked-before-the-video-model-loads.md) | 2026-11-30 |
 | 0028 | [The video model runs lean when the computer is short of memory, and releases parts before it is stopped](0028-the-video-model-runs-lean-when-the-computer-is-short-of-memory.md) | 2026-11-30 |
+| 0029 | [The image model runs lean when the computer is short of memory, its text encoder read from its files](0029-the-image-model-runs-lean-when-the-computer-is-short-of-memory.md) | 2026-11-30 |
 
 ## Format
 

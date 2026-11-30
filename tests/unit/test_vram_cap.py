@@ -84,12 +84,13 @@ def _serve(tmp_path, monkeypatch, fit: dict) -> dict:
     class Runner:
         fused = 0
 
-        def __init__(self, job, events, *, offload: bool = False) -> None:  # noqa: ANN001
+        def __init__(self, job, events, *, offload: bool = False, lean: bool = False) -> None:  # noqa: ANN001
             fractions.append("offload" if offload else "whole")
 
     fractions: list[float] = []
     monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
+    monkeypatch.setattr(driver.host_memory, "read", lambda: None)  # never this computer's
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
     import torch
 

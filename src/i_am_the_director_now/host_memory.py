@@ -19,8 +19,9 @@ also keeps :data:`HOST_FLOOR_GIB` free on both quantities.
 Who uses the table: the GPU owner's check before the video worker fills its weights
 (``application/runtime_gpu.py`` ``GpuOwner.check_video_memory``, which also chooses whether the worker keeps all its
 parts or runs lean, W57, ADR 0028) and its release of a full worker's optional parts before a stop
-(``GpuOwner.release_parts``), the image model's host-RAM checks
-(``imagegen/still.py``, whose names alias the figures here) and the doctor's ``ram`` and ``commit`` checks.
+(``GpuOwner.release_parts``), its hand-over to a render beside an offloaded image model (``GpuOwner.make_room``), the
+image model's host-RAM checks and its choice to keep its text encoder or not (``imagegen/still.py``, whose names alias
+the figures here, W58, ADR 0029) and the doctor's ``ram`` and ``commit`` checks.
 The table is stdlib-only: the app process, the doctor and the worker client import it.
 """
 
@@ -110,6 +111,12 @@ VIDEO_WORKER_LEAN = {
 # measured while Windows' Disk Cleanup ran).
 LEAN_RENDER_S = 1
 LEAN_PROMPT_S = 6
+# What a render takes of the RAM available for a moment while the worker it runs on is warm (its text-encoder pass, for
+# new words; the same words take under 0.1): the lowest available RAM during the render minus the value before it, full
+# or lean alike, 1.50-2.47 GiB over eleven renders (W57 full1, full2, lean1, lean2, nvfp4lean1, release1; 2.22 twice beside
+# a resident lean image model, W58 e2e-c20). W58: an offloaded image model may stay beside a render only when that fits
+# too (``GpuOwner.make_room``).
+VIDEO_RENDER_GIB = with_margin(2.47)  # 3.2
 # What a full worker gives back when it drops those parts (the release before a stop, ``GpuOwner.release_parts``).
 VIDEO_PARTS_GIB = {mode: round(VIDEO_RETAINED_GIB[mode] - VIDEO_RETAINED_LEAN_GIB[mode], 2) for mode in VIDEO_MODES}
 
@@ -140,11 +147,22 @@ IMAGE_LOAD_GIB = 3.0
 # 0.1; the LoRAs' own term (``still.LORA_HOST_FACTOR``) is still added on top, so the need is conservative.
 # (``imagegen/still.py`` ``KLEIN_OFFLOAD_HOST_GIB``.)
 IMAGE_OFFLOAD_GIB = 17.9
+# IMAGE_OFFLOAD_LEAN (host RAM, a lean offloaded load, W58, ADR 0029: the text encoder stays in its files): the fall in
+# available RAM (sampled every 20 ms) from before the child's start over the load and four edits (the same words again,
+# new words), 9.51, 9.61 and 9.87 GiB (W58 m2, m1; with a LoRA fused 9.50; the full way in the same runs 16.81-16.99);
+# Generate 9.43 and Fit 9.60 (img-lean1); beside the idle video worker 9.11-9.23 (e2e-c12, e2e-c16, e2e-c20). One more
+# run's 10.53 is not used: another program took 1 GiB meanwhile (available RAM was 0.99 GiB lower after the child ended).
+# New words on a resident lean model took 0.1 GiB more for a moment. The text encoder loaded whole and dropped before the
+# transformer (probe1) lowered it by 11.45 GiB: the freed memory stayed in the process (9.26 GiB before and after).
+# (``imagegen/still.py`` ``KLEIN_LEAN_HOST_GIB``.)
+IMAGE_OFFLOAD_LEAN_GIB = with_margin(9.87)  # 10.6
 # The image child's commit at its peak (its private bytes: its card memory and its host memory): whole 20.81 GiB for an
-# edit, 24.39 for Generate (W54 new-u), offloaded 25.22-26.22 (W54 new-c12, new-c16: its weights in RAM). Stated for the
-# budget; the image model's own checks read the card and RAM.
+# edit, 24.39 for Generate (W54 new-u), offloaded 25.22-26.22 (W54 new-c12, new-c16: its weights in RAM) and 27.20 (W58
+# m1), offloaded lean 16.18-17.20 (W58 img-lean1, e2e-c12). Stated for the budget; the image model's own checks read the
+# card and RAM.
 IMAGE_WHOLE_COMMIT_GIB = 24.4
-IMAGE_OFFLOAD_COMMIT_GIB = 26.3
+IMAGE_OFFLOAD_COMMIT_GIB = 27.2
+IMAGE_OFFLOAD_LEAN_COMMIT_GIB = 17.2
 
 # --- the whole app, and what the doctor checks ---------------------------------------------------------------------
 # The app's peak (W54 new-u: an opening, an end-picture edit with the image model whole beside the resident worker, a
@@ -231,6 +249,17 @@ class HostMemoryError(RuntimeError):
         super().__init__(message)
         self.short = short
         self.figures = figures
+
+
+def image_retention(memory: Memory | None, full_need_gib: float) -> str:
+    """W58 (ADR 0029): how an offloaded image model keeps its text encoder, by the same rule as :func:`video_retention`:
+    :data:`FULL` (in host RAM, as before) when the computer's RAM is large enough for the app's whole budget
+    (:data:`RAM_RECOMMENDED_GIB`) and the full need (``full_need_gib``, the floor and the LoRAs' term included) is
+    available now; otherwise :data:`LEAN` (read from its files for each new prompt), whose smaller need the caller then
+    checks. Unreadable memory (None): FULL, as before."""
+    if memory is None or (memory.total_gib >= RAM_RECOMMENDED_GIB and memory.avail_gib >= full_need_gib):
+        return FULL
+    return LEAN
 
 
 def video_need(mode: str, extra_gib: float = 0.0, retention: str = FULL) -> Need:

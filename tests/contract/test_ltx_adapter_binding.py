@@ -519,8 +519,18 @@ def test_positional_safe_open_matches_safetensors(tmp_path) -> None:
             expected, actual = real.get_tensor(key), shim.get_tensor(key)
             assert (actual.dtype, actual.shape) == (expected.dtype, expected.shape)
             assert torch.equal(actual, expected)
+            assert shim.shape(key) == tuple(expected.shape)
         with pytest.raises(KeyError):
             shim.get_tensor("missing")
+        # W58: some rows only (the first dimension), as safetensors' own slices give them
+        key = "model.layers.0.weight"
+        for first, last in ((0, 3), (0, 1), (1, 3), (2, 2)):
+            assert torch.equal(shim.get_tensor(key, rows=(first, last)), real.get_slice(key)[first:last])
+        for bad in ((0, 4), (-1, 1), (2, 1)):
+            with pytest.raises(ValueError, match="invalid rows"):
+                shim.get_tensor(key, rows=bad)
+        with pytest.raises(ValueError, match="invalid rows"):
+            shim.get_tensor("scalar", rows=(0, 1))
     with pytest.raises(ValueError):
         ltx_adapter.PositionalSafeOpen(path, framework="numpy")
 

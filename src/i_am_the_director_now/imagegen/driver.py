@@ -52,6 +52,16 @@ card too small for it whole, and only when the floor plus the offloaded load's h
 with ``host_short``); ``render`` (Generate and Fit, the GPU theirs alone) loads whole when it fits, else offloaded, and
 fails with a ``host_short`` event when the host RAM is short.
 
+**Lean** (W58, ADR 0029). An offloaded klein keeps its text encoder in host RAM (7.5 GiB) though only a new prompt needs
+it. When the computer is short of memory (``still.offload_retention``, read here right before the load) it runs lean:
+the text encoder is built empty and never filled; accelerate's offload hook (the mechanism of the sequential offload)
+takes each layer's weights from :func:`file_weights`, which reads them from their files straight to the GPU when the
+layer runs, large tensors a part at a time. Nothing of it is ever held in host RAM, so there is nothing to free before
+the transformer loads (loading it whole and dropping it first was measured: the freed memory stayed in the process), and
+new words on a resident model leave the transformer, and the LoRAs fused into it, where they are. The last prompt's
+embeddings are kept, so the same words again need no text encoder. The same weights and steps: the same pictures. The
+choice is the child's, so the job files are the same either way; its answer and events name it (``retention``).
+
 **Parts.** A job's model may be an overlay (``imagegen/detect.py``): its ``parts`` name the folder each
 part comes from (``overrides\\image\\<model>\\<part>`` or the system copy's); every part is read from there
 (:func:`part`). The pipeline's other components (VAE, tokenizer, scheduler) load from the ``model_index.json``
@@ -65,16 +75,26 @@ import json
 import re
 import sys
 import time
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import host_memory
+from i_am_the_director_now.host_memory import FULL, LEAN
 from i_am_the_director_now.imagegen.detect import part_path
-from i_am_the_director_now.imagegen.still import OFFLOAD, WHOLE, device_mode, offload_host_need_gib
+from i_am_the_director_now.imagegen.still import (
+    OFFLOAD,
+    WHOLE,
+    device_mode,
+    offload_host_need_gib,
+    offload_retention,
+)
 from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.training.driver import Events, memory
 
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
 RESULT_MARK = "RESULT "  # serve mode: one line per job (imagegen/still.py)
+STREAM_CHUNK_BYTES = 64 * 2**20  # W58: how much of a tensor :class:`FileWeights` holds in host RAM at once
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 _LORA_KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>A|B|down|up)(?:\.[A-Za-z0-9_]+)?\.weight$")
 _ALPHA_KEY = re.compile(r"^(?P<module>.+)\.alpha$")
@@ -284,6 +304,82 @@ def klein_text_encoder(folder: Path, events: Events, device: str = "cuda") -> An
     return model.eval()
 
 
+class FileWeights(Mapping[str, Any]):
+    """W58: a model's weights by name, each read from its file straight onto ``device`` in ``dtype`` when it is asked
+    for: the ``weights_map`` of accelerate's offload hooks (upstream's own keeps them in host RAM, or memory-maps
+    files). Positional reads of at most :data:`STREAM_CHUNK_BYTES` at a time (whole rows), so host RAM never holds a
+    large tensor (the 0.7 GiB token embedding) whole. ``tied``: a name that is another weight's -> that weight's."""
+
+    def __init__(self, readers: dict[str, Any], tied: dict[str, str], *, dtype: Any, device: Any) -> None:
+        self._readers, self._tied, self._dtype, self._device = readers, tied, dtype, device
+
+    def __getitem__(self, name: str) -> Any:
+        import torch
+
+        key = self._tied.get(name, name)
+        reader = self._readers[key]
+        shape = reader.shape(key)
+        out = torch.empty(shape, dtype=self._dtype, device=self._device)
+        if not shape or out.nbytes <= STREAM_CHUNK_BYTES:
+            return out.copy_(reader.get_tensor(key))
+        step = max(1, STREAM_CHUNK_BYTES // (out.nbytes // shape[0]))
+        for first in range(0, shape[0], step):
+            last = min(shape[0], first + step)
+            out[first:last].copy_(reader.get_tensor(key, rows=(first, last)))
+        return out
+
+    def __iter__(self) -> Iterator[str]:
+        return iter([*self._readers, *self._tied])
+
+    def __len__(self) -> int:
+        return len(self._readers) + len(self._tied)
+
+
+def file_weights(model: Any, files: list[Path], *, dtype: Any, device: Any, part: str) -> FileWeights:
+    """:class:`FileWeights` of the empty (meta) ``model`` (its tied weights tied) over ``files``; like
+    :func:`load_positional` every tensor in the files must belong to the model, and here every weight must be in them
+    (or tied to one that is), else ``ValueError``. The model's empty weights become ``dtype`` ones: the hooks give each
+    weight its empty one's type."""
+    from i_am_the_director_now.inference.ltx_adapter import PositionalSafeOpen
+
+    readers = {key: reader for reader in map(PositionalSafeOpen, files) for key in reader.keys()}
+    names: dict[int, list[str]] = {}
+    for name, p in model.named_parameters(remove_duplicate=False):
+        names.setdefault(id(p), []).append(name)
+    unknown = sorted(set(readers) - {name for group in names.values() for name in group})
+    if unknown:
+        raise ValueError(f"{part}: the file has a tensor the model does not: {unknown[0]}")
+    tied: dict[str, str] = {}
+    for group in names.values():
+        held = next((name for name in group if name in readers), None)
+        if held is None:
+            raise ValueError(f"{part}: the files lack the weight {group[0]}")
+        tied.update({name: held for name in group if name not in readers})
+    for p in model.parameters():
+        p.data = p.data.to(dtype)
+    return FileWeights(readers, tied, dtype=dtype, device=device)
+
+
+def klein_streamed_text_encoder(folder: Path, device: Any) -> Any:
+    """W58: klein's text encoder for a lean offloaded load: built empty (as :func:`klein_text_encoder`), with
+    accelerate's offload hooks, as its ``cpu_offload`` attaches them, over :func:`file_weights`: each layer's weights
+    are read onto ``device`` when it runs and dropped after it."""
+    import torch
+    from accelerate import init_empty_weights
+    from accelerate.hooks import AlignDevicesHook, add_hook_to_module, attach_align_device_hook
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    config = AutoConfig.from_pretrained(str(folder))
+    with init_empty_weights():
+        model = AutoModelForCausalLM.from_config(config, dtype=torch.bfloat16)
+    model.tie_weights()  # the output head shares the input embedding (tie_word_embeddings)
+    weights = file_weights(model, sorted(Path(folder).glob("*.safetensors")), dtype=torch.bfloat16, device=device,
+                           part="text_encoder")  # fmt: skip
+    add_hook_to_module(model, AlignDevicesHook(io_same_device=True), append=True)
+    attach_align_device_hook(model, execution_device=device, offload=True, weights_map=weights)
+    return model.eval()
+
+
 def part(model: dict[str, Any], name: str) -> Path:
     """Where the job's model has one part (an overlay's own folder for it)."""
     return part_path(model, name)
@@ -316,16 +412,20 @@ def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device:
 class Flux2Klein:
     """flux2-klein: the whole pipeline on the GPU (see the module); W51 ``offload``: the parts filled into host RAM
     instead and brought to the GPU layer by layer by diffusers' standard sequential CPU offload (W54; a card too small
-    for the whole pipeline: the same weights and the same steps)."""
+    for the whole pipeline: the same weights and the same steps); W58 ``lean`` (offloaded only): the text encoder stays
+    in its files (see the module)."""
 
-    def __init__(self, job: dict[str, Any], events: Events, *, offload: bool = False) -> None:
+    def __init__(self, job: dict[str, Any], events: Events, *, offload: bool = False, lean: bool = False) -> None:
         import torch
         from diffusers import Flux2KleinPipeline, Flux2Transformer2DModel
 
         model = job["model"]
         bf16 = torch.bfloat16
         device = "cpu" if offload else "cuda"
-        events.emit("phase", phase="pipeline", **({"mode": OFFLOAD} if offload else {}), **memory())
+        self._lean = lean
+        self._encoded: tuple[str, Any] | None = None  # W58 lean: the last prompt and its embeddings
+        events.emit("phase", phase="pipeline", **({"mode": OFFLOAD, "retention": LEAN if lean else FULL} if offload
+                                                  else {}), **memory())  # fmt: skip
         extra: dict[str, Any] = {}
         if model["layout"] == "single-file":
             extra["transformer"] = Flux2Transformer2DModel.from_single_file(
@@ -333,8 +433,11 @@ class Flux2Klein:
         else:
             extra["transformer"] = klein_transformer(part(model, "transformer"), events, device)
             events.emit("loaded", part="transformer", **memory())
-        extra["text_encoder"] = klein_text_encoder(part(model, "text_encoder"), events, device)
-        events.emit("loaded", part="text_encoder", **memory())
+        if lean:
+            extra["text_encoder"] = None  # given to the pipeline below, after its parts in host RAM got their hooks
+        else:
+            extra["text_encoder"] = klein_text_encoder(part(model, "text_encoder"), events, device)
+            events.emit("loaded", part="text_encoder", **memory())
         extra.update(elsewhere(model, extra, bf16, device))  # an overlay's parts from their own folders
         placed = {} if offload else {"device_map": "cuda"}
         pipe = Flux2KleinPipeline.from_pretrained(str(part(model, "model_index.json").parent), torch_dtype=bf16,
@@ -344,9 +447,21 @@ class Flux2Klein:
             self.fused = fuse_loras(pipe.transformer, job["loras"], events, compute="cuda" if offload else None)
         if offload:  # W54: layer by layer (see the module), not whole parts
             pipe.enable_sequential_cpu_offload(device="cuda")
+        if lean:
+            pipe.register_modules(text_encoder=klein_streamed_text_encoder(part(model, "text_encoder"),
+                                                                           torch.device("cuda:0")))  # fmt: skip
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
         events.emit("loaded", part="pipeline", **memory())
+
+    def _prompt(self, words: str) -> dict[str, Any]:
+        """The pipeline's prompt: the words, which it encodes itself; lean, their embeddings, made by the pipeline's own
+        ``encode_prompt`` and kept until the words change."""
+        if not self._lean:
+            return {"prompt": words}
+        if self._encoded is None or self._encoded[0] != words:
+            self._encoded = (words, self.pipe.encode_prompt(words)[0])
+        return {"prompt_embeds": self._encoded[1]}
 
     def render(self, view: dict[str, Any], on_step: Any) -> Any:
         import torch
@@ -355,27 +470,31 @@ class Flux2Klein:
         generator = torch.Generator("cuda").manual_seed(int(view["seed"]))
         images = [Image.open(p).convert("RGB") for p in view["images"]]
         with torch.inference_mode():  # no picture (Generate from text): the pipeline's text-to-image
-            out = self.pipe(image=images or None, prompt=view["prompt"], height=view["height"], width=view["width"],
-                            num_inference_steps=view["steps"], guidance_scale=view.get("guidance") or 1.0,
-                            generator=generator, callback_on_step_end=on_step)  # fmt: skip
+            out = self.pipe(image=images or None, **self._prompt(view["prompt"]), height=view["height"],
+                            width=view["width"], num_inference_steps=view["steps"],
+                            guidance_scale=view.get("guidance") or 1.0, generator=generator,
+                            callback_on_step_end=on_step)  # fmt: skip
         return out.images[0]
 
 
-def runner_for(job: dict[str, Any], events: Events, mode: str) -> Any:
-    """The job's runner, offloaded when ``mode`` is :data:`OFFLOAD`."""
+def runner_for(job: dict[str, Any], events: Events, mode: str, retention: str = FULL) -> Any:
+    """The job's runner, offloaded when ``mode`` is :data:`OFFLOAD` (lean when ``retention`` says so)."""
     if mode == OFFLOAD:
-        return Flux2Klein(job, events, offload=True)
+        return Flux2Klein(job, events, offload=True, lean=retention == LEAN)
     return Flux2Klein(job, events)
 
 
-def host_short(job: dict[str, Any]) -> dict[str, float] | None:
-    """W51: whether host RAM available now is below what an offloaded load needs (the floor, klein's weights in RAM,
-    the LoRAs' fusing): the figures, or None (enough, or not measurable)."""
-    avail = memory().get("host_avail_gib")
-    need = offload_host_need_gib(job.get("loras") or [])
-    if avail is None or avail >= need:
-        return None
-    return {"avail_gib": round(float(avail), 2), "need_gib": need}
+def host_choice(job: dict[str, Any]) -> tuple[str, dict[str, float] | None]:
+    """How an offloaded klein loads with the computer's memory now (W58: ``still.offload_retention``, full or lean),
+    and the figures when even that needs more host RAM than is available (W51: the floor, klein's weights in RAM, the
+    LoRAs' fusing), or None (enough, or not measurable)."""
+    now = host_memory.read()
+    loras = job.get("loras") or []
+    retention = offload_retention(now, loras)
+    need = offload_host_need_gib(loras, retention)
+    if now is None or now.avail_gib >= need:
+        return retention, None
+    return retention, {"avail_gib": round(now.avail_gib, 2), "need_gib": need}
 
 
 def prepare_view(view: dict[str, Any]) -> dict[str, Any]:
@@ -423,26 +542,27 @@ def render(job_path: Path, events: Events) -> None:
     extra: dict[str, Any] = {}
     free_g, total_g = card_free(cap)
     mode = device_mode(free_g, total_g, exclusive=True) or WHOLE
+    retention = FULL
     if mode == OFFLOAD:
-        extra = {"mode": mode, "free_gib_before": round(free_g, 2)}
-    if mode == OFFLOAD:
-        short = host_short(job)
+        retention, short = host_choice(job)
+        extra = {"mode": mode, "retention": retention, "free_gib_before": round(free_g, 2)}
         if short is not None:
             events.emit("host_short", **short, **memory())
             raise HostShort(f"host RAM {short['avail_gib']} GiB available, an offloaded load needs "
                             f"{short['need_gib']} GiB")  # fmt: skip
     events.emit("phase", phase="loading", **card, **extra, **memory())
     try:
-        _render_job(job, events, started, mode)
+        _render_job(job, events, started, mode, retention)
     except torch.cuda.OutOfMemoryError:  # W48b2: named for the job's plain failure; the traceback goes to the log
         events.emit("out_of_memory", vram_total_gib=card["vram_total_gib"], **memory())
         raise
 
 
-def _render_job(job: dict[str, Any], events: Events, started: float, mode: str = WHOLE) -> None:
+def _render_job(job: dict[str, Any], events: Events, started: float, mode: str = WHOLE,
+                retention: str = FULL) -> None:  # fmt: skip
     import torch
 
-    runner = runner_for(job, events, mode)
+    runner = runner_for(job, events, mode, retention)
     load_s = round(time.perf_counter() - started, 1)
     events.emit("phase", phase="rendering", load_s=load_s, **memory())
     views = job["views"]
@@ -522,9 +642,10 @@ def serve(lines: Any, protocol: Any) -> int:
                 # W51: whole when it fits (unchanged); on a card too small for that, offloaded when its peak fits
                 mode = device_mode(free_g, total_g, load_peak_gib=float(fit["load_peak_gib"]),
                                    headroom_gib=float(fit["headroom_gib"]))  # fmt: skip
+                retention = FULL
                 if mode == OFFLOAD:
-                    out["mode"] = OFFLOAD
-                    short = host_short(job)
+                    retention, short = host_choice(job)
+                    out.update(mode=OFFLOAD, retention=retention)
                     if short is not None:  # its weights stay in host RAM: the floor must survive them
                         out["host_short"] = short
                         mode = None
@@ -538,7 +659,7 @@ def serve(lines: Any, protocol: Any) -> int:
                 torch.cuda.set_per_process_memory_fraction(fraction, 0)
                 out["cap_gib"] = round(total * fraction / gib, 2)
                 events.emit("phase", phase="loading", **out, **memory())
-                runner = runner_for(job, events, mode)
+                runner = runner_for(job, events, mode, retention)
                 fused = lora_set(job)
                 load_s = round(time.perf_counter() - started, 1)
             elif lora_set(job) != fused:

@@ -153,5 +153,9 @@ video run before them):
 The videos were the same bit for bit at every cap; at 16 and 12 GiB the continuation after the edit loaded the worker
 again (73-74 s). The whole (32 GB) path is unchanged code.
 
+Changed by ADR 0029 (W58): when the computer is short of memory an offloaded klein keeps its text encoder in its files
+(16.6 GiB available needed instead of 23.9, the same pictures), so on the reference PC an edit fits beside the worker; and
+an offloaded klein stays beside a render only when the host RAM the render itself takes fits too.
+
 Confirmation: `tests/unit/test_small_cards.py::test_an_offloaded_klein_runs_layer_by_layer`,
 `tests/unit/test_small_cards.py::test_the_offload_figures_are_the_measured_ones`.

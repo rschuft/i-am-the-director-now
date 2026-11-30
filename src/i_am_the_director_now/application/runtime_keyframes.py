@@ -578,9 +578,11 @@ class KeyframesMixin:
                 # refused, the worker keeps serving (``StillUnavailable.worker_stop_helps``).
                 if exc.code != MEMORY or not exc.worker_stop_helps or or_cannot(self.renderer.serving, None) is None:
                     raise
-                # W57 (ADR 0028): host RAM short by no more than the worker's optional parts give back: the worker
-                # releases them and keeps serving, lean (the next render needs no cold reload). Otherwise, or when the
-                # load is still short after it, the worker stops as before.
+                # W58 (ADR 0029): host RAM is short here only when it is below klein's lean need too (the image child
+                # itself loads lean when the full need does not fit, the cheapest way to keep the worker).
+                # W57 (ADR 0028): short by no more than the worker's optional parts give back: the worker releases
+                # them and keeps serving, lean (the next render needs no cold reload); klein then loads full or lean
+                # in what is there. Otherwise, or when the load is still short after it, the worker stops as before.
                 released = self._gpu.release_parts(exc.host_short_gib, "the image model's load")
                 made = None
                 if released is not None and not released.get("stopped"):
@@ -612,7 +614,9 @@ class KeyframesMixin:
             result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, {
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
-                "load_s": made.load_s, **({"video_worker": job.video_worker} if job.video_worker else {})})  # fmt: skip
+                "load_s": made.load_s,
+                **({"retention": made.figures["retention"]} if made.figures.get("retention") else {}),
+                **({"video_worker": job.video_worker} if job.video_worker else {})})  # fmt: skip
             with self._lock:  # W47s: made, or stopped by a scene start meanwhile (one or the other, never both)
                 if not job.stopped:
                     job.result = result

@@ -85,7 +85,7 @@ Chosen: the app's check on the GPU lane, from one table of measured needs.
 | What the worker keeps page-locked after its first render | FP8 26.60 GiB (transformer 18.12, embeddings processor 5.91, video encoder 0.59, upscaler 0.92, decoders 1.06); NVFP4 20.00 | the same (page-file-backed sections) | given back by a stop |
 | Director (llama.cpp, CPU) | 3.6 GiB | 2.8 GiB | not checked |
 | Image model, a whole load beside the worker | 3.0 GiB (load transient) | 24.4 GiB (mostly its card memory) | its own checks |
-| Image model, offloaded | 17.9 GiB | 26.3 GiB | its own checks |
+| Image model, offloaded (lean: ADR 0029, 10.6 and 17.2 GiB; its runs raised the commit figure to 27.2) | 17.9 GiB | 26.3 GiB | its own checks |
 | The whole app at its peak | 33.8 GiB | 60.3 GiB | the doctor: 52.1 GiB RAM, 82.9 GiB commit |
 
 The text encoder (22.18 GiB) is read through the file cache for each new prompt (14.7-17.4 s): available RAM covers
