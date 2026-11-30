@@ -5,7 +5,9 @@ One confirmation dialog for every delete: it states what goes (counts) and the d
 Escape change nothing, and only "Delete" deletes. A segment of the current scene (with every later one) leaves the
 player's timeline and the history; an earlier scene leaves the scene list; a delete is refused while the current
 scene is rendering; Delete history in Settings > Storage (post-S13 W26; "Delete all scenes" before) returns the page
-to its start state, Escape closing only the dialog above the Settings window. Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
+to its start state, Escape closing only the dialog above the Settings window. W54: the History's Delete dialog gives
+the keyboard focus back when it closes (the entry's Delete button after Cancel or Escape, the nearest entry still
+listed after a delete). Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
 full-page screenshots of each state.
 """
 
@@ -73,6 +75,12 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         _shot(page, "segment-dialog")
         page.get_by_test_id("delete-cancel").click()
         expect(page.get_by_test_id("delete-dialog")).to_have_count(0)
+        expect(latest.get_by_test_id("history-delete")).to_be_focused()  # W54: the focus is back where it was
+        page.keyboard.press("Enter")  # by keyboard: the dialog again, Escape closes it, the focus comes back
+        _dialog(page)
+        page.keyboard.press("Escape")
+        expect(page.get_by_test_id("delete-dialog")).to_have_count(0)
+        expect(latest.get_by_test_id("history-delete")).to_be_focused()
         assert (published / second[2]).is_dir() and app.runtime.store.deletions() == []
 
         # Delete it: the dialog reports what went, the timeline and the history drop it.
@@ -83,6 +91,8 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         _shot(page, "segment-deleted")
         page.get_by_test_id("delete-close").click()
         expect(history.locator(".history-item")).to_have_count(2)
+        # W54: the entry went, so the focus goes to the entry now in its place (the segment before it)
+        expect(history.locator(".history-item").first.get_by_test_id("history-delete")).to_be_focused()
         expect(page.get_by_test_id("play-from-3")).to_have_count(0)
         expect(page.get_by_test_id("play-from-2")).to_have_count(1)
         assert _gone(app, second[2])

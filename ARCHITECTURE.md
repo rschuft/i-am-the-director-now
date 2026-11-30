@@ -106,7 +106,7 @@ places (`media` and `inference`, `models` and `training`). A constant two layers
 | `*Rules.ts` (with `*.test.ts`) | Pure rules the page applies before it sends or shows anything; limits come from `GET /api/page-rules` |
 | `App.tsx` and the screen components | The main screen, `Scenes`, `References`, `Storyboard`, `KeyframeSlot`, `Cast`, `Settings`, `Storage` |
 | `tipTexts.ts`, `Tip.tsx` | The hint lines, one switch to hide them |
-| `focusAfter.ts` | The keyboard focus after an action whose own control goes away or is greyed out while it runs: held on its container, then moved to the action's next control (never taken back from where the user moved it) |
+| `focusAfter.ts` | The keyboard focus after an action whose own control goes away or is greyed out while it runs: held on its container, then moved to the action's next control (never taken back from where the user moved it); also where the History's Delete dialog gives it back |
 
 The page owns no scene authority, no model parameter and no file deletion.
 

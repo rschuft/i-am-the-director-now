@@ -32,7 +32,6 @@ import {
   removeQueued,
   retryDirection,
   type DeleteReport,
-  type DeleteTarget,
   type DraftReference,
   type KeyframesView,
   type KeyframeView,
@@ -59,7 +58,7 @@ import {
   queuedNote,
   submittedNote,
 } from "./queueRules";
-import { DeleteContext, DeleteDialog } from "./Delete";
+import { type DeleteAsk, DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { discardKeyframe } from "./apiKeyframes";
@@ -231,7 +230,7 @@ export function App() {
       .catch(() => undefined);
   }, []);
   const tips = useMemo(() => ({ shown: tipsShown, setShown: setTipsShown }), [tipsShown]);
-  const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // the confirmation dialog
+  const [deleting, setDeleting] = useState<DeleteAsk | null>(null); // the confirmation dialog
   const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
@@ -349,7 +348,13 @@ export function App() {
     },
     [viewing, dispatch, backToCurrent, openScene],
   );
-  const closeDelete = useCallback(() => setDeleting(null), []);
+  const closeDelete = useCallback(
+    (deleted: boolean) => {
+      deleting?.onClosed?.(deleted); // W54: the opener puts the focus back before the dialog goes
+      setDeleting(null);
+    },
+    [deleting],
+  );
   // Settings > Storage (W26): Delete history is followed as any delete of every scene; Delete all actors as a Cast change.
   const onCleaned = useCallback(
     (report: StorageReport) => {
@@ -520,7 +525,7 @@ export function App() {
           refreshKey={deletions}
         />
       </main>
-      {deleting && <DeleteDialog target={deleting} onClose={closeDelete} onDeleted={onDeleted} />}
+      {deleting && <DeleteDialog target={deleting.target} onClose={closeDelete} onDeleted={onDeleted} />}
     </div>
     </DeleteContext.Provider>
     </TipsContext.Provider>

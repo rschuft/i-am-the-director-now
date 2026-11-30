@@ -22,7 +22,7 @@ import {
 } from "./api";
 import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
-import { focusLost, handOff, takeHandOff, testId, useFocusAfter } from "./focusAfter";
+import { around, focusLost, handOff, takeHandOff, testId, useFocusAfter } from "./focusAfter";
 import { entryDeleteAction } from "./deleteRules";
 import { historyKeyframeText } from "./keyframeRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
@@ -424,6 +424,7 @@ export function RedoForm({
 }
 
 const REDO_OPEN = testId("redo-open");
+const HISTORY_DELETE = testId("history-delete");
 
 function SegmentTakes({
   slot,
@@ -553,6 +554,7 @@ function HistoryItem({
   slots,
   live = false,
   onChanged = () => undefined,
+  onDeleteClosed,
 }: {
   r: HistoryRevision;
   snapshot: StateSnapshot | null;
@@ -560,6 +562,7 @@ function HistoryItem({
   slots?: SlotView[];
   live?: boolean;
   onChanged?: () => void;
+  onDeleteClosed?: (revision: number, deleted: boolean) => void;
 }) {
   const slot = activeSlotOf(r, slots);
   const take = takeOf(r, slots);
@@ -625,7 +628,13 @@ function HistoryItem({
         )}
         <span className="history-rev">#{r.revision}</span>
         {remove && (
-          <DeleteButton target={remove.target} label={remove.label} title={remove.title} testId="history-delete" />
+          <DeleteButton
+            target={remove.target}
+            label={remove.label}
+            title={remove.title}
+            testId="history-delete"
+            onClosed={onDeleteClosed && ((deleted) => onDeleteClosed(r.revision, deleted))}
+          />
         )}
       </div>
       {(partLabel(r) || lengthText(r.length)) && (
@@ -796,9 +805,34 @@ export function HistoryPanel({
   const allRecords = stored === null ? [] : [...stored.filter((r) => r.epoch !== current), ...mergeRevisions(stored.filter((r) => r.epoch === current), live, current)];
   const count = scope === "scene" ? sceneRecords.length : allRecords.length;
   const play = (r: HistoryRevision) => r.bundle_id && onPlayFrom(r.epoch, r.bundle_id);
+  // W54: the Delete dialog gives the focus back when it closes: to the entry's Delete button when nothing was deleted;
+  // after a delete, once the entry has left the list, to the nearest entry still listed (the older ones below it first),
+  // else the History's heading. Meanwhile it waits on the panel.
+  const { container, hold } = useFocusAfter<HTMLDetailsElement>();
+  const deleteClosed = (revision: number, deleted: boolean) => {
+    const box = container.current;
+    if (!box) return;
+    const own = `[data-revision="${revision}"] ${HISTORY_DELETE}`;
+    if (!deleted) {
+      hold([own], true);
+      return;
+    }
+    const items = [...box.querySelectorAll<HTMLElement>("li.history-item")];
+    const at = items.findIndex((li) => li.dataset.revision === String(revision));
+    const near = around(items, at).map((li) => `[data-revision="${li.dataset.revision}"] ${HISTORY_DELETE}`);
+    hold([...near, ":scope > summary"], true, () => box.querySelector(own) === null);
+  };
 
   return (
-    <details className="history" data-testid="history" data-scope={scope} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      ref={container}
+      tabIndex={-1}
+      className="history"
+      data-testid="history"
+      data-scope={scope}
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>History{open && count > 0 ? ` (${count})` : ""}</summary>
       <div className="history-scope repeat-toggle" role="radiogroup" aria-label="Show the history of">
         {(["scene", "all"] as const).map((s) => (
@@ -830,6 +864,7 @@ export function HistoryPanel({
                 slots={slots}
                 live={liveScene}
                 onChanged={onChanged}
+                onDeleteClosed={deleteClosed}
               />
             ))}
           </ol>
@@ -851,7 +886,7 @@ export function HistoryPanel({
               </h3>
               <ol className="history-list">
                 {group.revisions.map((r) => (
-                  <HistoryItem key={r.revision} r={r} snapshot={snapshot} onPlayFrom={play} />
+                  <HistoryItem key={r.revision} r={r} snapshot={snapshot} onPlayFrom={play} onDeleteClosed={deleteClosed} />
                 ))}
               </ol>
             </section>

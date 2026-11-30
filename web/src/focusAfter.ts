@@ -5,6 +5,10 @@
 // While the action runs the focus is held on its container (the beat's card, the segment's takes; tabIndex -1, no
 // scroll). When the container shows one of the action's next controls, enabled, the focus moves there. When the user
 // has moved the focus elsewhere in the meantime, nothing is moved.
+//
+// W54: the History's Delete dialog gives the focus back when it closes: to the entry's Delete button when nothing was
+// deleted; after a delete (the entry is gone once the list is read again) to the nearest entry still listed, else the
+// History's own heading.
 
 import { type RefObject, useEffect, useRef } from "react";
 
@@ -17,10 +21,17 @@ export interface FocusCandidate {
   ready: boolean;
 }
 
-/** What to do now: focus that control, wait (the action is still running), or give up (the user moved on). */
-export function nextFocus(place: FocusPlace, candidates: FocusCandidate[]): string | "wait" | "drop" {
+/** What to do now: focus that control, wait (the action is still running, or ``waiting``: what it changes is not on
+ * screen yet), or give up (the user moved on). */
+export function nextFocus(place: FocusPlace, candidates: FocusCandidate[], waiting = false): string | "wait" | "drop" {
   if (place === "moved") return "drop";
+  if (waiting) return "wait";
   return candidates.find((c) => c.ready)?.selector ?? "wait";
+}
+
+/** W54: the items of a list around the one at ``at``, nearest first: those after it, then those before it. */
+export function around<T>(items: T[], at: number): T[] {
+  return at < 0 ? [...items] : [...items.slice(at + 1), ...items.slice(0, at).reverse()];
 }
 
 /** The selector of a control by its ``data-testid``. */
@@ -42,28 +53,30 @@ export function focusLost(): boolean {
 
 /** The focus after an action: ``hold(selectors)`` when the action starts; the first of ``selectors`` that shows, enabled,
  * in the container gets the focus. ``now``: the controls are already on screen (an effect after a render), so the focus
- * moves at once. The container gets ``tabIndex={-1}`` and the ref. */
+ * moves at once. ``until`` (W54): the focus waits on the container until it says what the action changed is on screen.
+ * The container gets ``tabIndex={-1}`` and the ref. */
 export function useFocusAfter<T extends HTMLElement>(): {
   container: RefObject<T | null>;
-  hold: (selectors: string[], now?: boolean) => void;
+  hold: (selectors: string[], now?: boolean, until?: () => boolean) => void;
 } {
   const container = useRef<T | null>(null);
-  const wanted = useRef<string[] | null>(null);
+  const wanted = useRef<{ selectors: string[]; until?: () => boolean } | null>(null);
   const settle = () => {
-    const selectors = wanted.current;
     const box = container.current;
-    if (!selectors || !box) return;
+    if (!wanted.current || !box) return;
+    const { selectors, until } = wanted.current;
     const found = selectors.map((s) => box.querySelector<HTMLButtonElement>(s));
     const next = nextFocus(
       placeOf(box),
       selectors.map((selector, i) => ({ selector, ready: found[i] !== null && !found[i]!.disabled })),
+      until !== undefined && !until(),
     );
     if (next === "wait") return;
     wanted.current = null;
     if (next !== "drop") found[selectors.indexOf(next)]?.focus({ preventScroll: true });
   };
-  const hold = (selectors: string[], now = false) => {
-    wanted.current = selectors;
+  const hold = (selectors: string[], now = false, until?: () => boolean) => {
+    wanted.current = { selectors, until };
     container.current?.focus({ preventScroll: true });
     if (now) settle();
   };

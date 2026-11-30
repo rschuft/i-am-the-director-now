@@ -13,7 +13,7 @@ function message(err: unknown): string {
 
 interface DeleteDialogProps {
   target: DeleteTarget;
-  onClose: () => void;
+  onClose: (deleted: boolean) => void; // W54: whether something was deleted (where the focus goes next)
   onDeleted: (report: DeleteReport) => void;
 }
 
@@ -24,6 +24,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
   const [deleting, setDeleting] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const deleted = useRef(false); // read by the Escape key's listener
 
   useEffect(() => {
     let live = true;
@@ -40,7 +41,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.stopImmediatePropagation(); // a dialog under this one (Settings) stays open
-      onClose();
+      onClose(deleted.current);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -51,6 +52,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
     setError(null);
     try {
       const done = await deleteTarget(target);
+      deleted.current = true;
       setReport(done);
       onDeleted(done);
     } catch (err) {
@@ -62,7 +64,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
 
   const blocked = preview?.blocked ?? null;
   return (
-    <div className="modal-backdrop delete-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !deleting && onClose()}>
+    <div className="modal-backdrop delete-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !deleting && onClose(report !== null)}>
       <div
         className="modal delete-modal"
         role="alertdialog"
@@ -115,12 +117,12 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
         </div>
         <div className="delete-actions">
           {report ? (
-            <button type="button" className="primary small" data-testid="delete-close" onClick={onClose}>
+            <button type="button" className="primary small" data-testid="delete-close" onClick={() => onClose(true)}>
               Close
             </button>
           ) : (
             <>
-              <button type="button" className="secondary small" data-testid="delete-cancel" ref={cancel} disabled={deleting} onClick={onClose}>
+              <button type="button" className="secondary small" data-testid="delete-cancel" ref={cancel} disabled={deleting} onClick={() => onClose(false)}>
                 Cancel
               </button>
               <button
@@ -140,8 +142,14 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
   );
 }
 
+/** What the dialog deletes and who is told when it closes (W54: the History puts the focus back). */
+export interface DeleteAsk {
+  target: DeleteTarget;
+  onClosed?: (deleted: boolean) => void;
+}
+
 /** Opens the page's one confirmation dialog (App.tsx hosts it, so it outlives the entry it deletes). */
-export const DeleteContext = createContext<(target: DeleteTarget) => void>(() => undefined);
+export const DeleteContext = createContext<(ask: DeleteAsk) => void>(() => undefined);
 
 interface DeleteButtonProps {
   target: DeleteTarget;
@@ -150,13 +158,14 @@ interface DeleteButtonProps {
   testId: string;
   className?: string;
   disabled?: boolean;
+  onClosed?: (deleted: boolean) => void; // W54: told when the dialog closes, whether it deleted
 }
 
 /** A delete link or button: it opens the confirmation dialog for ``target``. */
-export function DeleteButton({ target, label, title, testId, className = "link danger-link", disabled }: DeleteButtonProps) {
+export function DeleteButton({ target, label, title, testId, className = "link danger-link", disabled, onClosed }: DeleteButtonProps) {
   const ask = useContext(DeleteContext);
   return (
-    <button type="button" className={className} data-testid={testId} title={title} disabled={disabled} onClick={() => ask(target)}>
+    <button type="button" className={className} data-testid={testId} title={title} disabled={disabled} onClick={() => ask({ target, onClosed })}>
       {label}
     </button>
   );
