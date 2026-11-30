@@ -27,7 +27,7 @@ packages require, or what a measurement showed; where nothing was measured it sa
 | GPU | An NVIDIA card with CUDA. The app's PyTorch build (2.13.0 with CUDA 13.2) carries code for compute capability 7.5 to 12.0 (Turing, RTX 20 series, and newer); CUDA 13 no longer supports older cards. Only the RTX 5090 (12.0) is verified; other generations are *untested* |
 | GPU driver | An NVIDIA driver of the R580 branch or newer: the minimum NVIDIA lists for CUDA 13.x applications (CUDA 13.2 release notes, "minor version compatibility"). No CUDA toolkit is needed: the CUDA runtime comes with PyTorch |
 | Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 12 GiB; the image model works with 12 GiB, more slowly |
-| RAM | 64 GB recommended (measured on 61.6 GiB). The video model keeps 26.6 GiB of weights locked in RAM once loaded and takes up to 31.7 GiB while it works (23.5 GiB with the optional 4-bit model file); the director 3.6 GiB. At its peak the app used 33.8 GiB beside Windows, so the doctor warns below 52 GiB. The app loads the video model only when that much is available at the moment (38.5 GiB with the 6 GiB it keeps free; 30.3 GiB with the 4-bit file) and otherwise says so: on a 32 GB PC the default video model does not load. Windows also counts the models' video memory against RAM plus the page file (the commit limit): the app commits up to 60.3 GiB at its peak, so the doctor warns when RAM plus the page file is below 82.9 GiB and Windows does not manage the page file's size |
+| RAM | 64 GB recommended (measured on 61.6 GiB); 48 GB works, more slowly (*Smaller PCs* below). The video model keeps 26.6 GiB of weights locked in RAM once loaded and takes up to 31.9 GiB while it works (23.5 GiB with the optional 4-bit model file); the director 3.6 GiB. At its peak the app used 33.8 GiB beside Windows, so below 52 GiB of RAM, or with less than 38.7 GiB available at the moment (the 6 GiB it keeps free included), the app runs the video model the lean way: it keeps 18.1 GiB locked and needs 30.1 GiB available (23.5 GiB with the 4-bit file). Below that it says so and does not load the video model: on a 32 GB PC the default video model does not load. Windows also counts the models' video memory against RAM plus the page file (the commit limit): the app commits up to 60.3 GiB at its peak, so the doctor warns when RAM plus the page file is below 82.9 GiB and Windows does not manage the page file's size |
 | Disk | About 80 GB for the default download: the models 75.7 GB (the director 4.2 GB, LTX-2.5 71.1 GB, the segment-length model, BiRefNet 0.4 GB, the face detector) and `.venv` 3.6 GB. The optional models add up to 76.8 GB more (the image model 16 GB with its outpaint LoRA, the LoRA training transformer 42 GB, the NVFP4 transformer 18.7 GB). Scenes are kept under 2 GiB. The doctor and *Settings* → *Storage* show the real numbers |
 | PowerShell | PowerShell 7 (`pwsh`); the scripts require it |
 | Git | On `PATH` (setup checks out the pinned LTX-2 source) |
@@ -56,8 +56,8 @@ slower but makes the same picture (bit for bit, measured) and needs about 6 GB f
 |---|---|---|---|
 | 32 GB (not capped) | rendered; continuation 20 s | made beside the video model in 23 s | made in 24 s / 12 s |
 | 24 GiB | rendered, the same video bit for bit | made (an earlier measurement) | *untested* |
-| 16 GiB | rendered, the same video bit for bit | made in 26 s. With 64 GB of RAM the image model does not fit in the computer's memory beside the video model, so the app stops the video model first and the next segment loads it again: that continuation took 74-95 s instead of 20 s | made in 18-25 s / 18-22 s |
-| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | made in 26 s, the video model stopped first as with 16 GiB (the next segment took 73 s) | made in 18-30 s / 21 s |
+| 16 GiB | rendered, the same video bit for bit | made in 26 s. With 64 GB of RAM the image model does not fit in the computer's memory beside the video model: this measurement was made when the app stopped the video model first (the next segment took 74-95 s instead of 20 s); it now makes room as with 12 GiB | made in 18-25 s / 18-22 s |
+| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | made in 25 s: the video model gives back 8.5 GiB of its weights instead of stopping (1 s) and keeps going the lean way; the next segment took 33 s with new words, the same video bit for bit (it took 73 s when the video model was stopped) | made in 18-30 s / 21 s |
 
 While a picture is made this way, its status line says so ("this card is small, so it takes longer"). When the
 card's memory is too short for it (other programs use it), the edit is refused in plain words without stopping the
@@ -66,12 +66,24 @@ with less memory is also slower, which the measurement cannot show. Larger sizes
 measured on less memory and are *untested* there. LoRA training checks for 28 GB of free video memory before it
 starts, so it does not run on a smaller card.
 
+**Smaller PCs (less RAM).** The video model's transformer is used at every step of a render; its other parts (the one
+that turns the words into what the model reads, the video encoder, the upscaler and the decoders) only briefly. On a PC
+with less than 52 GiB of RAM, or with less than 38.7 GiB available when the video model loads, the app runs it the lean
+way: it keeps only the transformer locked in RAM (18.1 GiB instead of 26.6) and reads the other parts from disk when
+they are used. Measured on the reference PC (made to look like a 32 GB PC to the app's memory check): the same video,
+bit for bit, about 0.5-0.7 s more per segment, and 3.5-6 s more for a segment with new words (the words' part, 5.9 GB,
+read again; more with a slow disk or a cold file cache). With 48 GB (47.6 GiB) the default video model loads this way
+(it needs 30.1 GiB available); with 32 GB it does not (the 4-bit model file needs 23.5 GiB). When the image model needs
+the computer's memory beside a video model that keeps all its parts, the video model gives those parts back (8.5 GiB)
+and continues the lean way, instead of being stopped and loaded again for the next segment; it keeps all its parts
+again the next time it starts. The doctor says which way this PC runs.
+
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
 the GPU (an NVIDIA driver, the card's name and memory; on a smaller card it warns with what the app does there: the
-image model loading in parts, or refusing to change pictures, and training that cannot run), the RAM (it warns below
-52 GiB), RAM plus the page file (it warns below 82.9 GiB unless Windows manages the page file), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
+image model loading in parts, or refusing to change pictures, and training that cannot run), the RAM (below 52 GiB it
+says the video model runs the slower lean way, and below 43.6 GiB that even that may not fit), RAM plus the page file (it warns below 82.9 GiB unless Windows manages the page file), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
 driver's version or the card's generation: check those yourself against the table above (`nvidia-smi` shows the driver
 version).
 
@@ -433,6 +445,8 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - A segment's length is predicted from its action; slow or travelling actions can be cut short.
 - Redoing an earlier segment can show a small step where the kept last second begins.
 - Each new prompt re-reads the text encoder (22.2 GiB) from disk or the file cache: 14.7-17.4 s of each render.
+- On a PC with less RAM the video model runs the lean way (*Smaller PCs*): about 0.5-0.7 s more per segment and
+  3.5-6 s more for new words; once it went lean to make room for the image model, it stays lean until it restarts.
 - The small director can misdescribe what it sees or miss part of a direction; its scene description carries
   on until a direction changes it.
 - Asking someone to leave does not always take them out: in the two GPU checks of "one of them leaves" the
