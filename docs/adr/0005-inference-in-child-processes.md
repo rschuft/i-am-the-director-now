@@ -33,12 +33,16 @@ starts a new worker generation within a restart budget.
 
 Amended by W18 (2026-11-27): the worker starts with the first job that needs the video model and is then reused.
 
+Amended by W47 (2026-11-29): the protocol has one `cancel` message; the worker stops the render it names at its next
+denoising step or phase start, answers `CANCELLED` and keeps its models (ADR 0024).
+
 ### Consequences
 
 * Good: a native crash is a failed job with a crash report, not a dead app.
 * Good: the worker validates every request path against allowed roots, so the protocol is also a trust boundary.
 * Bad: switching the worker's model bundle is a process restart and a reload.
-* Bad: the protocol has no cancel message; a render in flight runs to its end.
+* Bad: the protocol had no cancel message, so a render in flight ran to its end (until W47: a new starting picture
+  now stops its replaced scene's render, ADR 0024; nothing else cancels a render).
 
 ### Confirmation
 

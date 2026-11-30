@@ -32,6 +32,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0021 | [A direction may carry an end keyframe the user made and approved with the words](0021-keyframe-directions.md) | 2026-11-29 |
 | 0022 | [A storyboard is a draft of keyframe directions rendered through the existing queue](0022-storyboard-over-the-direction-queue.md) | 2026-11-29 |
 | 0023 | [One owner decides what may use the GPU](0023-one-owner-of-gpu-work.md) | 2026-11-29 |
+| 0024 | [A new starting picture stops the render of the scene it replaces](0024-a-new-starting-picture-stops-the-replaced-render.md) | 2026-11-29 |
 
 ## Format
 
