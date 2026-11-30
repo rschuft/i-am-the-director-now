@@ -68,16 +68,14 @@ export function nextGroup(ids: string[], current: string | null, key: string): s
 
 // --- LoRAs under their model -------------------------------------------------------------------------------------
 
-/** A LoRA row: an image LoRA (its per-use switches, ``lora-on:<model>:<name>``), a video LoRA (``lora:<id>``), a
- * video LoRA the app does not load (``refused:lora/...``, ``refused:trained/...``), or a LoRA role the image model has
- * none for (``image-lora:<family>:<role>``). */
+/** A LoRA row: an image LoRA (its per-use switches, ``lora-on:<model>:<name>``), a video LoRA (``lora:<id>``), or a
+ * video LoRA the app does not load (``refused:lora/...``, ``refused:trained/...``). */
 export function isLora(c: ModelComponent): boolean {
   return (
     c.uses !== undefined ||
     c.role !== null ||
     c.id.startsWith("lora:") ||
     c.id.startsWith("lora-on:") ||
-    c.id.startsWith("image-lora:") ||
     c.id === "refused:lora" ||
     c.id.startsWith("refused:lora/") ||
     c.id.startsWith("refused:trained/")
@@ -155,7 +153,7 @@ export function loraName(c: ModelComponent): string {
   let depth = 0;
   for (let i = at + base.length + 4; i < c.label.length; i += 1) {
     if (c.label[i] === "(") depth += 1;
-    else if (c.label[i] === ")" && --depth === 0) return c.label.slice(0, at) + c.label.slice(i + 1); // "(Qwen-Image-Edit (2509 / 2511))"
+    else if (c.label[i] === ")" && --depth === 0) return c.label.slice(0, at) + c.label.slice(i + 1); // "(FLUX.2 [klein])"
   }
   return c.label;
 }

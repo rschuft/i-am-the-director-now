@@ -23,7 +23,7 @@ LoRAs (system / override / trained) under it; the pickers (the video model, the 
 
 (the Owner's decisions of 2026-11-25): an image LoRA is switched per use (Generate, Fit, hold stills;
 ``imagegen/detect.py`` USES; post-S13 W37 removed the reference sheets), one compact row of switches per LoRA
-(``uses``); a use the LoRA's model cannot serve is shown disabled with the reason. An image LoRA's old single switch
+(``uses``). An image LoRA's old single switch
 stands for every use until the first per-use switch, which writes it into each use that has no switch yet and removes
 it (:func:`set_pick`).
 """
@@ -51,9 +51,8 @@ ROLE_LABELS = {
 KIND_LABELS = {"identity": "Actor LoRA"}
 ORDER_NOTE = ("With no pick, a model file is chosen automatically: your files first, then the official ones, "
               f"each in {picks_module.ORDER_RULE}, and 4-bit NVFP4 files last (one is used when you pick it, or "
-              "when nothing else is there); image-edit models by Fit's family order (Qwen-Image-Edit, then FLUX.2 "
-              "[klein]); a fast-sampling LoRA by its step count, 8 then 4. A pick that disappears or is refused falls "
-              "back to the first usable one found, then to the shipped default.")  # fmt: skip
+              "when nothing else is there); image models in the same way, your own first. A pick that disappears or "
+              "is refused falls back to the first usable one found, then to the shipped default.")  # fmt: skip
 # A group's ``attention`` lines are what in it needs the user's attention besides its rows' own (shown red;
 # they mark its tab). A pending bundle switch is not one: it resolves itself at the next scene start (or launch). The
 # user's video picks that could not be selected are: the files shown are not their picks, and stay so until a selection
@@ -88,8 +87,7 @@ STRENGTH_RELOAD_NOTE = ("Changing it reloads the video model at the next segment
                         "A render already running keeps its strength.")  # fmt: skip
 STRENGTH_IMAGE_NOTE = "A change applies from the next image job; a job already running keeps its strength."
 STRENGTH_FROM = {"app": "set here", "file": "from the LoRA's file", "default": "default"}
-ROLE_NAMES = {"identity": "actor identity", "fast-sampling": "fast-sampling",
-              "other": "other", "outpaint": "outpaint"}  # fmt: skip
+ROLE_NAMES = {"identity": "actor identity", "other": "other", "outpaint": "outpaint"}
 
 
 def transformer_file(bundle: Any) -> tuple[str, str | None]:
@@ -115,8 +113,7 @@ def is_video_key(key: str) -> bool:
 
 
 def is_image_key(key: str) -> bool:
-    return key == picks_module.IMAGE_MODEL or key.startswith((picks_module.IMAGE_LORA_PREFIX,
-                                                              picks_module.LORA_USE_PREFIX)) or (
+    return key == picks_module.IMAGE_MODEL or key.startswith(picks_module.LORA_USE_PREFIX) or (
         key.startswith(picks_module.LORA_ON_PREFIX) and not key.startswith(LTX_SWITCH)) or (
         key.startswith(picks_module.STRENGTH_PREFIX) and not key.startswith(LTX_STRENGTH))  # fmt: skip
 
@@ -215,19 +212,12 @@ def picker_of(report: Any, options: list[dict[str, str]], key: str) -> dict[str,
 def options_for(ctx: ModelsContext, key: str, image: Any = None) -> list[str]:
     """The candidate names a picker offers now (a pick must name one of them)."""
     if is_image_key(key):
-        from i_am_the_director_now.imagegen import detect, recipe
+        from i_am_the_director_now.imagegen import detect
 
         found = image if image is not None else detect.installed(ctx.settings)
         if key == picks_module.IMAGE_MODEL:
             return [m.id for m in found.ranked_models(detect.FAMILY_ORDER)]
-        _, family, role = key.split(":", 2)
-        from i_am_the_director_now.imagegen.jobs import image_picks
-
-        chosen = found.choose(detect.FAMILY_ORDER, recipe.FAST_STEPS, image_picks({picks_module.PREFERENCE_KEY:
-                                                                                   ctx.picks()}))  # fmt: skip
-        model = chosen.model if chosen is not None and chosen.model.family == family else None
-        return [x.id for x in found.lora_candidates(family, role, recipe.FAST_STEPS if role == detect.FAST_SAMPLING
-                                                    else (), model=model)]  # fmt: skip
+        return []
     if is_director_key(key):
         bundle = ctx.director_planned or ctx.director
     else:
@@ -255,7 +245,7 @@ def switch_keys(ctx: ModelsContext) -> set[str]:
     for x in detect.installed(ctx.settings).loras:
         if x.role == detect.OUTPAINT:  # applied by Fit's outpaint itself, never switched
             continue
-        keys.update(detect.use_key(x, use) for use in detect.USES if detect.serves(x.family, use) is None)
+        keys.update(detect.use_key(x, use) for use in detect.USES)
     return keys
 
 
@@ -1043,12 +1033,11 @@ def image_uses(model: Any, per_use: Mapping[str, Any]) -> list[str]:
 
 
 def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills_model: Any = None) -> dict[str, Any]:
-    from i_am_the_director_now.imagegen import detect, recipe
+    from i_am_the_director_now.imagegen import detect
 
     per_use = uses_chosen(found, picks, stills_model is not None)
-    # The image model the user's pick resolves to (the first found by Fit's family order without one), and its
-    # fast-sampling LoRA: the row with the image-model picker.
-    chosen = found.choose(detect.FAMILY_ORDER, recipe.FAST_STEPS, dict(picks), detect.FIT)
+    # The image model the user's pick resolves to (the first found without one): the row with the image-model picker.
+    chosen = found.choose(detect.FAMILY_ORDER, dict(picks), detect.FIT)
     components = []
     # One row per model; the keyframe edits' model (W41; the end-frame hold's before) is its own row only when it is
     # another model.
@@ -1074,11 +1063,6 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
                                      loaded=None, notes=notes, move_to=model.move_to, picker=picker,
                                      parts=image_parts(model, _models(ctx)),
                                      used_by=image_uses(model, per_use)))  # fmt: skip
-        for role, item, label in ((detect.FAST_SAMPLING, chosen.fast, "Fast-sampling LoRA"),):
-            notes = [n for n in chosen.notes if f"{role} LoRA" in n]
-            if item is None and notes:
-                components.append(_component(detect.lora_pick_key(model.family, role), label, None, "none",
-                                             state="none", notes=notes))  # fmt: skip
     components += image_lora_components(found, per_use, picks)
     if stills_model is not None and not stills_shared:
         components.append(_component("stills-model", "End pictures model (FLUX.2 [klein])", stills_model.where,
@@ -1096,20 +1080,19 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
 
 def lora_uses(found: Any, x: Any, per_use: Mapping[str, Any], picks: Mapping[str, str]) -> list[dict[str, Any]]:
     """An image LoRA's per-use switches: for each use whether it is on, its default and why, whether the
-    switch was set (or the old single switch stands), whether the use's model can take it at all (else disabled with
-    the reason), whether the use's next job takes it and, when it is on but not taken, why."""
+    switch was set (or the old single switch stands), whether the use's next job takes it and, when it is on but not
+    taken, why."""
     from i_am_the_director_now.imagegen import detect
 
     rows = []
     for use in detect.USES:
-        cannot = detect.serves(x.family, use)
         switched, how = found.switched(picks, x, use)
         default_on, why = detect.default_use(x, use)
         on = found.use_on(picks, x, use)
         chosen = per_use.get(use)
         in_use = chosen is not None and any((y.base, y.id) == (x.base, x.id) for y in chosen.applied)
         note = None
-        if cannot is None and on and not in_use:
+        if on and not in_use:
             if chosen is None:
                 note = "on, but no model for this use is installed"
             elif (x.base, x.id) not in {(y.base, y.id) for y in found.loras_of(chosen.model)}:
@@ -1117,46 +1100,32 @@ def lora_uses(found: Any, x: Any, per_use: Mapping[str, Any], picks: Mapping[str
             else:
                 note = next((w for i, w in chosen.skipped if i == x.id), None)
         rows.append({"use": use, "label": detect.USE_LABELS[use], "key": detect.use_key(x, use),
-                     "on": on, "default_on": default_on and cannot is None, "default_why": why, "set": how == "set",
-                     "carried": how == "carried", "available": cannot is None, "reason": cannot, "in_use": in_use,
-                     "note": note, "applies_to": USE_APPLIES[use]})  # fmt: skip
+                     "on": on, "default_on": default_on, "default_why": why, "set": how == "set",
+                     "carried": how == "carried", "in_use": in_use, "note": note,
+                     "applies_to": USE_APPLIES[use]})  # fmt: skip
     return rows
 
 
 def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping[str, str]) -> list[dict[str, Any]]:
     """Every image LoRA installed, by model (the Owner's scope addition of 2026-11-24; L6: inside its
-    model, override or system): its role, strength, its switch per use (:func:`lora_uses`), and the
-    fast-sampling picker on the one Fit's next job uses."""
+    model, override or system): its role, strength and its switch per use (:func:`lora_uses`)."""
     from i_am_the_director_now.imagegen import detect, recipe
 
-    chosen = per_use.get(detect.FIT)
     out = []
     for x in sorted(found.loras, key=lambda x: (x.family, x.base.lower(), x.role, x.source != layout.OVERRIDE,
                                                 x.id.lower(), x.id)):  # fmt: skip
         if x.role == detect.OUTPAINT:  # no switches (see outpaint_component)
             out.append(outpaint_component(x, per_use, picks))
             continue
-        if x.role == detect.FAST_SAMPLING:
-            role_strength = float(recipe.FAST_LORA_STRENGTH)
-        else:
-            role_strength = float(recipe.EXTRA_LORA_STRENGTH)
-        control = image_strength_control(picks, x, role_strength)
+        control = image_strength_control(picks, x, float(recipe.EXTRA_LORA_STRENGTH))
         strength = control["value"]
         uses = lora_uses(found, x, per_use, picks)
         in_use = any(u["in_use"] for u in uses)
-        picker = None
-        if chosen is not None and x.role == detect.FAST_SAMPLING and any(
-                u["in_use"] for u in uses if u["use"] == detect.FIT):  # fmt: skip
-            options = found.lora_candidates(x.family, x.role, recipe.FAST_STEPS if x.role == detect.FAST_SAMPLING else (),
-                                            picks, chosen.model)  # fmt: skip
-            picker = _image_picker(detect.lora_pick_key(x.family, x.role), [(o.id, o.where) for o in options], picks, x.id)
         path = x.where + ("\\" + Path(x.path).name if "/" in x.id else "")
         label = f"{ROLE_NAMES.get(x.role, x.role).capitalize()} LoRA {x.id} of {x.base} ({detect.FAMILIES[x.family].label})"
-        if x.role == detect.FAST_SAMPLING and x.steps:
-            label += f", {x.steps} steps"
         component = _component(detect.switch_key(x), label, path, x.source,
                                state="in use" if in_use else ("on" if any(u["on"] for u in uses) else "off"),
-                               loaded=None, move_to=x.move_to, picker=picker, role=ROLE_NAMES.get(x.role),
+                               loaded=None, move_to=x.move_to, picker=None, role=ROLE_NAMES.get(x.role),
                                strength=strength)  # fmt: skip
         component["uses"] = uses
         component["strength_control"] = control

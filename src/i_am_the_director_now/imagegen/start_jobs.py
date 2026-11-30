@@ -20,8 +20,7 @@ to image where there's no starting upload at all, it just generates."
   outpaint stays experimental. The user's last choice is a preference (:data:`FIT_MODE_PREFERENCE_KEY`) and wins
   (:func:`effective_fit_mode`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
   needs no margins: it is done at once without the model (an exact fit), in either mode.
-* **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
-  :data:`TEXT_TO_IMAGE_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to
+* **Generate** (:data:`GENERATE`): the Owner's words become the starting image (FLUX.2 [klein]'s text-to-image), at the edit size (about one megapixel with the scene's shape) and scaled down to
   the scene's.
   Picked cast actors go with it as reference images: per actor its best face picture (``imagegen/sources.py``, chosen
   and scaled to a head-and-shoulders picture; cut out on the studio grey when the Cast's "Actors' photos for Generate"
@@ -36,16 +35,14 @@ runtime's ``training_busy_reason`` covers both); new renders are refused and the
 ``SceneRuntime.stop_renderer``: early work drained, klein released) while the image driver's windowless child runs
 (``imagegen/driver.py render``, torch capped to leave ``jobs.HEADROOM_GIB`` free), then rendering resumed, whatever the
 outcome; the worker is not started again (the next video job starts it, W18). Cancel kills
-the child. The end-frame hold's resident klein (``imagegen/still.py``) was not used: it is klein-only and lives beside
-an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which does not fit beside it.
+the child. The keyframe edits' resident klein (``imagegen/still.py``) is not used: it lives beside an idle LTX worker
+during a held scene, and a starting image's job holds the GPU alone.
 
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the user's image-model pick when it
-is installed and can do the mode, else the first found in the mode's family order: Fit :data:`FIT_FAMILIES`, Generate
-:data:`TEXT_TO_IMAGE_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a
-usable model the mode is unavailable, with the reason. Each mode takes the model's LoRAs that are on for it
-(``detect.default_use``: by default Fit takes only the fast-sampling LoRA, Lightning-8 with Qwen, and no LoRA that changes
-the look; Generate takes the user's own LoRAs), and the steps follow the fast-sampling LoRA applied
-(``recipe.sampling``: none, the family's full-step recipe). The record lists each LoRA applied and each one skipped, why.
+is installed, else the first found (:data:`detect.FAMILY_ORDER`). Without a usable model the mode is unavailable, with
+the reason. Each mode takes the model's LoRAs that are on for it (``detect.default_use``: by default Fit takes no LoRA
+that changes the look; Generate takes the user's own LoRAs), at the family's recipe (``recipe.sampling``). The record
+lists each LoRA applied and each one skipped, why.
 
 **Files**: ``<media root>\\start-images\\<job id>\\`` (inputs, ``job.json``, events, the model's output and the
 result ``image.png``). Only the latest finished result is kept (a new result replaces it, a failed or cancelled job
@@ -83,10 +80,6 @@ MODES = (FILL, FIT, GENERATE)
 JOB_MODES = (FIT, GENERATE)
 MODE_LABELS = {FILL: "Fill", FIT: "Fit", GENERATE: "Generate"}
 RECIPE_ID = "iatdn-start-image-v1"
-# Fit's family order when the user picked no image model: by the predeclared measurement's rule (fewer visible seams
-# + implausible margins): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
-# left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
-FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
 # How Fit fills the margins (see the module). S1's outpaint path did not pass its predeclared tests (S1,
 # S1b, F1, F1b; 6 of 6 seams again in F3): it is offered, as the experimental choice marked with its result
 # (FIT_CAVEAT), when the green-border LoRA path is not installed. The green-border path with the tone
@@ -103,7 +96,7 @@ FIT_MODE_LABELS = {BLURRED: "Blurred sides", OUTPAINT: "Outpaint (experimental)"
 GREEN_LABEL = "Outpaint"  # Fit's outpaint on the green path
 FIT_MODE_PREFERENCE_KEY = "start_fit_mode"
 FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the painted sides showed in 4 of 4 pictures "
-              "with either image model (6 of 6 again in a later test), also when the model repainted only the sides "
+              "with the image model (6 of 6 again in a later test), also when the model repainted only the sides "
               "(the photo's own pixels were kept exactly), and no later variant passed, a dedicated outpainting LoRA "
               "included (3 of 6). Blurred sides is the reliable option.")  # fmt: skip
 GREEN_CAVEAT = "If the sides look wrong, try Blurred sides."
@@ -128,8 +121,6 @@ FIT_GREEN_TONE: str | None = start_compose.GLOBAL
 FIT_GREEN_BLEND_PX = 64
 GREEN_FAMILY = "flux2-klein"
 _UNSET: Any = object()
-# the families whose driver makes a picture from text alone
-TEXT_TO_IMAGE_FAMILIES = detect.USE_FAMILIES[detect.GENERATE]
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
 MAX_ATTEMPT = 9999
@@ -162,8 +153,6 @@ PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes 
 INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
 NO_IMAGE_MODEL = (f"No image model is installed: making the picture asks to download one ({detect.KLEIN_LABEL}); your "
                   f"own image-edit model (a diffusers folder) goes in {detect.OWN_IMAGE_MODEL_PLACE}")  # fmt: skip
-NO_TEXT_TO_IMAGE = (f"Making a picture from words needs {detect.KLEIN_LABEL} (Qwen-Image-Edit only edits pictures): "
-                    "Generate asks to download it.")  # fmt: skip
 NO_CUTOUT = ("The actors' photos are set to be cut out, but the background-removal model (BiRefNet) is not installed: "
              "press Generate again to download it, or choose Original photos in the Cast.")  # fmt: skip
 KLEIN_MODEL = "flux2-klein-4b"  # W16: what Generate and Fit's outpaint download (models/downloads.py)
@@ -273,7 +262,7 @@ def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Cho
         return None
     wanted = picks.get(detect.IMAGE_MODEL_PICK)
     model = next((m for m in able if m.id == wanted), able[0])
-    chosen = found.choose((GREEN_FAMILY,), recipe.FAST_STEPS, {**picks, detect.IMAGE_MODEL_PICK: model.id}, detect.FIT)
+    chosen = found.choose((GREEN_FAMILY,), {**picks, detect.IMAGE_MODEL_PICK: model.id}, detect.FIT)
     if chosen is None or chosen.model.id != model.id:
         return None
     lora = detect.with_app_strength(found.outpaint_loras(model)[0], picks)  # W12: a strength set in the app wins
@@ -291,28 +280,15 @@ def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
     """(what ``mode`` uses, notes, why nothing) of the installed image models under the user's picks (see the
     module; also for Settings > Models, which shows what each use takes). ``green`` (default
     :data:`FIT_GREEN`): Fit's outpaint takes the green-border LoRA path when it is installed (:func:`green_choice`)."""
-    notes: list[str] = []
     if mode == FIT:
         if FIT_GREEN if green is None else green:
             chosen = green_choice(found, picks)
             if chosen is not None:
                 return chosen, list(chosen.notes), None
-        chosen = found.choose(FIT_FAMILIES, recipe.FAST_STEPS, picks, detect.FIT)
-        return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
-    if mode != GENERATE:
+    elif mode != GENERATE:
         raise ValueError(mode)
-    able = replace(found, models=tuple(m for m in found.models if m.family in TEXT_TO_IMAGE_FAMILIES))
-    wanted = picks.get(detect.IMAGE_MODEL_PICK)
-    other = next((m for m in found.models if m.id == wanted and m.family not in TEXT_TO_IMAGE_FAMILIES), None)
-    if other is not None:
-        picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
-    chosen = able.choose(TEXT_TO_IMAGE_FAMILIES, recipe.FAST_STEPS, picks, detect.GENERATE)
-    if chosen is None:
-        return None, [], NO_TEXT_TO_IMAGE if found.models else NO_IMAGE_MODEL
-    if other is not None:
-        notes.append(f"the picked image model {other.id} only edits pictures; using {chosen.model.id} to make one "
-                     "from words")  # fmt: skip
-    return chosen, notes + list(chosen.notes), None
+    chosen = found.choose(detect.FAMILY_ORDER, picks, detect.FIT if mode == FIT else detect.GENERATE)
+    return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
 
 
 class StartImageRunner:
@@ -764,12 +740,8 @@ class StartImageRunner:
         model = chosen.model
         live.model = model.to_json()
         fam = recipe.FAMILY_RECIPES[model.family]
-        if chosen.extra and model.family not in jobs.EXTRA_LORA_FAMILIES:
-            chosen = replace(chosen, extra=(), skipped=(*chosen.skipped, *(
-                (x.id, f"the {detect.FAMILIES[model.family].label} recipe takes no LoRA") for x in chosen.extra)))  # fmt: skip
         loras = recipe.job_loras(chosen)  # the LoRAs on for this mode
-        fast = chosen.fast
-        sample = recipe.sampling(model.family, None if fast is None else fast.steps)  # the steps follow the fast LoRA
+        sample = recipe.sampling(model.family)
         steps, true_cfg, negative = sample["steps"], sample["true_cfg"], sample["negative"]
         library = start_prompts.library_for(self.settings)
         width, height = live.size

@@ -26,7 +26,7 @@ SHIPPED = REPO / "config" / "guidance"
 # The task the composition tests use (any guide name works; W48b removed the end-frame hold's task, the only one a
 # request composed).
 TASK = DRAFT_RESTYLE
-FAMILIES = ("flux2-klein", "qwen-image-edit", "ltx")
+FAMILIES = ("flux2-klein", "ltx")
 
 
 def _write(path: Path, text: str) -> Path:
@@ -99,7 +99,7 @@ def test_composition_order_is_request_task_model_pairing(tmp_path: Path) -> None
         "tasks/draft-restyle.md": "<!-- cited -->\nTASK guide.",
         "models/flux2-klein.md": "<!-- cited -->\r\nMODEL guide.\r\n",
         "tasks/draft-restyle.flux2-klein.md": "PAIR guide.",
-        "models/qwen-image-edit.md": "QWEN guide.",
+        "models/ltx.md": "LTX guide.",
     })  # fmt: skip
     lib = GuideLibrary(shipped, None, shipped_tasks={TASK})
     composed = lib.compose("BASE request.", TASK, "flux2-klein")
@@ -111,10 +111,10 @@ def test_composition_order_is_request_task_model_pairing(tmp_path: Path) -> None
 
 def test_the_family_selects_the_model_guide_and_a_missing_one_falls_back_to_the_task_guide(tmp_path: Path) -> None:
     shipped = _tree(tmp_path / "shipped", {"tasks/draft-restyle.md": "TASK.", "models/flux2-klein.md": "KLEIN.",
-                                           "models/qwen-image-edit.md": "QWEN."})  # fmt: skip
+                                           "models/ltx.md": "LTX."})  # fmt: skip
     lib = GuideLibrary(shipped, None, shipped_tasks={TASK})
     assert lib.compose("B.", TASK, "flux2-klein").text == "B.\n\nTASK.\n\nKLEIN."
-    assert lib.compose("B.", TASK, "qwen-image-edit").text == "B.\n\nTASK.\n\nQWEN."
+    assert lib.compose("B.", TASK, "ltx").text == "B.\n\nTASK.\n\nLTX."
     fallback = lib.compose("B.", TASK, "some-new-family")  # no guide for it: the task guide only
     assert fallback.text == "B.\n\nTASK." and fallback.guides == ("tasks/draft-restyle.md",) and not fallback.errors
     assert lib.compose("B.", TASK, None).text == "B.\n\nTASK."

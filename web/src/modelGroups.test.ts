@@ -57,8 +57,6 @@ const use: LoraUse = {
   default_why: "its role",
   set: false,
   carried: false,
-  available: true,
-  reason: null,
   in_use: true,
   note: null,
   applies_to: "the next starting image (Generate)",
@@ -156,8 +154,7 @@ describe("LoRAs under their model", () => {
     expect(isLora(component("lora:ingredients", { role: "Ingredients" }))).toBe(true);
     expect(isLora(component("refused:lora/ltx-2.5/x"))).toBe(true);
     expect(isLora(component("refused:trained/actor-1"))).toBe(true);
-    expect(isLora(component("image-lora:qwen-image-edit:camera-angles", { source: "none", state: "none" }))).toBe(true);
-    expect(isLora(component("lora-on:qwen-image-edit-2511:qwen-angles", { uses: [] }))).toBe(true);
+    expect(isLora(component("lora-on:flux2-klein-4b-mine:style", { uses: [] }))).toBe(true);
     expect(isLora(component("video-model:ltx-2.5", { parts }))).toBe(false);
     expect(isLora(component("transformer"))).toBe(false);
     expect(isLora(component("refused:.local\\models\\overrides\\image\\broken"))).toBe(false); // a refused model
@@ -166,16 +163,15 @@ describe("LoRAs under their model", () => {
   });
 
   it("put an image LoRA under the model its key names, other LoRAs under the model in use, the rest loose", () => {
-    const qwen = component("image-model", { path: ".local\\models\\overrides\\image\\qwen-image-edit-2511", parts });
+    const mine = component("image-model", { path: ".local\\models\\overrides\\image\\flux2-klein-4b-mine", parts });
     const klein = component("stills-model", { path: ".local\\models\\downloaded\\image\\flux2-klein-4b", parts, state: "in use" });
-    const angles = component("lora-on:qwen-image-edit-2511:qwen-angles", { role: "camera-angle", uses: [use] });
+    const style = component("lora-on:flux2-klein-4b-mine:style", { role: "other", uses: [use] });
     const t2gloss = component("lora-on:flux2-klein-4b:t2gloss", { role: "other", uses: [use] });
     const other = component("lora-on:flux2-klein-9b:x", { role: "other", uses: [use] });
-    const missing = component("image-lora:qwen-image-edit:fast-sampling", { source: "none", state: "none", notes: ["none"] });
     const refusedModel = component("refused:.local\\models\\overrides\\image\\broken", { state: "refused", notes: ["no index"] });
-    const layout = arrangeGroup({ components: [qwen, missing, angles, t2gloss, other, klein, refusedModel] });
+    const layout = arrangeGroup({ components: [mine, style, t2gloss, other, klein, refusedModel] });
     expect(layout.rows.map((r) => [r.component.id, r.loras.map((l) => l.id)])).toEqual([
-      ["image-model", ["image-lora:qwen-image-edit:fast-sampling", "lora-on:qwen-image-edit-2511:qwen-angles"]],
+      ["image-model", ["lora-on:flux2-klein-4b-mine:style"]],
       ["stills-model", ["lora-on:flux2-klein-4b:t2gloss"]],
       ["refused:.local\\models\\overrides\\image\\broken", []],
     ]);
@@ -234,15 +230,15 @@ describe("LoRAs under their model", () => {
 
   it("drop the model from a LoRA's name under its model (the full label stays the tooltip)", () => {
     expect(
-      loraName(component("lora-on:qwen-image-edit-2511:qwen-angles", {
-        label: "Camera-angle LoRA qwen-angles of qwen-image-edit-2511 (Qwen-Image-Edit (2509 / 2511))",
+      loraName(component("lora-on:flux2-klein-4b:t2gloss", {
+        label: "Other LoRA t2gloss of flux2-klein-4b (FLUX.2 [klein])",
       })),
-    ).toBe("Camera-angle LoRA qwen-angles");
+    ).toBe("Other LoRA t2gloss");
     expect(
-      loraName(component("lora-on:qwen-image-edit-2511:lightning", {
-        label: "Fast-sampling LoRA lightning of qwen-image-edit-2511 (Qwen-Image-Edit (2509 / 2511)), 8 steps",
+      loraName(component("lora-on:my-model:style", {
+        label: "Other LoRA style of my-model (Some Model (v2)), a note",
       })),
-    ).toBe("Fast-sampling LoRA lightning, 8 steps");
+    ).toBe("Other LoRA style, a note");
     expect(loraName(component("lora:ingredients", { label: "Ingredients IC-LoRA" }))).toBe("Ingredients IC-LoRA");
     expect(loraName(component("lora-on:a:b", { label: "Other LoRA b of a (broken" }))).toBe("Other LoRA b of a (broken");
   });
@@ -284,7 +280,7 @@ describe("what a row shows at a glance and what waits behind Details", () => {
     expect(hasDetails(component("x", { state: "not installed", notes: ["why"] }))).toBe(false); // the reason is visible
     expect(hasDetails(component("x", { move_to: ".local\\y" }))).toBe(true);
     expect(hasDetails(component("x", { role: "camera-angle", strength: 0.9 }))).toBe(true);
-    expect(hasDetails(component("x", { uses: [{ ...use, available: false, reason: "klein only" }] }))).toBe(true);
+    expect(hasDetails(component("x", { uses: [{ ...use, in_use: false, note: "on, but Generate uses klein-2" }] }))).toBe(true);
     expect(hasDetails(component("x", { loaded: false, loaded_path: ".local\\other" }))).toBe(true);
   });
 });

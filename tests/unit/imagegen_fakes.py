@@ -14,20 +14,13 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
-QWEN_INDEX = {"_class_name": "QwenImageEditPlusPipeline", "_diffusers_version": "0.36.0.dev0",
-              "processor": ["transformers", "Qwen2VLProcessor"], "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
-              "text_encoder": ["transformers", "Qwen2_5_VLForConditionalGeneration"],
-              "tokenizer": ["transformers", "Qwen2Tokenizer"], "transformer": ["diffusers", "QwenImageTransformer2DModel"],
-              "vae": ["diffusers", "AutoencoderKLQwenImage"]}  # fmt: skip
 FLUX_INDEX = {"_class_name": "Flux2KleinPipeline", "is_distilled": True,
               "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
               "text_encoder": ["transformers", "Qwen3ForCausalLM"], "tokenizer": ["transformers", "Qwen2TokenizerFast"],
               "transformer": ["diffusers", "Flux2Transformer2DModel"], "vae": ["diffusers", "AutoencoderKLFlux2"]}  # fmt: skip
-QWEN_CONFIG = {"_class_name": "QwenImageTransformer2DModel", "attention_head_dim": 4, "num_attention_heads": 2,
-               "num_layers": 2, "in_channels": 64}  # fmt: skip
 FLUX_CONFIG = {"_class_name": "Flux2Transformer2DModel", "attention_head_dim": 4, "num_attention_heads": 2,
                "num_layers": 1, "num_single_layers": 1}  # fmt: skip
-CAMERA_README = "---\nlicense: apache-2.0\nbase_model: Qwen/Qwen-Image-Edit-2511\ntags:\n  - lora\n  - multi-angle\n  - camera-angles\n---\n# x\n"
+KLEIN_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 COMMIT = "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
 LFS_SHA = "42426ded4e25fd22879d9e198b857556445ef4ca56e8da3246d0345155bb6765"
 
@@ -51,10 +44,11 @@ def write_safetensors(path: Path, tensors: dict[str, tuple[str, tuple[int, ...]]
     return path
 
 
-def qwen_transformer_keys(blocks: int = 2, width: int = 8) -> dict[str, tuple[str, tuple[int, ...]]]:
-    keys = {"img_in.weight": ("BF16", (width, 64)), "txt_norm.weight": ("BF16", (16,))}
+def klein_transformer_keys(blocks: int = 1, width: int = 8) -> dict[str, tuple[str, tuple[int, ...]]]:
+    """A FLUX.2 [klein] transformer's header keys in the diffusers naming (``blocks`` double blocks, ``width``)."""
+    keys = {"double_stream_modulation_img.linear.weight": ("BF16", (width * 6, width)),
+            "single_transformer_blocks.0.attn.to_qkv_mlp_proj.weight": ("BF16", (width * 3, width))}  # fmt: skip
     for b in range(blocks):
-        keys[f"transformer_blocks.{b}.img_mod.1.weight"] = ("BF16", (width * 6, width))
         keys[f"transformer_blocks.{b}.attn.to_q.weight"] = ("BF16", (width, width))
     return keys
 
@@ -66,7 +60,7 @@ def diffusers_folder(root: Path, name: str, index: dict, config: dict, *, revisi
         (folder / part).mkdir(parents=True, exist_ok=True)
     (folder / "model_index.json").write_text(json.dumps(index), encoding="utf-8")
     (folder / "transformer" / "config.json").write_text(json.dumps(config), encoding="utf-8")
-    write_safetensors(folder / "transformer" / "diffusion_pytorch_model.safetensors", keys or qwen_transformer_keys())
+    write_safetensors(folder / "transformer" / "diffusion_pytorch_model.safetensors", keys or klein_transformer_keys())
     if revision:
         record = folder / ".cache" / "huggingface" / "download" / "model_index.json.metadata"
         record.parent.mkdir(parents=True, exist_ok=True)
@@ -74,38 +68,30 @@ def diffusers_folder(root: Path, name: str, index: dict, config: dict, *, revisi
     return folder
 
 
-def camera_lora(root: Path, name: str = "angles-lora", *, readme: str | None = CAMERA_README, kohya: bool = False) -> Path:
-    folder = root / name
-    tensors = {}
-    for module in ("transformer_blocks.0.img_mod.1", "transformer_blocks.0.attn.to_q"):
-        if kohya:
-            tensors[f"lora_unet_{module.replace('.', '_')}.lora_down.weight"] = ("BF16", (2, 8))
-            tensors[f"lora_unet_{module.replace('.', '_')}.lora_up.weight"] = ("BF16", (8, 2))
-        else:
-            tensors[f"transformer.{module}.lora_A.weight"] = ("BF16", (2, 8))
-            tensors[f"transformer.{module}.lora_B.weight"] = ("BF16", (8, 2))
-    meta = {"lora_adapter_metadata": json.dumps({"transformer.lora_alpha": 2, "transformer.r": 2})}
-    write_safetensors(folder / f"{name}.safetensors", tensors, meta)
-    if readme is not None:
-        (folder / "README.md").write_text(readme, encoding="utf-8")
-    record = folder / ".cache" / "huggingface" / "download" / f"{name}.safetensors.metadata"
-    record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text(f"e3066224ab74263f4a5b6179cd1a3b0a15577e44\n{LFS_SHA}\n1766000000.0\n", encoding="utf-8")
-    return folder
-
-
-def klein_lora(root: Path, name: str = "t2gloss", file: str = "style_klein4b") -> Path:
+def klein_lora(root: Path, name: str = "t2gloss", file: str = "style_klein4b", *, readme: str | None = None,
+               kohya: bool = False, record: bool = False) -> Path:
     """Post-S13 L6: a FLUX.2 [klein] LoRA in the original FLUX.2 naming, as ai-toolkit writes it (``diffusion_model.``
-    prefix, ``double_blocks`` / ``single_blocks``, ``lora_A`` / ``lora_B``, no alpha), like the Owner's."""
+    prefix, ``double_blocks`` / ``single_blocks``, ``lora_A`` / ``lora_B``, no alpha), like the user's. ``kohya``: the
+    same modules in kohya's flat naming (``lora_unet_..._lora_down``), a format the app does not fuse; ``record``: with
+    a Hugging Face download record."""
     folder = root / name
     tensors = {}
-    # img_mlp / txt_mlp are Qwen-Image-Edit's markers too (the L6 misdetection of the Owner's file)
     for module, out in (("double_blocks.0.img_attn.qkv", 24), ("double_blocks.0.txt_attn.proj", 8),
                         ("double_blocks.0.img_mlp.0", 16), ("double_blocks.0.txt_mlp.2", 8),
                         ("single_blocks.0.linear1", 40), ("single_blocks.0.linear2", 8)):  # fmt: skip
-        tensors[f"diffusion_model.{module}.lora_A.weight"] = ("BF16", (2, 8))
-        tensors[f"diffusion_model.{module}.lora_B.weight"] = ("BF16", (out, 2))
+        if kohya:
+            tensors[f"lora_unet_{module.replace('.', '_')}.lora_down.weight"] = ("BF16", (2, 8))
+            tensors[f"lora_unet_{module.replace('.', '_')}.lora_up.weight"] = ("BF16", (out, 2))
+        else:
+            tensors[f"diffusion_model.{module}.lora_A.weight"] = ("BF16", (2, 8))
+            tensors[f"diffusion_model.{module}.lora_B.weight"] = ("BF16", (out, 2))
     write_safetensors(folder / f"{file}.safetensors", tensors, {"ss_base_model_version": "flux2_klein_4b"})
+    if readme is not None:
+        (folder / "README.md").write_text(readme, encoding="utf-8")
+    if record:
+        meta = folder / ".cache" / "huggingface" / "download" / f"{file}.safetensors.metadata"
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_text(f"e3066224ab74263f4a5b6179cd1a3b0a15577e44\n{LFS_SHA}\n1766000000.0\n", encoding="utf-8")
     return folder
 
 
@@ -130,44 +116,15 @@ def outpaint_lora(root: Path, name: str = "outpaint", file: str = "flux-outpaint
     return folder
 
 
-LIGHTNING_README ="---\nlicense: apache-2.0\ntags:\n- distillation\n- LoRA\nbase_model:\n- Qwen/Qwen-Image-Edit-2511\n---\n# x\n"
-LIGHTNING_FILES = ("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16", "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16")
-
-
-def lightning_loras(root: Path, name: str = "qwen-lightning", files=LIGHTNING_FILES, metadata: dict | None = None) -> Path:
-    """lightx2v's layout: several step-distilled LoRAs in one folder, lora_down / lora_up / alpha on module names."""
-    folder = root / name
-    for stem in files:
-        tensors = {}
-        for module in ("transformer_blocks.0.attn.to_q", "transformer_blocks.0.img_mlp.net.2"):
-            tensors[f"{module}.lora_down.weight"] = ("BF16", (4, 8))
-            tensors[f"{module}.lora_up.weight"] = ("BF16", (8, 4))
-            tensors[f"{module}.alpha"] = ("BF16", ())
-        write_safetensors(folder / f"{stem}.safetensors", tensors, metadata)
-        record = folder / ".cache" / "huggingface" / "download" / f"{stem}.safetensors.metadata"
-        record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(f"107d238d68b8387e32843d0b4a2e24ceb0d3ad86\n{'a' * 63}{len(stem) % 10}\n1795434954.3\n",
-                          encoding="utf-8")  # fmt: skip
-    (folder / "README.md").write_text(LIGHTNING_README, encoding="utf-8")
-    return folder
-
-
-def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool = True, lightning: bool = False) -> Path:
-    """An image slot like the Owner's: Qwen-Image-Edit, FLUX.2 [klein], the camera-angle LoRA."""
+def image_slot(root: Path, *, flux: bool = True, lora: bool = True) -> Path:
+    """An image slot like the user's: FLUX.2 [klein] and, with ``lora``, a klein LoRA folder put directly in the slot
+    (``style``, an old layout)."""
     slot = root / "image"
     slot.mkdir(parents=True, exist_ok=True)
-    if qwen:
-        diffusers_folder(slot, "qwen-image-edit-2511", QWEN_INDEX, QWEN_CONFIG)
     if flux:
-        keys = {"double_stream_modulation_img.linear.weight": ("BF16", (48, 8)),
-                "single_transformer_blocks.0.attn.to_qkv_mlp_proj.weight": ("BF16", (24, 8)),
-                "transformer_blocks.0.attn.to_q.weight": ("BF16", (8, 8))}  # fmt: skip
-        diffusers_folder(slot, "flux2-klein-4b", FLUX_INDEX, FLUX_CONFIG, revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-                         keys=keys)  # fmt: skip
+        diffusers_folder(slot, "flux2-klein-4b", FLUX_INDEX, FLUX_CONFIG, revision=KLEIN_REVISION)
     if lora:
-        camera_lora(slot, "qwen-angles")
-    if lightning:
-        lightning_loras(slot)
+        klein_lora(slot, "style", record=True)
     return slot
 
 

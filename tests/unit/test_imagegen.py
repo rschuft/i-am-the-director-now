@@ -24,23 +24,20 @@ _spec.loader.exec_module(fakes)
 # --- detection -----------------------------------------------------------------------------------------------
 
 
-def test_detects_both_families_and_their_loras_with_their_revisions(tmp_path) -> None:
+def test_detects_the_family_and_its_loras_with_their_revisions(tmp_path) -> None:
     found = detect.scan(fakes.image_slot(tmp_path))
     assert [(m.id, m.family, m.layout, m.pipeline) for m in found.models] == [
         ("flux2-klein-4b", "flux2-klein", "diffusers", "Flux2KleinPipeline"),
-        ("qwen-image-edit-2511", "qwen-image-edit", "diffusers", "QwenImageEditPlusPipeline"),
     ]
-    assert found.models[1].revision == fakes.COMMIT and "model_index.json _class_name" in found.models[1].evidence
+    assert found.models[0].revision == fakes.KLEIN_REVISION and "model_index.json _class_name" in found.models[0].evidence
     (lora,) = found.loras
-    # W37: a camera-angle card (the reference sheets' role) makes no role of its own any more: one of no known role.
     assert (lora.id, lora.family, lora.role, lora.rank, lora.alpha, lora.sha256) == (
-        "qwen-angles", "qwen-image-edit", detect.OTHER_ROLE, 2, 2.0, fakes.LFS_SHA)
+        "style", "flux2-klein", detect.OTHER_ROLE, 2, None, fakes.LFS_SHA)
     assert found.rejected == ()
-    chosen = found.choose(detect.FAMILY_ORDER)  # Fit's family order: Qwen first
-    assert (chosen.model.id, chosen.fast, chosen.extra) == ("qwen-image-edit-2511", None, ())  # Fit: off by default
-    chosen = found.choose(["flux2-klein"])
-    assert (chosen.model.id, chosen.fast) == ("flux2-klein-4b", None)
-    assert "qwen-angles" in detect.summary(found)
+    chosen = found.choose(detect.FAMILY_ORDER)
+    assert (chosen.model.id, chosen.extra) == ("flux2-klein-4b", ())  # Fit: the user's LoRA is off by default
+    assert detect.FAMILY_ORDER == ("flux2-klein",) and list(detect.FAMILIES) == ["flux2-klein"]
+    assert "style" in detect.summary(found)
     assert not hasattr(detect, "CAMERA_ANGLES") and detect.USES == (detect.GENERATE, detect.FIT, detect.STILLS)
 
 
@@ -53,13 +50,13 @@ def test_an_empty_or_absent_slot_offers_nothing(tmp_path) -> None:
 
 def test_unsupported_pipelines_partial_downloads_and_loose_files_are_refused_with_the_reason(tmp_path) -> None:
     slot = tmp_path / "image"
-    fakes.diffusers_folder(slot, "t2gloss", {**fakes.QWEN_INDEX, "_class_name": "QwenImagePipeline"}, fakes.QWEN_CONFIG)
-    partial = fakes.diffusers_folder(slot, "partial", fakes.QWEN_INDEX, fakes.QWEN_CONFIG)
+    fakes.diffusers_folder(slot, "t2gloss", {**fakes.FLUX_INDEX, "_class_name": "OtherEditPipeline"}, fakes.FLUX_CONFIG)
+    partial = fakes.diffusers_folder(slot, "partial", fakes.FLUX_INDEX, fakes.FLUX_CONFIG)
     (partial / "text_encoder" / "model-00001.safetensors.incomplete").write_bytes(b"x")
     (slot / "loose.safetensors").write_bytes(b"x")
     found = detect.scan(slot)
     reasons = {r.id: r.reason for r in found.rejected}
-    assert "QwenImagePipeline is not one the app can run" in reasons["t2gloss"]
+    assert "OtherEditPipeline is not one the app can run (supported: Flux2KleinPipeline)" in reasons["t2gloss"]
     assert "unfinished download" in reasons["partial"]
     assert "its own folder" in reasons["loose.safetensors"]
     assert found.models == ()
@@ -67,38 +64,38 @@ def test_unsupported_pipelines_partial_downloads_and_loose_files_are_refused_wit
 
 def test_a_lora_of_no_known_role_is_detected_and_kohya_files_are_refused(tmp_path) -> None:
     slot = fakes.image_slot(tmp_path, flux=False, lora=False)
-    fakes.camera_lora(slot, "style", readme="---\ntags:\n  - lora\n  - style\n---\n")
-    fakes.camera_lora(slot, "kohya", kohya=True)
+    fakes.klein_lora(slot, "style", readme="---\ntags:\n  - lora\n  - style\n---\n")
+    fakes.klein_lora(slot, "kohya", kohya=True)
     found = detect.scan(slot)
     assert [(x.id, x.role) for x in found.loras] == [("style", detect.OTHER_ROLE)]
     assert "format the app does not fuse" in {r.id: r.reason for r in found.rejected}["kohya"]
 
 
 def test_a_single_transformer_file_pairs_with_a_folder_of_its_size_and_the_manifest_overrides(tmp_path) -> None:
-    slot = fakes.image_slot(tmp_path, flux=False, lora=False)
-    keys = {f"model.diffusion_model.{k}": v for k, v in fakes.qwen_transformer_keys().items()}
-    fakes.write_safetensors(slot / "qwen-single" / "qwen_edit_bf16.safetensors", keys)
-    fakes.write_safetensors(slot / "qwen-big" / "big.safetensors", fakes.qwen_transformer_keys(blocks=3))
+    slot = fakes.image_slot(tmp_path, lora=False)
+    keys = {f"model.diffusion_model.{k}": v for k, v in fakes.klein_transformer_keys().items()}
+    fakes.write_safetensors(slot / "klein-single" / "klein_bf16.safetensors", keys)
+    fakes.write_safetensors(slot / "klein-big" / "big.safetensors", fakes.klein_transformer_keys(blocks=3))
     found = detect.scan(slot)
-    single = next(m for m in found.models if m.id == "qwen-single")
-    assert (single.layout, single.pairs, single.pipeline) == ("single-file", "qwen-image-edit-2511", "QwenImageEditPlusPipeline")
-    assert single.components.endswith("qwen-image-edit-2511") and "2 blocks, width 8" in single.evidence
-    assert "no Qwen-Image-Edit (2509 / 2511) diffusers folder here has a transformer of its size (3 blocks" in \
-        {r.id: r.reason for r in found.rejected}["qwen-big"]  # fmt: skip
-    (slot / "qwen-single" / detect.MANIFEST_NAME).write_text('components = "nope"\n', encoding="utf-8")
-    (slot / "qwen-big" / detect.MANIFEST_NAME).write_text('colour = "red"\n', encoding="utf-8")
+    single = next(m for m in found.models if m.id == "klein-single")
+    assert (single.layout, single.pairs, single.pipeline) == ("single-file", "flux2-klein-4b", "Flux2KleinPipeline")
+    assert single.components.endswith("flux2-klein-4b") and "1 blocks, width 8" in single.evidence
+    assert "no FLUX.2 [klein] diffusers folder here has a transformer of its size (3 blocks" in \
+        {r.id: r.reason for r in found.rejected}["klein-big"]  # fmt: skip
+    (slot / "klein-single" / detect.MANIFEST_NAME).write_text('components = "nope"\n', encoding="utf-8")
+    (slot / "klein-big" / detect.MANIFEST_NAME).write_text('colour = "red"\n', encoding="utf-8")
     reasons = {r.id: r.reason for r in detect.scan(slot).rejected}
-    assert "components 'nope' is not a Qwen-Image-Edit" in reasons["qwen-single"]
-    assert "unknown key(s) colour" in reasons["qwen-big"]
+    assert "components 'nope' is not a FLUX.2 [klein]" in reasons["klein-single"]
+    assert "unknown key(s) colour" in reasons["klein-big"]
 
 
 def test_a_single_file_without_a_folder_of_its_family_or_in_fp8_is_refused(tmp_path) -> None:
     slot = tmp_path / "image"
-    fakes.write_safetensors(slot / "alone" / "t.safetensors", fakes.qwen_transformer_keys())
-    fp8 = {k: ("F8_E4M3", v[1]) for k, v in fakes.qwen_transformer_keys().items()}
+    fakes.write_safetensors(slot / "alone" / "t.safetensors", fakes.klein_transformer_keys())
+    fp8 = {k: ("F8_E4M3", v[1]) for k, v in fakes.klein_transformer_keys().items()}
     fakes.write_safetensors(slot / "fp8" / "t.safetensors", fp8)
     reasons = {r.id: r.reason for r in detect.scan(slot).rejected}
-    assert "needs a Qwen-Image-Edit (2509 / 2511) diffusers folder" in reasons["alone"]
+    assert "needs a FLUX.2 [klein] diffusers folder" in reasons["alone"]
     assert "F8_E4M3 weights" in reasons["fp8"]
 
 
@@ -110,48 +107,31 @@ def test_the_image_folder_is_a_known_overrides_folder(tmp_path) -> None:
     assert [r.slot for r in unknown_entries(tmp_path)] == ["vae"]
 
 
-# --- fast sampling ---------------------------------------------------------------------------------------------
+# --- the recipe ------------------------------------------------------------------------------------------------
 
 
-def test_lightning_loras_are_detected_as_fast_sampling_with_their_steps(tmp_path) -> None:
-    slot = fakes.image_slot(tmp_path, flux=False, lightning=True)
-    found = detect.scan(slot)
-    fast = [x for x in found.loras if x.role == detect.FAST_SAMPLING]
-    assert [(x.id, x.steps, x.rank, x.revision) for x in fast] == [
-        ("qwen-lightning/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16", 4, 4, "107d238d68b8387e32843d0b4a2e24ceb0d3ad86"),
-        ("qwen-lightning/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16", 8, 4, "107d238d68b8387e32843d0b4a2e24ceb0d3ad86"),
-    ]
-    assert all(x.family == "qwen-image-edit" and "(from the file name)" in x.evidence for x in fast)
-    assert found.rejected == ()
-    assert found.choose(detect.FAMILY_ORDER, ()).fast is None  # full steps unless the rule picks one
-    assert found.choose(detect.FAMILY_ORDER, (8, 4)).fast.steps == 8
-    assert found.choose(detect.FAMILY_ORDER, (16, 4)).fast.steps == 4
-    assert found.choose(detect.FAMILY_ORDER, recipe.FAST_STEPS).fast.steps == 8  # L2 (supervisor): Lightning-8
-    only4 = fakes.image_slot(tmp_path / "only4", flux=False)
-    fakes.lightning_loras(only4, files=(fakes.LIGHTNING_FILES[0],))
-    assert detect.scan(only4).choose(detect.FAMILY_ORDER, recipe.FAST_STEPS).fast.steps == 4
-    assert "fast-sampling, 8 steps" in detect.summary(found)
-
-
-def test_step_metadata_wins_over_the_name_and_the_manifest_over_both(tmp_path) -> None:
+def test_a_step_count_in_a_loras_name_or_header_gives_it_no_role_and_a_manifest_has_no_steps(tmp_path) -> None:
+    """W52: no fast-sampling role any more: a step-distilled LoRA's name or header is a LoRA of no known role."""
     slot = tmp_path / "image"
-    fakes.lightning_loras(slot, "meta", files=("turbo-lora-8steps",), metadata={"num_inference_steps": "6"})
-    fakes.lightning_loras(slot, "plain", files=("some-style-lora",))
-    fakes.lightning_loras(slot, "manifest", files=("Lightning-4steps",))
+    fakes.klein_lora(slot, "named", file="klein-Lightning-4steps")
+    fakes.write_safetensors(slot / "meta" / "meta.safetensors", {
+        "diffusion_model.double_blocks.0.img_attn.qkv.lora_A.weight": ("BF16", (2, 8)),
+        "diffusion_model.double_blocks.0.img_attn.qkv.lora_B.weight": ("BF16", (24, 2))},
+        {"num_inference_steps": "6"})  # fmt: skip
+    fakes.klein_lora(slot, "manifest")
     (slot / "manifest" / detect.MANIFEST_NAME).write_text("steps = 2\n", encoding="utf-8")
-    loras = {x.id: x for x in detect.scan(slot).loras}
-    assert (loras["meta"].role, loras["meta"].steps) == (detect.FAST_SAMPLING, 6)
-    assert "header metadata num_inference_steps" in loras["meta"].evidence
-    assert (loras["plain"].role, loras["plain"].steps) == (detect.OTHER_ROLE, None)  # no distillation word, no steps
-    assert (loras["manifest"].role, loras["manifest"].steps) == (detect.FAST_SAMPLING, 2)
+    found = detect.scan(slot)
+    assert {x.id: x.role for x in found.loras} == {"named": detect.OTHER_ROLE, "meta": detect.OTHER_ROLE}
+    assert "unknown key(s) steps" in {r.id: r.reason for r in found.rejected}["manifest"]
 
 
-def test_fast_sampling_uses_the_lora_steps_and_no_true_cfg() -> None:
-    fast, full = recipe.sampling("qwen-image-edit", 8), recipe.sampling("qwen-image-edit")
-    assert (fast["steps"], fast["true_cfg"], fast["negative"]) == (8, 1.0, None)
-    assert fast["scheduler"] == recipe.LIGHTNING_SCHEDULER and fast["scheduler"]["time_shift_type"] == "exponential"
-    assert (full["steps"], full["true_cfg"], full["negative"], full["scheduler"]) == (40, 4.0, " ", None)
-    assert recipe.sampling("flux2-klein")["steps"] == 4 and recipe.sampling("flux2-klein")["true_cfg"] is None
+def test_the_klein_recipe_keeps_the_job_files_keys() -> None:
+    """The keys the image child reads none of stay None in the job file, so a klein request is byte for byte the
+    earlier one (W52)."""
+    assert recipe.sampling("flux2-klein") == {
+        "steps": 4, "true_cfg": None, "guidance": 1.0, "negative": None, "scheduler": None,
+        "scheduler_from": "the model folder", "source": recipe.FULL_STEP_SOURCES["flux2-klein"]}  # fmt: skip
+    assert list(recipe.FAMILY_RECIPES) == ["flux2-klein"]
 
 
 def test_doctor_reports_the_image_models_like_loras(tmp_path) -> None:
@@ -165,29 +145,32 @@ def test_doctor_reports_the_image_models_like_loras(tmp_path) -> None:
     fakes.image_slot(tmp_path / "overrides")  # the LoRA folder directly in image\ (an old layout): used, flagged
     check = doctor.check_image_models(Ctx())
     assert check.status == doctor.WARN
-    assert "image jobs use qwen-image-edit-2511" in check.detail and "flux2-klein-4b" in check.detail
-    assert (r".local\models\overrides\image\qwen-angles -> "
-            r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles") in check.detail
-    assert (r"move .local\models\overrides\image\qwen-angles to "
-            r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles") in check.fix
+    assert "image jobs use flux2-klein-4b" in check.detail
+    assert (r".local\models\overrides\image\style -> "
+            r".local\models\overrides\image\flux2-klein-4b\lora\style") in check.detail
+    assert (r"move .local\models\overrides\image\style to "
+            r".local\models\overrides\image\flux2-klein-4b\lora\style") in check.fix
     fakes.move_to_new_layout(tmp_path)
     check = doctor.check_image_models(Ctx())
-    assert check.status == doctor.OK and "image jobs use qwen-image-edit-2511" in check.detail
+    assert check.status == doctor.OK and "image jobs use flux2-klein-4b" in check.detail
 
 
 def test_the_driver_maps_a_peft_lora_to_transformer_weights(tmp_path) -> None:
     from i_am_the_director_now.imagegen import driver
 
-    folder = fakes.camera_lora(tmp_path, "l")
+    folder = fakes.klein_lora(tmp_path, "l", file="l")
     deltas = driver.lora_deltas(str(folder / "l.safetensors"), 0.9, 2.0)
-    assert sorted(deltas) == ["transformer_blocks.0.attn.to_q.weight", "transformer_blocks.0.img_mod.1.weight"]
-    a, b, scale = deltas["transformer_blocks.0.attn.to_q.weight"]
-    assert tuple(a.shape) == (2, 8) and tuple(b.shape) == (8, 2) and scale == pytest.approx(0.9)
-    fast = fakes.lightning_loras(tmp_path, "f", files=("x-Lightning-4steps",))
-    deltas = driver.lora_deltas(str(fast / "x-Lightning-4steps.safetensors"), 1.0, None)
-    assert sorted(deltas) == ["transformer_blocks.0.attn.to_q.weight", "transformer_blocks.0.img_mlp.net.2.weight"]
-    a, b, scale = deltas["transformer_blocks.0.img_mlp.net.2.weight"]
-    assert tuple(a.shape) == (4, 8) and tuple(b.shape) == (8, 4) and scale == 0.0  # the fake's alpha bytes are zero
+    assert len(deltas) == 6 and "single_blocks.0.linear1.weight" in deltas
+    a, b, scale = deltas["double_blocks.0.img_attn.qkv.weight"]
+    assert tuple(a.shape) == (2, 8) and tuple(b.shape) == (24, 2) and scale == pytest.approx(0.9)
+    downup = fakes.write_safetensors(tmp_path / "d" / "d.safetensors", {
+        "double_blocks.0.img_attn.qkv.lora_down.weight": ("BF16", (4, 8)),
+        "double_blocks.0.img_attn.qkv.lora_up.weight": ("BF16", (24, 4)),
+        "double_blocks.0.img_attn.qkv.alpha": ("BF16", ())})  # fmt: skip
+    deltas = driver.lora_deltas(str(downup), 1.0, None)
+    assert sorted(deltas) == ["double_blocks.0.img_attn.qkv.weight"]
+    a, b, scale = deltas["double_blocks.0.img_attn.qkv.weight"]
+    assert tuple(a.shape) == (4, 8) and tuple(b.shape) == (24, 4) and scale == 0.0  # the fake's alpha bytes are zero
 
 
 def test_the_imagegen_modules_the_app_imports_do_not_import_torch() -> None:

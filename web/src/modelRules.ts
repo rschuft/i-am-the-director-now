@@ -74,28 +74,24 @@ export function switchLabel(c: ModelComponent): string {
 
 // --- an image LoRA's switches per use ---------------------------------------------------------------
 
-/** The state word of one use: "on" / "off", "(earlier switch)" when the old single switch stands for it; "n/a" when
- * the LoRA's model cannot serve the use (W39: no "(default)"; the tooltip says what the default is and why). */
+/** The state word of one use: "on" / "off", "(earlier switch)" when the old single switch stands for it (W39: no
+ * "(default)"; the tooltip says what the default is and why). */
 export function useStateLabel(u: LoraUse): string {
-  if (!u.available) return "n/a";
   const state = u.on ? "on" : "off";
   return u.carried && !u.set ? `${state} (earlier switch)` : state;
 }
 
-/** The tooltip of one use's switch: why it is disabled, else its default and when a change applies. */
+/** The tooltip of one use's switch: its default and when a change applies. */
 export function useTitle(u: LoraUse): string {
-  if (!u.available) return `${u.label}: not available: ${u.reason ?? ""}`;
   const why = `default ${u.default_on ? "on" : "off"}: ${u.default_why}`;
   return `${u.label}: ${why}. A change applies at ${u.applies_to}.`;
 }
 
-/** The lines under the row: each use that cannot take the LoRA (disabled, with the reason) and each use where it is
- * on but its next job does not take it (why). */
+/** The lines under the row: each use where the LoRA is on but its next job does not take it (why). */
 export function useNotes(uses: LoraUse[]): string[] {
   const out: string[] = [];
   for (const u of uses) {
-    if (!u.available) out.push(`${u.label}: not available: ${u.reason ?? ""}`);
-    else if (u.on && !u.in_use && u.note) out.push(`${u.label}: ${u.note}`);
+    if (u.on && !u.in_use && u.note) out.push(`${u.label}: ${u.note}`);
   }
   return out;
 }

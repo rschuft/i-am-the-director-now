@@ -35,18 +35,16 @@ sys.modules["imagegen_fakes"] = fakes
 _spec.loader.exec_module(fakes)
 
 REPO = Path(__file__).resolve().parents[2]
-KLEIN, QWEN = "flux2-klein-4b", "qwen-image-edit-2511"
+KLEIN = "flux2-klein-4b"
 GREEN = (0, 255, 0)
 
 
-def installed(tmp_path: Path, *, outpaint: bool = True, qwen: bool = True, readme: str | None = None,
+def installed(tmp_path: Path, *, outpaint: bool = True, readme: str | None = None,
               file: str = "flux-outpaint-lora") -> detect.ImageModels:  # fmt: skip
-    """The Owner's machine in small: the system's klein (with the outpaint LoRA in its lora\\ folder) and Qwen (with
-    Lightning), and his own klein LoRA t2gloss in the overrides."""
+    """The user's machine in small: the system's klein (with the outpaint LoRA in its lora\\ folder) and his own
+    klein LoRA t2gloss in the overrides."""
     models = tmp_path / "models"
-    fakes.image_slot(models / "downloaded", qwen=qwen, lora=False)
-    if qwen:
-        fakes.lightning_loras(models / "downloaded" / "image" / QWEN / "lora")
+    fakes.image_slot(models / "downloaded", lora=False)
     if outpaint:
         fakes.outpaint_lora(models / "downloaded" / "image" / KLEIN / "lora", file=file, readme=readme)
     fakes.klein_lora(models / "overrides" / "image" / KLEIN / "lora")
@@ -92,7 +90,7 @@ def test_the_outpaint_lora_is_never_on_for_any_use_whatever_the_switches_say(tmp
     for use in detect.USES:
         assert detect.default_use(x, use) == (False, detect.OUTPAINT_WHY)
         assert found.use_on({}, x, use) is False and found.use_on(every_switch, x, use) is False
-    generate = found.choose(("flux2-klein",), recipe.FAST_STEPS, every_switch, detect.GENERATE)
+    generate = found.choose(("flux2-klein",), every_switch, detect.GENERATE)
     assert "outpaint" not in [y.id for y in generate.applied]
     assert dict(generate.skipped)["outpaint"] == detect.OUTPAINT_WHY
     assert found.outpaint_loras(generate.model) == [x]
@@ -118,19 +116,23 @@ def test_no_job_but_fits_outpaint_ever_takes_it(tmp_path) -> None:
          "revision": "b11770ac6a3cf9325dcf81742c12b1c4e257880f", "use": "fit"}]  # fmt: skip
 
 
-def test_the_owners_fit_switch_still_adds_his_lora_and_a_picked_qwen_gives_way_to_klein(tmp_path) -> None:
-    found = installed(tmp_path)
-    on = start_jobs.choose_for(found, start_jobs.FIT, {"lora-use:flux2-klein-4b:t2gloss:fit": "on"}, green=True)[0]
+def test_the_owners_fit_switch_still_adds_his_lora_and_a_picked_model_without_one_gives_way(tmp_path) -> None:
+    installed(tmp_path)
+    fakes.diffusers_folder(tmp_path / "models" / "overrides" / "image", "my-klein", fakes.FLUX_INDEX, fakes.FLUX_CONFIG)
+    found = detect.scan_installed(tmp_path / "models")  # with a klein model of the user's that has no outpaint LoRA
+    on = start_jobs.choose_for(found, start_jobs.FIT, {"lora-use:flux2-klein-4b:t2gloss:fit": "on",
+                                                       detect.IMAGE_MODEL_PICK: KLEIN}, green=True)[0]  # fmt: skip
     assert [y.id for y in on.applied] == ["t2gloss", "outpaint"]
-    picked = start_jobs.choose_for(found, start_jobs.FIT, {detect.IMAGE_MODEL_PICK: QWEN}, green=True)
+    mine = {detect.IMAGE_MODEL_PICK: "my-klein"}
+    picked = start_jobs.choose_for(found, start_jobs.FIT, mine, green=True)
     assert picked[0].model.id == KLEIN and any("has none" in n for n in picked[1])
-    assert start_jobs.choose_for(found, start_jobs.FIT, {detect.IMAGE_MODEL_PICK: QWEN}, green=False)[0].model.id == QWEN
+    assert start_jobs.choose_for(found, start_jobs.FIT, mine, green=False)[0].model.id == "my-klein"
 
 
 def test_without_the_outpaint_lora_the_green_path_falls_back_to_todays(tmp_path) -> None:
     found = installed(tmp_path, outpaint=False)
     chosen = start_jobs.choose_for(found, start_jobs.FIT, {}, green=True)[0]
-    assert chosen.model.id == QWEN and chosen.outpaint is None
+    assert chosen.model.id == KLEIN and chosen.outpaint is None
 
 
 def test_settings_shows_the_outpaint_lora_without_switches_and_refuses_one(tmp_path) -> None:
@@ -336,13 +338,13 @@ def test_without_the_outpaint_lora_fits_outpaint_is_todays_path_with_its_own_cav
         spawn=fakes.spawner(fakes.paints_start, seen=seen), scan=lambda s: installed(tmp_path, outpaint=False),
         poll_s=0.01, store=Store(None), cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
     outpaint = {m["id"]: m for m in runner.view()["fit_modes"]}[start_jobs.OUTPAINT]
-    assert outpaint["model"]["id"] == QWEN and outpaint["green"] is False and outpaint["caveat"] == start_jobs.FIT_CAVEAT
+    assert outpaint["model"]["id"] == KLEIN and outpaint["green"] is False and outpaint["caveat"] == start_jobs.FIT_CAVEAT
     assert outpaint["label"] == "Outpaint (experimental)" and "Blurred sides is the reliable option" in outpaint["caveat"]
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=_photo(tmp_path / "tall.png"))
     _done(runner)
     job = seen[0].job
-    assert job["model"]["id"] == QWEN and "outpaint" not in [x["id"] for x in job["loras"]]
-    assert job["views"][0]["prompt"].startswith("Picture 1 is a photograph")
+    assert job["model"]["id"] == KLEIN and "outpaint" not in [x["id"] for x in job["loras"]]
+    assert job["views"][0]["prompt"].startswith("image 1 is a photograph")
 
 
 def test_a_request_without_a_fit_mode_still_gets_blurred_sides_and_takes_no_model(tmp_path) -> None:

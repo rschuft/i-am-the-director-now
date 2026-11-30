@@ -24,10 +24,9 @@ from i_am_the_director_now.imagegen import recipe
 LOG_NAME = "imagegen.log"
 HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
 # A LoRA of no known role that is on (an override one by default, a system one when
-# switched on) is fused at full strength (its image-model.toml strength when it gives one). Both
-# recipes take LoRAs (the FLUX.2 [klein] driver fuses them into its BF16 transformer).
+# switched on) is fused at full strength (its image-model.toml strength when it gives one); the FLUX.2 [klein] driver
+# fuses it into its BF16 transformer.
 EXTRA_LORA_STRENGTH = recipe.EXTRA_LORA_STRENGTH
-EXTRA_LORA_FAMILIES = ("qwen-image-edit", "flux2-klein")
 
 
 class JobFailed(RuntimeError):
@@ -59,7 +58,7 @@ def image_picks(stored: Any) -> dict[str, str]:
     ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model
     ltx_strength = picks.strength_key(layout.LTX_BASE, "")  # W12: an image LoRA's strength names its model too
     return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
-                        lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, picks.LORA_USE_PREFIX))
+                        lambda k: k == picks.IMAGE_MODEL or k.startswith(picks.LORA_USE_PREFIX)
                         or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx))
                         or (k.startswith(picks.STRENGTH_PREFIX) and not k.startswith(ltx_strength)))  # fmt: skip
 

@@ -518,7 +518,7 @@ def check_image_models(ctx: Context) -> Check:
     """The image-edit models for the starting images and the end-frame hold, as LoRAs are reported: what the image
     slot holds, what Fit would use and what is refused. WARN when none is usable (the app downloads FLUX.2 [klein] when
     something first needs it); reads folder layouts and headers only."""
-    from i_am_the_director_now.imagegen import detect, recipe
+    from i_am_the_director_now.imagegen import detect
 
     from i_am_the_director_now.models import layout
 
@@ -526,7 +526,7 @@ def check_image_models(ctx: Context) -> Check:
     name = "models.image"
     models = layout.models_root(ctx.settings)
     where = layout.image_root(layout.overrides_root(models))
-    chosen = found.choose(detect.FAMILY_ORDER, recipe.FAST_STEPS)
+    chosen = found.choose(detect.FAMILY_ORDER)
     refused = [r for r in found.rejected if r.state != detect.REPLACED]
     if chosen is None:
         detail = ("no usable image-edit model: the app downloads FLUX.2 [klein] 4B, after asking, when Generate, Fit's "
@@ -535,8 +535,7 @@ def check_image_models(ctx: Context) -> Check:
             detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in refused[:3])
         return Check(name, WARN, detail, f"put a supported image-edit model (diffusers folder) in {where}\\<name>")
     model = chosen.model
-    loras = [x.id for x in (chosen.fast,) if x is not None]
-    used = f"image jobs use {model.id}" + (f" with LoRA {' + '.join(loras)}" if loras else "")
+    used = f"image jobs use {model.id}"
     used += " (the first found; a pick in Settings → Models replaces it)"
     moves = sorted({(x.where, x.move_to) for x in (*found.models, *found.loras) if x.move_to})
     if moves:

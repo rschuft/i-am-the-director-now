@@ -80,7 +80,6 @@ BASES: dict[str, Base] = {
     b.id: b
     for b in (
         Base(LTX_BASE, LTX_FAMILY, "LTX-2.5"),
-        Base("qwen-image-edit-2511", "qwen-image-edit", "Qwen-Image-Edit 2511"),
         Base("flux2-klein-4b", "flux2-klein", "FLUX.2 [klein] 4B"),
     )
 }
@@ -201,7 +200,7 @@ def place(source: str, *parts: str) -> str:
 
 def lora_name(folder: str, base: str) -> str:
     """The LoRA's folder name in its base: the old name without the base prefix and a ``-lora`` suffix
-    (``qwen-image-edit-2511-lightning-lora`` -> ``lightning``); the old name when nothing is left."""
+    (``flux2-klein-4b-outpaint-lora`` -> ``outpaint``); the old name when nothing is left."""
     name = folder
     if name.lower().startswith(base.lower()) and len(name) > len(base) + 1 and name[len(base)] in "-_ .":
         name = name[len(base) + 1:]

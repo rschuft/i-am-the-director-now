@@ -44,7 +44,7 @@ def test_the_sizes_are_three_windows_names_and_one() -> None:
     name = "n" * WINDOWS_NAME
     for key in (model_picks.lora_switch_key(name, name), model_picks.lora_use_key(name, name, "generate"),
                 model_picks.strength_key(name, name), model_picks.actor_lora_strength_key(name, name),
-                model_picks.actor_strength_key(name), f"{model_picks.IMAGE_LORA_PREFIX}{name}:{name}"):  # fmt: skip
+                model_picks.actor_strength_key(name)):  # fmt: skip
         assert len(key) <= model_picks.MAX_KEY, key[:40]
 
 

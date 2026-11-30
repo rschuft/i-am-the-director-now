@@ -33,7 +33,7 @@ from .test_scene_model import SwitchRenderer
 
 class ModelsRig(Rig):
     """The API rig with real model selections: two video VAE overrides, the image models in overrides\\image with
-    the camera-angle LoRA folder directly in it (an old layout, flagged)."""
+    a klein LoRA folder directly in it (an old layout, flagged)."""
 
     def __init__(self, root: Path, **site_options) -> None:  # noqa: ANN003
         super().__init__(root)
@@ -93,13 +93,13 @@ def test_models_in_use_shows_paths_sources_pickers_and_move_flags(mrig: ModelsRi
     video = next(g for g in view["groups"] if g["id"] == "video")
     assert video["bundle"]["loaded"] is None and "not running" in video["bundle"]["note"]
     image = _component(view, "image", "image-model")
-    assert image["path"] == r".local\models\overrides\image\qwen-image-edit-2511"
+    assert image["path"] == r".local\models\overrides\image\flux2-klein-4b"
     assert image["move_to"] is None and image["source"] == "override"  # post-S13 L6: overrides\image is its place
     assert {p["name"]: p["source"] for p in image["parts"]} == {
         "model_index.json": "override", "scheduler": "override", "text_encoder": "override", "tokenizer": "override",
         "transformer": "override", "vae": "override"}  # fmt: skip
-    assert {"from": r".local\models\overrides\image\qwen-angles",
-            "to": r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles"} in view["moves"]
+    assert {"from": r".local\models\overrides\image\style",
+            "to": r".local\models\overrides\image\flux2-klein-4b\lora\style"} in view["moves"]
     director = _component(view, "director", "model.gguf")
     assert director["source"] == "default" and director["loaded"] is True
     helpers = {c["id"]: c for c in next(g for g in view["groups"] if g["id"] == "helpers")["components"]}
@@ -196,8 +196,8 @@ def test_an_image_pick_and_a_lora_switch_are_stored_for_the_next_image_job(mrig:
         assert r.status_code == 200
         image = _component(r.json()["models"], "image", "image-model")
         assert image["path"].endswith("flux2-klein-4b") and image["picker"]["applies_to"] == "the next image job"
-        row = "lora-on:qwen-image-edit-2511:qwen-angles"  # the row's id; post-S13 L8: a switch per use
-        key = "lora-use:qwen-image-edit-2511:qwen-angles:fit"
+        row = "lora-on:flux2-klein-4b:style"  # the row's id; post-S13 L8: a switch per use
+        key = "lora-use:flux2-klein-4b:style:fit"
         r = c.put("/api/settings/model-pick", json={"key": key, "choice": "on"})
         uses = {u["use"]: u for u in _component(r.json()["models"], "image", row)["uses"]}
         assert r.status_code == 200 and uses["fit"]["on"] is True and uses["fit"]["set"] is True
@@ -373,14 +373,18 @@ def test_no_group_lists_a_file_twice(mrig: ModelsRig) -> None:
 
 
 def test_one_image_model_used_for_starting_images_and_the_end_frame_hold_is_one_row(mrig: ModelsRig) -> None:
-    """Post-S13 S1: the end-frame hold's klein is its own row only when the starting images use another model."""
+    """Post-S13 S1: the end-frame hold's klein is its own row only when the starting images use another model (W52:
+    another klein model picked for them; the keyframe edits take the first found)."""
     from i_am_the_director_now.application import models_in_use as miu
     from i_am_the_director_now.imagegen import detect
+    from i_am_the_director_now.imagegen import still
 
     settings = mrig.site.settings
+    fakes.diffusers_folder(settings.models_overrides_dir / "image", "a-klein", fakes.FLUX_INDEX, fakes.FLUX_CONFIG)
     ctx = ModelsContext(settings, frozenset(), dict, lambda picks: None, None, None, {}, "gpu", {})
     found = detect.installed(settings)
-    klein = next(m for m in found.models if m.family == "flux2-klein")
+    klein = still.choose_for(found, {})[0].model
+    assert klein.id == "a-klein"
     both = miu.image_group(ctx, found, {"image-model": klein.id}, klein)
     rows = {c["id"]: c for c in both["components"]}
     assert "stills-model" not in rows
@@ -391,7 +395,7 @@ def test_one_image_model_used_for_starting_images_and_the_end_frame_hold_is_one_
     assert any(n.startswith("keyframe edits: LoRAs fused: ") for n in image["notes"])
     paths = _listed_paths(both)
     assert len(paths) == len(set(paths)), paths
-    apart = {c["id"]: c for c in miu.image_group(ctx, found, {}, klein)["components"]}
+    apart = {c["id"]: c for c in miu.image_group(ctx, found, {"image-model": "flux2-klein-4b"}, klein)["components"]}
     assert apart["image-model"]["path"] != klein.where and apart["stills-model"]["path"] == klein.where
     assert "keyframe edits" in apart["stills-model"]["used_by"]
     assert "keyframe edits" not in apart["image-model"]["used_by"]

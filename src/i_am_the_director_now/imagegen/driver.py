@@ -23,29 +23,19 @@ a resident model never renders with a stale fusion. Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
 ``done``); a view's kind is ``view_kind`` (``kind`` is the event's own name in ``training.driver.Events``).
 
-**Memory.** The RTX 5090's 32 GiB and the target PC's ~61 GiB of RAM decide how a family loads (measured on the
+**Memory.** The RTX 5090's 32 GiB and the target PC's ~61 GiB of RAM decide how the model loads (measured on the
 target PC); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
 
-* **flux2-klein** (4B transformer 7.2 GiB + Qwen3-4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU, as
-  the card runs it. The transformer and the text encoder are built empty and filled tensor by tensor from
-  their safetensors files by positional reads (:func:`load_positional`: nothing is mapped, so host RAM holds one tensor
-  at a time instead of a whole mapped file; HR measured the mapped load lowering available RAM by up to 8.3 GiB),
-  straight onto the GPU in BF16, then handed to the pipeline; the VAE, tokenizer and scheduler load as before. A
-  single-file transformer (another naming) still loads through ``from_single_file``. The job's LoRAs (a
-  user's LoRA in ``overrides\\image\\<model>\\lora\\``, on by default) are fused into the BF16 transformer once it is
-  built, each ``W += strength * alpha / rank * B @ A`` (:func:`fuse_loras`); a LoRA in the original FLUX.2 naming
-  (``double_blocks`` / ``single_blocks``, ai-toolkit's layout) is mapped to the diffusers module names by diffusers' own
-  FLUX.2 LoRA converter (:func:`klein_lora_deltas`); a LoRA weight the transformer does not have fails the job.
-* **qwen-image-edit** (20B transformer 38 GiB BF16 + Qwen2.5-VL-7B text encoder 15.4 GiB): neither fits beside the
-  other, and the transformer alone does not fit at BF16. So, in two phases in this process: (1) the text encoder and
-  the VAE on the GPU encode every view's prompt with its input pictures (the pipeline's own ``encode_prompt``), then
-  the text encoder is freed; (2) the transformer is built empty and filled tensor by tensor from its shards
-  (positional reads, nothing mapped, so host RAM holds one tensor at a time), straight onto the GPU in diffusers'
-  standard *layerwise casting* layout (``enable_layerwise_casting``: FP8 E4M3 storage, BF16 compute, the model's own
-  skip patterns kept BF16), about 20 GiB. The job's LoRAs (a fast-sampling LoRA: diffusers/PEFT
-  ``lora_A``/``lora_B`` keys, or ``lora_down``/``lora_up`` with a per-module ``alpha``) are fused into the BF16 weight
-  before its FP8 cast, each ``W += strength * alpha / rank * B @ A``. A job's ``scheduler`` (a fast-sampling LoRA's
-  config) replaces the folder's scheduler config.
+**flux2-klein** (4B transformer 7.2 GiB + its 4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU, as the card
+runs it. The transformer and the text encoder are built empty and filled tensor by tensor from their safetensors files
+by positional reads (:func:`load_positional`: nothing is mapped, so host RAM holds one tensor at a time instead of a
+whole mapped file; HR measured the mapped load lowering available RAM by up to 8.3 GiB), straight onto the GPU in BF16,
+then handed to the pipeline; the VAE, tokenizer and scheduler load as before. A single-file transformer (another
+naming) still loads through ``from_single_file``. The job's LoRAs (a user's LoRA in ``overrides\\image\\<model>\\lora\\``,
+on by default) are fused into the BF16 transformer once it is built, each ``W += strength * alpha / rank * B @ A``
+(:func:`fuse_loras`); a LoRA in the original FLUX.2 naming (``double_blocks`` / ``single_blocks``, ai-toolkit's
+layout) is mapped to the diffusers module names by diffusers' own FLUX.2 LoRA converter (:func:`klein_lora_deltas`); a
+LoRA weight the transformer does not have fails the job. W52 removed the other image family and its loader.
 
 **Smaller cards** (W51, ADR 0026). klein loads whole when its load peak plus the headroom fits the card's free memory
 (as the measurement-only cap makes it look, ``inference/vram_cap.py``); otherwise it may load **offloaded**: the same
@@ -54,7 +44,7 @@ CPU, then diffusers' standard ``enable_model_cpu_offload`` places the text encod
 GPU one at a time (no quantization, no conversion). ``serve`` chooses with ``still.device_mode`` (offloaded only on a
 card too small for it whole, and only when the floor plus the offloaded load's host need is available, else ``no_fit``
 with ``host_short``); ``render`` (Generate and Fit, the GPU theirs alone) loads whole when it fits, else offloaded, and
-fails with a ``host_short`` event when the host RAM is short. Qwen-Image-Edit loads as before (``OFFLOAD_FAMILIES``).
+fails with a ``host_short`` event when the host RAM is short.
 
 **Parts.** A job's model may be an overlay (``imagegen/detect.py``): its ``parts`` name the folder each
 part comes from (``overrides\\image\\<model>\\<part>`` or the system copy's); every part is read from there
@@ -64,7 +54,6 @@ folder, each one that the overlay takes from elsewhere explicitly from its own f
 
 from __future__ import annotations
 
-import gc
 import importlib
 import json
 import re
@@ -80,7 +69,6 @@ from i_am_the_director_now.training.driver import Events, memory
 
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
 RESULT_MARK = "RESULT "  # serve mode: one line per job (imagegen/still.py)
-MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 _LORA_KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>A|B|down|up)(?:\.[A-Za-z0-9_]+)?\.weight$")
 _ALPHA_KEY = re.compile(r"^(?P<module>.+)\.alpha$")
@@ -213,60 +201,6 @@ def fuse_loras(model: Any, loras: list[dict[str, Any]], events: Events,
     return len(plan)
 
 
-def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Path], *, loras: list[dict[str, Any]],
-                         events: Events) -> Any:  # fmt: skip
-    """The transformer filled tensor by tensor onto the GPU in diffusers' layerwise-casting layout (see the module)."""
-    import torch
-    from accelerate import init_empty_weights
-    from accelerate.utils import set_module_tensor_to_device
-
-    from i_am_the_director_now.inference.ltx_adapter import PositionalSafeOpen
-
-    config = transformer_cls.load_config(str(config_dir))
-    with init_empty_weights():
-        model = transformer_cls.from_config(config)
-    model.eval()
-    model.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)
-    params = dict(model.named_parameters())
-    target = {name: (torch.float8_e4m3fn if p.dtype == torch.float8_e4m3fn else torch.bfloat16) for name, p in params.items()}
-    deltas: dict[str, list[tuple[Any, Any, float]]] = {}
-    for lora in loras:
-        for name, delta in lora_deltas(lora["path"], float(lora["strength"]), lora.get("alpha")).items():
-            deltas.setdefault(name, []).append(delta)
-    loaded: set[str] = set()
-    fused = 0
-    total = sum(len(PositionalSafeOpen(f).keys()) for f in files)
-    done = 0
-    for file in files:
-        reader = PositionalSafeOpen(file)
-        for key in reader.keys():
-            name = _strip(key, MODEL_PREFIXES)
-            done += 1
-            if name not in params:
-                raise ValueError(f"{Path(file).name} has a tensor the {transformer_cls.__name__} does not: {name}")
-            tensor = reader.get_tensor(key).to("cuda")
-            if name in deltas:
-                acc = tensor.float()
-                for a, b, scale in deltas.pop(name):
-                    acc += scale * (b.to("cuda").float() @ a.to("cuda").float())
-                    fused += 1
-                tensor = acc.to(torch.bfloat16)
-            set_module_tensor_to_device(model, name, "cuda", value=tensor.to(target[name]), dtype=target[name])
-            loaded.add(name)
-            del tensor
-            if done % 100 == 0 or done == total:
-                events.emit("load", part="transformer", done=done, total=total, **memory())
-    missing = sorted(set(params) - loaded)
-    if missing:
-        raise ValueError(f"the transformer files lack {len(missing)} tensors (e.g. {missing[0]})")
-    if deltas:
-        raise ValueError(f"the LoRA targets {len(deltas)} weights the transformer does not have (e.g. {next(iter(deltas))})")
-    model.to("cuda")  # buffers built at init
-    stored = {str(d): sum(p.numel() * p.element_size() for p in params2) for d, params2 in _by_dtype(model).items()}
-    events.emit("loaded", part="transformer", fused_lora_weights=fused, bytes_by_dtype=stored, **memory())
-    return model
-
-
 def load_positional(model: Any, files: list[Path], *, dtype: Any, events: Events, part: str,
                     prefixes: tuple[str, ...] = (), device: str = "cuda") -> list[str]:  # fmt: skip
     """Fill the empty (meta) ``model`` tensor by tensor from ``files`` onto ``device`` in ``dtype``.
@@ -325,7 +259,7 @@ def klein_transformer(folder: Path, events: Events, device: str = "cuda") -> Any
 
 
 def klein_text_encoder(folder: Path, events: Events, device: str = "cuda") -> Any:
-    """klein's Qwen3 text encoder from its ``text_encoder`` folder, positionally filled (see the module) onto
+    """klein's text encoder from its ``text_encoder`` folder, positionally filled (see the module) onto
     ``device`` (W51: ``cpu`` when it loads offloaded); its tied output head is tied after."""
     import torch
     from accelerate import init_empty_weights
@@ -344,30 +278,9 @@ def klein_text_encoder(folder: Path, events: Events, device: str = "cuda") -> An
     return model.eval()
 
 
-def _by_dtype(model: Any) -> dict[Any, list[Any]]:
-    out: dict[Any, list[Any]] = {}
-    for p in model.parameters():
-        out.setdefault(p.dtype, []).append(p)
-    return out
-
-
 def part(model: dict[str, Any], name: str) -> Path:
     """Where the job's model has one part (an overlay's own folder for it)."""
     return part_path(model, name)
-
-
-def scheduler_for(job: dict[str, Any], scheduler_cls: Any, folder: Path) -> Any:
-    """The model's scheduler (``folder``: its ``scheduler`` folder), or the job's own config (a fast-sampling LoRA's)
-    when it names one."""
-    if job.get("scheduler"):
-        return scheduler_cls.from_config(dict(job["scheduler"]))
-    return scheduler_cls.from_pretrained(str(folder))
-
-
-def transformer_files(model: dict[str, Any]) -> list[Path]:
-    if model["layout"] == "single-file":
-        return [Path(model["path"])]
-    return sorted(part(model, "transformer").glob("*.safetensors"))
 
 
 def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device: str = "cuda") -> dict[str, Any]:
@@ -392,71 +305,6 @@ def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device:
         else:
             out[name] = cls.from_pretrained(str(where))
     return out
-
-
-class QwenEdit:
-    """qwen-image-edit: prompts encoded first, then the FP8-stored transformer (see the module)."""
-
-    def __init__(self, job: dict[str, Any], events: Events) -> None:
-        import torch
-        from diffusers import AutoencoderKLQwenImage, FlowMatchEulerDiscreteScheduler
-        from diffusers import QwenImageEditPlusPipeline, QwenImageTransformer2DModel
-        from diffusers.pipelines.qwenimage.pipeline_qwenimage_edit_plus import CONDITION_IMAGE_SIZE, calculate_dimensions
-        from PIL import Image
-        from transformers import Qwen2_5_VLForConditionalGeneration, Qwen2Tokenizer, Qwen2VLProcessor
-
-        self.events = events
-        model = job["model"]
-        bf16 = torch.bfloat16
-        events.emit("phase", phase="text_encoder", **memory())
-        text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(str(part(model, "text_encoder")), dtype=bf16,
-                                                                         device_map="cuda", use_safetensors=True)  # fmt: skip
-        vae = AutoencoderKLQwenImage.from_pretrained(str(part(model, "vae")), torch_dtype=bf16,
-                                                     use_safetensors=True).to("cuda")  # fmt: skip
-        pipe = QwenImageEditPlusPipeline(
-            scheduler=scheduler_for(job, FlowMatchEulerDiscreteScheduler, part(model, "scheduler")), vae=vae,
-            text_encoder=text_encoder, tokenizer=Qwen2Tokenizer.from_pretrained(str(part(model, "tokenizer"))),
-            processor=Qwen2VLProcessor.from_pretrained(str(part(model, "processor"))), transformer=None,
-        )  # fmt: skip
-        pipe.set_progress_bar_config(disable=True)
-        events.emit("loaded", part="text_encoder", **memory())
-        self.embeds: dict[str, dict[str, Any]] = {}
-        with torch.inference_mode():
-            for view in job["views"]:
-                images = [Image.open(p).convert("RGB") for p in view["images"]]
-                cond = []
-                for img in images:
-                    w, h = calculate_dimensions(CONDITION_IMAGE_SIZE, img.width / img.height)
-                    cond.append(pipe.image_processor.resize(img, h, w))
-                pe, pm = pipe.encode_prompt(prompt=view["prompt"], image=cond, device="cuda")
-                entry = {"prompt_embeds": pe, "prompt_embeds_mask": pm}
-                if view.get("true_cfg") and view.get("negative") is not None:
-                    ne, nm = pipe.encode_prompt(prompt=view["negative"], image=cond, device="cuda")
-                    entry |= {"negative_prompt_embeds": ne, "negative_prompt_embeds_mask": nm}
-                self.embeds[view["kind"]] = entry
-        events.emit("encoded", views=len(job["views"]), **memory())
-        pipe.register_modules(text_encoder=None)
-        del text_encoder
-        gc.collect()
-        torch.cuda.empty_cache()
-        events.emit("phase", phase="transformer", **memory())
-        transformer = load_transformer_fp8(QwenImageTransformer2DModel, part(model, "transformer"), transformer_files(model),
-                                           loras=job.get("loras") or [], events=events)  # fmt: skip
-        pipe.register_modules(transformer=transformer)
-        self.pipe = pipe
-
-    def render(self, view: dict[str, Any], on_step: Any) -> Any:
-        import torch
-        from PIL import Image
-
-        extra = self.embeds[view["kind"]]
-        cfg = view.get("true_cfg") or 1.0
-        generator = torch.Generator("cuda").manual_seed(int(view["seed"]))
-        images = [Image.open(p).convert("RGB") for p in view["images"]]
-        with torch.inference_mode():
-            out = self.pipe(image=images, height=view["height"], width=view["width"], num_inference_steps=view["steps"],
-                            true_cfg_scale=cfg, generator=generator, callback_on_step_end=on_step, **extra)  # fmt: skip
-        return out.images[0]
 
 
 class Flux2Klein:
@@ -507,11 +355,7 @@ class Flux2Klein:
         return out.images[0]
 
 
-RUNNERS = {"qwen-image-edit": QwenEdit, "flux2-klein": Flux2Klein}
-# W51: the families that load offloaded on a card too small for them whole (their measured peaks are in
-# imagegen/still.py). Qwen-Image-Edit already loads its parts one phase at a time and its FP8 transformer alone is about
-# 20 GiB, so the model CPU offload would not lower its peak: it loads as before.
-OFFLOAD_FAMILIES = ("flux2-klein",)
+RUNNERS = {"flux2-klein": Flux2Klein}
 
 
 def runner_for(job: dict[str, Any], events: Events, mode: str) -> Any:
@@ -572,13 +416,12 @@ def render(job_path: Path, events: Events) -> None:
     headroom = float(job.get("headroom_gib", 2.0))
     card = cap_vram(headroom) if cap is None else cap_vram(headroom, cap)
     # W51: Generate and Fit hold the whole GPU (the video worker stopped): whole when the load peak plus the headroom
-    # fits the card's free memory now, else offloaded (``still.device_mode`` exclusive); other families as before.
-    mode, extra = WHOLE, {}
-    if job["family"] in OFFLOAD_FAMILIES:
-        free_g, total_g = card_free(cap)
-        mode = device_mode(free_g, total_g, exclusive=True) or WHOLE
-        if mode == OFFLOAD:
-            extra = {"mode": mode, "free_gib_before": round(free_g, 2)}
+    # fits the card's free memory now, else offloaded (``still.device_mode`` exclusive).
+    extra: dict[str, Any] = {}
+    free_g, total_g = card_free(cap)
+    mode = device_mode(free_g, total_g, exclusive=True) or WHOLE
+    if mode == OFFLOAD:
+        extra = {"mode": mode, "free_gib_before": round(free_g, 2)}
     if mode == OFFLOAD:
         short = host_short(job)
         if short is not None:
@@ -676,8 +519,6 @@ def serve(lines: Any, protocol: Any) -> int:
                 # W51: whole when it fits (unchanged); on a card too small for that, offloaded when its peak fits
                 mode = device_mode(free_g, total_g, load_peak_gib=float(fit["load_peak_gib"]),
                                    headroom_gib=float(fit["headroom_gib"]))  # fmt: skip
-                if mode == OFFLOAD and job["family"] not in OFFLOAD_FAMILIES:
-                    mode = None
                 if mode == OFFLOAD:
                     out["mode"] = OFFLOAD
                     short = host_short(job)

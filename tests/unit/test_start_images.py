@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageFilter, ImageOps
 
 from i_am_the_director_now.cast import geometry as geo
-from i_am_the_director_now.imagegen import cutouts, detect, recipe, sources, start_compose, start_jobs, start_prompts
+from i_am_the_director_now.imagegen import cutouts, detect, sources, start_compose, start_jobs, start_prompts
 from i_am_the_director_now.imagegen.still import edit_size
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.fitting import fit_box
@@ -399,7 +399,7 @@ def test_an_each_actor_line_is_kept_once_per_actor_and_count_says_how_many(tmp_p
 
 def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_back(tmp_path) -> None:
     seen = []
-    runner, host = _runner(tmp_path, seen=seen, slot_kw={"qwen": False})  # klein only (Qwen goes first: S1's rule)
+    runner, host = _runner(tmp_path, seen=seen)
     photo = _photo(tmp_path / "tall.png")
     started = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     assert started["state"] == "queued" and started["running"] and started["seed"] == start_jobs.seed_for("fit", 0)
@@ -463,7 +463,7 @@ def test_fit_by_default_blurs_the_sides_at_once_without_a_model_or_the_gpu(tmp_p
         runner.start(start_jobs.FIT, size=SIZE, fit_mode="smear", image=photo)
     with pytest.raises(start_jobs.StartRejected, match="no Fit mode"):
         runner.start(start_jobs.GENERATE, size=SIZE, fit_mode=start_jobs.BLURRED, text="a lake")
-    none, none_host = _runner(tmp_path / "none", slot_kw={"flux": False, "qwen": False})  # no image model at all
+    none, none_host = _runner(tmp_path / "none", slot_kw={"flux": False})  # no image model at all
     assert none.start(start_jobs.FIT, size=SIZE, image=photo)["state"] == "done" and none_host.calls == []
     busy, busy_host = _runner(tmp_path / "busy", host=fakes.Host(busy="a reference sheet is being made"))
     assert busy.start(start_jobs.FIT, size=SIZE, image=photo)["state"] == "done"  # no GPU: a sheet does not block it
@@ -471,7 +471,7 @@ def test_fit_by_default_blurs_the_sides_at_once_without_a_model_or_the_gpu(tmp_p
 
 
 def test_outpaint_records_its_fit_mode(tmp_path) -> None:
-    runner, _ = _runner(tmp_path, slot_kw={"qwen": False})
+    runner, _ = _runner(tmp_path)
     started = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     assert started["running"] and started["fit_mode"] == "outpaint"
     _wait(runner)
@@ -508,7 +508,7 @@ def paints_canvas(proc) -> None:
 
 def test_fit_edits_the_grey_canvas_without_a_mask(tmp_path) -> None:
     seen = []
-    runner, _ = _runner(tmp_path / "c", seen=seen, script=paints_canvas, slot_kw={"qwen": False})
+    runner, _ = _runner(tmp_path / "c", seen=seen, script=paints_canvas)
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     outside = _outside(fit_box(768, 1344, *SIZE).scaled(*edit_size(*SIZE)), edit_size(*SIZE))
@@ -518,22 +518,22 @@ def test_fit_edits_the_grey_canvas_without_a_mask(tmp_path) -> None:
     assert record["fit_path"] == "edit" and record["fill"] == [128, 128, 128] and "blend" not in record
 
 
-def test_fit_prefers_qwen_by_the_measurement_and_says_it_is_experimental(tmp_path) -> None:
+def test_fits_outpaint_without_the_green_path_says_it_is_experimental(tmp_path) -> None:
     seen = []
-    runner, _ = _runner(tmp_path, seen=seen)  # both installed, no pick
+    runner, _ = _runner(tmp_path, seen=seen)  # klein without its outpaint LoRA, no pick
     view = runner.view()
     fit = next(m for m in view["modes"] if m["id"] == "fit")
     assert fit["available"] and fit["model"] is None and fit["caveat"] is None  # post-S13 F2: blurred needs no model
     blurred, outpaint = view["fit_modes"]
     assert (blurred["id"], blurred["available"], blurred["caveat"]) == ("blurred", True, None)
     assert outpaint["id"] == "outpaint" and outpaint["label"] == "Outpaint (experimental)"
-    assert outpaint["model"]["id"] == "qwen-image-edit-2511" and outpaint["caveat"] == start_jobs.FIT_CAVEAT
+    assert outpaint["model"]["id"] == "flux2-klein-4b" and outpaint["caveat"] == start_jobs.FIT_CAVEAT
     assert start_jobs.FIT_CAVEAT.startswith("Experimental") and "Blurred sides is the reliable option" in outpaint["caveat"]
     assert next(m for m in view["modes"] if m["id"] == "generate")["caveat"] is None
     assert view["actors_caveat"] is None and start_jobs.ACTORS_CAVEAT is None  # passed S1b's test: no mark
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
-    assert seen[0].job["family"] == "qwen-image-edit"
+    assert seen[0].job["family"] == "flux2-klein"
 
 
 def test_fill_again_uses_the_next_seed_and_replaces_the_previous_result(tmp_path) -> None:
@@ -549,18 +549,6 @@ def test_fill_again_uses_the_next_seed_and_replaces_the_previous_result(tmp_path
     assert runner.result_file(first["job_id"]) is None and not (runner.root / first["job_id"]).exists()
 
 
-def test_with_only_qwen_fit_uses_its_words_steps_and_fast_lora_but_never_the_camera_angle_lora(tmp_path) -> None:
-    seen = []
-    runner, _ = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "lora": True, "lightning": True})
-    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
-    _wait(runner)
-    job = seen[0].job
-    plan = job["views"][0]
-    assert job["family"] == "qwen-image-edit" and plan["prompt"].startswith("Picture 1 is a photograph")
-    assert [x["role"] for x in job["loras"]] == ["fast-sampling"] and plan["steps"] == 8 and plan["true_cfg"] == 1.0
-    assert job["scheduler"] == recipe.LIGHTNING_SCHEDULER
-
-
 def test_the_owners_image_model_pick_chooses_the_fit_model(tmp_path) -> None:
     seen = []
     prefs = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "flux2-klein-4b"}}
@@ -570,16 +558,16 @@ def test_the_owners_image_model_pick_chooses_the_fit_model(tmp_path) -> None:
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     assert seen[0].job["family"] == "flux2-klein"
-    qwen = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "qwen-image-edit-2511"}}
-    runner, _ = _runner(tmp_path / "qwen", seen=seen, prefs=qwen)
+    gone = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "my-other-model"}}
+    runner, _ = _runner(tmp_path / "gone", seen=seen, prefs=gone)
     generate = next(m for m in runner.view()["modes"] if m["id"] == "generate")
-    assert generate["available"] and generate["model"]["id"] == "flux2-klein-4b"  # Qwen cannot make one from words
-    assert "only edits pictures" in generate["notes"][0]
+    assert generate["available"] and generate["model"]["id"] == "flux2-klein-4b"  # a pick gone: the first found
+    assert generate["notes"][0].startswith("the picked image model my-other-model is not usable")
 
 
 def test_an_exact_fit_needs_no_model_and_no_gpu(tmp_path) -> None:
     seen = []
-    runner, host = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "qwen": False})  # no model at all
+    runner, host = _runner(tmp_path, seen=seen, slot_kw={"flux": False})  # no model at all
     photo = _photo(tmp_path / "wide.png", (1536, 896))
     expected = anchors.normalize_upload(photo, tmp_path / "fill.png", width=768, height=448)
     for fit_mode in (None, start_jobs.BLURRED, OUT):  # post-S13 F2: in either Fit mode (None: blurred)
@@ -698,12 +686,7 @@ def test_refusals_change_nothing_and_say_why(tmp_path) -> None:
         busy.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     assert not any((busy.root).glob("start_*"))  # nothing kept
 
-    qwen_only, _ = _runner(tmp_path / "qwen", slot_kw={"flux": False})
-    generate = next(m for m in qwen_only.view()["modes"] if m["id"] == "generate")
-    assert not generate["available"] and generate["note"] == start_jobs.NO_TEXT_TO_IMAGE
-    with pytest.raises(start_jobs.StartRejected, match="only edits pictures"):
-        qwen_only.start(start_jobs.GENERATE, size=SIZE, text="a lake")
-    none, _ = _runner(tmp_path / "none", slot_kw={"flux": False, "qwen": False})
+    none, _ = _runner(tmp_path / "none", slot_kw={"flux": False})
     assert [m["available"] for m in none.view()["modes"]] == [True, True, False]  # Fill and Fit (blurred) always work
     assert [(m["id"], m["available"]) for m in none.view()["fit_modes"]] == [("blurred", True), ("outpaint", False)]
     assert none.view()["fit_modes"][1]["note"] == start_jobs.NO_IMAGE_MODEL
@@ -881,7 +864,7 @@ def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_com
     assert session.framing["mode"] == "fit" and session.framing["box"] == result["box"]
     assert session.framing["seed"] == result["seed"] and session.framing["prompt"] == result["prompt"]
     scene = next(s for s in client.get("/api/scenes").json()["scenes"] if s["epoch"] == response.json()["epoch"])
-    assert scene["start"]["mode"] == "fit" and scene["start"]["model"] == "qwen-image-edit-2511"
+    assert scene["start"]["mode"] == "fit" and scene["start"]["model"] == "flux2-klein-4b"
     assert client.get(result["url"]).status_code == 404  # used: removed
     again = client.post("/api/seed", files=mp(start_image=result["job_id"]))
     assert again.status_code == 409 and "not here any more" in again.json()["detail"]
@@ -928,7 +911,7 @@ def test_the_fit_mode_over_the_api_a_preference_that_never_changes_the_requests_
     old = _made(client, rig, photo, mode="fit", attempt="0")  # an older page sends no fit_mode: blurred
     assert old["fit_mode"] == "blurred" and rig.seen == []
     outpaint = _made(client, rig, photo, mode="fit", fit_mode="outpaint", attempt="0")
-    assert outpaint["fit_mode"] == "outpaint" and outpaint["model"]["id"] == "qwen-image-edit-2511" and len(rig.seen) == 1
+    assert outpaint["fit_mode"] == "outpaint" and outpaint["model"]["id"] == "flux2-klein-4b" and len(rig.seen) == 1
     for form, words in (({"mode": "fit", "fit_mode": "smear"}, "blurred or outpaint"),
                         ({"mode": "generate", "text": "x", "fit_mode": "blurred"}, "Fit's alone")):  # fmt: skip
         refused = client.post("/api/seed/start-image", files=mp(photo if form["mode"] == "fit" else None, **form))

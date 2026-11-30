@@ -40,8 +40,6 @@ export interface LoraUse {
   default_why: string;
   set: boolean; // switched for this use by hand
   carried: boolean; // the earlier single switch stands for this use
-  available: boolean; // false: the LoRA's model cannot serve this use (reason)
-  reason: string | null;
   in_use: boolean; // the use's next job takes it
   note: string | null; // on but not taken: why
   applies_to: string;

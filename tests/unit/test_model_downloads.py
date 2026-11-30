@@ -108,7 +108,7 @@ class W16Rig(CastRig):
         self.stills = DiskStills(lambda: installed(self.settings, "flux2-klein-4b"))
         self.reselected = 0
         self.detectors_built = 0
-        self.slots = {k: fakes.image_slot(root / "slots" / k, qwen=False, flux=k != "none", lora=False)
+        self.slots = {k: fakes.image_slot(root / "slots" / k, flux=k != "none", lora=False)
                       for k in ("none", "klein", "green")}  # fmt: skip
         fakes.outpaint_lora(self.slots["green"] / "flux2-klein-4b" / "lora")
         self.image_jobs: list = []

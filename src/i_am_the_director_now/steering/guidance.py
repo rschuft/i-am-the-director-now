@@ -5,8 +5,8 @@ chosen automatically (no request composes guides today: the end-frame hold's end
 was removed in W48b; the starting image's prompt templates are read through :meth:`GuideLibrary.guide`):
 
 * ``config/guidance/tasks/<task>.md`` - what a good prompt must do for that task (:data:`TASKS`);
-* ``config/guidance/models/<family>.md`` - how that model wants to be addressed: its input names ("image 1",
-  "Picture 1"), phrasing, length and known pitfalls. The family is the one the app detected for the job (the image
+* ``config/guidance/models/<family>.md`` - how that model wants to be addressed: its input names ("image 1"),
+  phrasing, length and known pitfalls. The family is the one the app detected for the job (the image
   slot's detection, ``imagegen/detect.py``; ``ltx`` for video), so there is no setup;
 * ``config/guidance/tasks/<task>.<family>.md`` - optional, only where a pairing needs its own text.
 

@@ -4,7 +4,7 @@ The Owner's requests of 2026-11-24: "if more than one override is present, allow
 first found if no selection has been made", and "If no override is found (file disappears) fall back to the first one
 found or fall all the way back to the default non-override."
 
-**Picks.** When a slot holds more than one candidate (an override slot, the image-edit models, LoRAs of one role),
+**Picks.** When a slot holds more than one candidate (an override slot, the image models),
 Settings › Models in use offers a choice. A pick is a candidate's NAME, stored with the app's preferences
 (:data:`PREFERENCE_KEY`). With no pick the first found is used, in :func:`order` (case-insensitive name order).
 
@@ -33,7 +33,6 @@ ORDER_RULE = "case-insensitive name order"
 IMAGE_MODEL = "image-model"
 VIDEO_MODEL = "video-model"  # the video model folder (<tree>\video\<model>)
 DIRECTOR = "director"  # the language model folder the director runs (<tree>\language\<model>)
-IMAGE_LORA_PREFIX = "image-lora:"  # + <family>:<role>
 # A LoRA switched on or off by hand (the Owner's scope addition of 2026-11-24: "The redo of the layout and the lora
 # directory structure should make it easier to provide default or override lora for either the image generation or the
 # video."): ``lora-on:<base>:<name>`` -> ``on`` | ``off``. Without one, what the app picks by role stays on (an LTX LoRA

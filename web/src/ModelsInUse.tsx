@@ -736,7 +736,7 @@ function LoraRow({
                 type="button"
                 role="switch"
                 aria-checked={u.on}
-                disabled={saving || !u.available}
+                disabled={saving}
                 title={useTitle(u)}
                 className={`use-switch ${u.on ? "on" : "off"}${u.in_use ? " in-use" : ""}`}
                 data-testid={`model-${c.id}-use-${u.use}`}

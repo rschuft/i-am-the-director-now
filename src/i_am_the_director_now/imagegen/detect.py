@@ -20,19 +20,18 @@ override folders and flagged "move to <new path>".
     signature): it needs a diffusers folder of the same family for its text encoder, VAE and scheduler, and is
     paired with the first one whose transformer has the same block count and width (:class:`ImageModel` ``pairs``);
   - a **LoRA** (every key ends in ``lora_A`` / ``lora_B`` (PEFT, the diffusers format) or ``lora_down`` /
-    ``lora_up`` / ``alpha`` on the transformer's own module names, the format Lightning's LoRAs ship in): its family
-    from the modules it targets. Its *role*: a **fast-sampling** (step-distilled) LoRA with its step count: from its header
-    metadata where present (``steps`` / ``num_inference_steps`` / ``distill_steps``), else by the file-name rule
-    :data:`FAST_NAME`: the name contains Lightning, Turbo, Hyper or LCM **and** ``<N>steps`` /
-    ``<N>-step`` gives N; or an **outpaint** LoRA, by its card's tags (``outpainting``) or, without a
-    card, its file name (:data:`OUTPAINT_NAME`), applied only by Fit's outpaint path, never by a switch. Any other
-    LoRA is reported and used only where it is switched on. A LoRA folder may hold several LoRA files (each is
-    one LoRA, its id ``<folder>/<file stem>``).
+    ``lora_up`` / ``alpha`` on the transformer's own module names): its family from the modules it targets. Its
+    *role*: an **outpaint** LoRA, by its card's tags (``outpainting``) or, without a card, its file name
+    (:data:`OUTPAINT_NAME`), applied only by Fit's outpaint path, never by a switch. Any other LoRA is reported and
+    used only where it is switched on. A LoRA folder may hold several LoRA files (each is one LoRA, its id
+    ``<folder>/<file stem>``).
 
 * ``image-model.toml`` (optional) overrides what was detected: ``family``, ``kind`` (``model`` | ``lora``),
-  ``role`` (a LoRA's), ``steps`` (a fast-sampling LoRA's), ``components`` (the folder a single file pairs with),
-  ``strength`` (a LoRA's); in a folder of several LoRA files it applies to each. It never makes a file of another
-  structure acceptable.
+  ``role`` (a LoRA's), ``components`` (the folder a single file pairs with), ``strength`` (a LoRA's); in a folder of
+  several LoRA files it applies to each. It never makes a file of another structure acceptable.
+
+The one image family is FLUX.2 [klein] (:data:`FAMILIES`; W52, the project owner's decision of 2026-11-30, removed the
+other one): a model or LoRA of another family is refused like any file the app cannot run.
 
 The revision is read from Hugging Face's own download record when the folder has one
 (``.cache\\huggingface\\download\\<file>.metadata``: the commit, then the ETag, which for a Git LFS file is its
@@ -65,7 +64,7 @@ KLEIN_DOWNLOAD = f"the app downloads {KLEIN_LABEL}, after asking, when something
 
 IMAGE_SLOT = "image"
 MANIFEST_NAME = "image-model.toml"
-MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength", "steps"})
+MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength"})
 HF_CACHE = Path(".cache") / "huggingface" / "download"
 NOT_PARTS = frozenset({".cache", layout.LORA})  # a model folder's subfolders that are no pipeline component (L6)
 REPLACED = "replaced"  # a Rejected's state: another folder's entry of the same name is used
@@ -73,7 +72,7 @@ IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md"
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
-FAST_SAMPLING, OTHER_ROLE = "fast-sampling", "other"
+OTHER_ROLE = "other"
 # A green-border outpainting LoRA (fal's flux-2-klein-4B-outpaint-lora): applied by Fit's outpaint path
 # only, automatically, never by a switch (:func:`default_use`, :meth:`ImageModels.use_on`). Its role from its model
 # card's tags (``outpainting``) or, without a card, its file name (:data:`OUTPAINT_NAME`: the system download keeps
@@ -81,18 +80,9 @@ FAST_SAMPLING, OTHER_ROLE = "fast-sampling", "other"
 OUTPAINT = "outpaint"
 OUTPAINT_NAME = re.compile(r"(?i)outpaint")
 OUTPAINT_TAGS = frozenset({"outpainting", "outpaint"})
-# The file-name rule for a step-distilled LoRA without step metadata (predeclared before its
-# measurement): a distillation word, and the step count before "step(s)".
-FAST_NAME = re.compile(r"(?i)(lightning|turbo|hyper|lcm)")
-FAST_STEPS = re.compile(r"(?i)(\d+)[-_ ]?steps?\b")
-STEP_METADATA = ("steps", "num_inference_steps", "distill_steps")
 FLOAT_DTYPES = frozenset({"BF16", "F16", "F32"})
 IMAGE_MODEL_PICK = "image-model"  # the picker keys (models/picks.py)
 LTX_LORA_MARKERS = (".attn1.", ".attn2.", "audio_attn", "audio_ff", "video_to_audio", "audio_to_video")
-
-
-def lora_pick_key(family: str, role: str) -> str:
-    return f"image-lora:{family}:{role}"
 
 
 # The Owner's decisions of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on
@@ -106,17 +96,11 @@ def lora_pick_key(family: str, role: str) -> str:
 GENERATE, FIT, STILLS = "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
 USES = (GENERATE, FIT, STILLS)
 USE_LABELS = {GENERATE: "Generate", FIT: "Fit", STILLS: "End pictures"}  # W41: the use key stays "stills"
-# The image-edit families in "first found" order when nothing is picked (Fit's, start_jobs.FIT_FAMILIES).
-FAMILY_ORDER = ("qwen-image-edit", "flux2-klein")
-# The families whose job serves a use: Fit takes either (start_jobs.FIT_FAMILIES), Generate only a family that makes a
-# picture from words (start_jobs.TEXT_TO_IMAGE_FAMILIES), the end-frame hold's stills only FLUX.2 [klein]
-# (imagegen/still.py: Qwen does not fit beside the LTX worker).
-USE_FAMILIES = {GENERATE: ("flux2-klein",), FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}
+# The image families in "first found" order when nothing is picked (every use's).
+FAMILY_ORDER = ("flux2-klein",)
 # The uses the old single switch is NOT carried to (read or written): Fit keeps its
 # default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.
 NOT_CARRIED = frozenset({FIT})
-NOT_SERVED = {GENERATE: "Generate makes the picture from words with FLUX.2 [klein] only (Qwen-Image-Edit only edits)",
-              STILLS: "end pictures are made by FLUX.2 [klein] only"}  # fmt: skip
 
 
 _LORA_SUFFIX = re.compile(r"\.(lora_A|lora_B|lora_down|lora_up)(\.[A-Za-z0-9_]+)?\.weight$|\.alpha$")
@@ -143,13 +127,6 @@ FAMILIES: dict[str, Family] = {
     f.id: f
     for f in (
         Family(
-            "qwen-image-edit", "Qwen-Image-Edit (2509 / 2511)", ("QwenImageEditPlusPipeline",),
-            "QwenImageTransformer2DModel",
-            (("transformer_blocks.0.img_mod.1.weight", "txt_norm.weight", "img_in.weight"),),
-            (r"^transformer_blocks\.(\d+)\.",), ("transformer_blocks.0.attn.to_q.weight",),
-            ("img_mod", "txt_mod", "img_mlp", "txt_mlp"), "0.37.0",
-        ),
-        Family(
             "flux2-klein", "FLUX.2 [klein]", ("Flux2KleinPipeline",), "Flux2Transformer2DModel",
             (("double_stream_modulation_img.linear.weight", "single_transformer_blocks.0.attn.to_qkv_mlp_proj.weight"),
              ("double_stream_modulation_img.lin.weight", "single_blocks.0.linear1.weight")),
@@ -162,16 +139,12 @@ FAMILIES: dict[str, Family] = {
     )
 }  # fmt: skip
 PIPELINE_FAMILY = {p: f.id for f in FAMILIES.values() for p in f.pipelines}
-# The order a LoRA's family is read in. FLUX.2 [klein] first: its original naming (ai-toolkit, BFL:
-# ``double_blocks.N.img_mlp.0``, ``txt_mlp``) contains Qwen-Image-Edit's ``img_mlp`` / ``txt_mlp`` markers, while none
-# of klein's markers occurs in Qwen's module names (``transformer_blocks.N.img_mod.1``, ``img_mlp.net.2``, ``attn.to_q``).
-LORA_FAMILY_ORDER = ("flux2-klein", "qwen-image-edit")
 
 
 def lora_family_of_modules(modules: Iterable[str]) -> str | None:
-    """The image family a LoRA's module names target (:data:`LORA_FAMILY_ORDER`), or None."""
+    """The image family a LoRA's module names target (its :class:`Family` ``lora_markers``), or None."""
     modules = list(modules)
-    for family in (*LORA_FAMILY_ORDER, *(f for f in FAMILIES if f not in LORA_FAMILY_ORDER)):
+    for family in FAMILIES:
         if any(marker in m for m in modules for marker in FAMILIES[family].lora_markers):
             return family
     return None
@@ -212,7 +185,7 @@ class ImageLora:
 
     id: str
     family: str
-    role: str  # FAST_SAMPLING | OTHER_ROLE | OUTPAINT
+    role: str  # OTHER_ROLE | OUTPAINT (an image-model.toml may name another, which no use applies)
     path: str
     sha256: str | None  # recorded by the Hugging Face download (its LFS ETag), not re-hashed
     revision: str | None
@@ -221,7 +194,6 @@ class ImageLora:
     alpha: float | None
     strength: float | None  # the manifest's, else None (the recipe's)
     evidence: str
-    steps: int | None = None  # FAST_SAMPLING: the step count it was distilled for
     where: str = ""  # its folder as the page shows it (.local\models\<tree>\image\<model>\lora\<name>)
     move_to: str | None = None  # where it belongs when it was found in the old layout
     source: str = layout.OVERRIDE  # "override" or "system"
@@ -238,10 +210,9 @@ class ImageLora:
 
 @dataclass(frozen=True)
 class Chosen:
-    """What an image job uses: the model and its fast-sampling LoRA (optional)."""
+    """What an image job uses: the model and its LoRAs."""
 
     model: ImageModel
-    fast: ImageLora | None = None
     notes: tuple[str, ...] = ()  # what the user's picks changed (a pick gone: the first found)
     extra: tuple[ImageLora, ...] = ()  # LoRAs of no known role that are on (L8: for ``use``)
     use: str = FIT  # the use the LoRAs were chosen for
@@ -250,7 +221,7 @@ class Chosen:
 
     @property
     def applied(self) -> tuple[ImageLora, ...]:
-        return tuple(x for x in (self.fast, *self.extra, self.outpaint) if x is not None)
+        return tuple(x for x in (*self.extra, self.outpaint) if x is not None)
 
 
 @dataclass(frozen=True)
@@ -304,19 +275,15 @@ class ImageModels:
         return None, None
 
     def use_on(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> bool:
-        """Whether ``lora`` is on for ``use``: never where its family cannot serve the use; else the user's switch
-        (:meth:`switched`), else :func:`default_use`. An outpaint LoRA is never on by a switch (Fit's
-        outpaint path applies it itself, :func:`outpaint_loras`)."""
-        if serves(lora.family, use) is not None or lora.role == OUTPAINT:
+        """Whether ``lora`` is on for ``use``: the user's switch (:meth:`switched`), else :func:`default_use`. An
+        outpaint LoRA is never on by a switch (Fit's outpaint path applies it itself, :func:`outpaint_loras`)."""
+        if lora.role == OUTPAINT:
             return False
         switched, _ = self.switched(picks, lora, use)
         return default_use(lora, use)[0] if switched is None else switched
 
     def off_reason(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> str:
         """Why ``lora`` is off for ``use`` (plain words; call only when it is)."""
-        cannot = serves(lora.family, use)
-        if cannot is not None:
-            return cannot
         if lora.role == OUTPAINT:
             return default_use(lora, use)[1]
         switched, how = self.switched(picks, lora, use)
@@ -338,32 +305,15 @@ class ImageModels:
         found = [x for x in self.loras_of(model) if x.role == OUTPAINT]
         return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
 
-    def lora_candidates(self, family: str, role: str, fast_steps: Iterable[int] = (),
-                        picks: Mapping[str, str] | None = None, model: ImageModel | None = None,
-                        use: str = FIT) -> list[ImageLora]:  # fmt: skip
-        """A family's (or ``model``'s) LoRAs of one role in "first found" order: override LoRAs first,
-        a fast-sampling LoRA by the recipe's step order (``fast_steps``; others after), then case-insensitive name
-        order. One that is off for ``use`` (:meth:`use_on`) is no candidate."""
-        steps = list(fast_steps)
-        pool = self.loras_of(model) if model is not None else [x for x in self.loras if x.family == family]
-        found = [x for x in pool if x.role == role and self.use_on(picks, x, use)]
-        if role == FAST_SAMPLING:
-            found = [x for x in found if x.steps in steps]  # none in the recipe's steps (or no steps): full steps
-        return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, steps.index(x.steps) if x.steps in steps
-                                            else len(steps), x.id.lower(), x.id))  # fmt: skip
-
-    def choose(self, order: Iterable[str], fast_steps: Iterable[int] = (),
-               picks: Mapping[str, str] | None = None, use: str = FIT) -> Chosen | None:  # fmt: skip
+    def choose(self, order: Iterable[str], picks: Mapping[str, str] | None = None,
+               use: str = FIT) -> Chosen | None:  # fmt: skip
         """What a job of ``use`` uses (Fit by default): the first installed family in ``order``
-        (then any), the first installed fast-sampling LoRA of that family whose step count is
-        in ``fast_steps`` (in that order) and its LoRAs of no known role, each only when it is on for ``use``
+        (then any) and the model's LoRAs of no known role, each only when it is on for ``use``
         (:meth:`use_on`); every other LoRA of the model is in ``skipped`` with the reason.
 
-        ``picks`` (``models/picks.py``): the user's image model (``image-model``) and LoRA of a role
-        (``image-lora:<family>:<role>``) replace the first found while they are installed and usable; a pick that is
-        gone (or of another family than the model) falls back to the first found, with a note."""
+        ``picks`` (``models/picks.py``): the user's image model (``image-model``) replaces the first found while it is
+        installed and usable; a pick that is gone falls back to the first found, with a note."""
         picks = picks or {}
-        fast_steps = list(fast_steps)
         ranked = self.ranked_models(order)
         if not ranked:
             return None
@@ -377,42 +327,20 @@ class ImageModels:
             else:
                 why = next((r.reason for r in self.rejected if r.id == wanted), "it is not installed any more")
                 notes.append(f"the picked image model {wanted} is not usable ({why}); using {model.id}, the first found")
-        chosen: dict[str, ImageLora | None] = {}
-        for role in (FAST_SAMPLING,):
-            options = self.lora_candidates(model.family, role, fast_steps, picks, model, use)
-            pick = picks.get(lora_pick_key(model.family, role))
-            lora = options[0] if options else None
-            if pick is not None and (lora is None or pick != lora.id):
-                found_lora = next((x for x in options if x.id == pick), None)
-                if found_lora is not None:
-                    lora = found_lora
-                elif any(x.id == pick and x.role == role for x in self.loras_of(model)):
-                    pass  # the pick is off for this use (in ``skipped``), not gone
-                else:
-                    notes.append(f"the picked {role} LoRA {pick} is not usable with {model.id}; "
-                                 + (f"using {lora.id}, the first found" if lora is not None else "none is used"))
-            chosen[role] = lora
         own = sorted(self.loras_of(model), key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
         extra = tuple(x for x in own if x.role == OTHER_ROLE and self.use_on(picks, x, use))
-        used = {id(x) for x in (chosen[FAST_SAMPLING], *extra) if x is not None}
+        used = {id(x) for x in extra}
         skipped = []
         for x in own:
             if id(x) in used:
                 continue
             if not self.use_on(picks, x, use):
                 why = self.off_reason(picks, x, use)
-            elif x.role == FAST_SAMPLING and x.steps not in fast_steps:
-                why = (f"a {x.steps}-step LoRA: not one of the recipe's step counts "
-                       f"({', '.join(map(str, fast_steps)) or 'none for this use'})")  # fmt: skip
-            else:
-                other = chosen.get(x.role)
-                why = f"another {ROLE_WORDS.get(x.role, x.role)} LoRA is used ({other.id if other else 'none'})"
+            else:  # switched on, of a role its image-model.toml names that no use applies
+                why = f"a LoRA of the role {x.role!r}, which no image job applies"
             skipped.append((x.id, why))
-        return Chosen(model, with_app_strength(chosen[FAST_SAMPLING], picks), tuple(notes),
-                      tuple(with_app_strength(x, picks) for x in extra), use, tuple(skipped))  # fmt: skip
-
-
-ROLE_WORDS = {FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other", OUTPAINT: "outpaint"}
+        return Chosen(model, tuple(notes), tuple(with_app_strength(x, picks) for x in extra), use,
+                      tuple(skipped))  # fmt: skip
 
 
 def with_app_strength(lora: ImageLora | None, picks: Mapping[str, str] | None) -> ImageLora | None:
@@ -440,19 +368,12 @@ def use_key(lora: ImageLora, use: str) -> str:
     return f"lora-use:{lora.base}:{lora.id}:{use}"
 
 
-def serves(family: str, use: str) -> str | None:
-    """None when a model of ``family`` can serve ``use``; else why not (plain words)."""
-    return None if family in USE_FAMILIES[use] else NOT_SERVED.get(use, f"no {use} job runs this model")
-
-
 def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
     """Whether a LoRA nobody switched is on for ``use``, and why (the Owner's decisions of 2026-11-25).
 
     * no known role, an override (the user's own): on for every use but Fit ("can go on every request unless
       performing outpaint"; "Fit defaults to loras off but allows the user to toggle it on");
     * no known role, a system LoRA: off everywhere until switched on;
-    * fast-sampling: where the recipe used it before L8, Fit (Lightning-8 with Qwen); the steps follow the LoRA
-      actually applied (``recipe.sampling``);
     * outpaint: off for every use and never switched; Fit's outpaint path applies it itself."""
     if lora.role == OUTPAINT:
         return False, OUTPAINT_WHY
@@ -462,9 +383,6 @@ def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
         if use == FIT:
             return False, "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit"
         return True, "the user's own (override) LoRA goes on every request but Fit"
-    if lora.role == FAST_SAMPLING:
-        return (use == FIT), ("fast sampling, as the recipe runs this use" if use == FIT else
-                              "this use runs at the model's full steps")  # fmt: skip
     return False, "a LoRA of no known role"
 
 
@@ -644,18 +562,6 @@ def _lora_info(keys: Iterable[str], tensors: Mapping[str, Any], metadata: Mappin
     return rank, alpha
 
 
-def fast_steps_of(file: Path, metadata: Mapping[str, str]) -> tuple[int | None, str]:
-    """A fast-sampling LoRA's step count and where it came from: header metadata, else :data:`FAST_NAME`'s rule."""
-    for key in STEP_METADATA:
-        value = metadata.get(key)
-        if value is not None and str(value).strip().isdigit():
-            return int(str(value).strip()), f"header metadata {key}"
-    match = FAST_STEPS.search(file.stem)
-    if FAST_NAME.search(file.stem) and match:
-        return int(match.group(1)), "file name"
-    return None, ""
-
-
 OUTPAINT_WHY = "applied automatically by Fit's outpaint only (green borders), never by a switch"
 
 
@@ -704,19 +610,13 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
                                      "(supported: diffusers/PEFT lora_A / lora_B, or lora_down / lora_up / alpha on the "
                                      "transformer's own module names)")  # fmt: skip
         rank, alpha = _lora_info(lora_keys, header.tensors, header.metadata)
-        steps, source = fast_steps_of(file, header.metadata)
-        if "steps" in manifest:
-            steps, source = int(manifest["steps"]), MANIFEST_NAME
-        role = manifest.get("role") or (FAST_SAMPLING if steps else card_role(folder))
+        role = manifest.get("role") or card_role(folder)
         if role == OTHER_ROLE and "role" not in manifest and OUTPAINT_NAME.search(file.stem):
             role = OUTPAINT  # no card (the system download has none), the file name says outpaint
         how = f"LoRA tensors (rank {rank}) targeting {FAMILIES[family].label} modules; role {role}"
-        if role == FAST_SAMPLING:
-            how += f", {steps} steps (from the {source})"
         strength = float(manifest["strength"]) if "strength" in manifest else None
         lora_id = folder.name if many == 1 else f"{folder.name}/{file.stem}"
-        return ImageLora(lora_id, family, role, str(file), sha, commit, header.file_bytes, rank, alpha, strength, how,
-                         steps if role == FAST_SAMPLING else None)  # fmt: skip
+        return ImageLora(lora_id, family, role, str(file), sha, commit, header.file_bytes, rank, alpha, strength, how)
     stripped = {_strip(k, MODEL_PREFIXES): v for k, v in header.tensors.items()}
     family = manifest.get("family") or _family_of_keys(set(stripped))
     if family is None:
@@ -1106,7 +1006,7 @@ def summary(found: ImageModels) -> str:
     """One plain line for the doctor and the Cast screen."""
     parts = [f"{m.id} ({FAMILIES[m.family].label}, {m.layout}, {m.source}{', rev ' + m.revision[:8] if m.revision else ''})"
              for m in found.models]  # fmt: skip
-    parts += [f"LoRA {x.id} of {x.model} ({FAMILIES[x.family].label}, {x.role}{f', {x.steps} steps' if x.steps else ''}, "
+    parts += [f"LoRA {x.id} of {x.model} ({FAMILIES[x.family].label}, {x.role}, "
               f"{x.source})" for x in found.loras]  # fmt: skip
     text = "; ".join(parts) if parts else (found.note or "nothing installed")
     refused = [r for r in found.rejected if r.state != REPLACED]

@@ -7,10 +7,8 @@ face, hair, clothing, lighting, place and style are kept; pose and position foll
 time (Redo). What follows describes the machinery as the end-frame hold built it; the hold's own still (H1) is gone.
 
 The image-edit backend is the one the starting images use (``imagegen/detect.py`` finds what the user installed,
-``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
-**FLUX.2 [klein]** (:data:`FAMILY`): AM measured it resident beside the loaded, idle LTX worker
-while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. (Qwen-Image-Edit
-was removed in W37.)
+``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with the one image family,
+**FLUX.2 [klein]** (:data:`FAMILY`): AM measured it resident beside the loaded, idle LTX worker.
 
 **The edit** (:func:`plan`): the picture to edit as image 1, DC's edit prompt with the
 director's end-state clause (:data:`EDIT_PROMPT`, AM's klein wording), the klein recipe (4 steps, guidance 1.0,
@@ -55,8 +53,8 @@ first held direction finds it resident.
 fused into klein's BF16 transformer when it loads (``imagegen/driver.py fuse_loras``). A resident klein is fused once:
 when the set of LoRAs on for the stills changes (a switch, a LoRA file added, removed or replaced), the next still or
 preload stops it and loads it again with the new set (:meth:`KleinStills._run`), and the driver refuses a job whose
-LoRAs differ from the ones it fused, so a stale fusion is never used. The steps follow a fast-sampling LoRA applied
-(``recipe.sampling``; none by default: klein's own 4 steps). Each still records its LoRAs and the ones skipped, why.
+LoRAs differ from the ones it fused, so a stale fusion is never used. The steps are klein's own 4
+(``recipe.sampling``). Each still records its LoRAs and the ones skipped, why.
 """
 
 from __future__ import annotations
@@ -149,8 +147,6 @@ RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"
 JOB_TIMEOUT_S = 600.0  # a ceiling on one still (load included), not an estimate
 NO_KLEIN = f"No image model that can edit keyframes is installed. {detect.KLEIN_DOWNLOAD}."
-ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX worker, and swapping it in is a later "
-             f"slice. To edit keyframes, install {detect.KLEIN_LABEL}: {detect.KLEIN_DOWNLOAD}.")  # fmt: skip
 
 
 # Why no edit can be made now (:class:`StillUnavailable` ``code``).
@@ -278,7 +274,7 @@ def ltx_render_gib(width: int, height: int) -> float:
 def plan(reference: str, clause: str, seed: int, width: int, height: int, output: str,
          sample: Mapping[str, Any] | None = None, template: str = EDIT_PROMPT) -> dict[str, Any]:  # fmt: skip
     """The driver's view of one edit (the klein family recipe, no pose guide; ``sample``: the
-    sampling with the job's fast-sampling LoRA, default the family's own; ``template``: the prompt)."""
+    sampling, default the family's own; ``template``: the prompt)."""
     sample = sample or recipe.sampling(FAMILY)
     w, h = edit_size(width, height)
     return {"kind": "end_still", "seed": int(seed) % 2**63, "prompt": edit_prompt(clause, template), "width": w,
@@ -355,10 +351,10 @@ def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[det
     LoRAs on for the use *Keyframe edits* (``detect.STILLS``), or None and why there is none."""
     klein = replace(found, models=tuple(m for m in found.models if m.family == FAMILY))
     picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
-    chosen = klein.choose((FAMILY,), recipe.FAST_STEPS, picks, detect.STILLS)
+    chosen = klein.choose((FAMILY,), picks, detect.STILLS)
     if chosen is not None:
         return chosen, f"{detect.FAMILIES[FAMILY].label} ({chosen.model.id}) makes the keyframe edits."
-    return None, ONLY_QWEN if any(m.family == "qwen-image-edit" for m in found.models) else NO_KLEIN
+    return None, NO_KLEIN
 
 
 @dataclass(frozen=True)
@@ -537,7 +533,7 @@ class KleinStills:
             raise StillUnavailable(NO_IMAGE_MODEL, note)
         with self._lock:
             output = job.work_dir / "edit.png"
-            sample = recipe.sampling(FAMILY, None if chosen.fast is None else chosen.fast.steps)
+            sample = recipe.sampling(FAMILY)
             view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output), sample, job.template)
             outcome = self._run(chosen, [view], job.width, job.height, job.work_dir, keep_resident)
             outcome.output = output
@@ -573,7 +569,7 @@ class KleinStills:
         model = chosen.model
         loras = recipe.job_loras(chosen)
         signature = lora_signature(loras)
-        sample = recipe.sampling(FAMILY, None if chosen.fast is None else chosen.fast.steps)
+        sample = recipe.sampling(FAMILY)
         started = time.perf_counter()
         loaded = self._alive()
         if self._child is not None and not loaded:

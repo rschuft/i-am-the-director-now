@@ -28,7 +28,7 @@ fakes = importlib.util.module_from_spec(_spec)
 sys.modules["imagegen_fakes"] = fakes
 _spec.loader.exec_module(fakes)
 
-KLEIN, QWEN = "flux2-klein-4b", "qwen-image-edit-2511"
+KLEIN = "flux2-klein-4b"
 
 
 def system(models: Path, **kw) -> Path:
@@ -55,7 +55,7 @@ def refused(found: detect.ImageModels) -> dict[str, tuple[str, str]]:
 def test_a_lora_only_override_folder_merges_onto_the_system_model_and_its_lora_is_on(tmp_path) -> None:
     """The key case: the Owner's own LoRA in overrides\\image\\flux2-klein-4b\\lora\\t2gloss\\, the model the system's."""
     models = tmp_path / "models"
-    system(models, qwen=False)
+    system(models)
     fakes.klein_lora(overlay(models, KLEIN) / "lora")
     found = detect.scan_installed(models)
     (model,) = found.models
@@ -72,7 +72,7 @@ def test_a_lora_only_override_folder_merges_onto_the_system_model_and_its_lora_i
 
 def test_a_system_lora_of_no_known_role_stays_off_until_switched_on(tmp_path) -> None:
     models = tmp_path / "models"
-    klein = system(models, qwen=False) / KLEIN
+    klein = system(models) / KLEIN
     fakes.klein_lora(klein / "lora")
     found = detect.scan_installed(models)
     (lora,) = found.loras
@@ -82,27 +82,27 @@ def test_a_system_lora_of_no_known_role_stays_off_until_switched_on(tmp_path) ->
 
 def test_a_partial_override_replaces_its_parts_and_inherits_the_rest(tmp_path) -> None:
     models = tmp_path / "models"
-    system(models, flux=False)
-    mine = overlay(models, QWEN)
+    system(models)
+    mine = overlay(models, KLEIN)
     (mine / "transformer").mkdir()
-    (mine / "transformer" / "config.json").write_text('{"num_layers": 2, "num_attention_heads": 2, "attention_head_dim": 4}',
+    (mine / "transformer" / "config.json").write_text('{"num_layers": 1, "num_attention_heads": 2, "attention_head_dim": 4}',
                                                       encoding="utf-8")  # fmt: skip
-    fakes.write_safetensors(mine / "transformer" / "diffusion_pytorch_model.safetensors", fakes.qwen_transformer_keys())
+    fakes.write_safetensors(mine / "transformer" / "diffusion_pytorch_model.safetensors", fakes.klein_transformer_keys())
     found = detect.scan_installed(models)
     (model,) = found.models
     assert model.source == "override" and parts(model) == {
         "model_index.json": "system", "scheduler": "system", "text_encoder": "system", "tokenizer": "system",
         "transformer": "override", "vae": "system"}  # fmt: skip
     assert detect.part_path(model, "transformer") == mine / "transformer"
-    assert detect.part_path(model, "vae") == models / "downloaded" / "image" / QWEN / "vae"
-    assert detect.part_path(model.to_json(), "model_index.json") == models / "downloaded" / "image" / QWEN / "model_index.json"
+    assert detect.part_path(model, "vae") == models / "downloaded" / "image" / KLEIN / "vae"
+    assert detect.part_path(model.to_json(), "model_index.json") == models / "downloaded" / "image" / KLEIN / "model_index.json"
     assert "overlay: transformer from the override" in model.evidence and found.rejected == ()
 
 
 def test_the_overlay_merges_in_either_direction(tmp_path) -> None:
     """A complete override model with its LoRAs in the system's folder of the same name: one model, both used."""
     models = tmp_path / "models"
-    fakes.image_slot(models / "overrides", qwen=False, lora=False)
+    fakes.image_slot(models / "overrides", lora=False)
     fakes.klein_lora(models / "downloaded" / "image" / KLEIN / "lora", "house-style")
     found = detect.scan_installed(models)
     (model,) = found.models
@@ -115,34 +115,34 @@ def test_the_overlay_merges_in_either_direction(tmp_path) -> None:
 
 def test_an_override_lora_replaces_the_system_lora_of_the_same_name(tmp_path) -> None:
     models = tmp_path / "models"
-    system(models, flux=False)
-    fakes.camera_lora(models / "downloaded" / "image" / QWEN / "lora", "angles")
-    fakes.camera_lora(overlay(models, QWEN) / "lora", "angles")
+    system(models)
+    fakes.klein_lora(models / "downloaded" / "image" / KLEIN / "lora", "angles")
+    fakes.klein_lora(overlay(models, KLEIN) / "lora", "angles")
     found = detect.scan_installed(models)
     assert [(x.id, x.source) for x in found.loras] == [("angles", "override")]
-    assert refused(found)[r".local\models\downloaded\image\qwen-image-edit-2511\lora\angles"] == (
-        detect.REPLACED, r"replaced by the override .local\models\overrides\image\qwen-image-edit-2511\lora\angles")
+    assert refused(found)[r".local\models\downloaded\image\flux2-klein-4b\lora\angles"] == (
+        detect.REPLACED, r"replaced by the override .local\models\overrides\image\flux2-klein-4b\lora\angles")
 
 
 def test_an_incomplete_override_without_a_system_model_is_shown_and_not_used(tmp_path) -> None:
     models = tmp_path / "models"
-    mine = overlay(models, QWEN)
-    shutil.copytree(fakes.image_slot(tmp_path / "elsewhere", flux=False, lora=False) / QWEN / "transformer",
+    mine = overlay(models, KLEIN)
+    shutil.copytree(fakes.image_slot(tmp_path / "elsewhere", lora=False) / KLEIN / "transformer",
                     mine / "transformer")  # fmt: skip
     only_loras = overlay(models, "klein-nothing")
     fakes.klein_lora(only_loras / "lora")
     found = detect.scan_installed(models)
     assert found.models == ()
     why = refused(found)
-    assert why[r".local\models\overrides\image\qwen-image-edit-2511"][1] == (
-        f"incomplete: it has no model_index.json (and no system model named {QWEN} to take the missing parts from)")
+    assert why[r".local\models\overrides\image\flux2-klein-4b"][1] == (
+        f"incomplete: it has no model_index.json (and no system model named {KLEIN} to take the missing parts from)")
     assert "holds LoRAs but no model, and no model named klein-nothing is installed" in \
         why[r".local\models\overrides\image\klein-nothing"][1]  # fmt: skip
 
 
 def test_the_lora_folder_is_never_a_pipeline_component(tmp_path) -> None:
     models = tmp_path / "models"
-    klein = system(models, qwen=False) / KLEIN
+    klein = system(models) / KLEIN
     fakes.klein_lora(klein / "lora")
     index = klein / "model_index.json"
     index.write_text(index.read_text(encoding="utf-8").replace('"vae":', '"lora": ["diffusers", "X"], "vae":'),
@@ -153,13 +153,13 @@ def test_the_lora_folder_is_never_a_pipeline_component(tmp_path) -> None:
 
 def test_override_models_come_first_so_the_first_found_prefers_an_override(tmp_path) -> None:
     models = tmp_path / "models"
-    system(models, flux=False)  # the system's Qwen (the recipe's preferred family)
-    fakes.image_slot(models / "overrides", qwen=False, lora=False)  # the Owner's klein
+    system(models)  # the system's klein
+    fakes.diffusers_folder(models / "overrides" / "image", "a-klein", fakes.FLUX_INDEX, fakes.FLUX_CONFIG)  # the user's
     found = detect.scan_installed(models)
-    assert [(m.id, m.source) for m in found.ranked_models(detect.FAMILY_ORDER)] == [(KLEIN, "override"),
-                                                                                          (QWEN, "system")]
-    assert found.choose(detect.FAMILY_ORDER).model.id == KLEIN
-    assert found.choose(detect.FAMILY_ORDER, picks={"image-model": QWEN}).model.id == QWEN  # a pick still wins
+    assert [(m.id, m.source) for m in found.ranked_models(detect.FAMILY_ORDER)] == [("a-klein", "override"),
+                                                                                    (KLEIN, "system")]
+    assert found.choose(detect.FAMILY_ORDER).model.id == "a-klein"
+    assert found.choose(detect.FAMILY_ORDER, picks={"image-model": KLEIN}).model.id == KLEIN  # a pick still wins
 
 
 # --- the old layouts: read, flagged ---------------------------------------------------------------------------------
@@ -167,24 +167,24 @@ def test_override_models_come_first_so_the_first_found_prefers_an_override(tmp_p
 
 def test_the_u5_layouts_are_read_and_flagged_with_their_place_in_the_overlay(tmp_path) -> None:
     models = tmp_path / "models"
-    system(models, qwen=False)
+    system(models)
     fakes.klein_lora(models / "overrides" / "lora" / KLEIN, "t2gloss")  # the Owner's first place for it
-    fakes.camera_lora(models / "lora" / QWEN, "angles")  # U5's top-level lora\<base>\<name>
-    fakes.image_slot(models, flux=False, lora=False)  # U5's top-level image\<model>
+    fakes.klein_lora(models / "lora" / KLEIN, "angles")  # U5's top-level lora\<base>\<name>
+    fakes.diffusers_folder(models / "image", "a-klein", fakes.FLUX_INDEX, fakes.FLUX_CONFIG)  # U5's top-level image\<model>
     found = detect.scan_installed(models)
-    assert {m.id: m.move_to for m in found.models} == {KLEIN: None, QWEN: r".local\models\overrides\image\qwen-image-edit-2511"}
+    assert {m.id: m.move_to for m in found.models} == {KLEIN: None, "a-klein": r".local\models\overrides\image\a-klein"}
     assert {x.id: x.move_to for x in found.loras} == {
         "t2gloss": r".local\models\overrides\image\flux2-klein-4b\lora\t2gloss",
-        "angles": r".local\models\overrides\image\qwen-image-edit-2511\lora\angles"}  # fmt: skip
+        "angles": r".local\models\overrides\image\flux2-klein-4b\lora\angles"}  # fmt: skip
     t2gloss = next(x for x in found.loras if x.id == "t2gloss")
-    assert found.choose(["flux2-klein"]).model.id == QWEN  # an override (old place) model comes first
+    assert found.choose(["flux2-klein"]).model.id == "a-klein"  # an override (old place) model comes first
     klein = found.choose(["flux2-klein"], picks={"image-model": KLEIN}, use=detect.GENERATE)
-    assert t2gloss.source == "override" and [x.id for x in klein.extra] == ["t2gloss"]
+    assert t2gloss.source == "override" and [x.id for x in klein.extra] == ["angles", "t2gloss"]
 
 
 def test_the_overlay_wins_over_an_old_layout_of_the_same_name(tmp_path) -> None:
     models = tmp_path / "models"
-    system(models, qwen=False)
+    system(models)
     fakes.klein_lora(overlay(models, KLEIN) / "lora", "t2gloss")
     fakes.klein_lora(models / "overrides" / "lora" / KLEIN, "t2gloss")
     found = detect.scan_installed(models)
@@ -195,7 +195,7 @@ def test_the_overlay_wins_over_an_old_layout_of_the_same_name(tmp_path) -> None:
 def test_an_old_top_level_image_folder_adds_to_a_lora_only_override_of_its_name(tmp_path) -> None:
     """The klein model still in U5's image\\ while its LoRA already is in overrides\\image\\<model>\\lora\\."""
     models = tmp_path / "models"
-    fakes.image_slot(models, qwen=False, lora=False)
+    fakes.image_slot(models, lora=False)
     fakes.klein_lora(overlay(models, KLEIN) / "lora")
     found = detect.scan_installed(models)
     (model,) = found.models
@@ -206,14 +206,15 @@ def test_an_old_top_level_image_folder_adds_to_a_lora_only_override_of_its_name(
 # --- FLUX.2 [klein] takes LoRAs --------------------------------------------------------------------------------------
 
 
-def test_a_klein_lora_in_the_original_flux2_naming_is_never_read_as_a_qwen_lora() -> None:
-    """The Owner's file was first read as Qwen-Image-Edit's: ``double_blocks.N.img_mlp.0`` holds Qwen's marker."""
+def test_a_loras_family_comes_from_its_module_names_and_another_models_lora_has_none() -> None:
+    """The user's klein file in the original FLUX.2 naming (``double_blocks.N.img_mlp.0``) is klein's; a LoRA on another
+    image model's module names (``transformer_blocks.N.img_mod.1``, ``attn.to_q``) is of no family the app runs."""
     ab = (".lora_A.weight", ".lora_B.weight")
     mlp_only = [f"diffusion_model.double_blocks.{i}.{m}{s}" for i in range(2) for m in ("img_mlp.0", "txt_mlp.2")
                 for s in ab]  # fmt: skip
     assert detect.lora_family(mlp_only) == "flux2-klein"
-    qwen = [f"transformer.transformer_blocks.0.{m}{s}" for m in ("img_mod.1", "img_mlp.net.2", "attn.to_q") for s in ab]
-    assert detect.lora_family(qwen) == "qwen-image-edit"
+    other = [f"transformer.transformer_blocks.0.{m}{s}" for m in ("img_mod.1", "img_mlp.net.2", "attn.to_q") for s in ab]
+    assert detect.lora_family(other) is None
     ltx = [f"diffusion_model.transformer_blocks.0.attn1.to_q{s}" for s in ab]
     assert detect.lora_family(ltx) == "ltx"
 
@@ -306,8 +307,8 @@ def test_fuse_loras_adds_each_update_and_refuses_a_lora_for_another_model(tmp_pa
 def test_the_layout_names_the_places() -> None:
     models = Path("M")
     assert layout.image_lora_destination(models, KLEIN, "t2gloss") == r".local\models\overrides\image\flux2-klein-4b\lora\t2gloss"
-    assert layout.image_lora_destination(models, QWEN, "qwen-image-edit-2511-lightning-lora", layout.SYSTEM) == \
-        r".local\models\downloaded\image\qwen-image-edit-2511\lora\lightning"  # fmt: skip
+    assert layout.image_lora_destination(models, KLEIN, "flux2-klein-4b-outpaint-lora", layout.SYSTEM) == \
+        r".local\models\downloaded\image\flux2-klein-4b\lora\outpaint"  # fmt: skip
     assert layout.legacy_lora_destination(models, layout.LTX_BASE, "ic-lora-ingredients") == \
         r".local\models\overrides\video\ltx-2.5\lora\ic-lora-ingredients"  # post-S13 L7: inside the video model  # fmt: skip
     assert layout.legacy_lora_destination(models, layout.LTX_BASE, "ic-lora-ingredients", layout.SYSTEM) == \

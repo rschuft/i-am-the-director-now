@@ -153,14 +153,14 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         expect(section.get_by_test_id("models-moves")).to_be_hidden()
         section.get_by_test_id("models-about").locator("summary").click()
         expect(section.get_by_test_id("models-moves")).to_contain_text(
-            r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles")
+            r".local\models\overrides\image\flux2-klein-4b\lora\style")
         expect(section.get_by_test_id("models-moves")).to_be_visible()
         section.get_by_test_id("models-about").locator("summary").click()  # closed again
         section.get_by_test_id("models-tab-image").click()
         image = _details(section, "image-model")
         expect(image.get_by_test_id("model-image-model-source")).to_have_text("override")
         expect(image.get_by_test_id("model-image-model-part-transformer")).to_contain_text(
-            r"override .local\models\overrides\image\qwen-image-edit-2511\transformer")
+            r"override .local\models\overrides\image\flux2-klein-4b\transformer")
         section.get_by_test_id("models-tab-video").click()
         expect(vae.get_by_test_id("model-video_vae-details")).not_to_have_attribute("open", "")  # a new view of the group
         vae = _details(section, "video_vae")
@@ -223,20 +223,14 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         page.goto(app.base + "/")
         section = _open_models(page, "image")
         row = section.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss")
-        expect(section.get_by_test_id("models-group-image-loose")).to_contain_text("t2gloss")  # no klein model here
+        expect(section.get_by_test_id("model-image-model-loras")).to_contain_text("t2gloss")  # under its model
         row.scroll_into_view_if_needed()
         uses = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-uses")
         expect(uses.get_by_role("switch")).to_have_text(["Generate: on", "Fit: off", "End pictures: on"])  # W39, W41
         fit = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-use-fit")
         expect(fit).to_have_attribute("aria-checked", "false")
-        angles = section.get_by_test_id("model-image-model-loras").get_by_test_id(
-            "model-lora-on:qwen-image-edit-2511:qwen-angles")  # post-S13 U1: under its model
-        stills = angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-use-stills")
-        expect(stills).to_be_disabled()
-        expect(stills).to_have_text("End pictures: n/a")
-        angles = _details(section, "lora-on:qwen-image-edit-2511:qwen-angles")
-        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-use-notes")).to_contain_text(
-            "End pictures: not available: end pictures are made by FLUX.2 [klein] only")
+        stills = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-use-stills")
+        expect(stills).to_be_enabled()  # W52: every use's model can take every LoRA
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "l8-01-lora-uses")
         fit.click()
@@ -342,10 +336,10 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
 
         # Each LoRA under its model, one compact line; its details collapsed.
         loras = section.get_by_test_id("model-image-model-loras")
-        angles = loras.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles")
-        expect(angles).to_contain_text("Other LoRA qwen-angles")  # W37: no camera-angle role any more
-        expect(angles.get_by_role("switch")).to_have_count(3)
-        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-path")).to_be_hidden()
+        style = loras.get_by_test_id("model-lora-on:flux2-klein-4b:style")
+        expect(style).to_contain_text("Other LoRA style")
+        expect(style.get_by_role("switch")).to_have_count(3)
+        expect(style.get_by_test_id("model-lora-on:flux2-klein-4b:style-path")).to_be_hidden()
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "u1-01-image-group")
 

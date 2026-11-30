@@ -461,14 +461,14 @@ def test_an_image_loras_strength_applies_to_the_next_image_job_with_its_own_prec
     settings = Settings(repo_root=tmp_path, port=8799)
     fakes.image_slot(settings.models_overrides_dir)
     found = detect.installed(settings)
-    angle = next(x for x in found.loras if x.role == detect.OTHER_ROLE)  # the Qwen LoRA, switched on for Fit here
+    angle = next(x for x in found.loras if x.role == detect.OTHER_ROLE)  # the klein LoRA, switched on for Fit here
     key = model_picks.strength_key(angle.base, angle.id)
     on = {detect.use_key(angle, detect.FIT): "on"}
-    chosen = found.choose(detect.FAMILY_ORDER, image_recipe.FAST_STEPS, on, detect.FIT)
+    chosen = found.choose(detect.FAMILY_ORDER, on, detect.FIT)
     role = image_recipe.EXTRA_LORA_STRENGTH
     expected = angle.strength if angle.strength is not None else role
     assert {x["id"]: x["strength"] for x in image_recipe.job_loras(chosen)}[angle.id] == expected
-    chosen = found.choose(detect.FAMILY_ORDER, image_recipe.FAST_STEPS, {**on, key: "0.35"}, detect.FIT)
+    chosen = found.choose(detect.FAMILY_ORDER, {**on, key: "0.35"}, detect.FIT)
     assert {x["id"]: x["strength"] for x in image_recipe.job_loras(chosen)}[angle.id] == 0.35
     picks = {model_picks.PREFERENCE_KEY: {key: "0.35", model_picks.strength_key(LTX, "look"): "1.5"}}
     from i_am_the_director_now.imagegen.jobs import image_picks

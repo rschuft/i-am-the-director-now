@@ -204,7 +204,7 @@ def test_fit_outpaint_is_kept_shows_the_picture_fills_again_and_starts_from_the_
             assert a0.crop(fit.box()).tobytes() == original.tobytes()
         framing = app.runtime.store.session(opening.epoch).framing
         assert framing["mode"] == "fit" and framing["box"] == {"x": fit.x, "y": 0, "w": fit.w, "h": 448}
-        assert framing["seed"] == result["seed"] and framing["model"]["id"] == "qwen-image-edit-2511"  # S1's rule
+        assert framing["seed"] == result["seed"] and framing["model"]["id"] == "flux2-klein-4b"
         assert framing["fit_mode"] == "outpaint"
         expect(page.get_by_test_id("seed-panel")).to_have_count(0)  # the panel closed with the scene started
         page.close()

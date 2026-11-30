@@ -1,8 +1,8 @@
-"""Post-S13 L8: image LoRAs switched per use, the steps that follow the fast LoRA applied, and hold stills with LoRAs.
+"""Post-S13 L8: image LoRAs switched per use, and hold stills with LoRAs.
 
 The Owner's decisions of 2026-11-25: "Might be good to pick use cases for lora in the settings, so we can toggle them on
 or off as needed."; his LoRA of no known role "can go on every request unless performing outpaint"; "Maybe Fit
-defaults to loras off but allows the user to toggle it on."; "lightning needs to change step counts if toggled."
+defaults to loras off but allows the user to toggle it on."
 
 Uses: Generate, Fit, hold stills (``detect.USES``; W37 removed the reference sheets); switches
 ``lora-use:<model>:<name>:<use>``; the
@@ -26,28 +26,20 @@ from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.models import picks
 
 from .test_end_hold import KleinRig, _ok
-from .test_start_images import OUT, SIZE, _photo, _runner, _wait
 
 _spec = importlib.util.spec_from_file_location("imagegen_fakes", Path(__file__).with_name("imagegen_fakes.py"))
 fakes = importlib.util.module_from_spec(_spec)
 sys.modules["imagegen_fakes"] = fakes
 _spec.loader.exec_module(fakes)
 
-KLEIN, QWEN = "flux2-klein-4b", "qwen-image-edit-2511"
-L8 = "qwen-lightning/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16"
-L4 = "qwen-lightning/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16"
+KLEIN = "flux2-klein-4b"
 
 
-def installed(tmp_path: Path, *, t2gloss: str = "override", qwen: bool = True, lightning: bool = True) -> detect.ImageModels:
-    """The Owner's machine in small: the system's klein and Qwen (a camera-angle-card LoRA, of no known role since
-    W37, and Lightning LoRAs inside Qwen), his t2gloss LoRA in ``overrides\\image\\flux2-klein-4b\\lora\\``
-    (``t2gloss="system"``: in the system's klein instead)."""
+def installed(tmp_path: Path, *, t2gloss: str = "override") -> detect.ImageModels:
+    """The user's machine in small: the system's klein and his t2gloss LoRA in
+    ``overrides\\image\\flux2-klein-4b\\lora\\`` (``t2gloss="system"``: in the system's klein instead)."""
     models = tmp_path / "models"
-    fakes.image_slot(models / "downloaded", qwen=qwen, lora=False)
-    if qwen:
-        fakes.camera_lora(models / "downloaded" / "image" / QWEN / "lora", "multiple-angles")
-        if lightning:
-            fakes.lightning_loras(models / "downloaded" / "image" / QWEN / "lora")
+    fakes.image_slot(models / "downloaded", lora=False)
     tree = "overrides" if t2gloss == "override" else "downloaded"
     fakes.klein_lora(models / tree / "image" / KLEIN / "lora")
     return detect.scan_installed(models)
@@ -59,40 +51,31 @@ def lora(found: detect.ImageModels, lora_id: str) -> detect.ImageLora:
 
 # --- defaults per role, source and use -------------------------------------------------------------------------------
 
-DEFAULTS = {  # (role, source) -> on for (generate, fit, stills); None: the model cannot serve the use
+DEFAULTS = {  # (role, source) -> on for (generate, fit, stills)
     ("other", "override"): (True, False, True),
     ("other", "system"): (False, False, False),
-    ("fast-sampling", "system"): (None, True, None),
 }
 
 
-@pytest.mark.parametrize("which, t2gloss", [("t2gloss", "override"), ("t2gloss", "system"), (L8, "override")])
+@pytest.mark.parametrize("which, t2gloss", [("t2gloss", "override"), ("t2gloss", "system")])
 def test_the_defaults_per_role_source_and_use(tmp_path, which, t2gloss) -> None:
     found = installed(tmp_path, t2gloss=t2gloss)
     x = lora(found, which)
     expected = DEFAULTS[(x.role, x.source)]
     for use, want in zip(detect.USES, expected, strict=True):
-        if want is None:
-            assert detect.serves(x.family, use) is not None and found.use_on({}, x, use) is False
-            continue
-        assert detect.serves(x.family, use) is None
         assert detect.default_use(x, use)[0] is want and found.use_on({}, x, use) is want, (which, use)
     assert detect.USES == ("generate", "fit", "stills")
 
 
 def test_each_use_takes_only_the_loras_on_for_it(tmp_path) -> None:
     found = installed(tmp_path)
-    fit_qwen, _, _ = start_jobs.choose_for(found, detect.FIT, {})
-    assert fit_qwen.model.id == QWEN and fit_qwen.fast.id == L8 and fit_qwen.extra == ()
-    assert dict(fit_qwen.skipped)["multiple-angles"] == "off for Fit by default: a system LoRA of no known role"
-    assert dict(fit_qwen.skipped)[L4].startswith("another fast-sampling LoRA is used (" + L8)
-    fit_klein, _, _ = start_jobs.choose_for(found, detect.FIT, {picks.IMAGE_MODEL: KLEIN})
+    fit_klein, _, _ = start_jobs.choose_for(found, detect.FIT, {})
     assert fit_klein.model.id == KLEIN and fit_klein.applied == ()
     assert fit_klein.skipped == (("t2gloss", "off for Fit by default: Fit keeps the photo's look, so a LoRA that changes "
                                          "the look is off for Fit"),)  # fmt: skip
     generate, _, _ = start_jobs.choose_for(found, detect.GENERATE, {})
     assert [x.id for x in generate.applied] == ["t2gloss"] and generate.skipped == ()
-    held, _ = stills.choose_for(found, {picks.IMAGE_MODEL: QWEN})  # the image-model pick is not the stills'
+    held, _ = stills.choose_for(found, {picks.IMAGE_MODEL: "my-other-klein"})  # the image-model pick is not the stills'
     assert held.model.id == KLEIN and [x.id for x in held.applied] == ["t2gloss"] and held.use == detect.STILLS
 
 
@@ -107,12 +90,6 @@ def test_a_per_use_switch_turns_one_use_on_or_off_and_leaves_the_others(tmp_path
     held, _ = stills.choose_for(found, off_for_stills)
     assert held.extra == () and held.skipped == (("t2gloss", "switched off for End pictures"),)
     assert [x.id for x in start_jobs.choose_for(found, detect.GENERATE, off_for_stills)[0].extra] == ["t2gloss"]
-    lightning = lora(found, L8)
-    no_fast_fit = {detect.use_key(lightning, detect.FIT): "off"}
-    fit, _, _ = start_jobs.choose_for(found, detect.FIT, no_fast_fit)
-    assert fit.fast.id == L4  # Lightning-8 off for Fit: the next fast LoRA on for Fit is used
-    both_off = {**no_fast_fit, detect.use_key(lora(found, L4), detect.FIT): "off"}
-    assert start_jobs.choose_for(found, detect.FIT, both_off)[0].fast is None
     with pytest.raises(ValueError):
         detect.use_key(t2gloss, "outpaint")
 
@@ -133,16 +110,12 @@ def test_the_old_single_switch_stands_for_every_use_but_fit_until_a_per_use_swit
     assert found.use_on(mixed, t2gloss, detect.STILLS) is False and found.use_on(mixed, t2gloss, detect.GENERATE) is True
     assert found.off_reason({detect.switch_key(t2gloss): "off"}, t2gloss, detect.GENERATE) == (
         "switched off (the earlier single switch, for every use but Fit)")
-    lightning = lora(found, L8)  # a fast-sampling LoRA switched off before L8 keeps its Fit default (on)
-    off = {detect.switch_key(lightning): "off"}
-    assert found.use_on(off, lightning, detect.FIT) is True
-    assert start_jobs.choose_for(found, detect.FIT, off)[0].fast.id == L8
 
 
 def test_the_first_per_use_switch_writes_the_old_switch_into_every_use_but_fit_and_removes_it() -> None:
     from i_am_the_director_now.application import models_in_use as miu
 
-    keys = {f"lora-use:flux2-klein-4b:t2gloss:{u}" for u in detect.USES} | {"lora-use:qwen-image-edit-2511:a:fit"}
+    keys = {f"lora-use:flux2-klein-4b:t2gloss:{u}" for u in detect.USES} | {"lora-use:flux2-klein-4b-mine:a:fit"}
     stored = {"lora-on:flux2-klein-4b:t2gloss": "on", "lora-use:flux2-klein-4b:t2gloss:stills": "off", "image-model": KLEIN}
     miu.carry_over(stored, "lora-use:flux2-klein-4b:t2gloss:generate", keys)
     assert stored == {"image-model": KLEIN, "lora-use:flux2-klein-4b:t2gloss:stills": "off",
@@ -155,47 +128,13 @@ def test_the_first_per_use_switch_writes_the_old_switch_into_every_use_but_fit_a
     assert first_for_fit == {"lora-use:flux2-klein-4b:t2gloss:generate": "on", "lora-use:flux2-klein-4b:t2gloss:stills": "on"}
 
 
-# --- the steps follow the fast LoRA applied ----------------------------------------------------------------------------
+# --- the sampling ------------------------------------------------------------------------------------------------------
 
 
-def test_sampling_per_combination_cites_its_source() -> None:
-    full = recipe.sampling("qwen-image-edit")
-    assert (full["steps"], full["true_cfg"], full["negative"], full["scheduler"]) == (40, 4.0, " ", None)
-    assert "Qwen-Image-Edit-2511 model card" in full["source"] and "true_cfg_scale 4.0" in full["source"]
-    eight = recipe.sampling("qwen-image-edit", 8)
-    assert (eight["steps"], eight["true_cfg"], eight["negative"]) == (8, 1.0, None)
-    assert eight["scheduler"] == recipe.LIGHTNING_SCHEDULER and "Qwen-Image-Lightning" in eight["source"]
-    assert recipe.sampling("qwen-image-edit", 4)["steps"] == 4
+def test_sampling_cites_its_source() -> None:
     klein = recipe.sampling("flux2-klein")
     assert (klein["steps"], klein["guidance"], klein["true_cfg"], klein["scheduler"]) == (4, 1.0, None, None)
-
-
-@pytest.mark.parametrize("prefs, steps, true_cfg, negative, scheduler, fast", [
-    ({}, 8, 1.0, None, recipe.LIGHTNING_SCHEDULER, L8),
-    ({"lora-use:qwen-image-edit-2511:" + L8 + ":fit": "off"}, 4, 1.0, None, recipe.LIGHTNING_SCHEDULER, L4),
-    ({"lora-use:qwen-image-edit-2511:" + L8 + ":fit": "off", "lora-use:qwen-image-edit-2511:" + L4 + ":fit": "off"},
-     40, 4.0, " ", None, None),
-])  # fmt: skip
-def test_a_fit_job_with_qwen_takes_the_steps_of_the_lightning_lora_applied(tmp_path, prefs, steps, true_cfg, negative,
-                                                                         scheduler, fast) -> None:  # fmt: skip
-    seen = []
-    runner, _ = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "lightning": True},
-                        prefs={picks.PREFERENCE_KEY: prefs})  # fmt: skip
-    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
-    _wait(runner)
-    job = seen[0].job
-    (view,) = job["views"]
-    assert (view["steps"], view["true_cfg"], view["negative"], job["scheduler"]) == (steps, true_cfg, negative, scheduler)
-    assert [x["id"] for x in job["loras"]] == ([fast] if fast else [])
-    _, record = runner.take(runner.view()["result"]["job_id"], SIZE)
-    assert (record["steps"], record["true_cfg"], record["use"]) == (steps, true_cfg, "fit")
-    assert [x["id"] for x in record["loras"]] == ([fast] if fast else []) and all(x["use"] == "fit" for x in record["loras"])
-    skipped = {x["id"]: x["reason"] for x in record["loras_skipped"]}
-    if fast is None:
-        assert skipped[L8] == skipped[L4] == "switched off for Fit"
-        assert record["scheduler_from"] == "the model folder" and "model card" in record["sampling_source"]
-    else:
-        assert record["scheduler_from"] == "fast-sampling LoRA (Lightning)"
+    assert "FLUX.2-klein-4B model card" in klein["source"] and klein["scheduler_from"] == "the model folder"
 
 
 # --- hold stills: LoRAs fused, and fused again when the switches change ---------------------------------------------
@@ -206,7 +145,7 @@ class StillsRig(KleinRig):
 
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
-        self.found = installed(tmp_path / "m", qwen=False)
+        self.found = installed(tmp_path / "m")
         self.prefs: dict[str, str] = {}
         self.maker._scan = lambda s: self.found
         self.maker._picks = lambda: dict(self.prefs)
@@ -300,24 +239,19 @@ def test_the_resident_driver_refuses_a_job_whose_loras_differ_from_its_fusion(tm
 # --- Settings > Models: a compact row of switches per LoRA ------------------------------------------------------------
 
 
-def test_settings_shows_each_image_lora_with_a_switch_per_use_and_disables_what_its_model_cannot_serve(tmp_path) -> None:
+def test_settings_shows_each_image_lora_with_a_switch_per_use(tmp_path) -> None:
     from i_am_the_director_now.application import models_in_use as miu
 
     found = installed(tmp_path)
     per_use = miu.uses_chosen(found, {}, stills=True)
     rows = {c["id"]: c for c in miu.image_lora_components(found, per_use, {})}
     t2gloss = {u["use"]: u for u in rows["lora-on:flux2-klein-4b:t2gloss"]["uses"]}
-    assert {k: (u["on"], u["available"], u["in_use"]) for k, u in t2gloss.items()} == {
-        "generate": (True, True, True), "fit": (False, True, False), "stills": (True, True, True)}  # fmt: skip
+    assert {k: (u["on"], u["in_use"]) for k, u in t2gloss.items()} == {
+        "generate": (True, True), "fit": (False, False), "stills": (True, True)}  # fmt: skip
+    assert "available" not in t2gloss["fit"]  # W52: every use's model can take every LoRA
     assert t2gloss["fit"]["default_why"].startswith("Fit keeps the photo's look") and t2gloss["fit"]["set"] is False
     assert t2gloss["stills"]["applies_to"] == "the next held direction" and t2gloss["fit"]["key"] == "lora-use:flux2-klein-4b:t2gloss:fit"
-    angles = {u["use"]: u for u in rows["lora-on:qwen-image-edit-2511:multiple-angles"]["uses"]}
-    assert angles["stills"]["available"] is False and angles["stills"]["reason"] == detect.NOT_SERVED["stills"]
-    assert angles["generate"]["available"] is False and "Qwen-Image-Edit only edits" in angles["generate"]["reason"]
-    assert angles["fit"]["on"] is False and not any(u["in_use"] for u in angles.values())
-    fast = {u["use"]: u for u in rows["lora-on:qwen-image-edit-2511:" + L8]["uses"]}
-    assert fast["fit"]["in_use"] is True and set(fast) == {"generate", "fit", "stills"}
-    assert rows["lora-on:qwen-image-edit-2511:" + L8]["switch"] is None  # the single switch is gone for image LoRAs
+    assert rows["lora-on:flux2-klein-4b:t2gloss"]["switch"] is None  # the single switch is gone for image LoRAs
     assert miu.applies_to("lora-use:flux2-klein-4b:t2gloss:fit") == "the next starting image (Fit)"
 
 

@@ -83,7 +83,7 @@ describe("models in use", () => {
       ...component,
       role: "camera-angle",
       strength: 0.9,
-      switch: { key: "lora-on:qwen-image-edit-2511:angles", on: true, default_on: true, set: false, applies_to: "x" },
+      switch: { key: "lora-on:flux2-klein-4b:angles", on: true, default_on: true, set: false, applies_to: "x" },
     };
     expect(loraDetails(lora)).toBe("role camera-angle · strength 0.9");
     expect(switchLabel(lora)).toBe("on"); // W39: no "(default)"
@@ -91,7 +91,7 @@ describe("models in use", () => {
     expect(switchLabel(component)).toBe("");
   });
 
-  it("labels an image LoRA's switch per use: default, set, earlier switch, not available", () => {
+  it("labels an image LoRA's switch per use: default, set, earlier switch, a note", () => {
     const fit: LoraUse = {
       use: "fit",
       label: "Fit",
@@ -101,8 +101,6 @@ describe("models in use", () => {
       default_why: "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit",
       set: false,
       carried: false,
-      available: true,
-      reason: null,
       in_use: false,
       note: null,
       applies_to: "the next starting image (Fit)",
@@ -110,16 +108,12 @@ describe("models in use", () => {
     expect(useStateLabel(fit)).toBe("off"); // W39: no "(default)"
     expect(useStateLabel({ ...fit, on: true, set: true })).toBe("on");
     expect(useStateLabel({ ...fit, on: true, carried: true })).toBe("on (earlier switch)");
-    const stills: LoraUse = { ...fit, use: "stills", label: "Keyframe edits", available: false, reason: "klein only" };
-    expect(useStateLabel(stills)).toBe("n/a");
-    expect(useTitle(stills)).toBe("Keyframe edits: not available: klein only");
     expect(useTitle(fit)).toBe(
       "Fit: default off: Fit keeps the photo's look, so a LoRA that changes the look is off for Fit. " +
         "A change applies at the next starting image (Fit).",
     );
     const generate: LoraUse = { ...fit, use: "generate", label: "Generate", on: true, note: "on, but Generate uses klein-2" };
-    expect(useNotes([fit, stills, generate, { ...generate, in_use: true }])).toEqual([
-      "Keyframe edits: not available: klein only",
+    expect(useNotes([fit, generate, { ...generate, in_use: true }])).toEqual([
       "Generate: on, but Generate uses klein-2",
     ]);
   });

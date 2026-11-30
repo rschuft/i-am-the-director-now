@@ -76,7 +76,7 @@ class FakeStills(StillsCannot):
 
     def model(self):  # noqa: ANN201
         if not self.has_model:
-            return None, stills.ONLY_QWEN
+            return None, stills.NO_KLEIN
         return detect.ImageModel("klein", stills.FAMILY, detect.DIFFUSERS, "x", "x", "Flux2KleinPipeline", None, 1, "t"), "ok"
 
     def make(self, job: stills.StillJob, *, keep_resident: bool) -> stills.StillOutcome:
@@ -362,7 +362,7 @@ def test_klein_loads_beside_the_resident_worker_when_the_floor_survives_its_meas
     assert host.value.figures == {"host_avail_gib": avail, "host_need_gib": 9.0, "was_resident": False}
 
 
-def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path, caplog) -> None:
+def test_klein_is_not_loaded_without_room_and_without_klein_no_edit_is_made(tmp_path, caplog) -> None:
     caplog.set_level("INFO", logger="i_am_the_director_now.imagegen.still")
     rig = KleinRig(tmp_path, avail=8.0)  # below 6 + KLEIN_HOST_LOAD_GIB (post-S13 W1: 9.0)
     with pytest.raises(stills.StillUnavailable) as host:
@@ -387,11 +387,11 @@ def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path, caplo
     with pytest.raises(stills.StillFailed, match="out of memory"):
         rig.maker.make(rig.job(), keep_resident=True)
     assert not rig.children[2].alive
-    qwen = KleinRig(tmp_path, families=("qwen-image-edit",))
+    none = KleinRig(tmp_path, families=())
     with pytest.raises(stills.StillUnavailable) as only:
-        qwen.maker.make(qwen.job(), keep_resident=True)
-    assert only.value.code == stills.NO_IMAGE_MODEL and str(only.value) == stills.ONLY_QWEN
-    assert qwen.maker.view()["available"] is False
+        none.maker.make(none.job(), keep_resident=True)
+    assert only.value.code == stills.NO_IMAGE_MODEL and str(only.value) == stills.NO_KLEIN
+    assert none.maker.view()["available"] is False
 
 
 # --- the API ---------------------------------------------------------------------------------------------------------

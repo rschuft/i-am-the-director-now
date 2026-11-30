@@ -540,7 +540,7 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
     """Header checks and detection of one LoRA file (``manifest``: its folder's manifest.toml values, if any).
 
     ``foreign``: names the base folder of a LoRA for another model family (checked before the LTX
-    binding, so a Qwen LoRA in ``lora\\ltx-2.5\\`` says where it belongs instead of listing unbound targets)."""
+    binding, so a FLUX.2 [klein] LoRA in ``lora\\ltx-2.5\\`` says where it belongs instead of listing unbound targets)."""
     if sniff(path) != "safetensors":
         raise LoraRejected(f"{path.name} is not a safetensors file")
     try:

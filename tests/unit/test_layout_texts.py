@@ -40,7 +40,7 @@ COMMANDS = ("python", "bootstrap", "--bundle", "hf auth", ".venv", "restart the 
 
 
 def test_the_missing_image_models_say_the_app_downloads_them() -> None:
-    for text in (start_jobs.NO_IMAGE_MODEL, start_jobs.NO_TEXT_TO_IMAGE, still.NO_KLEIN, still.ONLY_QWEN):
+    for text in (start_jobs.NO_IMAGE_MODEL, still.NO_KLEIN):
         assert not RETIRED.search(text), text
         assert "download" in text and not any(c in text for c in COMMANDS), text
     for text in (start_jobs.NO_IMAGE_MODEL,):  # the Owner's own image model has a place too

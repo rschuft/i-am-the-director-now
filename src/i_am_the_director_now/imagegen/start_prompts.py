@@ -3,7 +3,7 @@
 The words live in ``config/guidance/tasks/``:
 
 * ``start-fit.md`` - the edit prompt that fills a fitted photo's empty margins. Placeholders: ``{image}`` (the photo on
-  its canvas, in the model's own words: "image 1" for FLUX.2 [klein], "Picture 1" for Qwen-Image-Edit) and
+  its canvas, in the model's own words: "image 1" for FLUX.2 [klein]) and
   ``{sides}`` (where the margins are: "left and right" or "top and bottom").
 * ``start-generate.md`` - the prompt that makes a starting image. Placeholders: ``{text}`` (what the user typed),
   ``{photos}`` (the actors' pictures, e.g. "image 1 and image 2") and ``{cast}`` (who is in which picture, e.g.
