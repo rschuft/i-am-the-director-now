@@ -3,7 +3,8 @@
 Both images show fictional people. They were generated on 2026-11-30 (post-S13 W48b) on the maintainer's PC by the
 app's own image model through the app's own code: the starting image's *Generate* (`imagegen/start_jobs.py`,
 `StartImageRunner.start("generate", ...)`) on a scratch state root, with no cloud or hosted service. They replace two
-CC0 photographs of real people that earlier commits used (the history keeps those).
+CC0 photographs of real people that earlier commits used; the history rewrite of 2026-11-30 (W50) removed those
+photographs from every commit, so the history no longer holds them.
 
 | | |
 |---|---|
