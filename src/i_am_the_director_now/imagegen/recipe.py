@@ -50,33 +50,29 @@ OUTPAINT_SOURCE = ("fal/flux-2-klein-4B-outpaint-lora model card (README.md, b11
 
 def sampling(family: str) -> dict[str, Any]:
     """A job's sampling settings: the family's recipe (:data:`FAMILY_RECIPES`, :data:`FULL_STEP_SOURCES`) with the
-    model folder's scheduler. ``true_cfg``, ``negative`` and ``scheduler`` are always None: the image child reads none
-    of them (W52 removed the family and the LoRAs that set them), and they stay in the job file so that a klein
-    request is byte for byte the earlier one."""
+    model folder's scheduler."""
     recipe = FAMILY_RECIPES[family]
-    return {"steps": recipe.steps, "true_cfg": None, "guidance": recipe.guidance, "negative": None,
-            "scheduler": None, "scheduler_from": "the model folder", "source": FULL_STEP_SOURCES[family]}  # fmt: skip
+    return {"steps": recipe.steps, "guidance": recipe.guidance, "scheduler_from": "the model folder",
+            "source": FULL_STEP_SOURCES[family]}  # fmt: skip
 
 
 def job_loras(chosen: Any) -> list[dict[str, object]]:
     """The driver job's LoRAs of a ``detect.Chosen`` (one place for the starting images and the keyframe edits): its
     LoRAs of no known role at :data:`EXTRA_LORA_STRENGTH`, its outpaint LoRA (Fit's outpaint path) at
-    :data:`OUTPAINT_LORA_STRENGTH` (an ``image-model.toml`` strength wins), each with the use it was chosen for.
-    ``steps`` is always None (kept in the job file, like :func:`sampling`'s None keys)."""
+    :data:`OUTPAINT_LORA_STRENGTH` (an ``image-model.toml`` strength wins), each with the use it was chosen for."""
     out: list[dict[str, object]] = []
     for item, role_strength in (*((x, EXTRA_LORA_STRENGTH) for x in chosen.extra),
                                 (getattr(chosen, "outpaint", None), OUTPAINT_LORA_STRENGTH)):  # fmt: skip
         if item is not None:
             strength = item.strength if item.strength is not None else role_strength
             out.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength, "alpha": item.alpha,
-                        "steps": None, "sha256": item.sha256, "revision": item.revision,
-                        "use": chosen.use})  # fmt: skip
+                        "sha256": item.sha256, "revision": item.revision, "use": chosen.use})  # fmt: skip
     return out
 
 
 def lora_record(loras: Sequence[dict[str, object]]) -> list[dict[str, object]]:
     """What a record keeps of the job's LoRAs (with the use each was applied for)."""
-    return [{k: x.get(k) for k in ("id", "role", "strength", "steps", "sha256", "revision", "use")} for x in loras]
+    return [{k: x.get(k) for k in ("id", "role", "strength", "sha256", "revision", "use")} for x in loras]
 
 
 def skipped_record(chosen: Any) -> list[dict[str, str]]:

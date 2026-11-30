@@ -279,8 +279,8 @@ def plan(reference: str, clause: str, seed: int, width: int, height: int, output
     w, h = edit_size(width, height)
     return {"kind": "end_still", "seed": int(seed) % 2**63, "prompt": edit_prompt(clause, template), "width": w,
             "height": h,
-            "steps": sample["steps"], "true_cfg": sample["true_cfg"], "guidance": sample["guidance"],
-            "negative": sample["negative"], "images": [reference], "output": output}  # fmt: skip
+            "steps": sample["steps"], "guidance": sample["guidance"], "images": [reference],
+            "output": output}  # fmt: skip
 
 
 def lora_host_gib(loras: list[dict[str, Any]]) -> float:
@@ -349,9 +349,8 @@ def card_total_gib() -> float | None:
 def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[detect.Chosen | None, str]:
     """The first klein found (override models first; the image-model pick is the starting images') and its
     LoRAs on for the use *Keyframe edits* (``detect.STILLS``), or None and why there is none."""
-    klein = replace(found, models=tuple(m for m in found.models if m.family == FAMILY))
     picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
-    chosen = klein.choose((FAMILY,), picks, detect.STILLS)
+    chosen = found.choose(picks, detect.STILLS)
     if chosen is not None:
         return chosen, f"{detect.FAMILIES[FAMILY].label} ({chosen.model.id}) makes the keyframe edits."
     return None, NO_KLEIN
@@ -585,7 +584,7 @@ class KleinStills:
             _log.info("klein not loaded: host RAM %.1f GiB available, %.1f GiB needed", avail, need)
             raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures)
         work_dir.mkdir(parents=True, exist_ok=True)
-        body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "scheduler": sample["scheduler"], "views": views,
+        body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "views": views,
                 "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
                 "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB,
                         **({"vram_cap_gib": cap} if (cap := vram_cap.cap_gib()) is not None else {})},
@@ -644,7 +643,7 @@ class KleinStills:
                                round(time.perf_counter() - started, 2),
                                {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
                                figures, recipe.lora_record(loras), recipe.skipped_record(chosen),
-                               {k: sample[k] for k in ("steps", "guidance", "true_cfg", "source")})  # fmt: skip
+                               {k: sample[k] for k in ("steps", "guidance", "source")})  # fmt: skip
         self.last = {"residency": residency, "wall_s": outcome.wall_s, "load_s": outcome.load_s,
                      "seconds": outcome.seconds, **figures}  # fmt: skip
         return outcome

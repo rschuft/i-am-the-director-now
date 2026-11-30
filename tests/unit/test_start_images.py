@@ -777,7 +777,7 @@ def test_the_drivers_render_names_an_out_of_memory_failure(tmp_path, monkeypatch
         def __init__(self, job, events) -> None:  # noqa: ANN001
             raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB")
 
-    monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
+    monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
     monkeypatch.setattr(driver, "cap_vram", lambda headroom: {"vram_total_gib": 15.99, "vram_cap_gib": 13.99})
     monkeypatch.setattr(driver, "card_free", lambda cap: (30.0, 31.84))  # W51: room for it whole (no torch call)

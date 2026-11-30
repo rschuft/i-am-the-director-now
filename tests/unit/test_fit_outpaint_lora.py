@@ -90,7 +90,7 @@ def test_the_outpaint_lora_is_never_on_for_any_use_whatever_the_switches_say(tmp
     for use in detect.USES:
         assert detect.default_use(x, use) == (False, detect.OUTPAINT_WHY)
         assert found.use_on({}, x, use) is False and found.use_on(every_switch, x, use) is False
-    generate = found.choose(("flux2-klein",), every_switch, detect.GENERATE)
+    generate = found.choose(every_switch, detect.GENERATE)
     assert "outpaint" not in [y.id for y in generate.applied]
     assert dict(generate.skipped)["outpaint"] == detect.OUTPAINT_WHY
     assert found.outpaint_loras(generate.model) == [x]
@@ -112,7 +112,7 @@ def test_no_job_but_fits_outpaint_ever_takes_it(tmp_path) -> None:
     assert green.model.id == KLEIN and [y.id for y in green.applied] == ["outpaint"]  # t2gloss: Fit's default, off
     assert dict(green.skipped)["t2gloss"].startswith("off for Fit by default")
     assert recipe.lora_record(recipe.job_loras(green)) == [
-        {"id": "outpaint", "role": "outpaint", "strength": 1.1, "steps": None, "sha256": fakes.OUTPAINT_LFS_SHA,
+        {"id": "outpaint", "role": "outpaint", "strength": 1.1, "sha256": fakes.OUTPAINT_LFS_SHA,
          "revision": "b11770ac6a3cf9325dcf81742c12b1c4e257880f", "use": "fit"}]  # fmt: skip
 
 
@@ -280,7 +280,7 @@ def test_fits_outpaint_on_the_green_path_fuses_only_the_outpaint_lora_and_blends
     assert len(job["views"]) == len(plan) == passes
     for index, (v, p) in enumerate(zip(job["views"], plan)):
         assert v["prompt"] == "Fill the green spaces according to the image" and v["steps"] == 4
-        assert v["guidance"] == 1.0 and v["true_cfg"] is None and v["negative"] is None and v["seed"] == view["last"]["seed"]
+        assert v["guidance"] == 1.0 and "true_cfg" not in v and "negative" not in v and v["seed"] == view["last"]["seed"]
         assert (v["width"], v["height"]) == p.canvas and v["canvas"]["box"] == list(p.canvas_box())
         assert v["canvas"]["fill"] == list(GREEN) and v["images"] == []
         source = str(Path(runner.root) / view["last"]["job_id"] / "source.png") if index == 0 else job["views"][index - 1]["output"]

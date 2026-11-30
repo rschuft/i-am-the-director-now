@@ -133,7 +133,7 @@ def test_the_first_per_use_switch_writes_the_old_switch_into_every_use_but_fit_a
 
 def test_sampling_cites_its_source() -> None:
     klein = recipe.sampling("flux2-klein")
-    assert (klein["steps"], klein["guidance"], klein["true_cfg"], klein["scheduler"]) == (4, 1.0, None, None)
+    assert (klein["steps"], klein["guidance"]) == (4, 1.0)
     assert "FLUX.2-klein-4B model card" in klein["source"] and klein["scheduler_from"] == "the model folder"
 
 
@@ -210,7 +210,7 @@ def test_the_resident_driver_refuses_a_job_whose_loras_differ_from_its_fusion(tm
             self.fused = len(job["loras"]) * 3
 
     gib = 2**30
-    monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
+    monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
     import torch

@@ -39,7 +39,7 @@ the child. The keyframe edits' resident klein (``imagegen/still.py``) is not use
 during a held scene, and a starting image's job holds the GPU alone.
 
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the user's image-model pick when it
-is installed, else the first found (:data:`detect.FAMILY_ORDER`). Without a usable model the mode is unavailable, with
+is installed, else the first found (``detect.ImageModels.ranked_models``). Without a usable model the mode is unavailable, with
 the reason. Each mode takes the model's LoRAs that are on for it (``detect.default_use``: by default Fit takes no LoRA
 that changes the look; Generate takes the user's own LoRAs), at the family's recipe (``recipe.sampling``). The record
 lists each LoRA applied and each one skipped, why.
@@ -119,7 +119,6 @@ FIT_GREEN_MAX_MARGIN: float | None = None
 # "global" or "lowfreq"); set by F3b's predeclared rule.
 FIT_GREEN_TONE: str | None = start_compose.GLOBAL
 FIT_GREEN_BLEND_PX = 64
-GREEN_FAMILY = "flux2-klein"
 _UNSET: Any = object()
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
@@ -257,12 +256,12 @@ def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Cho
     """What Fit's green-border outpaint uses, or None when no FLUX.2 [klein] model with an outpaint LoRA is
     installed: the user's picked image model when it is such a klein model, else the first found; its LoRAs that are
     on for Fit (``detect.default_use``: by default none of the look-changing ones) and its first outpaint LoRA."""
-    able = [m for m in found.ranked_models((GREEN_FAMILY,)) if m.family == GREEN_FAMILY and found.outpaint_loras(m)]
+    able = [m for m in found.ranked_models() if found.outpaint_loras(m)]
     if not able:
         return None
     wanted = picks.get(detect.IMAGE_MODEL_PICK)
     model = next((m for m in able if m.id == wanted), able[0])
-    chosen = found.choose((GREEN_FAMILY,), {**picks, detect.IMAGE_MODEL_PICK: model.id}, detect.FIT)
+    chosen = found.choose({**picks, detect.IMAGE_MODEL_PICK: model.id}, detect.FIT)
     if chosen is None or chosen.model.id != model.id:
         return None
     lora = detect.with_app_strength(found.outpaint_loras(model)[0], picks)  # W12: a strength set in the app wins
@@ -287,7 +286,7 @@ def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
                 return chosen, list(chosen.notes), None
     elif mode != GENERATE:
         raise ValueError(mode)
-    chosen = found.choose(detect.FAMILY_ORDER, picks, detect.FIT if mode == FIT else detect.GENERATE)
+    chosen = found.choose(picks, detect.FIT if mode == FIT else detect.GENERATE)
     return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
 
 
@@ -386,7 +385,7 @@ class StartImageRunner:
                 return ()
             if self.fit_green:
                 if green_choice(found, picks) is None:
-                    if not found.ranked_models((GREEN_FAMILY,)):
+                    if not found.models:
                         names.append(KLEIN_MODEL)
                     names.append(OUTPAINT_MODEL)  # counted only when its file is missing
             elif choose_for(found, FIT, picks, False)[0] is None:
@@ -742,7 +741,7 @@ class StartImageRunner:
         fam = recipe.FAMILY_RECIPES[model.family]
         loras = recipe.job_loras(chosen)  # the LoRAs on for this mode
         sample = recipe.sampling(model.family)
-        steps, true_cfg, negative = sample["steps"], sample["true_cfg"], sample["negative"]
+        steps = sample["steps"]
         library = start_prompts.library_for(self.settings)
         width, height = live.size
         ew, eh = edit_size(width, height)
@@ -778,7 +777,7 @@ class StartImageRunner:
             prompt = start_prompts.generate_prompt(template, fam.picture_word, live.text or "", names)
         seed = seed_for(live.mode, live.attempt)
         view = {"kind": live.mode, "seed": seed, "prompt": prompt, "width": ew, "height": eh, "steps": steps,
-                "true_cfg": true_cfg, "guidance": fam.guidance, "negative": negative, "images": images,
+                "guidance": fam.guidance, "images": images,
                 "output": str(live.folder / f"model-{live.mode}.png")}  # fmt: skip
         views = [view]
         if green:  # one view per pass; each pass's canvas is built by the driver from the photo or the previous output
@@ -787,7 +786,7 @@ class StartImageRunner:
                 last = index == len(passes) - 1
                 cw, ch = step.canvas
                 views.append({**view, "kind": f"{live.mode}-pass{index + 1}" if len(passes) > 1 else live.mode,
-                              "width": cw, "height": ch, "images": [], "negative": None,
+                              "width": cw, "height": ch, "images": [],
                               "canvas": {"source": previous, "size": [cw, ch], "box": list(step.canvas_box()),
                                          "fill": list(recipe.OUTPAINT_FILL),
                                          "save": str(live.folder / f"canvas-{index + 1}.png")},
@@ -796,10 +795,10 @@ class StartImageRunner:
                 previous = views[-1]["output"]
             live.steps = steps * len(passes)
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
-               "scheduler": sample["scheduler"], "scheduler_from": sample["scheduler_from"],
+               "scheduler_from": sample["scheduler_from"],
                "headroom_gib": jobs.HEADROOM_GIB, "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
-                          "true_cfg": true_cfg, "guidance": fam.guidance, "sampling_source": sample["source"]},
+                          "guidance": fam.guidance, "sampling_source": sample["source"]},
                "prompts": None if template is None else template.to_json(), "selection_notes": list(notes)}  # fmt: skip
         if (cap := vram_cap.cap_gib()) is not None:  # W51: the measurement-only cap reaches Generate and Fit too
             job["vram_cap_gib"] = cap
@@ -812,9 +811,8 @@ class StartImageRunner:
             "scheduler_from": sample["scheduler_from"], "sampling_source": sample["source"],
             "seed": seed, "attempt": live.attempt, "prompt": prompt,
             "prompt_files": None if template is None else template.to_json()["files"],
-            "prompt_errors": [] if template is None else list(template.errors), "steps": steps, "true_cfg": true_cfg,
-            "guidance": fam.guidance,
-            "negative": negative, "edit_size": [ew, eh], "selection_notes": list(notes),
+            "prompt_errors": [] if template is None else list(template.errors), "steps": steps,
+            "guidance": fam.guidance, "edit_size": [ew, eh], "selection_notes": list(notes),
         })  # fmt: skip
         if green:
             assert live.fit is not None

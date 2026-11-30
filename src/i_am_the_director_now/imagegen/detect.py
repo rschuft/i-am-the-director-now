@@ -96,8 +96,6 @@ LTX_LORA_MARKERS = (".attn1.", ".attn2.", "audio_attn", "audio_ff", "video_to_au
 GENERATE, FIT, STILLS = "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
 USES = (GENERATE, FIT, STILLS)
 USE_LABELS = {GENERATE: "Generate", FIT: "Fit", STILLS: "End pictures"}  # W41: the use key stays "stills"
-# The image families in "first found" order when nothing is picked (every use's).
-FAMILY_ORDER = ("flux2-klein",)
 # The uses the old single switch is NOT carried to (read or written): Fit keeps its
 # default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.
 NOT_CARRIED = frozenset({FIT})
@@ -249,14 +247,9 @@ class ImageModels:
         return {"root": self.root, "models": [m.to_json() for m in self.models], "loras": [x.to_json() for x in self.loras],
                 "rejected": [r.to_json() for r in self.rejected], "note": self.note}  # fmt: skip
 
-    def ranked_models(self, order: Iterable[str]) -> list[ImageModel]:
-        """The usable models in "first found" order: override models first, then the families in
-        ``order`` (the recipe's preference), then any other, each family's models in case-insensitive name order."""
-        order = list(order)
-        ranked = order + sorted(f for f in FAMILIES if f not in order)
-        return sorted(self.models, key=lambda m: (m.source != layout.OVERRIDE,
-                                                  ranked.index(m.family) if m.family in ranked else len(ranked),
-                                                  m.id.lower(), m.id))  # fmt: skip
+    def ranked_models(self) -> list[ImageModel]:
+        """The usable models in "first found" order: override models first, then case-insensitive name order."""
+        return sorted(self.models, key=lambda m: (m.source != layout.OVERRIDE, m.id.lower(), m.id))
 
     @staticmethod
     def switched(picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> tuple[bool | None, str | None]:
@@ -305,16 +298,15 @@ class ImageModels:
         found = [x for x in self.loras_of(model) if x.role == OUTPAINT]
         return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
 
-    def choose(self, order: Iterable[str], picks: Mapping[str, str] | None = None,
-               use: str = FIT) -> Chosen | None:  # fmt: skip
-        """What a job of ``use`` uses (Fit by default): the first installed family in ``order``
-        (then any) and the model's LoRAs of no known role, each only when it is on for ``use``
+    def choose(self, picks: Mapping[str, str] | None = None, use: str = FIT) -> Chosen | None:
+        """What a job of ``use`` uses (Fit by default): the first model found (:meth:`ranked_models`) and the
+        model's LoRAs of no known role, each only when it is on for ``use``
         (:meth:`use_on`); every other LoRA of the model is in ``skipped`` with the reason.
 
         ``picks`` (``models/picks.py``): the user's image model (``image-model``) replaces the first found while it is
         installed and usable; a pick that is gone falls back to the first found, with a note."""
         picks = picks or {}
-        ranked = self.ranked_models(order)
+        ranked = self.ranked_models()
         if not ranked:
             return None
         notes: list[str] = []
@@ -926,7 +918,6 @@ def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_ro
             groups.append([*layer.loras, *layer.loose])
     owner: dict[tuple[str, str], tuple[int, ImageLora]] = {}
     loras: list[ImageLora] = []
-    by_id = {m.id.lower(): m for m in models}
     for g, group in enumerate(groups):
         for x in group:
             key = _lora_key(x)
@@ -939,17 +930,6 @@ def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_ro
                 rejected.append(Rejected(x.id, why, x.where, REPLACED))
                 continue
             owner.setdefault(key, (g, x))
-            model = by_id.get(x.model.lower())
-            family = model.family if model is not None else (layout.BASES[x.model].family if x.model in layout.BASES
-                                                             else None)  # fmt: skip
-            if family is not None and family != x.family and family != LTX_FAMILY:
-                other = layout.base_for_family(x.family)
-                label = model.id if model is not None else layout.BASES[x.model].label
-                dest = layout.image_lora_destination(models_root, other, x.id.split("/")[0]) if models_root and other \
-                    else f"image\\{other}\\lora\\"  # fmt: skip
-                rejected.append(Rejected(x.id, f"{Path(x.path).name} is a {FAMILIES[x.family].label} LoRA, but this "
-                                               f"folder is for {label}: it is not used (it belongs in {dest})", x.where))  # fmt: skip
-                continue
             loras.append(x)
     if note is None and not models:
         note = "no usable image model is installed"

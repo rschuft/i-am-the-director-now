@@ -40,8 +40,8 @@ from i_am_the_director_now.application.runtime_ports import CastCannot
 
 from . import imagegen_fakes as fakes
 from . import test_model_overrides as tmo
-from .test_api import BASE, REPO, BundleMedia, Rig
-from .test_lora_slot import CONNECTOR_CONFIG, GOOD, TRANSFORMER, add_lora
+from .test_api import BASE, REPO, Rig
+from .test_lora_slot import CONNECTOR_CONFIG, TRANSFORMER, add_lora
 from .test_references_api import RefDirector
 from .test_scene_model import SwitchRenderer
 from .test_scene_runtime import SEED, TIMEOUT
@@ -464,11 +464,11 @@ def test_an_image_loras_strength_applies_to_the_next_image_job_with_its_own_prec
     angle = next(x for x in found.loras if x.role == detect.OTHER_ROLE)  # the klein LoRA, switched on for Fit here
     key = model_picks.strength_key(angle.base, angle.id)
     on = {detect.use_key(angle, detect.FIT): "on"}
-    chosen = found.choose(detect.FAMILY_ORDER, on, detect.FIT)
+    chosen = found.choose(on, detect.FIT)
     role = image_recipe.EXTRA_LORA_STRENGTH
     expected = angle.strength if angle.strength is not None else role
     assert {x["id"]: x["strength"] for x in image_recipe.job_loras(chosen)}[angle.id] == expected
-    chosen = found.choose(detect.FAMILY_ORDER, {**on, key: "0.35"}, detect.FIT)
+    chosen = found.choose({**on, key: "0.35"}, detect.FIT)
     assert {x["id"]: x["strength"] for x in image_recipe.job_loras(chosen)}[angle.id] == 0.35
     picks = {model_picks.PREFERENCE_KEY: {key: "0.35", model_picks.strength_key(LTX, "look"): "1.5"}}
     from i_am_the_director_now.imagegen.jobs import image_picks

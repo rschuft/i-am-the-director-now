@@ -526,7 +526,7 @@ def check_image_models(ctx: Context) -> Check:
     name = "models.image"
     models = layout.models_root(ctx.settings)
     where = layout.image_root(layout.overrides_root(models))
-    chosen = found.choose(detect.FAMILY_ORDER)
+    chosen = found.choose()
     refused = [r for r in found.rejected if r.state != detect.REPLACED]
     if chosen is None:
         detail = ("no usable image-edit model: the app downloads FLUX.2 [klein] 4B, after asking, when Generate, Fit's "

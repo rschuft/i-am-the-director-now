@@ -355,14 +355,11 @@ class Flux2Klein:
         return out.images[0]
 
 
-RUNNERS = {"flux2-klein": Flux2Klein}
-
-
 def runner_for(job: dict[str, Any], events: Events, mode: str) -> Any:
-    """The job's family runner, offloaded when ``mode`` is :data:`OFFLOAD`."""
+    """The job's runner, offloaded when ``mode`` is :data:`OFFLOAD`."""
     if mode == OFFLOAD:
-        return RUNNERS[job["family"]](job, events, offload=True)
-    return RUNNERS[job["family"]](job, events)
+        return Flux2Klein(job, events, offload=True)
+    return Flux2Klein(job, events)
 
 
 def host_short(job: dict[str, Any]) -> dict[str, float] | None:

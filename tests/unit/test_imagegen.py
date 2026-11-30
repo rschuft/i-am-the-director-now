@@ -8,8 +8,6 @@ from __future__ import annotations
 import importlib.util
 
 import sys
-import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -34,15 +32,15 @@ def test_detects_the_family_and_its_loras_with_their_revisions(tmp_path) -> None
     assert (lora.id, lora.family, lora.role, lora.rank, lora.alpha, lora.sha256) == (
         "style", "flux2-klein", detect.OTHER_ROLE, 2, None, fakes.LFS_SHA)
     assert found.rejected == ()
-    chosen = found.choose(detect.FAMILY_ORDER)
+    chosen = found.choose()
     assert (chosen.model.id, chosen.extra) == ("flux2-klein-4b", ())  # Fit: the user's LoRA is off by default
-    assert detect.FAMILY_ORDER == ("flux2-klein",) and list(detect.FAMILIES) == ["flux2-klein"]
+    assert list(detect.FAMILIES) == ["flux2-klein"]
     assert "style" in detect.summary(found)
     assert not hasattr(detect, "CAMERA_ANGLES") and detect.USES == (detect.GENERATE, detect.FIT, detect.STILLS)
 
 
 def test_an_empty_or_absent_slot_offers_nothing(tmp_path) -> None:
-    assert detect.scan(tmp_path / "image").choose(detect.FAMILY_ORDER) is None
+    assert detect.scan(tmp_path / "image").choose() is None
     (tmp_path / "image").mkdir()
     found = detect.scan(tmp_path / "image")
     assert found.models == () and found.note == "no usable image model is installed"
@@ -125,13 +123,38 @@ def test_a_step_count_in_a_loras_name_or_header_gives_it_no_role_and_a_manifest_
     assert "unknown key(s) steps" in {r.id: r.reason for r in found.rejected}["manifest"]
 
 
-def test_the_klein_recipe_keeps_the_job_files_keys() -> None:
-    """The keys the image child reads none of stay None in the job file, so a klein request is byte for byte the
-    earlier one (W52)."""
-    assert recipe.sampling("flux2-klein") == {
-        "steps": 4, "true_cfg": None, "guidance": 1.0, "negative": None, "scheduler": None,
-        "scheduler_from": "the model folder", "source": recipe.FULL_STEP_SOURCES["flux2-klein"]}  # fmt: skip
-    assert list(recipe.FAMILY_RECIPES) == ["flux2-klein"]
+def test_the_klein_job_files_have_exactly_their_keys(tmp_path) -> None:
+    """W52b: a Generate, a Fit (both paths) and a keyframe edit job file carry exactly the keys below; the ones the image
+    child never read (true CFG, a negative prompt, a scheduler config, a LoRA's step count) are gone."""
+    from i_am_the_director_now.imagegen import start_jobs
+    from i_am_the_director_now.imagegen import still as stills
+
+    from .test_end_hold import KleinRig, _ok
+    from .test_start_images import SIZE, _photo, _runner, _wait
+
+    job_keys = {"family", "model", "loras", "views", "scheduler_from", "headroom_gib", "use", "loras_skipped", "recipe",
+                "prompts", "selection_notes"}  # fmt: skip
+    view_keys = {"kind", "seed", "prompt", "width", "height", "steps", "guidance", "images", "output"}
+    lora_keys = {"id", "role", "path", "strength", "alpha", "sha256", "revision", "use"}
+    seen = []
+    runner, _ = _runner(tmp_path, seen=seen, slot_kw={"lora": True})  # a klein LoRA, on for Generate
+    runner.start(start_jobs.GENERATE, size=SIZE, text="a lake")
+    _wait(runner)
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=_photo(tmp_path / "tall.png"))
+    _wait(runner)
+    generate, fit = seen[0].job, seen[1].job
+    assert set(generate) == set(fit) == job_keys and generate["loras"] and set(generate["loras"][0]) == lora_keys
+    assert set(generate["views"][0]) == set(fit["views"][0]) == view_keys and generate["views"][0]["steps"] == 4
+    assert set(generate["recipe"]) == {"id", "mode", "family", "steps", "guidance", "sampling_source"}
+    assert recipe.sampling("flux2-klein") == {"steps": 4, "guidance": 1.0, "scheduler_from": "the model folder",
+                                              "source": recipe.FULL_STEP_SOURCES["flux2-klein"]}  # fmt: skip
+    rig = KleinRig(tmp_path / "k")
+    rig.results.put(_ok(13.3))
+    rig.maker.make(rig.job(), keep_resident=True)
+    edit = rig.children[0].jobs[0]
+    assert set(edit) == {"family", "model", "loras", "views", "use", "loras_skipped", "fit", "recipe"}
+    assert set(edit["views"][0]) == view_keys and edit["views"][0]["kind"] == "end_still"
+    assert stills.recipe_summary()["steps"] == 4 and list(recipe.FAMILY_RECIPES) == ["flux2-klein"]
 
 
 def test_doctor_reports_the_image_models_like_loras(tmp_path) -> None:

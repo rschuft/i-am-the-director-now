@@ -354,7 +354,7 @@ class ModelsMixin:
         from i_am_the_director_now.imagegen import detect
 
         found = detect.installed(ctx.settings)
-        klein = next((m for m in found.models if m.family == "flux2-klein"), None) if self.stills is not None else None
+        klein = found.models[0] if found.models and self.stills is not None else None  # the keyframe edits' first found
         groups.append(miu.image_group(ctx, found, miu.picks_module.subset(picks, miu.is_image_key), klein))
         groups.append(miu.helper_group(ctx))
         from i_am_the_director_now.models.overrides import unknown_entries

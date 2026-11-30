@@ -11,19 +11,15 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
 import queue
 import sqlite3
-import threading
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 from PIL import Image
 
-import i_am_the_director_now.application.runtime as runtime_mod
-from i_am_the_director_now.application.runtime import SceneRuntime, SubmissionRejected
-from i_am_the_director_now.domain.types import JobSpec, Phase, RenderProfile, RevisionKind, UploadRef
+from i_am_the_director_now.application.runtime import SceneRuntime
+from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import detect
 from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.inference import recipe

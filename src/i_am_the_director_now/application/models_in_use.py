@@ -216,7 +216,7 @@ def options_for(ctx: ModelsContext, key: str, image: Any = None) -> list[str]:
 
         found = image if image is not None else detect.installed(ctx.settings)
         if key == picks_module.IMAGE_MODEL:
-            return [m.id for m in found.ranked_models(detect.FAMILY_ORDER)]
+            return [m.id for m in found.ranked_models()]
         return []
     if is_director_key(key):
         bundle = ctx.director_planned or ctx.director
@@ -1037,7 +1037,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
 
     per_use = uses_chosen(found, picks, stills_model is not None)
     # The image model the user's pick resolves to (the first found without one): the row with the image-model picker.
-    chosen = found.choose(detect.FAMILY_ORDER, dict(picks), detect.FIT)
+    chosen = found.choose(dict(picks), detect.FIT)
     components = []
     # One row per model; the keyframe edits' model (W41; the end-frame hold's before) is its own row only when it is
     # another model.
@@ -1051,7 +1051,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
         components.append(_component("image-model", "Image-edit model (starting images)", None, "none",
                                      state="not installed", notes=[found.note or "no usable image-edit model"]))  # fmt: skip
     else:
-        ranked = found.ranked_models(detect.FAMILY_ORDER)
+        ranked = found.ranked_models()
         model = chosen.model
         picker = _image_picker(picks_module.IMAGE_MODEL, [(m.id, m.where) for m in ranked], picks, model.id)
         notes = [n for n in chosen.notes if "image model" in n]

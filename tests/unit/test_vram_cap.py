@@ -88,7 +88,7 @@ def _serve(tmp_path, monkeypatch, fit: dict) -> dict:
             fractions.append("offload" if offload else "whole")
 
     fractions: list[float] = []
-    monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
+    monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
     import torch

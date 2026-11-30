@@ -71,7 +71,7 @@ def test_image_models_and_loras_are_found_in_the_new_layout_and_flagged_in_the_o
         "a-klein": r".local\models\overrides\image\a-klein"}  # fmt: skip
     assert [(x.id, x.move_to) for x in old.loras] == [
         ("angles", r".local\models\overrides\image\flux2-klein-4b\lora\angles")]
-    chosen_old = old.choose(detect.FAMILY_ORDER)
+    chosen_old = old.choose()
     (models / "overrides" / "image").mkdir(parents=True)
     for name in ("flux2-klein-4b", "a-klein"):
         (models / "image" / name).rename(models / "overrides" / "image" / name)
@@ -81,7 +81,7 @@ def test_image_models_and_loras_are_found_in_the_new_layout_and_flagged_in_the_o
     new = detect.scan_installed(models)
     assert all(m.move_to is None for m in new.models) and all(x.move_to is None for x in new.loras)
     assert [x.where for x in new.loras] == [r".local\models\overrides\image\flux2-klein-4b\lora\angles"]
-    chosen = new.choose(detect.FAMILY_ORDER)
+    chosen = new.choose()
     assert chosen.model.id == chosen_old.model.id == "a-klein"
 
 
@@ -197,11 +197,11 @@ def test_image_picks_and_their_fallback(tmp_path) -> None:
     fakes.image_slot(models, lora=False)
     fakes.diffusers_folder(models / "image", "a-klein", fakes.FLUX_INDEX, fakes.FLUX_CONFIG)
     found = detect.scan_installed(models)
-    chosen = found.choose(detect.FAMILY_ORDER)
+    chosen = found.choose()
     assert chosen.model.id == "a-klein"
-    chosen = found.choose(detect.FAMILY_ORDER, {"image-model": "flux2-klein-4b"})
+    chosen = found.choose({"image-model": "flux2-klein-4b"})
     assert chosen.model.id == "flux2-klein-4b" and chosen.notes == ()
-    chosen = found.choose(detect.FAMILY_ORDER, {"image-model": "gone"})
+    chosen = found.choose({"image-model": "gone"})
     assert chosen.model.id == "a-klein"
     assert chosen.notes == ("the picked image model gone is not usable (it is not installed any more); using "
                             "a-klein, the first found",)
@@ -229,9 +229,9 @@ def test_an_image_lora_of_no_known_role_is_off_until_switched_on(tmp_path) -> No
     fakes.klein_lora(models / "downloaded" / "image" / "flux2-klein-4b" / "lora", "style")  # role other
     found = detect.scan_installed(models)
     assert {x.id: x.role for x in found.loras} == {"style": detect.OTHER_ROLE}
-    chosen = found.choose(detect.FAMILY_ORDER, {}, detect.FIT)
+    chosen = found.choose({}, detect.FIT)
     assert chosen.extra == ()
-    chosen = found.choose(detect.FAMILY_ORDER, {"lora-use:flux2-klein-4b:style:fit": "on"}, detect.FIT)
+    chosen = found.choose({"lora-use:flux2-klein-4b:style:fit": "on"}, detect.FIT)
     assert [x.id for x in chosen.extra] == ["style"]
 
 

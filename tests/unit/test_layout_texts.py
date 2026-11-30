@@ -12,7 +12,7 @@ import ast
 import re
 from pathlib import Path
 
-from i_am_the_director_now.imagegen import detect, jobs, start_jobs, still
+from i_am_the_director_now.imagegen import detect, start_jobs, still
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import FLUX2_KLEIN, downloaded_place
 

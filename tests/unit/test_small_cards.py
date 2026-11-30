@@ -85,7 +85,7 @@ def _serve(tmp_path, monkeypatch, cap: float | None, host: float | None) -> tupl
         def __init__(self, job, events, *, offload: bool = False) -> None:  # noqa: ANN001
             built.append(OFF if offload else stills.WHOLE)
 
-    monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
+    monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {} if host is None else {"host_avail_gib": host})
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (int(29.94 * GIB), int(31.84 * GIB)))
@@ -420,7 +420,7 @@ def _render(tmp_path, monkeypatch, free: float, total: float, host: float | None
             built.append(OFF if offload else stills.WHOLE)
 
     caps: list = []
-    monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
+    monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {} if host is None else {"host_avail_gib": host})
     monkeypatch.setattr(driver, "cap_vram", lambda *a: (caps.append(a), {"vram_total_gib": total,
                                                                           "vram_cap_gib": total - 2.0})[1])
