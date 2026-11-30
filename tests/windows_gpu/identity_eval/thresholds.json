@@ -1,0 +1,52 @@
+{
+  "version": "i1-1",
+  "status": "frozen before the first I1 GPU run; calibrated on the D5d runs only",
+  "sampling": {"fps": 2},
+  "face_gate": {
+    "min_detector_score": 0.9,
+    "min_face_px": 48,
+    "inside_frame": true,
+    "min_frames": 4
+  },
+  "identity": {
+    "T": 0.307,
+    "rule": "S_k (median SFace cosine of the gated faces to the fixture image) >= T for every measurable segment; the last measurable S no more than max_drop below the first; at least min_measurable_segments of the segments measurable",
+    "sface_documented_cosine": 0.363,
+    "floor": null,
+    "max_drop": 0.15,
+    "min_measurable_segments": 4,
+    "segments": 6
+  },
+  "ageing": {
+    "first_segment": 1,
+    "last_segment": 6,
+    "max_abs_lightness_shift": 4.0,
+    "max_abs_chroma_shift": 6.0,
+    "texture_gain": [0.80, 1.25]
+  },
+  "seams": {
+    "window": 36,
+    "max_ratio_to_median": 1.5,
+    "below_window_max": true,
+    "frames_per_segment": 288,
+    "timeline_step_frames": 1
+  },
+  "cost": {
+    "max_time_ratio": 1.35,
+    "ram_guard_gib": 6.0
+  },
+  "calibration_rules": {
+    "late_steps": 4
+  },
+  "calibration": {
+    "material": "D5d runs (.local/cache/drift-d5d, main ace936f): star, baseline, official, lossless, s768, s1024; 120 clips, 2 fixtures x 10 steps; references are the tracked fixture images",
+    "derived": {"same_identity_median": 0.533, "same_identity_clips": 16, "cross_identity_median": 0.082, "cross_identity_clips": 102, "cross_identity_max": 0.231, "cross_identity_p95": 0.175, "midpoint": 0.307, "star_clip_std": 0.090, "star_two_clip_difference_std": 0.128},
+    "adjustments": [
+      {"value": "identity.floor 0.363 -> none (T = the midpoint, 0.307)", "reason": "OpenCV's documented SFace cosine 0.363 (samples/dnn/face_detect.py, opencv_zoo sface.py) is an operating point for photographs. On these renders same-identity clips score lower: the lowest star clip (portrait step 1, every clip rendered from A0, no chaining) is 0.341, so the floor failed the star control; the highest cross-identity clip median is 0.231 (frame max 0.31), so the midpoint 0.307 still lies above every cross-identity clip."},
+      {"value": "identity.max_drop 0.10 -> 0.15", "reason": "Two independent same-identity clips differ in S with a standard deviation of 0.128 (star control, no chaining); 0.10 failed the star table (0.724 -> 0.579, drop 0.145). 0.15 is the smallest value on a 0.05 grid that passes the star control; the chained baseline drops 0.42 (table) and the T rule fails it anyway."},
+      {"value": "face_gate.inside_frame added", "reason": "A face cut by the frame edge aligns with a black band: the portrait's normalized upload (A0) scored 0.29 against its own fixture and 0.36 against the other fixture."},
+      {"value": "face_gate.min_detector_score 0.9 kept (YuNet's documented default)", "reason": "At 0.5 the lowest star clip falls to 0.10 (turned and partly hidden faces)."}
+    ],
+    "kept_unchanged_with_noise_noted": "ageing bounds: the star control (no chaining) varies by up to -5.8/+4.4 L* and texture gain 0.69-1.47 between same-identity table clips; the bounds are coarse detectors, decisive only for strong drift such as the remix portrait (L* -8.9, texture x2.34 at step 6)"
+  }
+}
