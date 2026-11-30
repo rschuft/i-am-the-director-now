@@ -53,7 +53,7 @@ opening and one continuation (768x448, 5 s each) and one end-picture edit with t
 |---|---|---|
 | 32 GB (not capped) | rendered; at most 26.1 GiB in use on the card (the image model beside the video model) | made |
 | 24 GiB | rendered, the same video bit for bit | made (22.45 GiB free when it loaded, the desktop using 1.55 GiB); the app then released the image model before the continuation |
-| 16 GiB | rendered, the same video bit for bit (12.2 GiB in use at most) | refused with the reason: it needs 20.7 GiB plus 1.5 GiB free. The app had stopped the video model first to make room, so the continuation loaded it again (87 s instead of 20 s) |
+| 16 GiB | rendered, the same video bit for bit (12.2 GiB in use at most) | refused in plain words: the card has 16 GB and changing a picture needs about 23 GB, so upload a picture instead. The video model kept running, so the continuation took 20 s (before this was fixed, the app stopped the video model first for nothing and the continuation loaded it again: 87 s) |
 
 So 16 GB of video memory was enough for video at 768x448, and an image-model edit needs 22.2 GiB free when the
 image model loads: a 24 GB card if little else uses it. A capped 5090 is not a slower card: a real card with less memory is also slower, which the measurement cannot show. Larger
