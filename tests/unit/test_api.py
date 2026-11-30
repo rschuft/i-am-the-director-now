@@ -353,7 +353,10 @@ def test_literal_anchor_upload_publishes_its_anchor_and_strips_metadata(client, 
     response = _seed(client, _jpeg(exif=True))
     assert response.status_code == 202
     body = response.json()
-    assert body["mode"] == "literal_anchor" and body["epoch"] == 1 and body["status"] in ("queued", "rendering")
+    assert body["mode"] == "literal_anchor" and body["epoch"] == 1
+    # A literal anchor renders nothing: its A0 may already be published when the answer is built (a race the test
+    # once lost about one run in five).
+    assert body["status"] in ("queued", "rendering", "published")
     preview = body["preview"]
     assert preview["url"] == f"/media/{preview['id']}/{preview['sha256'][:16]}/image.png"  # post-S13 MC1: its tag
 
