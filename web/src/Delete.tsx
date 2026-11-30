@@ -24,6 +24,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
   const [deleting, setDeleting] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
   const deleted = useRef(false); // read by the Escape key's listener
 
   useEffect(() => {
@@ -47,7 +48,14 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
+  // W59: "Delete" is greyed out while it runs and gone after it; meanwhile the dialog itself holds the focus (it fell
+  // to the page), which then goes to Close, or back to Cancel when nothing was deleted.
+  useEffect(() => {
+    if (!deleting && document.activeElement === dialog.current) (report ? close : cancel).current?.focus();
+  }, [deleting, report]);
+
   const confirm = async () => {
+    dialog.current?.focus();
     setDeleting(true);
     setError(null);
     try {
@@ -117,7 +125,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
         </div>
         <div className="delete-actions">
           {report ? (
-            <button type="button" className="primary small" data-testid="delete-close" onClick={() => onClose(true)}>
+            <button type="button" className="primary small" data-testid="delete-close" ref={close} onClick={() => onClose(true)}>
               Close
             </button>
           ) : (

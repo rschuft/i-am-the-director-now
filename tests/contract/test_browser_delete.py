@@ -7,7 +7,8 @@ player's timeline and the history; an earlier scene leaves the scene list; a del
 scene is rendering; Delete history in Settings > Storage (post-S13 W26; "Delete all scenes" before) returns the page
 to its start state, Escape closing only the dialog above the Settings window. W54: the History's Delete dialog gives
 the keyboard focus back when it closes (the entry's Delete button after Cancel or Escape, the nearest entry still
-listed after a delete); W59: the scene list's does the same. Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
+listed after a delete); W59: the scene list's does the same,
+and the dialog keeps the focus itself (Close has it after a delete). Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
 full-page screenshots of each state.
 """
 
@@ -131,9 +132,12 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         expect(dialog).to_have_attribute("data-kind", "scene")
         expect(page.get_by_test_id("delete-lines")).to_contain_text("Scene 1, with its history")
         expect(page.get_by_test_id("delete-lines")).to_contain_text("2 segments")
-        page.get_by_test_id("delete-confirm").click()
+        page.keyboard.press("Tab")
+        expect(page.get_by_test_id("delete-confirm")).to_be_focused()
+        page.keyboard.press("Enter")
         expect(page.get_by_test_id("delete-done")).to_contain_text("Deleted Scene 1.")
-        page.get_by_test_id("delete-close").click()
+        expect(page.get_by_test_id("delete-close")).to_be_focused()  # W59: Delete went, the focus did not fall away
+        page.keyboard.press("Enter")
         items = page.get_by_test_id("scene-item")
         expect(items).to_have_count(1)
         expect(items.first).to_have_attribute("data-epoch", "2")
