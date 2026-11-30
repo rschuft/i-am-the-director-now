@@ -39,9 +39,10 @@ large enough for it whole when nothing else uses it, no fit beside other work (t
 the worker, then it loads whole, as before); on a card too small for that, **offloaded** (diffusers' standard model
 CPU offload: its parts kept in host RAM and placed on the GPU one at a time, the same picture, slower) when its offload
 peak (:data:`KLEIN_OFFLOAD_PEAK_GIB`) plus the headroom fits now, beside the idle worker when there is room, else no
-fit (W18 again: the worker stops, then it loads offloaded); below even the offload peak a plain refusal
-(:data:`CARD_TOO_SMALL`). An offloaded load holds klein's weights in host RAM, so the child's fit check also needs the
-floor plus :data:`KLEIN_OFFLOAD_HOST_GIB` available (else no fit, the computer's memory named). Resident offloaded
+fit, refused in plain words without stopping the worker (W51b: the idle worker holds about 0 VRAM, so its stop cannot
+make room on the card); below even the offload peak a plain refusal (:data:`CARD_TOO_SMALL`). An offloaded load holds
+klein's weights in host RAM, so the child's fit check also needs the floor plus :data:`KLEIN_OFFLOAD_HOST_GIB` available
+(else no fit, the computer's memory named, and the W18 rule stops the worker, whose RAM that frees). Resident offloaded
 means the weights stay in host RAM between edits; the GPU hand-off releases it before a video worker starts (that RAM
 is the worker's) and keeps it beside a running worker when the render's room check passes.
 
@@ -188,8 +189,8 @@ def device_mode(free_gib: float, total_gib: float, *, load_peak_gib: float = KLE
     :data:`WHOLE` when it fits whole now (unchanged). Otherwise, on a card large enough for it whole when nothing else
     uses it, None beside other work (``exclusive`` False: the keyframe edit's W18 rule stops the video worker and loads
     it whole then, as before); on a card too small for that (:func:`small_card`) :data:`OFFLOAD` when the offload peak
-    plus the headroom fits now, else None. ``exclusive`` (Generate and Fit, which hold the whole GPU): whole, else
-    offloaded."""
+    plus the headroom fits now, else None (W51b: refused without stopping the worker, which holds about 0 VRAM idle).
+    ``exclusive`` (Generate and Fit, which hold the whole GPU): whole, else offloaded."""
     if free_gib - load_peak_gib >= headroom_gib:
         return WHOLE
     if exclusive:
@@ -236,12 +237,16 @@ def host_busy_text(avail_gib: float, need_gib: float) -> str:
 
 class StillUnavailable(Exception):
     """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL`, :data:`MEMORY`
-    or :data:`CARD_TOO_SMALL`. The message is user-facing (plain words); the figures go to the log and the record."""
+    or :data:`CARD_TOO_SMALL`. The message is user-facing (plain words); the figures go to the log and the record.
+    ``worker_stop_helps`` (W51b): whether stopping the video worker can make room for a :data:`MEMORY` refusal (the W18
+    rule); False for the card's memory on a small card (see :meth:`KleinStills._run`)."""
 
-    def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None) -> None:
+    def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None, *,
+                 worker_stop_helps: bool = True) -> None:  # fmt: skip
         super().__init__(message)
         self.code = code
         self.figures = figures or {}
+        self.worker_stop_helps = worker_stop_helps
 
 
 class StillFailed(RuntimeError):
@@ -622,7 +627,13 @@ class KleinStills:
                       KLEIN_OFFLOAD_PEAK_GIB)  # fmt: skip
             if card_too_small(total):  # W48b2: not even on an empty card (W51: not even offloaded)
                 raise StillUnavailable(CARD_TOO_SMALL, card_too_small_text(float(total)), figures)
-            raise StillUnavailable(MEMORY, vram_busy_text(result.get("free_gib_before"), total), figures)
+            # W51b (the project owner's decision on W51's finding): on a small card klein would load offloaded, and
+            # its card memory is short now. Stopping the video worker cannot give it any: the idle worker streams its
+            # weights from host RAM and holds about 0 VRAM (measured under a 12 GiB cap: 10.45 GiB free beside it and
+            # with it stopped). So the worker keeps serving; only host RAM short (above) is worth its stop. On a card
+            # large enough for klein whole the W18 rule is unchanged.
+            raise StillUnavailable(MEMORY, vram_busy_text(result.get("free_gib_before"), total), figures,
+                                   worker_stop_helps=not small_card(total))  # fmt: skip
         if not result.get("ok"):
             self._stop("the still job failed")
             raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])

@@ -570,8 +570,10 @@ class KeyframesMixin:
                 # little for it (``CARD_TOO_SMALL``, decided from the card's size before anything is stopped): the
                 # worker keeps serving and the edit is refused in plain words. W51: on a small card the image model
                 # loads offloaded; when that does not fit beside the worker either (its VRAM, or the host RAM its
-                # weights take), the same rule: the worker goes first.
-                if exc.code != MEMORY or or_cannot(self.renderer.serving, None) is None:
+                # weights take), the same rule: the worker goes first. W51b: only for the host RAM; when the card's
+                # own memory is short on a small card, stopping the worker cannot help (it holds about 0 VRAM idle):
+                # refused, the worker keeps serving (``StillUnavailable.worker_stop_helps``).
+                if exc.code != MEMORY or not exc.worker_stop_helps or or_cannot(self.renderer.serving, None) is None:
                     raise
                 try:
                     self.renderer.stop()

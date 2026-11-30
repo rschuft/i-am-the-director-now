@@ -112,6 +112,10 @@ def test_the_child_loads_offloaded_only_when_the_host_ram_floor_survives_klein_s
     assert roomy["ok"] and roomy["mode"] == OFF and "host_short" not in roomy and built == [OFF]
     whole, built = _serve(tmp_path, monkeypatch, None, 18.86)  # whole: its RAM need is the app's check, as before
     assert whole["ok"] and "mode" not in whole and built == [stills.WHOLE]
+    # W51b, both short (12 GiB card, 10 GiB free; RAM as beside the worker): the card's memory decides, no host_short,
+    # so the app refuses without stopping the worker
+    both, built = _serve(tmp_path, monkeypatch, 12.0, 18.86)
+    assert both["no_fit"] is True and "host_short" not in both and "mode" not in both and built == []
 
 
 # --- the app's image-model client ----------------------------------------------------------------------------------
@@ -146,8 +150,25 @@ def test_a_short_host_ram_is_refused_in_plain_words_for_the_w18_rule(tmp_path) -
     with pytest.raises(stills.StillUnavailable) as short:
         rig.maker.make(rig.job(), keep_resident=True)
     assert short.value.code == stills.MEMORY and not rig.children[0].alive
+    assert short.value.worker_stop_helps is True  # W51b: the worker's stop frees its RAM
     assert str(short.value) == ("the computer has 19 GB of memory available, and loading the image model needs 25 GB; "
                                 "close other programs, then try again")  # fmt: skip
+
+
+@pytest.mark.parametrize("result, code, helps", [
+    ({"ok": False, "no_fit": True, "free_gib_before": 11.0, "total_gib": 16.0}, "memory", False),
+    ({"ok": False, "no_fit": True, "free_gib_before": 10.45, "total_gib": 12.0}, "memory", False),
+    ({"ok": False, "no_fit": True, "free_gib_before": 6.45, "total_gib": 8.0}, "card_too_small", True),
+    ({"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}, "memory", True),  # a large card: W18
+])  # fmt: skip
+def test_only_a_refusal_a_worker_stop_can_fix_asks_for_it(tmp_path, result, code, helps) -> None:
+    """W51b: on a small card the card's memory short now is final for this try (the idle worker holds about 0 VRAM);
+    on a large card the W18 stop still makes room for klein whole, as before."""
+    rig = KleinRig(tmp_path)
+    rig.results.put(result)
+    with pytest.raises(stills.StillUnavailable) as refused:
+        rig.maker.make(rig.job(), keep_resident=True)
+    assert refused.value.code == code and (code != stills.MEMORY or refused.value.worker_stop_helps is helps)
 
 
 def test_the_card_s_size_says_whether_pictures_take_longer(tmp_path) -> None:
@@ -184,8 +205,10 @@ CROWDED = {"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31
     (31.84, [CROWDED, WHOLE_BESIDE], 1, "done", None),  # whole alone after the W18 stop (unchanged)
     (16.0, [OFFLOADED], 0, "done", None),  # offloaded beside the worker: it keeps serving
     (16.0, [SHORT_RAM, OFFLOADED], 1, "done", None),  # offloaded, the host RAM short beside it: the worker goes first
-    (16.0, [CROWDED_SMALL, OFFLOADED], 1, "done", None),  # offloaded, too little VRAM beside it: the worker goes first
-    (12.0, [BUSY_12, BUSY_12], 1, "failed", stills.MEMORY),  # the card holds it, the desktop's use does not (measured)
+    # W51b: on a small card the card's memory short now is refused without stopping the worker (it holds about 0 VRAM
+    # idle, so its stop cannot make room); the page says to close other programs that use the graphics card
+    (16.0, [CROWDED_SMALL], 0, "failed", stills.MEMORY),  # VRAM short (with or without the host RAM short too)
+    (12.0, [BUSY_12], 0, "failed", stills.MEMORY),  # the card holds it, the desktop's use does not (measured)
     (8.0, [TOO_SMALL], 0, "failed", stills.CARD_TOO_SMALL),  # too small even offloaded: the worker keeps serving
 ])  # fmt: skip
 def test_an_edit_runs_whole_or_offloaded_beside_the_worker_or_after_it_stops(tmp_path, card, results, stops, state,
@@ -211,7 +234,8 @@ def test_an_edit_runs_whole_or_offloaded_beside_the_worker_or_after_it_stops(tmp
         if state == "done":
             assert klein.maker.offloaded() is (results[-1].get("mode") == OFF)
         elif code == stills.MEMORY:
-            assert done["error"] == stills.vram_busy_text(10.45, 12.0)
+            assert done["error"] == stills.vram_busy_text(results[-1]["free_gib_before"], card)
+            assert done["error"].endswith("close other programs that use the graphics card, then try again")
     finally:
         rt.close()
     assert rt.faults == []

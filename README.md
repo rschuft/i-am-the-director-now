@@ -56,10 +56,11 @@ is loaded in parts, one at a time, which is slower but makes the same picture (b
 | 32 GB (not capped) | rendered; continuation 20 s | made beside the video model in 23 s | made in 24 s / 12 s |
 | 24 GiB | rendered, the same video bit for bit | made (an earlier measurement) | *untested* |
 | 16 GiB | rendered, the same video bit for bit | made in 32-34 s. With 64 GB of RAM the image model does not fit in the computer's memory beside the video model, so the app stops the video model first and the next segment loads it again: that continuation took 90-95 s instead of 20 s | made in 34 s / 21 s |
-| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | refused in plain words: with the desktop's own use 10 GB stay free and changing a picture needs about 12 GB. The app stops the video model first, so the next segment loads it again (90 s) | *Generate* made in 34 s; *Fit* ran out of memory, refused in plain words |
+| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | refused in plain words in 2 s: with the desktop's own use 10 GB stay free and changing a picture needs about 12 GB. The video model keeps running, so the next segment took 19 s | *Generate* made in 34 s; *Fit* ran out of memory, refused in plain words |
 
-While a picture is made this way, its status line says so ("this card is small, so it takes longer"). A card below
-about 12 GB is refused in plain words without stopping the video model. A capped 5090 is not a slower card: a real card
+While a picture is made this way, its status line says so ("this card is small, so it takes longer"). When the
+card's memory is too short for it, the edit is refused in plain words without stopping the video model (stopping it
+would free no video memory). A capped 5090 is not a slower card: a real card
 with less memory is also slower, which the measurement cannot show. Larger sizes, longer segments and LoRA training
 were not measured on less memory and are *untested* there; a Qwen-Image-Edit model of your own loads as before
 (*untested* on less memory).
