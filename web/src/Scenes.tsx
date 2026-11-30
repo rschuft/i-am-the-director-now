@@ -74,8 +74,30 @@ export function ScenesPanel({ shownEpoch, refreshKey, onOpen }: ScenesPanelProps
     };
   }, [open, refreshKey]);
 
+  // W59: the Delete dialog gives the focus back when it closes, as the History's does (W54): to the scene's own Delete
+  // button when nothing was deleted; after a delete, once the scene has left the list, to the nearest scene's (those
+  // below it first), else the list's heading. Meanwhile it waits on the panel.
+  const { container, hold } = useFocusAfter<HTMLDetailsElement>();
+  const deleteClosed = (epoch: number, deleted: boolean) => {
+    const own = testId(`scene-delete-${epoch}`);
+    if (!deleted) {
+      hold([own], true);
+      return;
+    }
+    const epochs = (scenes ?? []).map((scene) => scene.epoch);
+    const near = around(epochs, epochs.indexOf(epoch)).map((e) => testId(`scene-delete-${e}`));
+    hold([...near, ":scope > summary"], true, () => !container.current?.querySelector(own));
+  };
+
   return (
-    <details className="scenes" data-testid="scenes" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      ref={container}
+      tabIndex={-1}
+      className="scenes"
+      data-testid="scenes"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>Scenes{scenes ? ` (${scenes.length})` : ""}</summary>
       {error && <p className="field-error">{error}</p>}
       {scenes !== null && scenes.length === 0 && <p className="field-note">No scenes yet.</p>}
@@ -127,6 +149,7 @@ export function ScenesPanel({ shownEpoch, refreshKey, onOpen }: ScenesPanelProps
                     title={`Delete Scene ${scene.epoch}: its segments, history and files`}
                     className="secondary small danger"
                     testId={`scene-delete-${scene.epoch}`}
+                    onClosed={(deleted) => deleteClosed(scene.epoch, deleted)}
                   />
                 </div>
               </li>

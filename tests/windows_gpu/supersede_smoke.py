@@ -43,6 +43,8 @@ import guard  # noqa: E402
 
 guard.install()
 
+sys.path.append(str(HERE.parent))  # tests/checkout.py: the tests' FFmpeg, never looked for on PATH
+import checkout  # noqa: E402
 import smoke_picks  # noqa: E402
 
 import storyboard_smoke as w42  # noqa: E402
@@ -225,9 +227,11 @@ def main() -> int:
               and result["old"]["status"].endswith("superseded") and not result["old"]["staging_left"])  # fmt: skip
         if record.result.bundle_id:
             bundle = Path(runtime.media.published_root) / record.result.bundle_id
-            ffmpeg = shutil.which("ffmpeg")
-            if ffmpeg and (bundle / "action.mp4").is_file():
-                result["new"]["video_md5"] = video_md5(ffmpeg, bundle / "action.mp4")
+            ffmpeg = checkout.ffmpeg_source()
+            if ffmpeg.tools is None:
+                result["new"]["video_md5_skipped"] = ffmpeg.problem or ffmpeg.absent
+            elif (bundle / "action.mp4").is_file():
+                result["new"]["video_md5"] = video_md5(str(ffmpeg.tools.ffmpeg), bundle / "action.mp4")
             if (bundle / "anchor.png").is_file():
                 upper_crop(bundle / "anchor.png", out / f"replacement-last-frame-upper-{args.mode}.png")
         result["vram_peak_mib"] = sampler.peak(time.time() - (time.perf_counter() - t0), time.time())

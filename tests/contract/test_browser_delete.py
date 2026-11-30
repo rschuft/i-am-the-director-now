@@ -7,7 +7,7 @@ player's timeline and the history; an earlier scene leaves the scene list; a del
 scene is rendering; Delete history in Settings > Storage (post-S13 W26; "Delete all scenes" before) returns the page
 to its start state, Escape closing only the dialog above the Settings window. W54: the History's Delete dialog gives
 the keyboard focus back when it closes (the entry's Delete button after Cancel or Escape, the nearest entry still
-listed after a delete). Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
+listed after a delete); W59: the scene list's does the same. Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
 full-page screenshots of each state.
 """
 
@@ -114,11 +114,19 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         _shot(page, "scene-blocked")
         page.keyboard.press("Escape")
         expect(page.get_by_test_id("delete-dialog")).to_have_count(0)
+        expect(page.get_by_test_id("scene-delete-2")).to_be_focused()  # W59: the scene list's focus comes back too
         gate.set()
         app.runtime.wait_until(lambda s: s.active is None and s.pending_revision is None, TIMEOUT)
 
-        # An earlier scene, from the scene list.
-        page.get_by_test_id("scene-delete-1").click()
+        # An earlier scene, from the scene list (W59, by keyboard: Cancel gives the focus back to its Delete button).
+        page.get_by_test_id("scene-delete-1").focus()
+        page.keyboard.press("Enter")
+        _dialog(page)
+        expect(page.get_by_test_id("delete-cancel")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.get_by_test_id("delete-dialog")).to_have_count(0)
+        expect(page.get_by_test_id("scene-delete-1")).to_be_focused()
+        page.keyboard.press("Enter")
         dialog = _dialog(page)
         expect(dialog).to_have_attribute("data-kind", "scene")
         expect(page.get_by_test_id("delete-lines")).to_contain_text("Scene 1, with its history")
@@ -129,6 +137,7 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         items = page.get_by_test_id("scene-item")
         expect(items).to_have_count(1)
         expect(items.first).to_have_attribute("data-epoch", "2")
+        expect(page.get_by_test_id("scene-delete-2")).to_be_focused()  # W59: the nearest scene still listed
         assert all(_gone(app, b) for b in first)
 
         # Every scene, from Settings > Storage > Scenes & history (W26: Delete history): Escape closes only the

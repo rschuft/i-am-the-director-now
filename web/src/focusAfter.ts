@@ -8,7 +8,7 @@
 //
 // W54: the History's Delete dialog gives the focus back when it closes: to the entry's Delete button when nothing was
 // deleted; after a delete (the entry is gone once the list is read again) to the nearest entry still listed, else the
-// History's own heading.
+// History's own heading. W59: the scene list's Delete dialog does the same for its scenes.
 
 import { type RefObject, useEffect, useRef } from "react";
 
