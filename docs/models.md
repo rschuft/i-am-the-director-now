@@ -537,8 +537,8 @@ it is, and Settings > Prompts says so and shows your text; *Restore original* re
 
 **The image model's words and the guides.** The words an image model gets are files too:
 `config\guidance\tasks\start-fit.md` and `start-generate.md` (Fit and Generate).
-`config\guidance\tasks\` and `config\guidance\models\` also hold short prompting guides for the director's
-end-frame hold's end-state request (*Preserve styling*, superseded by end keyframes in post-S13 W41); they were measured
-and did not improve the end pictures, so they were never used by default, and that request has no caller now. To use your own version of any of these, put a file with the same name in
+`config\guidance\tasks\` and `config\guidance\models\` also hold short prompting guides; the end-frame hold's
+end-state request they were written for (*Preserve styling*, superseded by end keyframes in post-S13 W41) was removed
+in post-S13 W48b with its own guide, and no request composes the others today. To use your own version of any of these, put a file with the same name in
 `.local\config\guidance\tasks\` or `.local\config\guidance\models\`; it is read at the next job, an empty
 file switches a guide off, and the app never changes these files.

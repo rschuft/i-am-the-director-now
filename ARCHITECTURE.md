@@ -8,7 +8,7 @@ This file is the **structural map and the index of rules**. It says where things
 * [`docs/architecture.html`](docs/architecture.html) stays the canonical text of requirements and contracts. This
   file states no requirement of its own. Where the two disagree, `docs/architecture.html` governs and this file is the
   one to repair.
-* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (24 records, linked below; 0020 deprecated by W49).
+* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (25 records, linked below; 0020 deprecated by W49).
 * `docs/work-packages.json` and `docs/build-provenance.md` are the history of how it was built and measured.
 
 Keeping them from drifting: this file replaces the layout tree in `docs/architecture.html` ("Repository layout and
@@ -79,7 +79,7 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
 | `application/`: `runtime` (the public entry), `runtime_*`, `models_in_use`, `storage`, `scene_model` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
-| `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
+| `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only); the measurement-only VRAM cap (`vram_cap.py`, stdlib; torch only in the worker) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
 | `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
 | `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `training` (two modules) and `imagegen` (one) |
 | `persistence/` | The SQLite store, migrations, startup recovery, cast and training rows | `domain`, `steering`; `inference.recipe` and `media.bundle` (in `recovery.py`) |
@@ -251,6 +251,8 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | A video LoRA's switch belongs to one model file; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Settings > Models > Video simplified (post-S13 W39)"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
 | A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `application/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
 | A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `application/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
+| The app's code is MIT; third-party code, models and pictures keep their own licences and are named; GPL code gives ideas only, never code; copied or transcribed permissive code carries its attribution and licence copy; tracked files name no file of the user's overrides | `LICENSE`, `THIRD_PARTY.md`, `docs/licenses/`, `tests/fixtures/images/PROVENANCE.md`, `tests/windows_gpu/smoke_picks.py` | Arch "Release items: licence, fixtures and smaller cards (W48b)"; [0025](docs/adr/0025-mit-licence-and-third-party-material.md) |
+| `IATDN_GPU_WORKER_VRAM_CAP_GIB` (measurement only) makes the card look smaller to the worker's allocator, the room check and the image model's fit; unset, nothing changes | `inference/vram_cap.py` | Arch "Release items: licence, fixtures and smaller cards (W48b)" |
 
 Rules that have a section in `docs/architecture.html` and no decision record yet: segment length and parts ("Segment
 length and parts (D6)"), takes and redo ("Takes and redo (R1)"), the director's two requests ("Two director requests
@@ -327,5 +329,6 @@ intended design.
   question, a render superseded by a new starting picture, is settled by W47 (ADR 0024): it is stopped at once, the
   worker keeping its models; within a scene a render is still never interrupted.
 
-Release hardening (licence, test fixtures, attribution of format readers, public material) is tracked separately
-and is not part of this map.
+Release hardening: W48b settled the licence (MIT, ADR 0025), the test fixtures (generated, fictional people), the
+attribution of the format readers and the README's install criteria; the remaining public material is tracked
+separately and is not part of this map.
