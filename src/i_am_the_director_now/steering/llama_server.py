@@ -14,7 +14,7 @@ model alias and vision modality, and a real tiny image request is answered corre
 lazily on the next request within a bounded restart budget.
 
 The one slot goes to scene work first (W4): a request that directs a scene (an opening, a direction, its split, its
-references, an end state) waiting for the slot goes before every waiting background request (a Cast or training
+references) waiting for the slot goes before every waiting background request (a Cast or training
 caption draft, :meth:`LlamaServer.chat_background`); first come, first served within each. A request already in
 flight always finishes.
 """

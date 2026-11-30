@@ -51,13 +51,6 @@ code rule ``clothing.without_clothing``); the director is told which people are 
 and prompt are cleaned of any garment only that person's picture shows and of any "no glasses" mention
 (:func:`face_only_backstop`).
 
-End states (the end-frame hold). :meth:`Director.end_state` is a third, separate task: the scene's hold
-reference image and the direction's prompt become one sentence describing the visible end pose (the image edit's
-target, ``imagegen/still.py``). Its system text is its own shipped default, ``config/guidance/requests/hold-end-still.md``
-(not editable; the director system prompt and its edits are not involved), one request, no retry. Since PE the request
-is composed with prompting guidance for the task and for the image model the app detected (``steering/guidance.py``):
-the guides the evaluation adopted, and any guide the Owner overrides; with none, the request is unchanged byte for byte.
-
 Every result keeps the user's original text verbatim and separate from the description and the prompt,
 records its source attribution (image, anchor, prompt revision, director bundle) and
 timings. On timeout, server error or a reply that fails its form twice, the prompt is the
@@ -92,7 +85,6 @@ from i_am_the_director_now.steering.clothing import (
     without_garments,
     without_negated_glasses,
 )
-from i_am_the_director_now.steering.guidance import HOLD_END_STILL, GuideLibrary
 from i_am_the_director_now.steering.prompt_loader import SPECIAL_TOKEN_RE, PromptLoader
 from i_am_the_director_now.steering.scene_context import (
     APPEARANCE_OBSERVED,
@@ -1151,8 +1143,6 @@ class Director:
         clock: Any = time.perf_counter,
         appearance: PromptLoader | None = None,
         descriptions: DescriptionCache | None = None,
-        end_state: PromptLoader | None = None,
-        guidance: GuideLibrary | None = None,
         split: Any = None,
         movement: Any = None,
         endframe: Any = None,
@@ -1164,10 +1154,6 @@ class Director:
         self._movement = movement
         # The direction split request (steering/split.py SplitRequest; None: directions are never split).
         self._split = split
-        # The end-state request (None: this director writes no end states).
-        self._end_state = end_state
-        # Prompting guidance by task and model (None: requests without guides).
-        self._guidance = guidance
         # Reference descriptions; a call may pass the runtime's persistent cache instead.
         self._descriptions = descriptions if descriptions is not None else MemoryDescriptionCache()
         self._prompts = prompts
@@ -1325,24 +1311,6 @@ class Director:
             timeout_s=endframe.ENDFRAME_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
             errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError, GuardRejected),
         )  # fmt: skip
-
-    def end_state(self, image: Path, action: str, *, family: str | None = None,
-                  timeout_s: float | None = None) -> EndStateResult:  # fmt: skip
-        """The visible end state of ``action`` performed from ``image``: one sentence, or why none.
-
-        ``family``: the image-edit model family that will edit the still (its guide is composed)."""
-        if self._end_state is None:
-            return EndStateResult(None, "this director has no end-state request", 0.0, self.bundle_id, None)
-        return end_state_with(self._transport, self.bundle_id, self.end_state_request(family), image, action,
-                              timeout_s=END_STATE_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
-
-    def end_state_request(self, family: str | None = None) -> Any:
-        """The end-state request's system text as it is now: the shipped request, then its guides."""
-        assert self._end_state is not None
-        request = self._end_state.current()
-        if self._guidance is None:
-            return request
-        return self._guidance.compose(request.text, HOLD_END_STILL, family)
 
     def _request(self) -> tuple[str, str]:
         """The appearance-description request (task text, SHA-256) as it is now."""
@@ -1643,58 +1611,6 @@ def caption_with(transport: ChatTransport, director_id: str, image: Path, previo
     return CaptionResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request)
 
 
-# -- end states ---------------------------------------------------------
-
-END_STATE_TASK = "Write the end state of the action below."
-END_STATE_USER_LABEL = "Action"
-END_STATE_MAX_TOKENS = 160  # AM M3's
-END_STATE_MAX_CHARS = 400
-END_STATE_TIMEOUT_S = 60.0
-
-
-@dataclass(frozen=True)
-class EndStateResult:
-    """One end-state sentence (``text``) or why none (``failure``), with the request revision it came from."""
-
-    text: str | None
-    failure: str | None
-    ms: float
-    director_id: str
-    request_sha256: str | None  # SHA-256 of the end-state system text sent
-    guides: tuple[str, ...] = ()  # the guides composed into it (empty: the request alone)
-
-
-def end_state_messages(system_text: str, image_url: str, action: str) -> list[dict]:
-    return build_messages(system_text, END_STATE_TASK, image_url, END_STATE_USER_LABEL, action)
-
-
-def end_state_with(transport: ChatTransport, director_id: str, request: Any, image: Path, action: str, *,
-                   timeout_s: float = END_STATE_TIMEOUT_S, clock: Any = time.perf_counter) -> EndStateResult:  # fmt: skip
-    """One end-state request through the director's chat ``transport`` (``request``: the prompt revision, or a
-    :class:`~.guidance.ComposedRequest`)."""
-    started = clock()
-    failure = None
-    guides = tuple(getattr(request, "guides", ()) or ())
-    try:
-        text = _user_text(action, "action")
-        data, mime = read_image(image)
-        payload = build_payload(director_id, end_state_messages(request.text, image_data_url(data, mime), text),
-                                END_STATE_MAX_TOKENS)  # fmt: skip
-        reply = transport.chat(payload, timeout_s)
-        sentence = guard_output(reply.content, reply.finish_reason, max_chars=END_STATE_MAX_CHARS)
-        return EndStateResult(sentence, None, round((clock() - started) * 1000.0, 1), director_id, request.sha256,
-                              guides)  # fmt: skip
-    except DirectorInputError as exc:
-        failure = f"input: {exc}"[:300]
-    except LlamaRequestTimeout:
-        failure = "timeout"
-    except LlamaServerError as exc:
-        failure = f"server_error: {exc}"[:300]
-    except GuardRejected as exc:
-        failure = f"guard: {exc.reason}"
-    return EndStateResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request.sha256, guides)
-
-
 # -- resident service -----------------------------------------------------------------
 
 
@@ -1798,13 +1714,6 @@ def start_director_service(
     catalog = catalog if catalog is not None else PromptCatalog.for_settings(settings)
     prompts = catalog.loader(DIRECTOR_SYSTEM)
     director_options.setdefault("appearance", catalog.loader(APPEARANCE_REQUEST))
-    # The end-state request is its own shipped default (never an edit file under .local\config).
-    end_state_default = getattr(settings, "default_end_state_prompt", None)
-    if end_state_default is not None and Path(end_state_default).is_file():
-        director_options.setdefault("end_state", PromptLoader(Path(end_state_default), None))
-        # Its guides (shipped where adopted; the Owner's overrides under <config>\guidance).
-        if getattr(settings, "default_guidance_dir", None) is not None:
-            director_options.setdefault("guidance", GuideLibrary.for_settings(settings))
     # The direction split request (shipped default, never an edit file under .local\config).
     split_default = getattr(settings, "default_split_prompt", None)
     if split_default is not None and Path(split_default).is_file():

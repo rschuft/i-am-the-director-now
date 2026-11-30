@@ -1,7 +1,8 @@
 """Prompting guidance for the director, composed per request by task and by model.
 
-A director request that writes text for another model (today: the end-frame hold's end state, which FLUX.2 [klein]
-edits into an end still) is its shipped request text followed by short guides, chosen automatically:
+A director request that writes text for another model would be its shipped request text followed by short guides,
+chosen automatically (no request composes guides today: the end-frame hold's end-state request, the only one that did,
+was removed in W48b; the starting image's prompt templates are read through :meth:`GuideLibrary.guide`):
 
 * ``config/guidance/tasks/<task>.md`` - what a good prompt must do for that task (:data:`TASKS`);
 * ``config/guidance/models/<family>.md`` - how that model wants to be addressed: its input names ("image 1",
@@ -40,12 +41,11 @@ from i_am_the_director_now.steering.prompt_loader import normalize_prompt, valid
 TASKS_DIR, MODELS_DIR = "tasks", "models"
 
 # Tasks with a guide.
-HOLD_END_STILL = "hold-end-still"  # the end-frame hold's end state (single picture: the hold reference + the end state)
 DRAFT_RESTYLE = "draft-restyle"  # a draft frame restyled to the opening's look (two pictures; dev only)
 VIDEO_DIRECTION = "video-direction"  # LTX action prompts (not wired)
 START_FIT = "start-fit"  # the starting image's Fit edit prompt (a template the job fills, not a guide)
 START_GENERATE = "start-generate"  # the starting image's Generate prompt (likewise)
-TASKS = (HOLD_END_STILL, DRAFT_RESTYLE, VIDEO_DIRECTION, START_FIT, START_GENERATE)
+TASKS = (DRAFT_RESTYLE, VIDEO_DIRECTION, START_FIT, START_GENERATE)
 LTX_FAMILY = "ltx"  # the video model's guide (models/ltx.md)
 
 # Per task, the kinds of SHIPPED guides composed into its request ("tasks", "models"; the PE evaluation's decision,
@@ -95,7 +95,7 @@ class ComposedRequest:
     text: str
     sha256: str
     base_sha256: str
-    guides: tuple[str, ...]  # the guides composed, e.g. ("tasks/hold-end-still.md", "models/flux2-klein.md (override)")
+    guides: tuple[str, ...]  # the guides composed, e.g. ("tasks/draft-restyle.md", "models/flux2-klein.md (override)")
     errors: tuple[str, ...] = ()
 
 

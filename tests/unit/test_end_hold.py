@@ -37,15 +37,10 @@ from i_am_the_director_now.inference.protocol import (
 )
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.steering.director import Director, EndStateResult
-from i_am_the_director_now.steering.llama_server import ChatReply
-from i_am_the_director_now.steering.prompt_loader import PromptLoader
-from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
 from i_am_the_director_now.application.runtime_ports import StillsCannot
 
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
 
-REPO = Path(__file__).resolve().parents[2]
 END_STATE = "she rests both hands on the table and smiles at the camera"
 
 
@@ -57,15 +52,10 @@ def _sha(path: Path) -> str:
 
 
 class HoldDirector(FakeDirector):
-    """The fake director, with a prompt the end state reads (the real one writes the whole LTX prompt), and end
-    states."""
+    """The fake director, with a prompt the end still reads (the real one writes the whole LTX prompt)."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.end_states: list[tuple[Path, str]] = []
-        self.families: list[str | None] = []
-        self.sentence: str | None = END_STATE
-        self.failure = "guard: markup"
         self.fallback = False
 
     def _result(self, mode, text, image, anchor, epoch, ctx_rev, sha):  # noqa: ANN001, ANN202
@@ -73,13 +63,6 @@ class HoldDirector(FakeDirector):
         if self.fallback:
             return dataclasses.replace(result, enhanced=False, failure_reason="timeout", prompt=text)
         return dataclasses.replace(result, prompt=f"She {text}.")
-
-    def end_state(self, image: Path, action: str, family: str | None = None) -> EndStateResult:
-        self.end_states.append((Path(image), action))
-        self.families.append(family)
-        if self.sentence is None:
-            return EndStateResult(None, self.failure, 3.0, self.bundle_id, "f" * 64)
-        return EndStateResult(self.sentence, None, 3.0, self.bundle_id, "f" * 64)
 
 
 class FakeStills(StillsCannot):
@@ -195,7 +178,7 @@ def test_without_a_keyframe_the_requests_are_byte_for_byte_the_pre_hold_ones(hri
                                               reference_path=None if request.reference is None else request.reference.path,
                                               **_kw(request)))  # fmt: skip
         assert encode(rebuilt) == encode(request)
-    assert hrig.stills.jobs == [] and hrig.director.end_states == []
+    assert hrig.stills.jobs == []
     assert all("keyframe" not in r.recipe and "hold" not in r.recipe for r in rt.snapshot().records if r.recipe)
 
 
@@ -227,60 +210,6 @@ def test_the_end_guide_is_the_last_item_at_the_last_render_frame_and_recipe_lock
                                       output_dir=r"C:\m\o")  # fmt: skip
     assert both.end_guide is not None and both.end_guide.path == still
     assert RenderRequest.from_json(json.loads(encode(both))) == both
-
-
-# --- the end-state prompt -----------------------------------------------------------------------------------------
-
-
-class Capture:
-    def __init__(self, content: str) -> None:
-        self.content = content
-        self.payloads: list[dict] = []
-
-    def chat(self, payload: dict, timeout_s: float) -> ChatReply:
-        self.payloads.append(payload)
-        return ChatReply(self.content, "stop", {}, 1)
-
-
-# An edit of the director system prompt keeps its reply form's labels (W22), so it is served.
-OWNER_POLICY = ("An owner's own director policy. Reply with Changes: and Prompt: lines; in the ## Scene description "
-                "task with People: and Place: lines.")
-
-
-def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_unaffected(tmp_path) -> None:
-    settings = Settings(repo_root=REPO, port=8765)
-    default = Path(settings.default_end_state_prompt)
-    assert default == REPO / "config" / "guidance" / "requests" / "hold-end-still.md" and default.is_file()
-    text = default.read_text(encoding="utf-8").strip()
-    assert "Never name a garment" in text and "end state" in text
-    # The editable prompts are unchanged: the director system prompt and the appearance request only.
-    assert [s.id for s in SPECS] == ["director_system", "appearance_request"]
-    config = tmp_path / "config"
-    config.mkdir()
-    override = config / "director.system.md"
-    override.write_text(OWNER_POLICY + "\n", encoding="utf-8")
-    before = {p.name: p.read_bytes() for p in config.iterdir()}
-    catalog = PromptCatalog.open(config, REPO / "config" / "director.system.default.md")
-    loader = PromptLoader(default, None)
-    image = tmp_path / "frame.png"
-    image.write_bytes(PNG_MAGIC + b"frame")
-    transport = Capture("She smiles at the camera.")
-    director = Director(transport, catalog.loader("director_system"), "gemma4-e2b@0123456789ab",
-                        appearance=catalog.loader("appearance_request"), end_state=loader)  # fmt: skip
-    result = director.end_state(image, "she smiles")
-    assert result.text == "She smiles at the camera." and result.failure is None
-    assert result.request_sha256 == hashlib.sha256(text.encode("utf-8")).hexdigest()
-    system = transport.payloads[0]["messages"][0]["content"]
-    assert system.startswith(text) and "owner's own" not in system  # the director policy is not involved
-    user = transport.payloads[0]["messages"][1]["content"]
-    assert user[0]["type"] == "image_url" and user[1]["text"] == "Action: she smiles"
-    assert catalog.current("director_system").text == OWNER_POLICY  # the override still works
-    assert {p.name: p.read_bytes() for p in config.iterdir()} == before  # nothing written, nothing removed
-    assert loader.active_path is None
-    # A reply the guard refuses is no end state; a director without the request writes none.
-    assert Director(Capture("<video>x</video>"), catalog.loader("director_system"), "d@0123456789ab",
-                    end_state=loader).end_state(image, "she smiles").text is None  # fmt: skip
-    assert Director(transport, catalog.loader("director_system"), "d@0123456789ab").end_state(image, "x").text is None
 
 
 # --- storage ----------------------------------------------------------------------------------------------------

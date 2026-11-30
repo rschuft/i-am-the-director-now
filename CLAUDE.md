@@ -90,11 +90,10 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - The serial full suite takes about ten minutes. Run nothing else beside it (browser timing tests flake under load),
   and never edit `src` while it runs.
 - `pytest -n auto` is opt-in (pytest-xdist); tests marked `serial` are left out of it and run with `-m serial`.
-- `tests/unit/test_settings.py::test_find_repo_root_fails_outside_a_clone` fails when the basetemp has a
-  `pyproject.toml` ancestor: run it with a basetemp outside the clone, or deselect it and say so.
-- Counting a full run: the default addopts deselect 30 tests. Deselecting the repo-root test above makes 31; report
-  "N passed, S skipped, 31 deselected" plus that test's own result, and compare against a baseline counted the same
-  way.
+- Counting a full run: the default addopts deselect 30 tests (the `windows_gpu` and `director_live` markers); report
+  "N passed, S skipped, 30 deselected" and compare against a baseline counted the same way. Every other test runs
+  inside the normal basetemp (the repo-root settings test fakes the folders above its temp folder, so a basetemp
+  inside a checkout is fine).
 - The test suite asserts that every coordinator `snapshot()` and `handle()` runs under the runtime lock
   (`runtime_core.CHECK_COORDINATOR_LOCK`, set in `tests/conftest.py`); read the coordinator only through
   `SceneRuntime.snapshot()`.

@@ -211,12 +211,6 @@ class Settings:
         return self.repo_root / "config" / "director.system.default.md"
 
     @property
-    def default_end_state_prompt(self) -> Path:
-        """The end-frame hold's end-state request (shipped default, not edited under .local; it
-        lives with the director guidance as ``config/guidance/requests/hold-end-still.md``, the same bytes)."""
-        return self.default_guidance_dir / "requests" / "hold-end-still.md"
-
-    @property
     def default_split_prompt(self) -> Path:
         """The direction split request (``steering/split.py``; shipped default, not edited under .local)."""
         return self.repo_root / "config" / "director.split.default.md"
