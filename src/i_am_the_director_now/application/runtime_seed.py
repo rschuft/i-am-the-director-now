@@ -145,6 +145,7 @@ class SeedMixin:
                 except refs.ReferenceRejected as exc:
                     raise SubmissionRejected(str(exc)) from None
             with self._lock:
+                replaced = self.snapshot().epoch  # W47s: the scene this start replaces (0: none)
                 switch = None
                 if chosen.bundle_id != self.snapshot().gpu_bundle_id or applied:
                     switch = self.snapshot().gpu_bundle_id
@@ -171,6 +172,9 @@ class SeedMixin:
                 finally:
                     self._scene_start_rows = None
                 self._scene_model = chosen
+                # W47s: the replaced scene's end pictures and previews are for it too: stopped in the same step as its
+                # render (W47), never waiting; work for the scene about to start runs to its end.
+                self._stop_replaced_keyframe_work(replaced)
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept (W45: the starting image's
             # upload too, also without references: before, it stayed until a later start's clean-up).
@@ -178,6 +182,7 @@ class SeedMixin:
             self._drop_files([upload.path, *files])
             raise
         assert step.revision is not None
+        self._stop_replaced_pictures(replaced)  # W47s: its storyboard's end pictures (the storyboard lock, after)
         self._gpu.drop_early_work()  # the next scene started
         self._keyframes_scene_changed()  # drafts made for the earlier scene and every preview go
         self._sent(request)

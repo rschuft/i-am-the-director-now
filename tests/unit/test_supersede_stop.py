@@ -1,25 +1,33 @@
-"""A new starting picture stops the render of the scene it replaces (post-S13 W47).
+"""A new starting picture stops the render of the scene it replaces (post-S13 W47), and its other GPU work (W47s).
 
 The Owner's decision of 2026-11-29: "I would let queued renders finish their work unless the task is for the current
 item, then interrupt it to let the replacement start." The real coordinator and runtime, a fake renderer whose render
 can be stopped (as the GPU client's can) and fake media whose packaging and publish can be held. Waits use the fakes'
 and the runtime's own signals (no sleeps).
+
+W47s: the replaced scene's video-model previews and end pictures (keyframe edits, storyboard beat pictures) are for it
+too: dropped while they wait, a running preview cancelled per step, a running image-model edit finished and its picture
+discarded. Work for the scene about to start runs to its end.
 """
 
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
+import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now.application.runtime import SceneRuntime, SubmissionRejected
+from i_am_the_director_now.application.runtime_keyframes import REPLACED
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 from i_am_the_director_now.inference.client import RenderCancelled
 
 from .test_keyframe_gpu_exclusion import _running
-from .test_keyframes import KeyframeRig, _scene
+from .test_keyframes import SIZE, KeyframeRig, _scene
 from .test_scene_runtime import GPU, LEGACY, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
+from .test_storyboard_pictures import HeldStills, PictureRig
 
 BUSY_SEGMENT = "a segment is being made; start this when it is published"
 PAUSE = "Rendering is paused while Wren's LoRA trains (about 20 min); new segments start after it."
@@ -363,3 +371,178 @@ def test_the_worker_honours_a_cancel_only_at_a_step_or_a_phase_start_never_insid
     assert [(m.job_id, m.phase, m.step) for m in sent] == [("job_0008", "diffusion", 1), ("job_0007", "loading", None),
                                                            ("job_0007", "diffusion", 3), ("job_0007", "decode", None)]
     assert EngineCancelled("x").code == "CANCELLED" and not EngineCancelled("x").fatal
+
+
+# --- W47s: the replaced scene's previews and end pictures -----------------------------------------------------------
+
+
+def _keyframe_rig(tmp_path: Path) -> tuple[KeyframeRig, StoppableRenderer, HeldStills]:
+    rig = KeyframeRig(tmp_path, stills_=HeldStills())
+    rig.renderer = renderer = StoppableRenderer()
+    rig.start()
+    return rig, renderer, rig.stills
+
+
+def _preview_id(rt: SceneRuntime, job_id: str) -> str:
+    return rt._keyframe_jobs[job_id].preview_id  # noqa: SLF001 - the folder the preview renders into
+
+
+def _replaced(rt: SceneRuntime, job_id: str) -> None:
+    done = rt.wait_keyframe_job(job_id, TIMEOUT)
+    assert done["state"] == "failed" and done["error"] == REPLACED and done["result"] is None, done
+
+
+def _work_left(rig: KeyframeRig) -> list[str]:
+    work = rig.keyframes_root / "work"
+    return [] if not work.exists() else [p.name for p in work.iterdir()]
+
+
+def test_the_replaced_scenes_waiting_preview_and_end_picture_are_dropped_and_the_next_scenes_preview_runs(tmp_path) -> None:  # noqa: ANN001
+    """Waiting on the GPU lane behind the replaced scene's render: its video-model preview and its end picture are
+    dropped (never rendered, never edited, their folders gone); a preview for the scene about to start runs whole, as in
+    W47; then the replacement's opening."""
+    rig, renderer, stills = _keyframe_rig(tmp_path)
+    rt = rig.runtime
+    try:
+        _scene(rig)
+        renderer.hold("continuation")
+        ra = rt.submit_instruction("she stands up")
+        job = renderer.wait_entered("continuation")
+        edit = rt.start_keyframe_edit("last", "she stands by the window")
+        old_preview = rt.start_keyframe_preview("she sits down", direct=True)
+        next_preview = rt.start_keyframe_preview("he waves", opening=True, image=rig.image)
+        for waiting in (edit["id"], old_preview["id"], next_preview["id"]):
+            _running(rt, waiting, "waiting")  # on the GPU lane (or on its way), behind the render
+        old_pid = _preview_id(rt, old_preview["id"])
+        edits_before = len(stills.jobs)
+        r_new = rt.submit_seed(rig.image, SEED, direct=True)
+        assert renderer.cancels[0] == (job, True)  # the segment, as in W47
+        assert (f"preview-{old_pid}", False) in renderer.cancels  # not in flight: never sent later
+        _replaced(rt, edit["id"])
+        _replaced(rt, old_preview["id"])
+        assert rt.wait_keyframe_job(next_preview["id"], TIMEOUT)["state"] == "done"  # for the next scene: run whole
+        opening = rig.published(r_new)
+        assert f"preview-{old_pid}" not in renderer.called and len(stills.jobs) == edits_before  # neither ran
+        next_job = f"preview-{_preview_id(rt, next_preview['id'])}"
+        assert renderer.called[-3:] == [job, next_job, opening.job_id]
+        assert not (rig.keyframes_root / "previews" / old_pid).exists() and _work_left(rig) == []
+        assert rt.store.load_record(ra).status is Phase.SUPERSEDED
+        assert rt.training_busy_reason() is None  # no claim of the dropped work is left on the GPU
+    finally:
+        renderer.open("continuation")
+        rt.close()
+    assert rt.faults == [] and renderer.overlaps == 0
+
+
+def test_a_running_preview_of_the_replaced_scene_is_cancelled_per_step_and_nothing_of_it_is_kept(tmp_path) -> None:  # noqa: ANN001
+    """A video-model preview of the replaced scene renders: it is cancelled the W47 way (its render raises at the next
+    step, the worker keeps its models), its folder goes, the page sees it stopped, and the replacement renders next."""
+    rig, renderer, _ = _keyframe_rig(tmp_path)
+    rt = rig.runtime
+    try:
+        _scene(rig)
+        renderer.hold("continuation")  # a preview of the next direction renders as a continuation
+        preview = rt.start_keyframe_preview("she sits down", direct=True)
+        render = renderer.wait_entered("continuation")
+        pid = _preview_id(rt, preview["id"])
+        assert render == f"preview-{pid}"
+        r_new = rt.submit_seed(rig.image, SEED, direct=True)
+        assert renderer.cancels == [(render, True)]  # in flight: the cancel line, at once, in the scene start
+        _replaced(rt, preview["id"])
+        opening = rig.published(r_new)
+        assert renderer.stopped == [render] and renderer.called[-2:] == [render, opening.job_id]
+        assert not (rig.keyframes_root / "previews" / pid).exists()
+        assert rt.preview_file(pid) is None
+    finally:
+        renderer.open("continuation")
+        rt.close()
+    assert rt.faults == [] and renderer.overlaps == 0
+
+
+def test_a_running_end_picture_of_the_replaced_scene_finishes_and_its_picture_is_discarded(tmp_path) -> None:  # noqa: ANN001
+    """An image-model edit (klein) of the replaced scene is not stoppable mid-way: it finishes (seconds), its picture is
+    discarded with its work folder and no draft is kept; the replacement's opening renders after it."""
+    rig, renderer, stills = _keyframe_rig(tmp_path)
+    rt = rig.runtime
+    try:
+        _scene(rig)
+        drafts = rig.keyframes_root / "drafts"
+        before = set() if not drafts.exists() else {p.name for p in drafts.iterdir()}
+        stills.hold = threading.Event()
+        edit = rt.start_keyframe_edit("last", "she stands by the window")
+        _running(rt, edit["id"], "editing")
+        r_new = rt.submit_seed(rig.image, SEED, direct=True)
+        assert rt.keyframe_job(edit["id"])["state"] == "editing"  # klein is not stopped mid-way
+        stills.hold.set()
+        _replaced(rt, edit["id"])
+        opening = rig.published(r_new)
+        assert len(stills.jobs) == 1 and renderer.cancels == []
+        assert opening.status is Phase.PUBLISHED
+        rt.wait_reclaimed()
+        after = set() if not drafts.exists() else {p.name for p in drafts.iterdir()}
+        assert after == before and _work_left(rig) == []  # nothing of the stopped edit is kept
+    finally:
+        if stills.hold is not None:
+            stills.hold.set()
+        rt.close()
+    assert rt.faults == []
+
+
+def test_a_keyframe_job_asked_for_a_scene_that_was_replaced_meanwhile_is_refused(tmp_path) -> None:  # noqa: ANN001
+    """An edit asked for a scene (a storyboard picture names its scene) after a new starting picture replaced it starts
+    nothing: refused with the same plain reason, its work folder gone."""
+    rig, _, stills = _keyframe_rig(tmp_path)
+    rt = rig.runtime
+    try:
+        first = _scene(rig)
+        rig.published(rt.submit_seed(rig.image, SEED, direct=True))
+        with pytest.raises(SubmissionRejected) as refused:
+            rt.start_keyframe_edit("last", "she stands by the window", scene_epoch=first.epoch)
+        assert str(refused.value) == REPLACED and stills.jobs == [] and _work_left(rig) == []
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
+def test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storyboard_goes_on(tmp_path) -> None:  # noqa: ANN001
+    """The replaced scene's storyboard: beat 1's end picture is being made (klein finishes it; it is let go), beat 2's
+    waits for it (dropped: never made). The new scene's storyboard picture, behind them on the lane, is made."""
+    rig = PictureRig(tmp_path)
+    rt = rig.start()
+    try:
+        first = rig.published(rt.submit_seed(rig.image, "she waves"))
+        view = rt.add_beat("scene", text="she sits down")
+        a = view["beats"][0]["id"]
+        b = rt.add_beat("scene", text="she stands up again")["beats"][1]["id"]
+        rt.set_storyboard_start(size=SIZE, image=rig.real)
+        c = rt.add_beat("new", text="he walks in", size=SIZE)["beats"][0]["id"]
+        rig.stills.hold = threading.Event()
+        rt.make_beat_picture("scene", a)
+        rt.make_beat_picture("scene", b)
+        rt.make_beat_picture("new", c, size=SIZE)
+        deadline = time.monotonic() + TIMEOUT
+
+        def ready() -> bool:  # beat 1's edit is in klein, beat 2's request waits for it
+            edit = rt._beat_pictures[a].job_id  # noqa: SLF001
+            waiting = rt.storyboard_view("scene")["beats"][1]["picture"] or {}
+            return edit is not None and rt.keyframe_job(edit)["state"] == "editing" and waiting.get("after") == 1
+
+        while not ready():
+            assert time.monotonic() < deadline, rt.storyboard_view("scene")
+            with rt._changed:  # noqa: SLF001 - the runtime's own signal
+                rt._changed.wait(0.05)  # noqa: SLF001
+        r_new = rt.submit_seed(rig.image, SEED, direct=True)
+        assert set(rt._beat_pictures) == {c}  # noqa: SLF001 - the replaced scene's requests are gone
+        rig.stills.hold.set()
+        assert rt.wait_beat_picture(c, TIMEOUT)["state"] == "made"  # the new scene's storyboard goes on
+        rig.published(r_new)
+        old = sb.checked(rt.store.load_storyboard(sb.scene_scope(first.epoch)))
+        assert [x.get("keyframe") for x in old["beats"]] == [None, None]  # nothing of the stopped pictures is kept
+        assert len(rig.stills.jobs) == 2  # beat 1 (finished, let go) and the new scene's; beat 2 never started
+        assert rt.storyboard_view("new", size=SIZE)["beats"][0]["keyframe"] is not None
+        assert rt.training_busy_reason() is None  # no claim of the stopped pictures is left on the GPU
+    finally:
+        if rig.stills.hold is not None:
+            rig.stills.hold.set()
+        rt.close()
+    assert rt.faults == []

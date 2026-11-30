@@ -50,6 +50,7 @@ from i_am_the_director_now.application.runtime_support import (
 )
 from i_am_the_director_now.domain.types import EpochStatus, GpuBundleRequested, JobSpec, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.client import RenderCancelled
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.media.anchors import AnchorError
@@ -72,6 +73,9 @@ APPROXIMATE_NOTE = ("Approximate: rendered from {source} as a starting image, no
 PINNED = "a body redo keeps the take's last frames, which already end on its end picture"
 DONE, FAILED = "done", "failed"
 KEYFRAME_TIMEOUT_S = 1800.0  # a ceiling on one preview render (load included), not an estimate
+# W47s: an end picture or a preview made for a scene that a new starting picture replaced (its failure, as the page
+# shows it; nothing of it is kept).
+REPLACED = "A new starting picture replaced the scene this was for, so it was stopped."
 
 
 class _KeyframeGpu:
@@ -106,6 +110,7 @@ class _KeyframeJob:
     preview_id: str | None = None
     approximate: bool = False  # W42: an image-to-video preview from a keyframe, not from the real start
     from_label: str | None = None
+    stopped: bool = False  # W47s: a new starting picture replaced the scene it is for (it ends as REPLACED)
     started: float = field(default_factory=time.time)
     timings: dict[str, float] = field(default_factory=dict)
 
@@ -194,6 +199,65 @@ class KeyframesMixin:
     def _release_keyframe(self, job: _KeyframeJob) -> None:
         with self._lock:
             self._effect_inputs.pop(f"keyframe:{job.id}", None)
+
+    # -- W47s: the replaced scene's keyframe work ------------------------------------------------------------
+    # The Owner's decision of 2026-11-29 (ADR 0024): queued renders finish unless the task is for the current item. A
+    # new starting picture replaces the scene; an end picture or a video-model preview made for that scene (not for the
+    # scene about to start: ``opening``) is for it, so it stops: dropped while it waits for the GPU lane or the director,
+    # cancelled per step (the W47 way, models kept) while its render runs. An image-model edit in flight is not
+    # stoppable mid-way (klein, seconds): it finishes and its picture is discarded with its work folder. Nothing of a
+    # stopped job is kept or shown; it ends failed with :data:`REPLACED`.
+
+    def _stop_replaced_keyframe_work(self, epoch: int) -> list[str]:
+        """The scene ``epoch`` was replaced (inline in the scene start, never waiting): its keyframe jobs stop. Returns
+        their ids."""
+        if not epoch:
+            return []
+        with self._lock:
+            jobs = [j for j in self._keyframe_jobs.values()
+                    if not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED)]  # fmt: skip
+            for job in jobs:
+                job.stopped = True
+            for job in jobs:
+                if job.kind != "preview":
+                    continue
+                # Its render stops at its next step when it runs; not sent yet, the renderer refuses it later.
+                try:
+                    sent = or_cannot(lambda j=job: self.renderer.cancel(self._preview_job_id(j)), None)
+                except Exception as exc:  # noqa: BLE001 - the render then runs to its end and is discarded
+                    _log.warning("preview %s not stopped: %s: %s", job.preview_id, type(exc).__name__, exc)
+                    continue
+                _log.info("preview %s stopped (its scene was replaced): %s", job.preview_id,
+                          "sent to the worker" if sent else "not in flight" if sent is False else
+                          "this renderer cannot stop it")  # fmt: skip
+        return [j.id for j in jobs]
+
+    @staticmethod
+    def _preview_job_id(job: _KeyframeJob) -> str:
+        return f"preview-{job.preview_id}"
+
+    def _check_scene_kept(self, job: _KeyframeJob) -> None:
+        """Inside the runtime lock, when a job is registered: a job for the current scene whose scene was replaced
+        since it was asked for (a storyboard picture waiting for the one before it, a request racing a scene start) is
+        refused, so nothing starts for a replaced scene."""
+        if not job.opening and job.epoch != self.snapshot().epoch:
+            raise SubmissionRejected(REPLACED)
+
+    def _end_stopped(self, job: _KeyframeJob) -> None:
+        """A stopped job ends (:data:`REPLACED`) and its files go: the edit's work folder, the preview's folder."""
+        self._end_keyframe_job(job, FAILED, REPLACED)
+        if job.kind == "edit":
+            self._keyframes.discard_work(job.id)
+        else:
+            self._discard_stopped_preview(job)
+
+    def _discard_stopped_preview(self, job: _KeyframeJob) -> None:
+        with self._lock:
+            self._live_previews.discard(str(job.preview_id))
+        try:
+            self._keyframes.discard_preview(str(job.preview_id))
+        except kf.KeyframeMissing:
+            pass
 
     # -- the size and the start ------------------------------------------------------------------
 
@@ -394,13 +458,16 @@ class KeyframesMixin:
     def start_keyframe_edit(self, base: str, description: str, *, keyframe: str | None = None,
                             opening: bool = False, size: tuple[int, int] | None = None, image: Path | None = None,
                             start_image: str | None = None, frame: Mapping[str, Any] | None = None,
-                            segment: str | None = None, segment_frame: int | None = None) -> dict[str, Any]:  # fmt: skip
+                            segment: str | None = None, segment_frame: int | None = None,
+                            scene_epoch: int | None = None) -> dict[str, Any]:  # fmt: skip
         """Edit ``base`` (the keyframe ``keyframe``: the current one or, W42, any earlier beat's; the previous segment's
         last frame ``last``; the starting image ``start``; W42: frame ``segment_frame`` of the scene's published segment
         ``segment``, base ``frame``) into ``description`` with the image model; returns the job's view (poll
         :meth:`keyframe_job`).
         For a scene about to start (``opening``) the starting image is ``image`` (with its crop ``frame``) or the
-        Fit / Generate result ``start_image``. Each edit takes a new seed (Redo)."""
+        Fit / Generate result ``start_image``. Each edit takes a new seed (Redo). ``scene_epoch`` (W47s): the scene the
+        edit was asked for (a storyboard picture of that scene's storyboard); refused when a new starting picture has
+        replaced it since."""
         self._check_open()
         self._check_gpu(GpuWork.END_PICTURE)  # W45 (F1): not while another job holds the GPU
         if base not in EDIT_BASES:
@@ -416,8 +483,9 @@ class KeyframesMixin:
         if model is None:
             raise SubmissionRejected(note)
         width, height = self._keyframe_size(opening, size)
-        job = _KeyframeJob(kf.new_id("w"), "edit", 0 if opening else self.snapshot().epoch, opening,
-                           width, height, base=base, description=text.strip(), seed=secrets.randbits(63))  # fmt: skip
+        epoch = 0 if opening else self.snapshot().epoch if scene_epoch is None else int(scene_epoch)
+        job = _KeyframeJob(kf.new_id("w"), "edit", epoch, opening, width, height, base=base,
+                           description=text.strip(), seed=secrets.randbits(63))  # fmt: skip
         work = self._keyframes.work_dir(job.id)
         try:
             if base == "keyframe":
@@ -451,13 +519,14 @@ class KeyframesMixin:
                 job.base_path, job.base_sha256 = os.path.realpath(preview.path), preview.sha256
             if kf.sha256_file(Path(job.base_path)) != job.base_sha256:
                 raise SubmissionRejected(f"{BASE_LABELS[base]} changed or is missing")
+            with self._lock:
+                self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
+                self._keyframe_jobs[job.id] = job
+                self._gpu.claim(f"keyframe:{job.id}", GpuWork.END_PICTURE)
+                self._prune_keyframe_jobs()
         except BaseException:
             self._keyframes.discard_work(job.id)
             raise
-        with self._lock:
-            self._keyframe_jobs[job.id] = job
-            self._gpu.claim(f"keyframe:{job.id}", GpuWork.END_PICTURE)
-            self._prune_keyframe_jobs()
         self._hold_keyframe(job, job.base_path)
         self._gpu.put(_KeyframeGpu(job.id))
         return job.view()
@@ -502,15 +571,29 @@ class KeyframesMixin:
                     raise exc from None  # a renderer that cannot stop its worker: the edit fails as it did
                 made = self.stills.make(still, keep_resident=True)
             job.timings["edit_ms"] = self._elapsed(started)
+            if job.stopped:  # W47s: its scene was replaced while klein made it: the picture goes with the work folder
+                self._end_keyframe_job(job, FAILED, REPLACED)
+                return
             out = made.output
             if out is None:
                 raise RuntimeError("the image model wrote no picture")
             base = {"kind": job.base, "sha256": job.base_sha256, "label": BASE_LABELS.get(str(job.base))}
-            job.result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, {
+            result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, {
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
                 "load_s": made.load_s})  # fmt: skip
-            self._end_keyframe_job(job, DONE)
+            with self._lock:  # W47s: made, or stopped by a scene start meanwhile (one or the other, never both)
+                if not job.stopped:
+                    job.result = result
+                    self._end_keyframe_job(job, DONE)
+            if job.stopped:
+                self._end_keyframe_job(job, FAILED, REPLACED)
+                with self._lock:
+                    self._unsent_keyframes.discard(result["id"])
+                try:
+                    self._keyframes.discard_draft(result["id"])
+                except kf.KeyframeMissing:
+                    pass
         except Exception as exc:  # noqa: BLE001 - the page shows why
             self._end_keyframe_job(job, FAILED, clip_error(str(exc) if str(exc) else type(exc).__name__))
             _log.warning("keyframe edit failed: %s", job.error)
@@ -567,16 +650,17 @@ class KeyframesMixin:
                 if anchor is None:
                     raise SubmissionRejected("the scene has no committed last frame yet")
                 job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
+            with self._lock:
+                self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
+                self._keyframe_jobs[job.id] = job
+                self._gpu.claim(f"keyframe:{job.id}", GpuWork.PREVIEW)
+                self._live_previews.add(preview_id)
+                self._prune_keyframe_jobs()
         except BaseException:
             with self._lock:
                 self._live_previews.discard(preview_id)
             self._keyframes.discard_preview(preview_id)
             raise
-        with self._lock:
-            self._keyframe_jobs[job.id] = job
-            self._gpu.claim(f"keyframe:{job.id}", GpuWork.PREVIEW)
-            self._live_previews.add(preview_id)
-            self._prune_keyframe_jobs()
         self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
         threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
         return job.view()
@@ -606,6 +690,10 @@ class KeyframesMixin:
             else:
                 job.state = "directing"
                 job.prompt = self._preview_prompt(job)
+            if job.stopped:  # W47s: its scene was replaced while the director wrote its prompt
+                self._end_stopped(job)
+                self._release_keyframe(job)
+                return
             job.state = "waiting"
             self._gpu.put(_KeyframeGpu(job.id))
         except Exception as exc:  # noqa: BLE001 - the page shows why
@@ -685,8 +773,12 @@ class KeyframesMixin:
                                              None if ref is None else ref.revision, None)  # fmt: skip
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
                                                      reference_path=reference.path, **common)  # fmt: skip
+            if job.stopped:  # W47s: its scene was replaced while it prepared (the renderer refuses it too)
+                raise RenderCancelled(f"{self._preview_job_id(job)} was stopped before it was sent")
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s or KEYFRAME_TIMEOUT_S)
             self._rendered_generation = self._worker_generation()
+            if job.stopped:  # a renderer that cannot stop a render: it ran to its end; nothing of it is kept
+                raise RenderCancelled(f"{self._preview_job_id(job)} finished after its scene was replaced")
             media = Path(complete.media_path)
             target = folder / kf.PREVIEW_FILE
             if media.resolve() != target.resolve():
@@ -699,8 +791,17 @@ class KeyframesMixin:
                           "director": job.director, "cost": PREVIEW_COST, "approximate": job.approximate,
                           "approximate_note": APPROXIMATE_NOTE.format(source=job.from_label or "an end picture")
                           if job.approximate else None}  # fmt: skip
-            self._end_keyframe_job(job, DONE)
+            with self._lock:  # W47s: made, or stopped by a scene start meanwhile (one or the other, never both)
+                if not job.stopped:
+                    self._end_keyframe_job(job, DONE)
+            if job.stopped:
+                job.result = None
+                self._end_stopped(job)
         except Exception as exc:  # noqa: BLE001 - the page shows why
+            if job.stopped:  # W47s: cancelled per step (or never sent); its folder, partial output included, goes
+                self._end_stopped(job)
+                _log.info("keyframe preview %s stopped: its scene was replaced", job.preview_id)
+                return
             self._end_keyframe_job(job, FAILED, clip_error(f"{type(exc).__name__}: {exc}"))
             _log.warning("keyframe preview failed: %s", job.error)
 
@@ -741,6 +842,9 @@ class KeyframesMixin:
                 self._release_keyframe(job)
             return
         try:
+            if job.stopped:  # W47s: its scene was replaced while it waited on the lane: dropped, nothing runs
+                self._end_stopped(job)
+                return
             refused = self._gpu.refusal(self._gpu_work(job))
             if refused:  # W45 (F1): another job took the GPU while this one waited: it does not start
                 self._end_keyframe_job(job, FAILED, refused)

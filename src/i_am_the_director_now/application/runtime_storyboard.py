@@ -772,6 +772,24 @@ class StoryboardMixin:
         with self._changed:
             self._changed.notify_all()
 
+    def _stop_replaced_pictures(self, epoch: int) -> None:
+        """W47s: a new starting picture replaced the scene ``epoch``: its storyboard's end pictures not made yet are for
+        it, so they stop (the Owner's decision of 2026-11-29, ADR 0024). A request still waiting for an earlier picture
+        or for the director is dropped (its thread finds it superseded at its next check); one whose image-model edit
+        was asked stops with that edit (:meth:`~.runtime_keyframes.KeyframesMixin._stop_replaced_keyframe_work`). Its
+        card shows nothing of it; a picture that still arrives is let go. The new scene's storyboard (``new``) is not
+        touched."""
+        if not epoch:
+            return
+        key = sb.scene_scope(epoch)
+        with self._boards:
+            gone = [beat for beat, task in self._beat_pictures.items() if task.key == key and task.state in _PENDING]
+            for beat in gone:
+                self._gpu.release(self._beat_pictures.pop(beat).claim)
+        if gone:
+            _log.info("%d end picture(s) of the replaced scene %d stopped", len(gone), epoch)
+            self._picture_changed()
+
     def _current(self, task: _BeatPicture) -> bool:
         return self._beat_pictures.get(task.beat) is task
 
@@ -786,7 +804,7 @@ class StoryboardMixin:
             task.loading = stills is not None and not or_cannot(stills.resident, True)
             self._picture_changed()
             job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=task.scope == sb.NEW,
-                                           size=task.size)  # fmt: skip
+                                           size=task.size, scene_epoch=self._board_epoch(task))  # fmt: skip
             task.job_id = job["id"]
             done = self._wait_edit(job["id"])
             if done["state"] != "done" or not done.get("result"):
