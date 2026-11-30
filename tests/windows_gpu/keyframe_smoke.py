@@ -39,7 +39,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CLONE = HERE.parents[1]
-MAIN = Path(r"C:\src\i-am-the-director-now")
+# The checkout whose .local holds the models: a side clone at <main>\.local\cache\<slice>\clone uses <main>'s.
+MAIN = CLONE.parents[3] if [p.name.lower() for p in CLONE.parents[1:3]] == ["cache", ".local"] else CLONE
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(CLONE / "dev" / "w40_hold_region"))
 
