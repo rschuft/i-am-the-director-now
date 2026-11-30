@@ -53,8 +53,9 @@ written into the wheel by uv_build) and `web/package.json`. Third-party material
 
 * Good: the code can be reused under MIT, and every item that is not the app's says whose it is and under which terms.
 * Good: a reader of the repository sees no real person and no file name from the project owner's PC.
-* Bad: the older history still holds the earlier photos and names (the project owner accepted that); only new commits follow
-  these rules.
+* Bad, at the time: the older history still held the earlier photos and names (the project owner accepted that); only
+  new commits followed these rules. Amended by W50 (2026-11-30): the history was rewritten, and no commit holds those
+  photos or names any more.
 
 ### Confirmation
 
