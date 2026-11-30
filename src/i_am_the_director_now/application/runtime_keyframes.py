@@ -46,6 +46,7 @@ from i_am_the_director_now.application.runtime_support import (
     GPU_LOADING_IMAGE,
     _log,
     clip_error,
+    director_failure,
     director_references,
 )
 from i_am_the_director_now.domain.types import EpochStatus, GpuBundleRequested, JobSpec, Phase, RedoMode, RevisionKind
@@ -734,7 +735,7 @@ class KeyframesMixin:
             job.state = "waiting"
             self._gpu.put(_KeyframeGpu(job.id))
         except Exception as exc:  # noqa: BLE001 - the page shows why
-            self._end_keyframe_job(job, FAILED, clip_error(f"the director: {type(exc).__name__}: {exc}"))
+            self._end_keyframe_job(job, FAILED, clip_error(f"the director: {director_failure(exc)}"))
             self._release_keyframe(job)
 
     def _preview_prompt(self, job: _KeyframeJob) -> str:

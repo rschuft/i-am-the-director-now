@@ -144,6 +144,9 @@ export interface VideoChoices {
   model_file: FileChoice | null;
   text_encoder: FileChoice | null; // two or more usable files only
   download: (OptionalDownload & { label: string; notes: string[] }) | null;
+  // W59: the 4-bit file recommended on a PC with too little memory: why, and the pick that uses it (null: the download
+  // beside it comes first). Nothing is picked without the user's click.
+  recommendation: { text: string; pick: { key: string; choice: string; label: string } | null } | null;
   file_notes: { key: string; text: string }[]; // the chosen file's own words (its __metadata__)
   file_notes_label: string;
   file_notes_whose: string;

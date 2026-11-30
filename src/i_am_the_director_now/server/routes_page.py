@@ -65,8 +65,8 @@ def register_rules(app: FastAPI, context: RouteContext) -> None:
 
     @app.get("/api/page-rules")
     def get_page_rules() -> JSONResponse:
-        """The rules the page checks before it sends (reference limits, the trigger pattern, the crop buckets), from
-        the code that enforces them (``server/page_rules.py``)."""
+        """The rules the page checks before it sends (reference limits, the trigger pattern, the crop buckets) and the
+        director switch's default (W59), from the code that enforces them (``server/page_rules.py``)."""
         from i_am_the_director_now.server import page_rules
 
-        return _json(page_rules.rules())
+        return _json(page_rules.rules(context.runtime().host_memory()))

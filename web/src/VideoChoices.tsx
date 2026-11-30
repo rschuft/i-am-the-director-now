@@ -4,10 +4,12 @@
 // "Model file" dropdown (every usable transformer file, "Automatic: ..." first, a short "Saved" after a change), the
 // text encoder's dropdown (two or more usable files), the optional download, the chosen file's own notes, the plain
 // video LoRAs in a fixed order with their switches (remembered per model file) and compact strengths, the 4-bit memory
-// line. Every word comes from the API's view (application/models_in_use.video_choices).
+// line. Every word comes from the API's view (application/models_in_use.video_choices). W59: on a PC with too little
+// memory the 4-bit file is recommended under the Model file, with its one action (the download, else the pick).
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FileChoice, ModelPicker, VideoChoices } from "./api";
+import { testId as byTestId, useFocusAfter } from "./focusAfter";
 import { pickerChoices } from "./modelRules";
 import { StrengthInput } from "./StrengthControl";
 
@@ -106,12 +108,27 @@ export function VideoChoicesView({
     setSavedKey(null);
     void onPick(key, choice).then((ok) => ok && setSavedKey(key));
   };
+  // The recommendation goes away once its file is picked: the focus goes on to the Model file list it changed.
+  const { container, hold } = useFocusAfter<HTMLDivElement>();
+  const picked = useRef(true);
+  const [, setPicks] = useState(0);
+  const recommended = video.recommendation;
+  const useRecommended = (key: string, choice: string) => {
+    picked.current = false;
+    hold([byTestId("video-model-file-picker")], false, () => picked.current);
+    setSavedKey(null);
+    void onPick(key, choice).then((ok) => {
+      picked.current = true;
+      if (ok) setSavedKey(key);
+      setPicks((n) => n + 1);
+    });
+  };
   const switchLora = (key: string, on: boolean) => {
     setSavedKey(null);
     void onPick(key, on ? "off" : "on");
   };
   return (
-    <div className="video-choices" data-testid="models-video">
+    <div className="video-choices" data-testid="models-video" ref={container} tabIndex={-1}>
       <p className="field-note models-group-status" data-testid="video-applies">
         {video.applies}
       </p>
@@ -129,7 +146,25 @@ export function VideoChoicesView({
           onPick={pickFile}
         />
       )}
-      {download}
+      {recommended && (
+        <div className="video-recommendation" role="note" data-testid="video-recommendation">
+          <p>{recommended.text}</p>
+          {recommended.pick ? (
+            <button
+              type="button"
+              className="secondary"
+              data-testid="video-recommendation-pick"
+              disabled={saving}
+              onClick={() => recommended.pick && useRecommended(recommended.pick.key, recommended.pick.choice)}
+            >
+              {recommended.pick.label}
+            </button>
+          ) : (
+            download
+          )}
+        </div>
+      )}
+      {(!recommended || recommended.pick) && download}
       {video.text_encoder && (
         <FileSelect
           choice={video.text_encoder}

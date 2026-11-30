@@ -6,6 +6,8 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import host_memory
+from i_am_the_director_now.application import runtime_support as support
 from i_am_the_director_now.application.runtime_bundles import (
     GpuSelection,
     actor_lora_pairs,
@@ -15,7 +17,7 @@ from i_am_the_director_now.application.runtime_bundles import (
     video_selection_picks,
 )
 from i_am_the_director_now.application.runtime_core import SceneRuntime
-from i_am_the_director_now.application.runtime_ports import FFmpegMedia, ServiceDirector
+from i_am_the_director_now.application.runtime_ports import FFmpegMedia, PlannedDirector, ServiceDirector
 from i_am_the_director_now.application.runtime_support import _startup_log
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
@@ -95,6 +97,7 @@ def model_report(service: Any, gpu: Any, settings: Any) -> dict[str, Any]:
     from i_am_the_director_now.application.runtime_ports import DIRECTOR_NOT_DOWNLOADED
     from i_am_the_director_now.models.resolver import launch_report
 
+    # ``service``: the running director service, or (W59) the planned one not loaded yet.
     if service is not None and gpu is not None:
         return launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
     report: dict[str, Any] = {
@@ -151,6 +154,10 @@ def start_scene_runtime(
     store: SqliteSceneStore | None = None,
 ) -> SceneRuntime:
     """Start the resident CPU director and wire it with the GPU worker.
+
+    W59 (ADR 0030): on a computer too small to keep the director beside the video model
+    (``host_memory.director_starts_off``), it is selected (its files checked) but not started here: the first thing
+    that needs it starts it (:meth:`~.runtime_downloads.DownloadsMixin.start_deferred_director`).
 
     The GPU worker is not started here (post-S13 W18, the Owner's decision: nothing loads or warms the video model
     ahead of need, so a first Fit or Generate has the GPU and RAM to itself): the first job that needs the video model
@@ -226,15 +233,21 @@ def start_scene_runtime(
             return start_director_service(settings, disabled=disabled, catalog=prompts,
                                           picks=picks_subset(launch_picks, "director"))  # fmt: skip
 
+        service = planned = None
         if launch_director_missing(settings):  # W17: the first operation that needs the director asks for it
             _startup_log.info("starting without the director: its model is not downloaded yet")
-            service = None
+        elif host_memory.director_starts_off(support.host_memory_now()):  # W59: its first use starts it
+            planned = PlannedDirector(select_bundle(settings, "director", disabled=disabled,
+                                                    picks=picks_subset(launch_picks, "director")))  # fmt: skip
+            _startup_log.info("starting without loading the director: the computer has less than %.1f GiB of memory",
+                              host_memory.RAM_DIRECTOR_GIB)  # fmt: skip
         else:
             service = start_director()
     except BaseException:
         store.close()
         raise
-    director = ServiceDirector(service, prompts.loader(DIRECTOR_SYSTEM))
+    director = ServiceDirector(service, prompts.loader(DIRECTOR_SYSTEM), planned=planned)
+    selected = director.selected  # None without the director's model
 
     def reselect(picks: dict[str, str] | None = None) -> GpuSelection:
         """The models selected again (a trained LoRA was added), as at launch; with the
@@ -244,17 +257,17 @@ def start_scene_runtime(
         again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
         again_options = bundle_options(again, picks)
         record_lora_detections(store, again)
-        report = model_report(director.service, again, settings)
+        report = model_report(director.selected, again, settings)
         return GpuSelection(again.bundle_id, identity_loras_of(again), again_options, report, picks,
                             dict(again_options.bundles))  # fmt: skip
 
-    models = ModelsContext(settings, disabled, stored_picks, save_picks, None if service is None else service.selection,
-                           None if service is None else service.fallback_reason,
+    models = ModelsContext(settings, disabled, stored_picks, save_picks, None if selected is None else selected.selection,
+                           None if selected is None else selected.fallback_reason,
                            dict(options.bundles), gpu_bundle_id, dict(video_picks), reselect,
                            actor_loras=actor_loras)  # fmt: skip
     cast = None
     try:
-        cast = start_cast(settings, store, captioner=director if service is not None else None)
+        cast = start_cast(settings, store, captioner=director if selected is not None else None)
         from i_am_the_director_now.imagegen.jobs import image_picks
         from i_am_the_director_now.imagegen.still import KleinStills
 
@@ -291,7 +304,8 @@ def start_scene_runtime(
         # W46a: the one typed wiring step (the runners take the runtime as their host).
         runtime.wire(training=training, start_images=start_images, downloads=downloads, hub_account=hub_account,
                      models_context=models, start_director=start_director, video_model_missing=gpu is None,
-                     director_missing=service is None)  # fmt: skip
+                     director_missing=selected is None, director_deferred=planned is not None)  # fmt: skip
+        director.start_on_demand = runtime.start_deferred_director
     except BaseException:
         if cast is not None:
             cast.close()
@@ -300,7 +314,7 @@ def start_scene_runtime(
         store.close()
         raise
     try:
-        report = model_report(service, gpu, settings)
+        report = model_report(selected, gpu, settings)
         if gpu is not None:
             record_lora_detections(store, gpu)
         runtime.record_model_launch(director.bundle_id, gpu_bundle_id, report)

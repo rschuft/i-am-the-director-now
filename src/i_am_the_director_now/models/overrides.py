@@ -298,6 +298,7 @@ class SlotReport:
     short_formats: tuple[tuple[str, str], ...] = ()
     sizes: tuple[tuple[str, int], ...] = ()
     file_notes: tuple[tuple[str, str], ...] = ()
+    kept_4bit: tuple[str, ...] = ()  # W59: the usable candidates kept 4-bit (NVFP4), in the order they are tried
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"slot": self.slot, "status": self.status, "files": list(self.files), "reason": self.reason}
@@ -1062,7 +1063,8 @@ def select_video(
                                       format=identity.format, move_to=chosen.move_to, where=chosen.where,
                                       source=chosen.source, formats=formats, usable=usable, short_formats=short,
                                       sizes=tuple((n, _size(by[n].path)) for n in usable),
-                                      file_notes=_chosen_notes(chosen, headers[slot]), **chain))  # fmt: skip
+                                      file_notes=_chosen_notes(chosen, headers[slot]),
+                                      kept_4bit=tuple(n for n in order if n in kept_4bit), **chain))  # fmt: skip
         return files, reports
 
     names = [m.name for m in catalog]

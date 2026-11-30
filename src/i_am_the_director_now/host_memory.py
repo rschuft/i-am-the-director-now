@@ -127,8 +127,9 @@ def retained_gib(mode: str, retention: str = FULL) -> float:
 
 # --- the director (llama.cpp, CPU) -------------------------------------------------------------------------------
 # Measured from the run's start to the last sample before the video worker started (the director loaded and idle):
-# available RAM fell 3.57 GiB (W54 new-u) and 3.06 (W55 nvfp4); commit rose 2.72 and 2.76. Not checked by the app (the
-# director starts with it); stated for the budget.
+# available RAM fell 3.57 GiB (W54 new-u) and 3.06 (W55 nvfp4); commit rose 2.72 and 2.76. The run's
+# start is before the app's own process, so the figures include it: without the director somewhat less comes back. Not
+# checked by the app; below RAM_DIRECTOR_GIB the director is loaded only when something needs it (W59).
 DIRECTOR = Need(ram_gib=3.6, commit_gib=2.8)
 
 # --- the image model (FLUX.2 [klein] 4B, a child process) ----------------------------------------------------------
@@ -182,6 +183,11 @@ COMMIT_RECOMMENDED_GIB = round(SYSTEM.commit_gib + APP_PEAK.commit_gib + HOST_FL
 # worker runs lean (``video_retention``); below RAM_LEAN_GIB even the lean way does not fit beside everything else.
 APP_PEAK_LEAN_RAM_GIB = round(APP_PEAK.ram_gib - VIDEO_PARTS_GIB[FP8], 1)
 RAM_LEAN_GIB = round(SYSTEM.ram_gib + APP_PEAK_LEAN_RAM_GIB + HOST_FLOOR_GIB, 1)
+# W59 (ADR 0030), derived, not measured on a PC this small: what Windows (12.3), the smallest video option (the NVFP4
+# worker run lean, 17.5, plus the 6.0 floor) and the director (3.6) need together. Nothing is counted twice: the
+# director's figure is the fall from the run's start to just before the worker started, the worker's the fall from then
+# on. Below it the app starts with the director off and loads it only when something needs it.
+RAM_DIRECTOR_GIB = round(SYSTEM.ram_gib + HOST_FLOOR_GIB + VIDEO_WORKER_LEAN[NVFP4].ram_gib + DIRECTOR.ram_gib, 1)  # 39.4
 
 
 # --- what the computer has now -------------------------------------------------------------------------------------
@@ -286,10 +292,11 @@ def video_retention(memory: Memory | None, mode: str, *, credit_gib: float = 0.0
 
 
 def video_shortfall(memory: Memory | None, mode: str, *, credit_gib: float = 0.0, extra_gib: float = 0.0,
-                    retention: str = FULL) -> HostMemoryError | None:  # fmt: skip
+                    retention: str = FULL, four_bit_extra_gib: float = 0.0) -> HostMemoryError | None:  # fmt: skip
     """None when the video worker in ``mode`` can fill its weights (full or lean: ``retention``) with the computer's
     memory now, else the refusal (not raised). ``credit_gib``: what a running worker's stop gives back first (a model
-    switch: its retained weights, :func:`retained_gib`). Unreadable memory (None) passes: nothing to compare."""
+    switch: its retained weights, :func:`retained_gib`); ``four_bit_extra_gib``: what the 4-bit file would hold for the
+    LoRAs, were it picked instead. Unreadable memory (None) passes: nothing to compare."""
     if memory is None:
         return None
     need = video_need(mode, extra_gib, retention)
@@ -301,21 +308,24 @@ def video_shortfall(memory: Memory | None, mode: str, *, credit_gib: float = 0.0
         "credit_gib": credit_gib, "extra_gib": extra_gib, "need_ram_gib": need.ram_gib,
         "need_commit_gib": need.commit_gib,
     }  # fmt: skip
+    four = _four_bit_fits(mode, avail, commit_avail, four_bit_extra_gib)
     if avail < need.ram_gib:
-        four = _four_bit_fits(mode, avail, commit_avail, retention)
-        return HostMemoryError(ram_short_text(avail, need.ram_gib, four_bit_gib=four), RAM, {**figures, "short": RAM})
+        text = ram_short_text(avail, need.ram_gib, four_bit_gib=None if four is None else four.ram_gib)
+        return HostMemoryError(text, RAM, {**figures, "short": RAM})
     if commit_avail < need.commit_gib:
-        return HostMemoryError(commit_short_text(commit_avail, need.commit_gib), COMMIT, {**figures, "short": COMMIT})
+        text = commit_short_text(commit_avail, need.commit_gib, four_bit_gib=None if four is None else four.commit_gib)
+        return HostMemoryError(text, COMMIT, {**figures, "short": COMMIT})
     return None
 
 
-def _four_bit_fits(mode: str, avail: float, commit_avail: float, retention: str = FULL) -> float | None:
-    """The 4-bit file's RAM need when it is worth naming: the default file is picked and the 4-bit one would load with
-    the memory there is now, kept the same way (else None)."""
+def _four_bit_fits(mode: str, avail: float, commit_avail: float, extra_gib: float = 0.0) -> Need | None:
+    """The 4-bit file's need when it is worth naming: another file is picked and the 4-bit one would load with the
+    memory there is now, run lean (the smallest way, W59) and with the factors it would hold for the LoRAs
+    (``extra_gib``); else None."""
     if mode != FP8:
         return None
-    four = video_need(NVFP4, retention=retention)
-    return four.ram_gib if avail >= four.ram_gib and commit_avail >= four.commit_gib else None
+    four = video_need(NVFP4, extra_gib, LEAN)
+    return four if avail >= four.ram_gib and commit_avail >= four.commit_gib else None
 
 
 def ram_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | None = None) -> str:
@@ -327,10 +337,53 @@ def ram_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | N
     return f"{text} Close other programs, then try again."
 
 
-def commit_short_text(avail_gib: float, need_gib: float) -> str:
-    """The plain refusal when Windows cannot commit enough memory (RAM plus the page file) to load the video model."""
+def commit_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | None = None) -> str:
+    """The plain refusal when Windows cannot commit enough memory (RAM plus the page file) to load the video model. When
+    it names the 4-bit file there is no room for the page file's place (the doctor's ``commit`` check names it)."""
+    if four_bit_gib is not None:
+        return (f"Windows can give {gb(max(0.0, avail_gib))} GB more (RAM plus page file); the video model needs "
+                f"{gb(need_gib)} GB. Close programs, enlarge the page file, or pick the 4-bit model "
+                f"({gb(four_bit_gib)} GB) in {FOUR_BIT_PLACE}.")  # fmt: skip
     return (f"Windows can give the app {gb(max(0.0, avail_gib))} GB more memory (RAM plus page file); the video model "
             f"needs {gb(need_gib)} GB. Close other programs, or let Windows size the page file ({PAGE_FILE_SHORT}).")
+
+
+# --- W59 (ADR 0030): what a PC with little memory is told -------------------------------------------------------------
+
+
+def four_bit_advice(memory: Memory | None, mode: str, extra_gib: float = 0.0) -> str | None:
+    """The recommendation of the 4-bit video model where the user picks it, or None: the computer's RAM is below
+    :data:`RAM_LEAN_GIB` (even the default file's lean way does not fit beside the rest), another file is picked, and
+    the 4-bit one needs less with the factors it would hold for the LoRAs (``extra_gib``). Unreadable memory: None.
+    Advice only: nothing is picked for the user (ADR 0016)."""
+    if memory is None or mode == NVFP4 or memory.total_gib >= RAM_LEAN_GIB:
+        return None
+    now, four = video_need(FP8, retention=LEAN).ram_gib, video_need(NVFP4, extra_gib, LEAN).ram_gib
+    if four >= now:
+        return None
+    text = (f"This PC has {gb(memory.total_gib)} GB of memory. The 4-bit video model needs {gb(four)} GB available to "
+            f"load, instead of {gb(now)} GB. Videos made with it look different and take longer to make.")
+    if memory.total_gib < round(RAM_DIRECTOR_GIB - DIRECTOR.ram_gib + extra_gib, 1):
+        text += " Even the 4-bit model may need other programs closed first."
+    return text
+
+
+def director_starts_off(memory: Memory | None) -> bool:
+    """Whether the director is off until the user turns it on, and loaded only when something needs it: the computer's
+    RAM is below :data:`RAM_DIRECTOR_GIB`. Unreadable memory: False, as on a larger PC."""
+    return memory is not None and memory.total_gib < RAM_DIRECTOR_GIB
+
+
+def director_notes(memory: Memory | None) -> tuple[str | None, str | None]:
+    """The line beside the director's switch on such a PC: while it is off because nobody chose (why, what off changes,
+    and that it can be turned on), and while it is on (what it takes, and what off changes). (None, None) elsewhere."""
+    if memory is None or not director_starts_off(memory):
+        return None, None
+    total, takes = gb(memory.total_gib), gb(DIRECTOR.ram_gib)
+    return (f"Off because this PC has {total} GB of memory: the director takes up to {takes} GB that the video model "
+            "needs. Your words go to the video model as typed. You can turn it on.",
+            f"The director takes up to {takes} GB of this PC's {total} GB of memory, from its first use until the app "
+            "closes. Turned off, your words go to the video model as typed.")  # fmt: skip
 
 
 FILL_FAILED = ("The computer ran out of memory while the video model was loading, so it was stopped and its memory given "

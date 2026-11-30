@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
+import { directorNow, useDirectorOn } from "./directorSwitch";
 import { around, focusLost, handOff, takeHandOff, testId, useFocusAfter } from "./focusAfter";
 import { entryDeleteAction } from "./deleteRules";
 import { historyKeyframeText } from "./keyframeRules";
@@ -333,16 +334,6 @@ function pillText(r: RevisionView, snapshot: StateSnapshot | null): string {
 
 // --- takes of a segment: the Redo control and the take list -----------------------------------------
 
-const DIRECTOR_KEY = "iatdn.director"; // the direction bar's remembered director switch (App.tsx)
-
-function directorDefault(): boolean {
-  try {
-    return window.localStorage.getItem(DIRECTOR_KEY) !== "off";
-  } catch {
-    return true;
-  }
-}
-
 /** A segment's redo: its words, the director switch, Make a new take. The History's own control, and (W47s) a made
  * storyboard beat's. */
 export function RedoForm({
@@ -359,14 +350,17 @@ export function RedoForm({
   onCancel: () => void;
 }) {
   const [text, setText] = useState(instruction);
-  const [directorOn, setDirectorOn] = useState(directorDefault);
+  // It starts as the page's switch is when the form opens (W59: or, not known yet, as it becomes known).
+  const shared = useDirectorOn();
+  const [own, setOwn] = useState<boolean | null>(directorNow);
+  const directorOn = own ?? shared;
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useModelsGate();
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!text.trim() || sending) return;
+    if (!text.trim() || sending || directorOn === null) return;
     setSending(true);
     setError(null);
     try {
@@ -416,24 +410,26 @@ export function RedoForm({
         </p>
       )}
       <div className="redo-actions">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={directorOn}
-          className={`director-switch ${directorOn ? "on" : "off"}`}
-          data-testid="redo-director"
-          onClick={() => setDirectorOn(!directorOn)}
-        >
-          <span className="switch-track" aria-hidden="true">
-            <span className="switch-thumb" />
-          </span>
-          <span className="switch-label">Director {directorOn ? "on" : "off"}</span>
-        </button>
+        {directorOn !== null && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={directorOn}
+            className={`director-switch ${directorOn ? "on" : "off"}`}
+            data-testid="redo-director"
+            onClick={() => setOwn(!directorOn)}
+          >
+            <span className="switch-track" aria-hidden="true">
+              <span className="switch-thumb" />
+            </span>
+            <span className="switch-label">Director {directorOn ? "on" : "off"}</span>
+          </button>
+        )}
 
         <button type="button" className="secondary small" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="primary small" data-testid="redo-submit" disabled={sending || !text.trim()}>
+        <button type="submit" className="primary small" data-testid="redo-submit" disabled={sending || !text.trim() || directorOn === null}>
           {sending ? "Sending…" : "Make a new take"}
         </button>
       </div>

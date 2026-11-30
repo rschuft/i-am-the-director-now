@@ -322,32 +322,12 @@ class DownloadsMixin:
         """After the director's model was downloaded: the director service starts on it as at launch (no restart), the
         coordinator directs with it from now on, the Cast drafts the captions that waited, and a restored queue held
         only for it goes on. Raises ``SubmissionRejected`` when it does not start (the next operation asks again)."""
-        from i_am_the_director_now.domain.types import DirectorAdopted
-
         if not self.director_missing:
             return
         with self._director_start:
             if not self.director_missing:
                 return
-            starter = self.start_director
-            if starter is None:
-                raise SubmissionRejected("the director cannot be started in this runtime")
-            try:
-                service = starter()
-            except Exception as exc:  # noqa: BLE001 - said plainly; the next operation asks again
-                first = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
-                raise SubmissionRejected(f"the director's server reported: {first}") from None
-            # The coordinator first: a direction waiting on the director lane resolves as soon as the port has it.
-            self._deliver(DirectorAdopted(service.director.bundle_id, self._clock()))
-            self.director.attach(service)
-            context = self.models_context
-            if context is not None:
-                context.director, context.director_fallback = service.selection, service.fallback_reason
-            models = self.models
-            if isinstance(models, dict):
-                self.models = {**models, "director": {**service.selection.to_json(),
-                                                      "fallback_reason": service.fallback_reason}}  # fmt: skip
-                self.models.pop("director_model", None)
+            service = self._start_director_service()
             with self._lock:
                 self.director_missing = False
         _log.info("the director started after its model was downloaded (%s)", service.director.bundle_id)
@@ -358,6 +338,47 @@ class DownloadsMixin:
                 _log.info("%d Cast photo caption(s) are drafted now", drafted)
         if self._length_held and self.needed_offer([self.length_gate(new_scene=False)]) is None:
             self._release_length_hold()
+
+    def start_deferred_director(self) -> None:
+        """W59 (ADR 0030): something first needs the director on a computer too small to keep it loaded from the launch:
+        it starts as at a launch (an override that fails its check falls back to the default there too), on the thread
+        that needs it; the others that need it meanwhile wait for the same start. Raises ``SubmissionRejected`` when it
+        does not start (the next need tries again)."""
+        with self._director_start:
+            if not self.director_deferred:
+                return
+            service = self._start_director_service()
+            with self._lock:
+                self.director_deferred = False
+        _log.info("the director was loaded at its first use (%s)", service.director.bundle_id)
+
+    def _start_director_service(self) -> Any:
+        """Start the director service and direct with it from now on (the caller holds ``_director_start``)."""
+        from i_am_the_director_now.domain.types import DirectorAdopted
+
+        starter = self.start_director
+        if starter is None:
+            raise SubmissionRejected("the director cannot be started in this runtime")
+        try:
+            service = starter()
+        except Exception as exc:  # noqa: BLE001 - said plainly; the next operation asks again
+            first = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+            raise SubmissionRejected(f"the director's server reported: {first}") from None
+        if self.closed:  # the app closed while it started (its close found no service to stop)
+            service.close()
+            raise SubmissionRejected("the app is closing")
+        # The coordinator first: a direction waiting on the director lane resolves as soon as the port has it.
+        self._deliver(DirectorAdopted(service.director.bundle_id, self._clock()))
+        self.director.attach(service)
+        context = self.models_context
+        if context is not None:
+            context.director, context.director_fallback = service.selection, service.fallback_reason
+        models = self.models
+        if isinstance(models, dict):
+            self.models = {**models, "director": {**service.selection.to_json(),
+                                                  "fallback_reason": service.fallback_reason}}  # fmt: skip
+            self.models.pop("director_model", None)
+        return service
 
     def director_offer(self) -> dict[str, Any] | None:
         """The question a Cast photo's caption asks (None: the director is there, the user said No in this launch, or

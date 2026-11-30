@@ -450,8 +450,10 @@ def _bundle_files(bundle: Any) -> dict[str, Any]:
 
 
 def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scene_id: str | None,
-                bound: Mapping[str, str] | None = None, cast_bundles: Any = None) -> dict[str, Any]:  # fmt: skip
+                bound: Mapping[str, str] | None = None, cast_bundles: Any = None,
+                memory: Any = None) -> dict[str, Any]:  # fmt: skip
     """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's.
+    ``memory``: the computer's memory now (``host_memory.Memory``, W59; None: nothing is recommended).
 
     ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
     segment cast's identity LoRAs fused from one that serves another model."""
@@ -492,7 +494,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
     components = [*models, *components, *downloads, *_lora_components(ctx, planned, loaded, bound or {})]
     return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
             "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id, cast_bundles),
-            "video": video_choices(ctx, planned, models, downloads)}  # fmt: skip
+            "video": video_choices(ctx, planned, models, downloads, memory)}  # fmt: skip
 
 
 # --- W39: the Video tab's choices (the Owner's decisions of 2026-11-29) ---------------------------------------------
@@ -633,11 +635,19 @@ def video_memory_mode(bundle: Any) -> tuple[str, float]:
     f = None if bundle is None else _bundle_files(bundle).get("transformer")
     if f is None or not kept_layers(getattr(f, "weight_format", None)):
         return host_memory.FP8, 0.0
+    return host_memory.NVFP4, lora_factors_gib(bundle)
+
+
+def lora_factors_gib(bundle: Any) -> float:
+    """The GiB an NVFP4 transformer page-locks for the run-time factors of ``bundle``'s LoRAs (W59: also asked of an
+    FP8 bundle, for what picking the 4-bit file instead would need)."""
+    from i_am_the_director_now import host_memory
+
     try:
         total = sum(factor_bytes(lora.path) for lora in getattr(bundle, "loras", ()) if float(lora.strength))
     except (OSError, ValueError):
         total = 0
-    return host_memory.NVFP4, math.ceil(total / host_memory.GIB * 10) / 10
+    return math.ceil(total / host_memory.GIB * 10) / 10
 
 
 def memory_line(planned: Any, on: list[Any]) -> str | None:
@@ -659,6 +669,31 @@ def memory_line(planned: Any, on: list[Any]) -> str | None:
             f"{size_text(total)} for these).")  # fmt: skip
 
 
+def four_bit_recommendation(planned: Any, downloads: list[dict[str, Any]], memory: Any) -> dict[str, Any] | None:
+    """W59 (ADR 0030): on a PC with too little RAM, the 4-bit (NVFP4) transformer recommended under the Model file
+    dropdown: its text (``host_memory.four_bit_advice``) and the one action that gets there, ``pick`` (a 4-bit file is
+    there: the official one, which the memory figures were measured with, before any other) or, with no such file,
+    None (the optional download beside it is the action). None: nothing to recommend, or nothing to act on. The file
+    is never picked for the user."""
+    from i_am_the_director_now import host_memory
+
+    text = host_memory.four_bit_advice(memory, video_memory_mode(planned)[0], lora_factors_gib(planned))
+    if text is None:
+        return None
+    report = _slot(planned, "transformer")
+    names = () if report is None else tuple(getattr(report, "kept_4bit", ()))
+    if names:
+        official = {n for n, _path, src in report.options if src == layout.SYSTEM}
+        name = next((n for n in names if n in official), names[0])
+        return {"text": text, "pick": {"key": "transformer", "choice": name, "label": f"Use {_short_name(name)}"}}
+    return {"text": text, "pick": None} if downloads else None
+
+
+def _short_name(name: str) -> str:
+    """A model file's short name: the official file's, else its own without ``.safetensors`` (as ``option_label``)."""
+    return _official_names().get(name, name.removesuffix(".safetensors"))
+
+
 def _lora_choice(planned: Any, picks: Mapping[str, str], lora_id: str, slot_name: str, source: str | None, on: bool,
                  file_strength: float | None) -> dict[str, Any]:  # fmt: skip
     return {"name": lora_id, "whose": OFFICIAL if source == layout.SYSTEM else YOUR_FILE, "on": on,
@@ -667,7 +702,7 @@ def _lora_choice(planned: Any, picks: Mapping[str, str], lora_id: str, slot_name
 
 
 def video_choices(ctx: ModelsContext, planned: Any, models: list[dict[str, Any]],
-                  downloads: list[dict[str, Any]]) -> dict[str, Any]:  # fmt: skip
+                  downloads: list[dict[str, Any]], memory: Any = None) -> dict[str, Any]:  # fmt: skip
     """The Video tab's choices (W39): the video model folder's picker (two or more folders only), the model file
     (transformer) dropdown, the text encoder's (two or more usable), the optional download beside the model file, the
     notes in the chosen file, the plain video LoRAs in name order with their switches (remembered per model file) and
@@ -697,6 +732,7 @@ def video_choices(ctx: ModelsContext, planned: Any, models: list[dict[str, Any]]
         "model_file": file_choice(ctx, planned, "transformer", always=True),
         "text_encoder": file_choice(ctx, planned, "text_encoder", always=False),
         "download": next(({**d["download"], "label": d["label"], "notes": d["notes"]} for d in downloads), None),
+        "recommendation": four_bit_recommendation(planned, downloads, memory),
         "file_notes": chosen_file_notes(planned),
         "file_notes_label": FILE_NOTES_LABEL, "file_notes_whose": FILE_NOTES_WHOSE,
         "loras_heading": LORAS_HEADING,
@@ -983,11 +1019,13 @@ def _slot_path(ctx: ModelsContext, slot: str) -> str:
     return layout.shown(Path(ctx.settings.models_overrides_dir).joinpath(*parts), models)
 
 
-def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:
+def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None,
+                   deferred: bool = False) -> dict[str, Any]:  # fmt: skip
     """The language models found, the one the director runs marked ``used_by`` the director (the user's
     report of 2026-11-25: "Language model and director model both list and seem to show the same model override"): one
     row per model. That row carries the director's picker and its refused-override and fallback notes; its two files
-    (the model and the vision projector) are its parts, each with its source, path and loaded state."""
+    (the model and the vision projector) are its parts, each with its source, path and loaded state. ``deferred`` (W59):
+    ``running`` is selected but not loaded yet (a computer with little memory)."""
     from i_am_the_director_now.models.overrides import DIRECTOR_PARTS
 
     planned = planned or running
@@ -1016,15 +1054,21 @@ def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: 
         path, source = _file_entry(ctx, f)
         now = files.get(role)
         same = now is not None and now.path == f.path
-        components.append(_component(name, labels.get(name, LANGUAGE_PART_LABELS["mmproj"]), path, source, loaded=same,
-                                     loaded_path=None if same or now is None else _file_entry(ctx, now)[0],
+        components.append(_component(name, labels.get(name, LANGUAGE_PART_LABELS["mmproj"]), path, source,
+                                     loaded=None if deferred else same,
+                                     loaded_path=None if deferred or same or now is None else _file_entry(ctx, now)[0],
                                      part_of=owner["id"]))  # fmt: skip
     pending = planned.bundle_id != running.bundle_id
+    if deferred:
+        note = ("The director is not loaded: it loads when something first needs it"
+                + (", with the files chosen before; these are used from the next launch." if pending else "."))
+    else:
+        note = ("The director runs other model files than these; these are used from the next launch."
+                if pending else "The director has these files loaded.")  # fmt: skip
     return {"id": "director", "title": "Language (the director, on the CPU)", "applies_to": NEXT_LAUNCH,
             "components": components,
-            "bundle": {"planned": planned.bundle_id, "loaded": running.bundle_id, "scene": None, "pending": pending,
-                       "note": ("The director runs other model files than these; these are used from the next "
-                                "launch.") if pending else "The director has these files loaded."}}  # fmt: skip
+            "bundle": {"planned": planned.bundle_id, "loaded": None if deferred else running.bundle_id, "scene": None,
+                       "pending": pending, "note": note}}  # fmt: skip
 
 
 def uses_chosen(found: Any, picks: Mapping[str, str], stills: bool) -> dict[str, Any]:

@@ -62,6 +62,8 @@ launch; *Draft again* asks each time) and a training that describes what it trai
 then the director starts on it as at launch (llama.cpp's server on CPU, no restart) and what was asked goes ahead; the
 photos waiting for a caption get theirs. *No*: that operation does not happen and its message says so; with the
 director off, words still go to LTX as typed. A director that is there but does not verify or start is still a FAIL.
+Below 39.4 GiB of RAM (ADR 0030) the launch only checks its files, and its first use starts it: a start that fails is
+then said by what needed it, and the next need tries again.
 The **training environment** (`.local\tools\training-venv`: the pinned packages of `training/requirements.txt` with
 their hashes, and the LTX-2 trainer at the pinned commit) is one more thing Train's question fetches when it is missing
 or stale, shown with an estimated size (about 80 MB); *Download* builds it in the download's own process, *Cancel*
@@ -135,7 +137,10 @@ two or more video model folders); one **Model file** dropdown, the transformer: 
 `<name> · your file | official · <format in a few words> · <size>` (an official file by what it is, "LTX-2.5
 distilled" or "LTX-2.5 distilled NVFP4"; yours by its file name without `.safetensors`), "Automatic: <the file it
 uses>" first; after a change "Saved · used from the next scene" beside it until the next change; a refused file is no
-option (its reason is under *More*); the optional NVFP4 download under it while it is not downloaded. A **Text
+option (its reason is under *More*); the optional NVFP4 download under it while it is not downloaded. Below 43.6 GiB of
+RAM a **recommendation** of the 4-bit file is shown there (ADR 0030): the PC's memory, what each file needs to load, that
+its videos look different and take longer, and one action (the download, else a button that picks a 4-bit file, the
+official one first); not when a 4-bit file is picked or the LoRAs that are on would make it need as much. A **Text
 encoder** dropdown of the same kind only when two or more files are usable. **Notes in this file**, collapsed, only
 when the chosen model file's `__metadata__` holds human text: each value as written (the creator's words), never
 interpreted; left out are `_quantization_metadata`, `format`, any key naming a quantization config and any value that

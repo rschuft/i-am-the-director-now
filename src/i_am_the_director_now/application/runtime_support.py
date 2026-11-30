@@ -241,6 +241,14 @@ def device_free_gib() -> float | None:
     return vram_cap.capped_free(round(vram[1] - vram[0], 2), vram[1], vram_cap.cap_gib())[0]
 
 
+def director_failure(exc: Exception) -> str:
+    """Why a director call failed, for its record and the page: the plain words of a director that could not be started
+    at its first use (W59) as they are, anything else with its class (as before)."""
+    from i_am_the_director_now.domain.coordinator import SubmissionRejected
+
+    return str(exc) if isinstance(exc, SubmissionRejected) else f"{type(exc).__name__}: {exc}"
+
+
 def host_memory_now() -> Any:
     """W56: the computer's memory now (``host_memory.Memory``: RAM available, commit and its limit), or None when it
     cannot be read. The GPU lane's check before the video worker fills its weights (``GpuOwner.check_video_memory``)

@@ -44,6 +44,7 @@ function choices(over: Partial<VideoChoices> = {}): VideoChoices {
     },
     text_encoder: null,
     download: null,
+    recommendation: null,
     file_notes: [{ key: "notes", text: "Merged two LoRAs." }],
     file_notes_label: "Notes in this file",
     file_notes_whose: "The file's creator wrote these words into it; shown as written.",
@@ -105,6 +106,34 @@ describe("the Video tab's choices", () => {
     expect(html).toContain("about 12.6 GB for these");
     expect(html).toContain('class="field-error" data-testid="video-model-file-fallback"');
     expect(render(choices({ file_notes: [] }))).not.toContain("video-file-notes");
+  });
+});
+
+describe("the 4-bit file recommended on a PC with too little memory", () => {
+  const text = "This PC has 32 GB of memory. The 4-bit video model needs 24 GB available to load, instead of 30 GB.";
+  const view = (v: VideoChoices) =>
+    renderToStaticMarkup(
+      <VideoChoicesView video={v} saving={false} onPick={async () => true} download={<button type="button">Download (18.7 GB)</button>} />,
+    );
+
+  it("shows nothing without a recommendation, and the download where it always was", () => {
+    const html = view(choices());
+    expect(html).not.toContain("video-recommendation");
+    expect(html.match(/Download \(18\.7 GB\)/g)).toHaveLength(1);
+  });
+
+  it("holds the download when the file is not there yet, and only there", () => {
+    const html = view(choices({ recommendation: { text, pick: null } }));
+    expect(html).toContain(text);
+    expect(html.match(/Download \(18\.7 GB\)/g)).toHaveLength(1);
+    expect(html.indexOf("Download (18.7 GB)")).toBeGreaterThan(html.indexOf('data-testid="video-recommendation"'));
+    expect(html).not.toContain("video-recommendation-pick");
+  });
+
+  it("offers the pick when a 4-bit file is there", () => {
+    const pick = { key: "transformer", choice: "nvfp4.safetensors", label: "Use LTX-2.5 distilled NVFP4" };
+    const html = view(choices({ recommendation: { text, pick } }));
+    expect(html).toMatch(/data-testid="video-recommendation-pick">Use LTX-2\.5 distilled NVFP4</);
   });
 });
 

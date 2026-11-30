@@ -18,6 +18,7 @@ from i_am_the_director_now.application.runtime_support import (
     _log,
     _sha256_file,
     clip_error,
+    director_failure,
     director_references,
     proposal_from,
 )
@@ -130,7 +131,7 @@ class JobsMixin:
                     anchor, effect.instruction, effect.context, effect.prompt_sha256, **extra
                 )
         except Exception as exc:  # noqa: BLE001 - reported as the revision's failure
-            self._deliver(DirectionFailed(effect.effect_id, f"{type(exc).__name__}: {exc}"[:500], self._clock()))
+            self._deliver(DirectionFailed(effect.effect_id, director_failure(exc)[:500], self._clock()))
             return
         with self._lock:
             self._directions[effect.revision] = result
@@ -148,7 +149,7 @@ class JobsMixin:
                 result = SplitResult((effect.text,), "this director cannot split directions", 0.0,
                                      self.director.bundle_id, None)  # fmt: skip
         except Exception as exc:  # noqa: BLE001 - the direction stays whole
-            self._deliver(DirectionFailed(effect.effect_id, f"split: {type(exc).__name__}: {exc}"[:500], self._clock()))
+            self._deliver(DirectionFailed(effect.effect_id, f"split: {director_failure(exc)}"[:500], self._clock()))
             return
         self._deliver(DirectionSplit(effect.effect_id, tuple(result.beats), result.record(), self._clock()))
 

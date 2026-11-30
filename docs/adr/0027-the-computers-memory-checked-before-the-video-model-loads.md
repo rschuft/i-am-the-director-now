@@ -133,7 +133,7 @@ while on Windows its private bytes include its card memory.
 Next steps the project owner approved as later work (context, not decided here): unloading the video worker's parts on
 low-RAM PCs (decided in ADR 0028: the lean worker, and the release of its parts before a stop; its runs also raised
 the FP8 figures to 31.92 GiB of RAM and 41.94 of commit, a checked need of 38.7 and 48.7); unloading the image model's text encoder; recommending the 4-bit file on low-RAM PCs and the director off
-by default on very small machines. Each reads its figures from `host_memory.py`.
+by default on very small machines (both decided in ADR 0030). Each reads its figures from `host_memory.py`.
 
 `docs/architecture.html` "Resident inference services and GPU memory custody" and "Target machine (the reference PC)";
 README "What you need", "Troubleshooting" and "Known limitations"; ADR 0004 (the director on the CPU), ADR 0016 (FP8 and NVFP4), ADR 0023 (the

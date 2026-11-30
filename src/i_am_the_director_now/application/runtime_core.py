@@ -190,6 +190,8 @@ class SceneRuntime(
         # W17: this launch started without the director's model (the first operation that needs it asks to download
         # it).
         self.director_missing = False
+        # W59: the director is there but not loaded (a computer with little memory): its first use loads it.
+        self.director_deferred = False
         self._director_start = threading.Lock()  # one director start at a time
         self._reselect = reselect
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
@@ -535,6 +537,7 @@ class SceneRuntime(
         start_director: Callable[[], Any] | None = None,
         video_model_missing: bool = False,
         director_missing: bool = False,
+        director_deferred: bool = False,
     ) -> None:
         """W46a: hand the runtime the collaborators built around it (the training and starting-image runners take the
         runtime as their host), once, after construction (``start_scene_runtime``)."""
@@ -542,3 +545,4 @@ class SceneRuntime(
         self.downloads, self.hub_account, self.models_context = downloads, hub_account, models_context
         self.start_director = start_director
         self.video_model_missing, self.director_missing = video_model_missing, director_missing
+        self.director_deferred = director_deferred

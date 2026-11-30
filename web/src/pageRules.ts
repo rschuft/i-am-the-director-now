@@ -1,8 +1,10 @@
 // The rules the page checks before it sends (reference limits, the Cast's trigger pattern and crop buckets) come
 // from the server that enforces them: GET /api/page-rules (server/page_rules.py). referenceRules.ts and castRules.ts
-// start with the same values as safe defaults; a well-formed answer replaces them, anything else leaves them.
+// start with the same values as safe defaults; a well-formed answer replaces them, anything else leaves them. The
+// director switch's default (W59) has no value of its own in the page: directorSwitch.ts takes it from any answer.
 
 import { applyCastRules, type CastRules } from "./castRules";
+import { applyDirectorRules } from "./directorSwitch";
 import { applyReferenceRules } from "./referenceRules";
 
 export interface PageRules {
@@ -47,10 +49,13 @@ export function applyPageRules(body: unknown): boolean {
   return true;
 }
 
-/** Asks the server for its rules once and takes them; the defaults stay when it cannot be asked. */
+/** Asks the server for its rules and takes them; the defaults stay when it cannot be asked (the director switch then
+ * stays unknown, and App asks again). */
 export async function loadPageRules(fetcher: () => Promise<unknown>): Promise<boolean> {
   try {
-    return applyPageRules(await fetcher());
+    const body = await fetcher();
+    applyDirectorRules(body);
+    return applyPageRules(body);
   } catch {
     return false;
   }

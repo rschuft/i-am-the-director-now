@@ -559,6 +559,16 @@ class DirectorNotDownloaded(RuntimeError):
 # W17: the director id the coordinator holds while the launch has no director (its model is not downloaded yet).
 NO_DIRECTOR_BUNDLE = "director@000000000000"
 DIRECTOR_NOT_DOWNLOADED = "the director's model is not downloaded yet: the app asks to download it when it is needed"
+DIRECTOR_DEFERRED = "this computer has little memory, so the director is loaded when something first needs it"
+
+
+@dataclass(frozen=True)
+class PlannedDirector:
+    """W59 (ADR 0030): the director a launch on a small PC selected (its files checked) but did not load; its first use
+    starts it."""
+
+    selection: Any
+    fallback_reason: str | None = None
 
 
 class ServiceDirector:
@@ -568,27 +578,40 @@ class ServiceDirector:
     answers the prompt revision and :meth:`attach` gives it the service started after the download. Until then a
     caption or a status raises :class:`DirectorNotDownloaded`, and a direction the coordinator dispatched anyway (one a
     restart restored) waits on the director lane for the director, its inputs still held, until :meth:`attach` (or
-    :meth:`stop_waiting`, the runtime closing: then it raises)."""
+    :meth:`stop_waiting`, the runtime closing: then it raises).
+
+    W59: ``planned`` (with ``service`` None) is a director that is there but not loaded. Every call that needs it goes
+    through :meth:`_service`, so the first one starts it there (``start_on_demand``, the runtime's start, set when it
+    is wired), on the thread that needs it, before the request's own time limit."""
 
     splits_directions = True
     suggests_movement = True
     describes_end_frames = True
 
-    def __init__(self, service: Any, prompts: Any = None) -> None:
+    def __init__(self, service: Any, prompts: Any = None, *, planned: PlannedDirector | None = None) -> None:
         self.service = service
         self._prompts = prompts
-        self.bundle_id = service.director.bundle_id if service is not None else NO_DIRECTOR_BUNDLE
+        self._planned = planned
+        self.start_on_demand: Callable[[], None] | None = None
+        self.bundle_id = (service.director.bundle_id if service is not None else
+                          planned.selection.bundle_id if planned is not None else NO_DIRECTOR_BUNDLE)  # fmt: skip
         self._ready = threading.Event()
         self._shot_length: Any = None  # W38: the length context the director's requests carry
         if service is not None:
             self._ready.set()
 
     def attach(self, service: Any) -> None:
-        """The director started after its model was downloaded (no restart)."""
+        """The director started after the launch (its model was downloaded, or W59: something first needed it)."""
         self.service = service
         self.bundle_id = service.director.bundle_id
         self._tell(service)
         self._ready.set()
+
+    @property
+    def selected(self) -> Any:
+        """What the launch selected (``selection``, ``fallback_reason``): the service, or W59's planned director; None
+        without the director's model."""
+        return self.service if self.service is not None else self._planned
 
     def set_shot_length(self, length: Any) -> None:
         """W38: the shot's length (``steering.director.ShotLength``) the director's requests carry from now on, also
@@ -601,7 +624,8 @@ class ServiceDirector:
         or_cannot(lambda: service.director.set_shot_length(self._shot_length), None)
 
     def stop_waiting(self) -> None:
-        """The runtime is closing: a direction waiting for the director fails now."""
+        """The runtime is closing: a direction waiting for the director fails now, and none is started (W59)."""
+        self.start_on_demand = None
         self._ready.set()
 
     @property
@@ -609,6 +633,11 @@ class ServiceDirector:
         return self.service is not None
 
     def _service(self, wait: bool = False) -> Any:
+        if self.service is None and self._planned is not None:
+            start = self.start_on_demand
+            if start is None:
+                raise DirectorNotDownloaded("the app is closing")
+            start()  # W59: attaches the service, or raises in plain words (the next need tries again)
         if self.service is None and wait:
             self._ready.wait()  # the completion signal: attach (or the runtime closing)
         if self.service is None:
@@ -657,6 +686,8 @@ class ServiceDirector:
         """``(director id, caption request SHA-256)``: with the crop's SHA-256, a caption draft's cache key."""
         from i_am_the_director_now.steering.director import caption_request_sha256
 
+        if self.service is None and self._planned is not None:
+            return self.bundle_id, caption_request_sha256()  # W59: a kept draft needs no director loaded
         return self._service().director.bundle_id, caption_request_sha256()
 
 

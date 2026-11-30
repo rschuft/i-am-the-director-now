@@ -108,6 +108,10 @@ class GpuHost(Protocol):
         page-locks beyond the table's (an NVFP4 transformer's run-time LoRA factors)."""
         ...
 
+    def four_bit_extra(self, bundle_id: str) -> float:
+        """W59: the GiB an NVFP4 transformer would page-lock for ``bundle_id``'s LoRAs, were it picked instead."""
+        ...
+
 
 class GpuOwner:
     """The one owner of GPU work (see the module). Shares the runtime's lock: its state changes with the scene's."""
@@ -391,8 +395,10 @@ class GpuOwner:
         (plain words) is raised and nothing starts. W57 (ADR 0028): the check also chooses how the worker keeps its
         weights (``host_memory.video_retention``: full on a computer large enough for the app's whole budget when the
         full need fits now, else lean, whose smaller need is then the one checked) and tells the renderer
-        (``use_retention``) before anything fills. Returns the check's record (None: no fill ahead, or a renderer that
-        cannot say what it serves)."""
+        (``use_retention``) before anything fills. W59 (ADR 0030): the hand-over keeps an offloaded image model beside a
+        worker that runs, also one that has not filled its weights yet; when its host RAM would make this fill lean or
+        refused, the image model is released first and the choice is made again. Returns the check's record (None: no
+        fill ahead, or a renderer that cannot say what it serves)."""
         from i_am_the_director_now import host_memory
 
         renderer = self._host.renderer
@@ -409,19 +415,34 @@ class GpuOwner:
             running = or_cannot(renderer.retention, None) or host_memory.FULL
             credit = host_memory.retained_gib(self._host.video_mode(serving)[0], running)
         memory = self._host.host_memory()
-        retention = host_memory.video_retention(memory, mode, credit_gib=credit, extra_gib=extra)
-        refused = host_memory.video_shortfall(memory, mode, credit_gib=credit, extra_gib=extra, retention=retention)
+        four_bit_extra = self._host.four_bit_extra(bundle_id) if mode == host_memory.FP8 else 0.0
+
+        def choose() -> tuple[str, host_memory.HostMemoryError | None]:
+            kept = host_memory.video_retention(memory, mode, credit_gib=credit, extra_gib=extra)
+            return kept, host_memory.video_shortfall(memory, mode, credit_gib=credit, extra_gib=extra, retention=kept,
+                                                     four_bit_extra_gib=four_bit_extra)  # fmt: skip
+
+        retention, refused = choose()
+        klein = None
+        short_now = memory is not None and (refused is not None or (
+            retention == host_memory.LEAN and memory.total_gib >= host_memory.RAM_RECOMMENDED_GIB))
+        if short_now and self.resident() and or_cannot(self._host.stills.offloaded, False):
+            self.release_stills(f"its memory is needed before the video model loads ({what})")
+            klein = "released"
+            memory = self._host.host_memory()
+            retention, refused = choose()
         need = host_memory.video_need(mode, extra, retention)
         row: dict[str, Any] = {"what": what, "mode": mode, "retention": retention, "need_ram_gib": need.ram_gib,
                                "need_commit_gib": need.commit_gib, "credit_gib": credit,
                                "total_gib": None if memory is None else round(memory.total_gib, 2),
                                "avail_gib": None if memory is None else round(memory.avail_gib, 2),
                                "commit_avail_gib": None if memory is None else round(memory.commit_avail_gib, 2),
-                               "loaded": "refused" if refused else "checked"}  # fmt: skip
+                               "loaded": "refused" if refused else "checked",
+                               **({"klein": klein} if klein else {})}  # fmt: skip
         _startup_log.info("video model memory check before %s (%s, %s): RAM %s GiB of %s available, %s needed; commit %s "
-                          "GiB left, %s needed (%s GiB from the running worker's stop): %s", what, mode, retention,
+                          "GiB left, %s needed (%s GiB from the running worker's stop)%s: %s", what, mode, retention,
                           row["avail_gib"], row["total_gib"], need.ram_gib, row["commit_avail_gib"], need.commit_gib,
-                          credit, row["loaded"])  # fmt: skip
+                          credit, "; the offloaded image model released first" if klein else "", row["loaded"])  # fmt: skip
         if refused is not None:
             raise refused
         try:
@@ -675,6 +696,14 @@ class GpuMixin:
 
         ctx = self.models_context
         return video_memory_mode(None if ctx is None else ctx.bundles.get(bundle_id))
+
+    def four_bit_extra(self, bundle_id: str) -> float:
+        """W59: what an NVFP4 transformer would page-lock for the LoRAs of ``bundle_id`` (the refusal names the 4-bit
+        file only when it fits with them)."""
+        from i_am_the_director_now.application.models_in_use import lora_factors_gib
+
+        ctx = self.models_context
+        return lora_factors_gib(None if ctx is None else ctx.bundles.get(bundle_id))
 
     def _release_stills(self, reason: str) -> None:
         self._gpu.release_stills(reason)

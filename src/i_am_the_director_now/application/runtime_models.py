@@ -332,7 +332,7 @@ class ModelsMixin:
         groups = []
         if planned is not None:
             group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound,
-                                    cast_bundles=self.cast_bundles)  # fmt: skip
+                                    cast_bundles=self.cast_bundles, memory=self.host_memory())  # fmt: skip
             if ctx.dirty and planned_selection is None:  # the user's picks are not in effect
                 group["attention"] = [miu.PICKS_NOT_SELECTED]
             groups.append(group)
@@ -350,7 +350,7 @@ class ModelsMixin:
                         ctx.director_planned = None
                 director_plan = ctx.director_planned
             groups.append(miu.director_group(ctx, running=ctx.director, planned=director_plan,
-                                             fallback=ctx.director_fallback))  # fmt: skip
+                                             fallback=ctx.director_fallback, deferred=self.director_deferred))  # fmt: skip
         from i_am_the_director_now.imagegen import detect
 
         found = detect.installed(ctx.settings)

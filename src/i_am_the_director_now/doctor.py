@@ -345,7 +345,9 @@ def check_gpu(ctx: Context) -> Check:
 def check_ram(ctx: Context, memory: Callable[[], host_memory.Memory | None] = host_memory.read) -> Check:
     """W56: the computer's RAM against what the app reaches at its peak beside Windows, with the floor kept free
     (``host_memory.RAM_RECOMMENDED_GIB``, from the measured table). W57: between that and ``RAM_LEAN_GIB`` the app runs
-    the video model in its slower lean way (said as a warning with what it costs); below, even that may not fit."""
+    the video model in its slower lean way (said as a warning with what it costs); below, even that may not fit. W59:
+    there the 4-bit model file is recommended with what it costs (the doctor does not read the picks, so it says
+    "unless"), and below ``RAM_DIRECTOR_GIB`` it says that the director starts off, why and what that changes."""
     now = memory()
     if now is None:
         return Check("ram", WARN, "the computer's memory could not be read", "run the doctor on Windows")
@@ -363,12 +365,26 @@ def check_ram(ctx: Context, memory: Callable[[], host_memory.Memory | None] = ho
                      f"add memory (at least {gb(full)} GB in all) for the full speed")  # fmt: skip
     lean = host_memory.VIDEO_WORKER_LEAN[fp8].ram_gib
     retained = host_memory.VIDEO_RETAINED_LEAN_GIB[fp8]
+    now_need = host_memory.video_need(fp8, retention=host_memory.LEAN).ram_gib
+    four = host_memory.video_need(host_memory.NVFP4, retention=host_memory.LEAN).ram_gib
+    director = ""
+    if host_memory.director_starts_off(now):
+        without = round(host_memory.RAM_DIRECTOR_GIB - host_memory.DIRECTOR.ram_gib, 1)
+        closed = (f"; below {without:g} GB even the 4-bit model without the director needs other programs closed"
+                  if now.total_gib < without else "")  # fmt: skip
+        director = (f". Below the {host_memory.RAM_DIRECTOR_GIB:g} GB that Windows, the 4-bit video model and the "
+                    "director need together (derived from measurements, not tested on a PC this small), the director "
+                    "is off unless you turn it on in the page, and it is loaded only when something needs it (up to "
+                    f"{gb(host_memory.DIRECTOR.ram_gib)} GB, until the app closes): off, your words go to the video "
+                    f"model as typed{closed}")  # fmt: skip
     return Check("ram", WARN, f"{detail}; the app needs about {gb(host_memory.RAM_LEAN_GIB)} GB even with the video model "
                  f"run the slower lean way: it keeps {gb(retained)} GB of weights in memory once loaded and reaches about "
                  f"{gb(lean)} GB, beside the director, the image model, Windows and the {host_memory.HOST_FLOOR_GIB:g} GB "
-                 "kept free",
-                 "add memory, or close other large programs; with too little available the app does not load the "
-                 "video model and says so (the 4-bit model file needs less)")  # fmt: skip
+                 f"kept free{director}",
+                 "add memory, close other large programs or, unless you use it already, pick the 4-bit video model in "
+                 f"the app ({host_memory.FOUR_BIT_PLACE}, which downloads it first): it needs {gb(four)} GB available to "
+                 f"load instead of {gb(now_need)} GB (more with LoRAs on), but its videos look different and take longer "
+                 "to make; with too little available the app does not load the video model and says so")  # fmt: skip
 
 
 PAGING_FILES_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"

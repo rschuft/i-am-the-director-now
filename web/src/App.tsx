@@ -88,6 +88,7 @@ import { CastScreen } from "./Cast";
 import { elapsedText } from "./crashRules";
 import { refreshCastActors } from "./castStore";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
+import { chooseDirector, directorNow, useDirectorNote, useDirectorOn } from "./directorSwitch";
 import { loadPageRules } from "./pageRules";
 import { setProblem, triggerHint } from "./referenceRules";
 import { SettingsDialog } from "./Settings";
@@ -113,27 +114,14 @@ export function message(err: unknown): string {
 
 // --- the director switch (per submission; the last choice is remembered in this browser) ------
 
-const DIRECTOR_KEY = "iatdn.director";
-
-function readDirectorOn(): boolean {
-  try {
-    return window.localStorage.getItem(DIRECTOR_KEY) !== "off";
-  } catch {
-    return true; // no storage (private window, blocked site data): the default, director on
-  }
-}
-
-function useDirectorSwitch(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState<boolean>(readDirectorOn);
-  const set = useCallback((value: boolean) => {
-    setOn(value);
-    try {
-      window.localStorage.setItem(DIRECTOR_KEY, value ? "on" : "off");
-    } catch {
-      // not remembered; the switch still applies to this page
-    }
-  }, []);
-  return [on, set];
+/** W59: on a PC with little memory, the line beside the switch (why it starts off, or what on takes); else nothing. */
+function DirectorNote() {
+  const note = useDirectorNote();
+  return note === null ? null : (
+    <p className="field-note" data-testid="director-note">
+      {note}
+    </p>
+  );
 }
 
 function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: boolean) => void; testId: string }) {
@@ -187,10 +175,19 @@ export function App() {
   const playback = viewing ? archive : live;
   // The server's own rules for references and the Cast replace the page's defaults once they load; the render after
   // that uses them.
-  const [, setRulesLoaded] = useState(false);
+  // Without a choice of the user's the director switch is known only once they have been read (W59): until then nothing
+  // that uses the switch is shown, and a failed read is tried again, once for each newer state of the server.
+  const [rulesReads, setRulesReads] = useState(0);
+  const rulesAsk = useRef<{ reading: boolean; at: StateSnapshot | null | undefined }>({ reading: false, at: undefined });
   useEffect(() => {
-    void loadPageRules(fetchPageRules).then((loaded) => setRulesLoaded(loaded));
-  }, []);
+    const ask = rulesAsk.current;
+    if (ask.reading || ask.at === model.snapshot || (ask.at !== undefined && directorNow() !== null)) return;
+    rulesAsk.current = { reading: true, at: model.snapshot };
+    void loadPageRules(fetchPageRules).then(() => {
+      rulesAsk.current.reading = false;
+      setRulesReads((n) => n + 1);
+    });
+  }, [model.snapshot, rulesReads]);
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
   // Every press of an "Add image" button shows the panel: in view, the focus on its "Choose image".
@@ -232,7 +229,7 @@ export function App() {
   const tips = useMemo(() => ({ shown: tipsShown, setShown: setTipsShown }), [tipsShown]);
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null); // the confirmation dialog
   const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
-  const [directorOn, setDirectorOn] = useDirectorSwitch();
+  const directorOn = useDirectorOn(); // null: not known yet (W59)
   const snapshot = model.snapshot;
   // The direction box (its text, and the lines the cast changes added since the last send). The References panel adds
   // a line when the user puts an actor into the scene or takes one out; a new scene starts without those.
@@ -441,7 +438,7 @@ export function App() {
             </div>
           }
         />
-        {barShown && (
+        {barShown && directorOn !== null && (
           <DirectionBar
             model={model}
             enabled={hasScene && !viewing}
@@ -449,7 +446,7 @@ export function App() {
             seedOpen={showSeed}
             onToggleSeed={() => (showSeed && hasScene ? setSeedOpen(false) : revealSeed())} // without a scene it stays open
             directorOn={directorOn}
-            onDirector={setDirectorOn}
+            onDirector={chooseDirector}
             draft={draft}
             onDraft={setDraft}
             onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
@@ -459,7 +456,7 @@ export function App() {
             onToggleBoard={() => setBoardOpen((open) => !open)}
           />
         )}
-        {boardOpen && hasScene && !viewing && (
+        {boardOpen && hasScene && !viewing && directorOn !== null && (
           <StoryboardPanel
             scope="scene"
             refreshKey={storyboardRefreshKey(snapshot)}
@@ -501,12 +498,12 @@ export function App() {
         {hasScene && !viewing && snapshot?.references && (
           <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} onCast={castChanged} />
         )}
-        {showSeed && (
+        {showSeed && directorOn !== null && (
           <SeedPanel
             chooseRef={seedChoose}
             replacing={hasScene}
             directorOn={directorOn}
-            onDirector={setDirectorOn}
+            onDirector={chooseDirector}
             showDirector={seedShowsDirector(barShown)}
             onCancel={hasScene ? () => setSeedOpen(false) : null}
             onStarted={started}
@@ -1049,6 +1046,7 @@ function DirectionBar({
           Direct →
         </button>
       </div>
+      <DirectorNote />
       <KeyframeSlot
         value={keyframe}
         onChange={setKeyframe}
@@ -1371,6 +1369,7 @@ function SeedPanel({
           onRenderNew={renderBoard}
         />
       )}
+      {showDirector && <DirectorNote />}
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
         {onCancel && (

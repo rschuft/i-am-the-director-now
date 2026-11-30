@@ -352,6 +352,19 @@
 .video-memory {
   color: var(--accent);
 }
+/* W59: the 4-bit file recommended on a PC with too little memory, with its one action. */
+.video-recommendation {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  font-size: 13px;
+}
+.video-recommendation p {
+  margin: 0;
+}
 .video-more {
   margin-top: 10px;
 }

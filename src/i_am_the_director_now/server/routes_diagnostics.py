@@ -7,7 +7,7 @@ from dataclasses import asdict
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from i_am_the_director_now.application.runtime_ports import or_cannot
+from i_am_the_director_now.application.runtime_ports import DIRECTOR_DEFERRED, or_cannot
 from i_am_the_director_now.server.routes_common import RouteContext, _json
 from i_am_the_director_now.server.views import context_health, director_context_view, scene_context_view
 
@@ -40,6 +40,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             from i_am_the_director_now.application.runtime_ports import DIRECTOR_NOT_DOWNLOADED
 
             status = {**status, "not_downloaded": DIRECTOR_NOT_DOWNLOADED, "server_alive": False}
+        if rt.director_deferred:  # W59: a computer with little memory: its first use loads it
+            status = {**status, "deferred": DIRECTOR_DEFERRED, "server_alive": False}
         models = rt.models or {}
         director_models = None
         if models:

@@ -29,7 +29,7 @@ model that is not needed yet takes memory another model may need first. When are
 Chosen: an operation that needs a model that is not installed asks first; on Yes the app checks the Hugging Face
 sign-in and licence acceptance for gated repositories, downloads into a staging folder, verifies size and SHA-256,
 installs, and then runs what was waiting; on No the operation does not run and says so. The launch starts the CPU
-director and builds the GPU client; it starts no GPU worker and loads no video model. The first video job starts the
+director (on a very small PC its first use starts it: ADR 0030) and builds the GPU client; it starts no GPU worker and loads no video model. The first video job starts the
 worker and the page says the model is loading. The image model is released when video work needs its room.
 
 ### Consequences
