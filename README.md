@@ -10,6 +10,9 @@ the scene (who is in it, how they look, the place and the light) and decides the
 brings people in, changes a look or the light, or moves the camera only when your words ask for it. Everything runs on your PC, and the web page is
 served on `127.0.0.1` only.
 
+**One person per PC.** The app assumes the PC is used by one person: it accepts no connection from another computer,
+but any other program running on this PC (under any account) can reach the local page and use the app as you.
+
 ## What you need
 
 | | |

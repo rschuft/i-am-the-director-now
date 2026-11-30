@@ -363,7 +363,7 @@ def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any) -> dict
             continue
         cls = getattr(importlib.import_module(spec[0]), spec[1])
         if isinstance(cls, type) and issubclass(cls, ModelMixin):
-            out[name] = cls.from_pretrained(str(where), torch_dtype=dtype).to("cuda")
+            out[name] = cls.from_pretrained(str(where), torch_dtype=dtype, use_safetensors=True).to("cuda")
         else:
             out[name] = cls.from_pretrained(str(where))
     return out
@@ -385,8 +385,9 @@ class QwenEdit:
         bf16 = torch.bfloat16
         events.emit("phase", phase="text_encoder", **memory())
         text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(str(part(model, "text_encoder")), dtype=bf16,
-                                                                         device_map="cuda")  # fmt: skip
-        vae = AutoencoderKLQwenImage.from_pretrained(str(part(model, "vae")), torch_dtype=bf16).to("cuda")
+                                                                         device_map="cuda", use_safetensors=True)  # fmt: skip
+        vae = AutoencoderKLQwenImage.from_pretrained(str(part(model, "vae")), torch_dtype=bf16,
+                                                     use_safetensors=True).to("cuda")  # fmt: skip
         pipe = QwenImageEditPlusPipeline(
             scheduler=scheduler_for(job, FlowMatchEulerDiscreteScheduler, part(model, "scheduler")), vae=vae,
             text_encoder=text_encoder, tokenizer=Qwen2Tokenizer.from_pretrained(str(part(model, "tokenizer"))),
@@ -454,7 +455,7 @@ class Flux2Klein:
         events.emit("loaded", part="text_encoder", **memory())
         extra.update(elsewhere(model, extra, bf16))  # an overlay's parts from their own folders
         pipe = Flux2KleinPipeline.from_pretrained(str(part(model, "model_index.json").parent), torch_dtype=bf16,
-                                                  device_map="cuda", **extra)  # fmt: skip
+                                                  device_map="cuda", use_safetensors=True, **extra)  # fmt: skip
         self.fused = 0  # the weights the job's LoRAs changed (reported by serve)
         if job.get("loras"):  # fused into the built BF16 transformer
             self.fused = fuse_loras(pipe.transformer, job["loras"], events)
