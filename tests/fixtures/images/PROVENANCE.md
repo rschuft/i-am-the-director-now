@@ -1,24 +1,39 @@
 # Fixture image provenance
 
-Both images are photographs dedicated to the public domain under
-[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (Creative Commons Zero, Public
-Domain Dedication), as stated on their Wikimedia Commons file pages (license metadata read via
-the Commons API on 2026-11-17: `LicenseShortName = CC0`, `AttributionRequired = false`). Both were
-published on Unsplash during its CC0 period and imported to Commons with the Unsplash source link.
-Credit is given below as a courtesy.
+Both images show fictional people. They were generated on 2026-11-30 (post-S13 W48b) on the maintainer's PC by the
+app's own image model through the app's own code: the starting image's *Generate* (`imagegen/start_jobs.py`,
+`StartImageRunner.start("generate", ...)`) on a scratch state root, with no cloud or hosted service. They replace two
+CC0 photographs of real people that earlier commits used (the history keeps those).
 
-| File | Use | Commons file page | Author | Original upload | Unsplash source |
-|---|---|---|---|---|---|
-| `person_beside_table.jpg` | continuation: person at a nearly empty table ("set the table") | https://commons.wikimedia.org/wiki/File:Woman_in_empty_restaurant_(Unsplash).jpg | Frank Marino (2017-03-05) | 4610x3073, Commons SHA-1 `74d49c2a4e9add16e4a71b8456dee0128963be80` | https://unsplash.com/photos/ZkcoadIaCzE |
-| `portrait.jpg` | seeded opening: portrait subject | https://commons.wikimedia.org/wiki/File:Man_with_a_white_beard_and_glasses,_by_Angelina_Litvin,_2015-10-05_(Unsplash).jpg | Angelina Litvin (2015-10-05) | 3648x5472, Commons SHA-1 `01ae42fc494d2a340fd5001992cfc13ff6e4bae6` | https://unsplash.com/photos/52R7t7x8CPI |
+| | |
+|---|---|
+| Model | FLUX.2 [klein] 4B (`black-forest-labs/FLUX.2-klein-4B` @ e7b7dc27f91deacad38e78976d1f2b499d76a294, Apache-2.0), the app's `flux2-klein-4b` download |
+| Pipeline | diffusers `Flux2KleinPipeline` (`imagegen/driver.py`), text to image, no reference picture, no LoRA |
+| Sampling | the app's klein recipe: 4 steps, guidance 1.0; rendered at 1344x784, then scaled by the app to the 1536x896 scene size |
+| Seed | 20261125 (`start_jobs.seed_for("generate", 0)`, the first attempt) for both |
+
+Prompts (the Generate words; without cast actors the prompt is the words alone, `config/guidance/tasks/start-generate.md`):
+
+- `portrait.jpg`: "A photorealistic head-and-shoulders portrait photograph of an elderly man with a full white beard,
+  a white moustache and round glasses, looking straight at the camera with a calm expression, in front of a plain light
+  grey wall, soft even daylight, sharp focus on his face. No text, no logos."
+- `person_beside_table.jpg`: "A photorealistic photograph of a young woman with long dark hair wearing a light grey
+  hooded parka, sitting beside a nearly empty round wooden table in a dim, quiet cafe, her face turned toward the
+  camera, warm light from a window, only a small glass of water on the table. No text, no logos, no signs."
 
 ## Derivation
 
-Each file is the Commons 960 px thumbnail of the original, downscaled with FFmpeg 8.0.1
-(`-vf scale=640:-2:flags=lanczos` / `scale=-2:640:flags=lanczos`, `-map_metadata -1 -q:v 3`),
-so the long side is 640 px and source metadata is stripped.
+Each 1536x896 result was cut with Pillow (`crop`, then `resize` with Lanczos) to the size the tests used before, and
+saved as JPEG (quality 90, optimized, no metadata):
+
+- `portrait.jpg`: the box (470, 0, 1067, 896) around the face, scaled to 426x640;
+- `person_beside_table.jpg`: the box (336, 97, 1536, 896), which leaves out the street seen through the window,
+  scaled to 640x426.
+
+The app's face detector (YuNet, `cast/faces.py`) finds one face in each: (43, 68, 322x430, score 0.92) in the
+portrait and (273, 24, 91x127, score 0.93) beside the table.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `person_beside_table.jpg` | 640x426 | `44d677cb1a9db7f1991a9f818c356578e56c9e59bbc3c056ac1804449ab9a51d` |
-| `portrait.jpg` | 426x640 | `a03d296aad5e10d327b3c04e8b096a4020672b0dc884d059094bb251d207b0ed` |
+| `person_beside_table.jpg` | 640x426 | `c3340fd0ff6a527d9ecce897294be7cc4b0b6a7500ba80527464fa579b534f71` |
+| `portrait.jpg` | 426x640 | `602b56fae4280d79d1968bb1f429952972c4f244c2ac5508f23d063e66c608f2` |

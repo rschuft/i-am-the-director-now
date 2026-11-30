@@ -199,9 +199,9 @@ torchcodec, imageio, sentencepiece and their own) are not installed; wandb is re
 
 ## Test fixtures
 
-`tests/fixtures/images/` holds two small photographs dedicated to the public domain under
-CC0 1.0 (Wikimedia Commons, originally Unsplash). Sources, authors and derivation are in
-`tests/fixtures/images/PROVENANCE.md`.
+`tests/fixtures/images/` holds two small pictures of fictional people, generated locally by the app's own image model
+(FLUX.2 [klein] 4B, Apache-2.0) through its *Generate* (post-S13 W48b; they replaced two CC0 photographs of real
+people). Model, prompts, seed and derivation are in `tests/fixtures/images/PROVENANCE.md`.
 
 ## Web (build-time; only the compiled `web/dist` is served)
 

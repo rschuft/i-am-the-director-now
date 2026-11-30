@@ -2,7 +2,7 @@
 
 The window geometry (``media/framing.py``), the cut ``normalize_upload`` makes with it (the same cover scale and
 size, the same pixels as a crop of the scaled image at that place; no framing: byte for byte the centred cut of
-before), and the real YuNet detector on the repo's CC0 portrait when it is installed.
+before), and the real YuNet detector on the repo's generated portrait when it is installed.
 """
 
 import hashlib
@@ -176,7 +176,7 @@ def test_real_yunet_keeps_a_face_near_the_top_of_a_tall_photo(tmp_path) -> None:
     from i_am_the_director_now.cast.faces import FaceDetector
 
     detector = FaceDetector(MODEL_DIR)
-    # The CC0 portrait near the top of a tall grey canvas: the centred cut would show only the grey.
+    # The generated portrait near the top of a tall grey canvas: the centred cut would show only the grey.
     tall = Image.new("RGB", (1000, 2000), (128, 128, 128))
     with Image.open(PORTRAIT) as portrait:
         tall.paste(portrait.convert("RGB").resize((300, 451), Image.Resampling.LANCZOS), (350, 150))

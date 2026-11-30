@@ -9,7 +9,7 @@ defaults and nothing of the Owner's configuration, data, media or logs is read o
 Opt-in, like test_director_live.py:
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_references_live.py
 
-Fixtures: the two CC0 adults of tests/fixtures/images and a background cut from the table photo at test
+Fixtures: the two generated adults of tests/fixtures/images and a background cut from the table photo at test
 time (no person in it). ``IATDN_EVIDENCE_DIR=<folder>`` saves the descriptions and the composed text.
 """
 

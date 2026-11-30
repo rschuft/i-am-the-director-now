@@ -67,7 +67,7 @@ class App(player.App):
 
 
 def _images(tmp_path: Path) -> dict[str, Path]:
-    """Neutral reference images: the two CC0 adults (tests/fixtures) and a background cut from the table photo."""
+    """Neutral reference images: the two generated adults (tests/fixtures) and a background cut from the table photo."""
     background = tmp_path / "room.png"
     with Image.open(TABLE) as table:
         w, h = table.size

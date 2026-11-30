@@ -1,7 +1,7 @@
 """Browser contract for Face & hair where references are chosen (the Owner: "I can specify Subject for reference images,
 but not Face & Hair." and "On the initial scene, it wasn't clear that there was a card.").
 
-In headless Edge, with fixture data only (the CC0 portrait and the plain picture without a face of
+In headless Edge, with fixture data only (the generated portrait and the plain picture without a face of
 ``test_browser_cast.py``, the fictional actor Wren): on the new-scene screen a subject draft has a Face & hair switch
 beside its role and a chosen cast actor one beside its name, and the help speaks only of that screen. The scene starts
 with the switches as set: the cards show Face & hair on, the opening's director request marks those people Face only

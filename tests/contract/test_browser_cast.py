@@ -45,28 +45,33 @@ MODEL_DIR = REPO / ".local" / "models" / "downloaded" / "face-detector"
 BEN_LORA = IdentityLora("ben-v1", "sks man", "1" * 64, 0.8)
 
 
+def fake_detector():
+    """A fake that finds two faces in the wide composite, none in the 900x700 plain photo, one in anything else."""
+
+    class Fake:
+        model_id = "fake"
+
+        def detect(self, image):
+            w, h = image.size
+            if w > 2 * h:
+                return [geo.Face(w * 0.1, h * 0.15, w * 0.15, h * 0.45, 0.9), geo.Face(w * 0.75, h * 0.2, w * 0.06,
+                                                                                     h * 0.2, 0.9)]  # fmt: skip
+            if (w, h) == (900, 700):
+                return []
+            return [geo.Face(w * 0.35, h * 0.15, w * 0.3, h * 0.4, 0.9)]
+
+    return Fake()
+
+
 def _detector():
-    """The pinned YuNet when fetched; else a fake that finds one face in a landscape photo, two in the composite."""
+    """The pinned YuNet when fetched; else :func:`fake_detector`."""
     try:
         verified_model(MODEL_DIR)
         from i_am_the_director_now.cast.faces import FaceDetector
 
         return FaceDetector(MODEL_DIR)
     except DetectorUnavailable:
-
-        class Fake:
-            model_id = "fake"
-
-            def detect(self, image):
-                w, h = image.size
-                if w > 2 * h:
-                    return [geo.Face(w * 0.1, h * 0.15, w * 0.15, h * 0.45, 0.9), geo.Face(w * 0.75, h * 0.2, w * 0.06,
-                                                                                         h * 0.2, 0.9)]  # fmt: skip
-                if (w, h) == (900, 700):
-                    return []
-                return [geo.Face(w * 0.35, h * 0.15, w * 0.3, h * 0.4, 0.9)]
-
-        return Fake()
+        return fake_detector()
 
 
 class Captioner:
@@ -109,7 +114,8 @@ class App(player.App):
 
 
 def _images(tmp_path: Path) -> dict[str, Path]:
-    """Neutral adult fixtures: the CC0 portrait, a two-person composite and a plain photo without a face."""
+    """Neutral adult fixtures: the generated portrait, a two-person composite and a plain photo without a face (the
+    table photo's left part: the window and the glass)."""
     two = tmp_path / "two-people.jpg"
     with Image.open(PORTRAIT) as a, Image.open(TABLE) as b:
         h = 600
@@ -121,7 +127,7 @@ def _images(tmp_path: Path) -> dict[str, Path]:
         out.save(two, "JPEG", quality=92)
     plain = tmp_path / "no-face.jpg"
     with Image.open(TABLE) as t:
-        t.convert("RGB").crop((0, 0, t.width // 2, t.height)).resize((900, 700)).save(plain, "JPEG", quality=92)
+        t.convert("RGB").crop((0, 0, t.width * 2 // 5, t.height)).resize((900, 700)).save(plain, "JPEG", quality=92)
     return {"portrait": PORTRAIT, "two": two, "plain": plain}
 
 

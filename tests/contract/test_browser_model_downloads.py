@@ -132,7 +132,8 @@ class App(cast_contract.App):
     def detector(self):  # noqa: ANN201 - the cast's factory: built once the face detector is on disk
         if not download_fakes.installed(self.settings_, "face-detector"):
             raise RuntimeError("the face detector is not installed")
-        return cast_contract._detector()
+        # W48b: always the fake (it finds a face in the test's plain pictures), also when the checkout has YuNet.
+        return cast_contract.fake_detector()
 
     def _factory(self, settings: Settings) -> SceneRuntime:
         self.settings_ = settings

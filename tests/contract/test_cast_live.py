@@ -8,7 +8,7 @@ Owner's configuration, data, media, logs or cast is read or written.
 Opt-in, like test_director_live.py:
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_cast_live.py
 
-Fixtures: the two CC0 adults of tests/fixtures/images (one photo each, and a composite of both). The director
+Fixtures: the two generated adults of tests/fixtures/images (one photo each, and a composite of both). The director
 samples at temperature 1, so the checks are on what every acceptable caption satisfies; ``IATDN_EVIDENCE_DIR=<folder>``
 saves the captions.
 """

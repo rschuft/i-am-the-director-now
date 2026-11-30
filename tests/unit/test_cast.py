@@ -2,7 +2,7 @@
 
 Detector tests use the pinned YuNet model in ``.local\\models\\downloaded\\face-detector`` (skipped without it: fetch it
 with ``python -I -m i_am_the_director_now.models fetch --bundle face-detector``) on neutral adult fixtures made at test
-time from the CC0 images in tests/fixtures (a two-person composite and a large-face enlargement). Everything else uses
+time from the generated images in tests/fixtures (a two-person composite and a large-face enlargement). Everything else uses
 a fake detector and a canned captioner.
 """
 
@@ -63,7 +63,7 @@ needs_detector = pytest.mark.skipif(not _detector_available(), reason="the pinne
 
 
 def two_people(path: Path) -> Path:
-    """Two neutral adults side by side (the CC0 fixtures scaled to one height)."""
+    """Two neutral adults side by side (the generated fixtures scaled to one height)."""
     with Image.open(PORTRAIT) as a, Image.open(TABLE) as b:
         h = 600
         a = a.convert("RGB").resize((round(a.width * h / a.height), h))

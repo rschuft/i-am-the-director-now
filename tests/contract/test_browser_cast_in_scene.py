@@ -4,7 +4,7 @@
 can also add them from the Cast." The References area shows "Cast in this scene" (the actors, each with its LoRA
 read-only) and "Reference images" (loose photos, no LoRA choice) over one set with one shared limit.
 
-It reproduces the Owner's report with fixture data only (the CC0 fixture photos, a fictional actor "Wren" and a
+It reproduces the Owner's report with fixture data only (the generated fixture photos, a fictional actor "Wren" and a
 fixture identity LoRA, no model files): with four unnamed subject photos (four people) every actor was a disabled
 option with no reason, and he could neither click nor keyboard-select it. Now the picker says why; after one photo is
 removed the actor is picked by keyboard and by click, added, and the scene keeps playing and renders with the actor's

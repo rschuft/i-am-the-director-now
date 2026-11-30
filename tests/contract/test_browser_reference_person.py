@@ -2,7 +2,7 @@
 
 "The reference images on the main screen don't let you pick a face from multiple people when indicating that it's a
 reference for the subject" and "don't have an option for just preserving the face, which would be useful if I don't
-want the outfits to bleed into the scene." In headless Edge, with fixture data only (the CC0 two-person composite of
+want the outfits to bleed into the scene." In headless Edge, with fixture data only (the generated two-person composite of
 ``test_browser_cast.py``, the fictional actor Wren): the reference card shows the picture with a marker on each face and
 asks which person it is for; a click picks one (the box shown, the hint gone); the Face only switch turns on; a cast
 actor in the scene has the same switch; the next segment's director call gets the person's face crop, marked Face only.

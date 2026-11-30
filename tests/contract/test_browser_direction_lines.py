@@ -11,7 +11,7 @@ before a send takes the earlier line back out only while it is exactly as added.
 change, and loading the page adds nothing. The record keeps the words with their line breaks; with the director off
 LTX gets them as one paragraph, with it on the director gets them verbatim.
 
-Fixture data only: the CC0 fixture photos and the fictional actor "Wren" of ``test_browser_cast_in_scene.py``, whose
+Fixture data only: the generated fixture photos and the fictional actor "Wren" of ``test_browser_cast_in_scene.py``, whose
 real app (runtime, coordinator, store, cast library, API, built ``web/dist``) and fakes it uses. Skips like
 ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
 """

@@ -7,7 +7,7 @@ director override in ``.local\\models\\overrides\\director`` that passes its che
 Opt-in (needs the director bundle from ``bootstrap.ps1 -Models``):
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_director_live.py
 
-Uses the CC0 fixtures in tests/fixtures/images. Runs on scratch roots (tests/windows_gpu/scratch_roots.py):
+Uses the generated fixtures in tests/fixtures/images. Runs on scratch roots (tests/windows_gpu/scratch_roots.py):
 the prompts are the shipped defaults, the server log is a scratch file, and prompt-edit checks use a
 temporary prompt file; nothing of the Owner's configuration, data, media or logs is read or written.
 """
@@ -163,7 +163,7 @@ class Seeded:
         return self.inner.chat({**payload, "seed": self.seed}, timeout_s)
 
 
-# Fixed descriptions of the two CC0 fixtures (written for these tests, in the reply form).
+# Fixed descriptions of the two generated fixtures (written for these tests, in the reply form).
 LOOKS = {
     TABLE: "People: 1\nA woman with long dark hair wears a light grey hooded parka.\nPlace: A dim cafe with a round "
            "wooden table; empty chairs and a wooden railing fill the dark background.",

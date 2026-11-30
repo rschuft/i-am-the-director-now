@@ -12,7 +12,7 @@ Runs on scratch roots (tests/windows_gpu/scratch_roots.py, the ``IATDN_STATE_ROO
 LoRA slot is read or written. Opt-in, like test_references_live.py:
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_lora_binding_live.py
 
-Fixtures: the two CC0 adults of tests/fixtures/images. ``IATDN_EVIDENCE_DIR=<folder>`` saves the prompts.
+Fixtures: the two generated adults of tests/fixtures/images. ``IATDN_EVIDENCE_DIR=<folder>`` saves the prompts.
 """
 
 import dataclasses
