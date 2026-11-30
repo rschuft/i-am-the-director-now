@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.imagegen.detect import part_path
+from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.training.driver import Events, memory
 
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
@@ -574,9 +575,14 @@ def serve(lines: Any, protocol: Any) -> int:
             started = time.perf_counter()
             load_s = 0.0
             if runner is None:
-                free, total = torch.cuda.mem_get_info()
+                card_free, total = torch.cuda.mem_get_info()
                 fit = job["fit"]
-                out.update(free_gib_before=round(free / gib, 2), total_gib=round(total / gib, 2))
+                cap = fit.get("vram_cap_gib")  # W48b: the measurement-only VRAM cap (inference/vram_cap.py)
+                free_g, total_g = vram_cap.capped_free(card_free / gib, total / gib, cap)
+                free = free_g * gib
+                out.update(free_gib_before=round(free_g, 2), total_gib=round(total_g, 2))
+                if cap is not None:
+                    out.update(vram_cap_gib=cap, card_free_gib=round(card_free / gib, 2))
                 if free / gib - float(fit["load_peak_gib"]) < float(fit["headroom_gib"]):
                     out["no_fit"] = True
                     events.emit("phase", phase="no_fit", **out, **memory())
@@ -597,7 +603,9 @@ def serve(lines: Any, protocol: Any) -> int:
             events.emit("phase", phase="rendering", load_s=load_s, **memory())
             seconds = _render_views(runner, job, events)
             torch.cuda.empty_cache()
-            free_after, _ = torch.cuda.mem_get_info()
+            free_after, card_total = torch.cuda.mem_get_info()
+            free_after = vram_cap.capped_free(free_after / gib, card_total / gib,
+                                              job.get("fit", {}).get("vram_cap_gib"))[0] * gib  # fmt: skip
             idle = {"allocated_gib": round(torch.cuda.memory_allocated() / gib, 2),
                     "reserved_gib": round(torch.cuda.memory_reserved() / gib, 2), "free_gib": round(free_after / gib, 2)}
             out.update(ok=True, load_s=load_s, seconds=next(iter(seconds.values()), None), view_s=seconds, idle=idle,

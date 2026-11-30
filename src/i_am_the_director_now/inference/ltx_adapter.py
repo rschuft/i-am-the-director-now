@@ -123,7 +123,7 @@ from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditi
 from PIL import Image
 
 from i_am_the_director_now.inference import (
-    lora_fuse, nvfp4, recipe, redo_splice, weight_decode,
+    lora_fuse, nvfp4, recipe, redo_splice, vram_cap, weight_decode,
 )  # fmt: skip
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
@@ -1000,6 +1000,9 @@ class LtxAdapter:
         device = torch.device("cuda", 0)
         props = torch.cuda.get_device_properties(device)
         info = DeviceInfo(props.name, f"{props.major}.{props.minor}", int(props.total_memory))
+        capped = vram_cap.cap_worker(device)  # W48b: measurement only (IATDN_GPU_WORKER_VRAM_CAP_GIB); None unset
+        if capped is not None:
+            log.info("VRAM cap (measurement only): %s", " ".join(f"{k}={v}" for k, v in capped.items()))
         files = {role: str(bundle.files[role]) for role in (TRANSFORMER, TEXT_ENCODER, VIDEO_VAE, AUDIO_VAE, SPATIAL_UPSCALER)}
         model_paths = ModelPaths.from_split(
             transformer_path=files[TRANSFORMER],

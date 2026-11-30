@@ -230,11 +230,15 @@ GPU_LABELS = {
 
 def device_free_gib() -> float | None:
     """The GPU's free VRAM now (GiB) as the NVIDIA driver counts it (nvidia-smi, as the training's hand-off measures
-    it), or None when it cannot be read. The GPU lane's room check (``runtime_gpu._make_room``) uses it."""
+    it), or None when it cannot be read. The GPU lane's room check (``runtime_gpu._make_room``) uses it. Under the
+    measurement-only VRAM cap (``inference/vram_cap.py``) it is the capped card's free memory."""
+    from i_am_the_director_now.inference import vram_cap
     from i_am_the_director_now.training.handoff import gpu_memory_gib
 
     vram = gpu_memory_gib()
-    return None if vram is None else round(vram[1] - vram[0], 2)
+    if vram is None:
+        return None
+    return vram_cap.capped_free(round(vram[1] - vram[0], 2), vram[1], vram_cap.cap_gib())[0]
 
 
 _startup_log = logging.getLogger("i_am_the_director_now.startup")

@@ -686,10 +686,14 @@ def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = ()) ->
     (``IATDN_STATE_ROOT``): the worker re-selects the models at its start, and the trained LoRAs live in the state."""
     from i_am_the_director_now.settings import STATE_ROOT_ENV
 
+    from i_am_the_director_now.inference import vram_cap
+
     state_root = getattr(settings, "state_root", None)
+    state = ((STATE_ROOT_ENV, str(state_root)),) if state_root is not None else ()
     return WorkerConfig(
         allow_roots=(settings.media_dir, *extra_roots),
         cwd=settings.local_dir,
         log_file=settings.gpu_worker_log,
-        extra_env=((STATE_ROOT_ENV, str(state_root)),) if state_root is not None else (),
+        # W48b: the measurement-only VRAM cap reaches the worker only this way (its prefix is never inherited).
+        extra_env=(*state, *vram_cap.worker_env()),
     )

@@ -64,6 +64,7 @@ from typing import Any
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
 from i_am_the_director_now.imagegen import detect, recipe
+from i_am_the_director_now.inference import vram_cap
 
 _log = logging.getLogger("i_am_the_director_now.imagegen.still")
 
@@ -447,7 +448,8 @@ class KleinStills:
         work_dir.mkdir(parents=True, exist_ok=True)
         body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "scheduler": sample["scheduler"], "views": views,
                 "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
-                "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB},
+                "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB,
+                        **({"vram_cap_gib": cap} if (cap := vram_cap.cap_gib()) is not None else {})},
                 "recipe": recipe_summary()}  # fmt: skip
         path = work_dir / "job.json"
         path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
