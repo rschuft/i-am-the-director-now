@@ -23,14 +23,14 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig
 from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_OUTPUT_NAME
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, RenderRequest
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
-from i_am_the_director_now.domain.runtime_ports import RendererCannot
+from i_am_the_director_now.application.runtime_ports import RendererCannot
 
 _spec = importlib.util.spec_from_file_location("browser_player", Path(__file__).with_name("test_browser_player.py"))
 player = importlib.util.module_from_spec(_spec)
@@ -347,7 +347,7 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
 def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) -> None:
     """Post-S13 T1: the Settings switch (saved on the server, applied to the next render's request) and the hint
     under the direction bar while the director is off and the hold is on."""
-    from i_am_the_director_now.domain import tone_hold as tones
+    from i_am_the_director_now.application import tone_hold as tones
 
     with App(tmp_path, clips) as app:
         page = edge.new_page()

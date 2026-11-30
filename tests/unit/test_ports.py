@@ -1,6 +1,6 @@
 """The runtime's declared ports (post-S13 W46a, the architecture pass's F2 (a)).
 
-Every collaborator the scene runtime uses is a ``typing.Protocol`` in ``domain/runtime_ports.py`` listing every member
+Every collaborator the scene runtime uses is a ``typing.Protocol`` in ``application/runtime_ports.py`` listing every member
 the runtime (and the server, through the runtime) calls; nothing probes a collaborator with ``getattr``. These tests
 fail when a port's member is missing from its real implementation, from a test fake, or from the runtime the server
 calls, and when a probe comes back.
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain import runtime_gpu, runtime_ports as ports
-from i_am_the_director_now.domain.runtime_core import SceneRuntime
+from i_am_the_director_now.application import runtime_gpu, runtime_ports as ports
+from i_am_the_director_now.application.runtime_core import SceneRuntime
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE = REPO / "src" / "i_am_the_director_now"
@@ -75,18 +75,18 @@ def _real(path: str) -> type:
 
 
 REAL = [  # each port and its real implementation
-    (ports.DirectorPort, "domain.runtime_ports.ServiceDirector"),
+    (ports.DirectorPort, "application.runtime_ports.ServiceDirector"),
     (ports.RendererPort, "inference.client.GpuWorkerClient"),
-    (ports.MediaPort, "domain.runtime_ports.FFmpegMedia"),
+    (ports.MediaPort, "application.runtime_ports.FFmpegMedia"),
     (ports.StillsPort, "imagegen.still.KleinStills"),
     (ports.CastPort, "cast.library.CastLibrary"),
     (ports.TrainingPort, "training.jobs.TrainingRunner"),
     (ports.StartImagesPort, "imagegen.start_jobs.StartImageRunner"),
     (ports.DownloadsPort, "models.downloads.ModelDownloads"),
     (ports.HubAccountPort, "models.hub_account.HubAccount"),
-    (ports.ModelsContextPort, "domain.models_in_use.ModelsContext"),
+    (ports.ModelsContextPort, "application.models_in_use.ModelsContext"),
     (ports.PromptsPort, "steering.prompts.PromptCatalog"),
-    (runtime_gpu.GpuHost, "domain.runtime_core.SceneRuntime"),  # what the GPU owner reads of the runtime
+    (runtime_gpu.GpuHost, "application.runtime_core.SceneRuntime"),  # what the GPU owner reads of the runtime
 ]
 
 
@@ -167,7 +167,7 @@ def _probes(tree: ast.AST) -> list[int]:
 
 
 def test_no_probe_decides_what_a_collaborator_or_the_runtime_can_do() -> None:
-    files = [*sorted((PACKAGE / "domain").glob("runtime*.py")), *sorted((PACKAGE / "server").glob("*.py"))]
+    files = [*sorted((PACKAGE / "application").glob("runtime*.py")), *sorted((PACKAGE / "server").glob("*.py"))]
     found = {f"{f.parent.name}/{f.name}": _probes(ast.parse(f.read_text(encoding="utf-8"))) for f in files}
     assert {k: v for k, v in found.items() if v} == {}
 

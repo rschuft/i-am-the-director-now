@@ -93,6 +93,7 @@ from i_am_the_director_now.domain.types import (
     Step,
     UploadRef,
 )
+from i_am_the_director_now.media.gc import USER_DELETED_NOTE
 from i_am_the_director_now.persistence.migrations import (
     SCHEMA_VERSION,
     MigrationReport,
@@ -114,7 +115,6 @@ DB_FILE_NAME = "state.sqlite3"
 SEED_PROMPT_PROVENANCE = "user_requested"
 _TERMINAL = tuple(str(p) for p in TERMINAL_PHASES)
 # The note of a media asset the user deleted (its row is ``retiring`` until the reclaimer removed it).
-USER_DELETED_NOTE = "deleted by the user"
 _LIVE_ASSET_STATES = ("active", "published", "orphan")
 _SHEET_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")

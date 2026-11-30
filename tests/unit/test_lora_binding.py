@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.lora_bindings import bound_slots, insert_triggers
-from i_am_the_director_now.domain.runtime import SceneRuntime, identity_loras_of
+from i_am_the_director_now.application.runtime import SceneRuntime, identity_loras_of
 from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage
 from i_am_the_director_now.inference.protocol import encode
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION

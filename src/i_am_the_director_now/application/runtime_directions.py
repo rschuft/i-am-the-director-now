@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, reference_basis
-from i_am_the_director_now.domain.runtime_ports import or_cannot
-from i_am_the_director_now.domain.runtime_support import (
+from i_am_the_director_now.application.runtime_ports import or_cannot
+from i_am_the_director_now.application.runtime_support import (
     LONGEST_PREFERENCE_KEY,
     PREDICT_PREFERENCE_KEY,
     SPLIT_DEFAULT,

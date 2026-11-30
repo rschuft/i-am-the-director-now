@@ -540,7 +540,7 @@ def test_closing_the_app_with_a_render_in_flight_ends_the_worker_at_once(tmp_pat
     worker's shutdown timeout): the worker tree goes at once and the result is discarded."""
     from tests.unit.test_scene_runtime import GPU, FakeDirector, FakeMedia
 
-    from i_am_the_director_now.domain.runtime import SceneRuntime
+    from i_am_the_director_now.application.runtime import SceneRuntime
 
     h = Harness(tmp_path)
     media = FakeMedia(h.media)

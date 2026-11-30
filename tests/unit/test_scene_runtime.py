@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import (
+from i_am_the_director_now.application.runtime import (
     NormalizedUpload,
     Published,
     SceneRuntime,
@@ -30,7 +30,7 @@ from i_am_the_director_now.steering.director import Director, DirectorResult, Di
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.scene_context import SceneBeat
-from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
+from i_am_the_director_now.application.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
 from tests.unit.director_replies import description, reply
 
 GPU = "ltx25-distilled@0123456789ab"
@@ -418,7 +418,7 @@ def test_domain_never_imports_torch() -> None:
     import sys
 
     code = (
-        "import sys, i_am_the_director_now.domain.coordinator, i_am_the_director_now.domain.runtime;"
+        "import sys, i_am_the_director_now.domain.coordinator, i_am_the_director_now.application.runtime;"
         "print('torch' in sys.modules)"
     )
     out = subprocess.run(
@@ -427,33 +427,42 @@ def test_domain_never_imports_torch() -> None:
     assert out.stdout.strip() == "False"
 
 
-def test_coordinator_is_pure() -> None:
+def _imports(path: Path) -> set[str]:
     import ast
 
-    import i_am_the_director_now.domain.coordinator as coordinator
-    import i_am_the_director_now.domain.coordinator_director as coordinator_director
-    import i_am_the_director_now.domain.coordinator_directions as coordinator_directions
-    import i_am_the_director_now.domain.coordinator_gpu as coordinator_gpu
-    import i_am_the_director_now.domain.coordinator_observed as coordinator_observed
-    import i_am_the_director_now.domain.coordinator_records as coordinator_records
-    import i_am_the_director_now.domain.coordinator_takes as coordinator_takes
-    import i_am_the_director_now.domain.lora_bindings as lora_bindings
-    import i_am_the_director_now.domain.references as references
-    import i_am_the_director_now.domain.types as types
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0, f"{path.name}: a relative import"
+            names.add(node.module or "")
+            if node.module == "i_am_the_director_now.domain":  # ``from i_am_the_director_now.domain import x``
+                names |= {f"i_am_the_director_now.domain.{a.name}" for a in node.names}
+    return names
+
+
+def test_domain_is_pure() -> None:
+    """W46b (F2 (b)): every module of ``domain/`` (the coordinator and the pure rules beside it) imports only the
+    standard library, ``domain`` itself and the two steering modules it shares types with; so do those two. The
+    runtime and the other application modules live in ``application/``. Imports inside functions count too."""
+    import sys
+
+    import i_am_the_director_now.domain as domain
+    import i_am_the_director_now.steering.scene_context as scene_context
     import i_am_the_director_now.steering.typed_words as typed_words
 
-    parts = (coordinator_records, coordinator_directions, coordinator_takes, coordinator_observed,
-             coordinator_director, coordinator_gpu)  # fmt: skip
-    allowed = {"__future__", "hashlib", "re", "dataclasses", "enum", "typing", "collections.abc",
-               "i_am_the_director_now.domain.types", "i_am_the_director_now.domain.references",
-               "i_am_the_director_now.domain.lora_bindings", "i_am_the_director_now.steering.scene_context",
-               "i_am_the_director_now.steering.typed_words",  # W20: a direct prompt's lines as one paragraph
-               *(part.__name__ for part in parts)}  # fmt: skip
-    for module in (coordinator, *parts, types, references, lora_bindings, typed_words):
-        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-        imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        assert imported <= allowed, imported - allowed
+    shared = {"i_am_the_director_now.steering.scene_context",
+              "i_am_the_director_now.steering.typed_words"}  # W20: a direct prompt's lines as one paragraph
+    files = sorted(Path(domain.__file__).parent.glob("*.py"))
+    assert len(files) >= 14 and "coordinator.py" in {f.name for f in files}
+    found = {}
+    for path in (*files, Path(scene_context.__file__), Path(typed_words.__file__)):
+        outside = {name for name in _imports(path) if name.split(".")[0] not in sys.stdlib_module_names
+                   and name != "i_am_the_director_now.domain" and not name.startswith("i_am_the_director_now.domain.")
+                   and name not in shared}  # fmt: skip
+        if outside:
+            found[path.name] = sorted(outside)
+    assert found == {}
 
 
 
@@ -793,7 +802,7 @@ def test_a_missing_head_bundle_fails_the_epoch_instead_of_serving_nothing(tmp_pa
 
 
 def test_job_failure_text_keeps_its_summary_and_its_end() -> None:
-    from i_am_the_director_now.domain.runtime import clip_error
+    from i_am_the_director_now.application.runtime import clip_error
 
     assert clip_error("short") == "short"
     text = "WorkerCrashed: GPU worker failed (exit 1)\n" + "x" * 9000 + "\nPanicException: the real cause"

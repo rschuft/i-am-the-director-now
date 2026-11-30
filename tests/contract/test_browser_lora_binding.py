@@ -16,7 +16,7 @@ import importlib.util
 from pathlib import Path
 
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings

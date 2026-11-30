@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import faces as cast_faces
 from i_am_the_director_now.cast import geometry as geo
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 from i_am_the_director_now.inference.client import WorkerJobError
 from i_am_the_director_now.inference.protocol import ErrorMessage

@@ -13,7 +13,7 @@ import ast
 import re
 from pathlib import Path
 
-from i_am_the_director_now.domain.models_in_use import ModelsContext, video_group
+from i_am_the_director_now.application.models_in_use import ModelsContext, video_group
 from i_am_the_director_now.imagegen import detect, jobs, start_jobs, still
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import (

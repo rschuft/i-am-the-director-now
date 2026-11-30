@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain import storage
-from i_am_the_director_now.domain.storage import PREVIEWS_CACHES, RETIRED_LORAS, TRAINING_LEFTOVERS, Context, Places
+from i_am_the_director_now.application import storage
+from i_am_the_director_now.application.storage import PREVIEWS_CACHES, RETIRED_LORAS, TRAINING_LEFTOVERS, Context, Places
 
 JOB_A, JOB_B, JOB_C, JOB_OLD = (f"train_{c * 16}" for c in "abcd")
 

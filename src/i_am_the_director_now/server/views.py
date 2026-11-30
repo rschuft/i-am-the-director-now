@@ -8,7 +8,7 @@ from typing import Any
 
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
-import i_am_the_director_now.domain.scene_model as scene_models
+import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import MAX_WAITING_DIRECTIONS
 from i_am_the_director_now.domain.types import (
@@ -170,7 +170,7 @@ def keyframes_view(rt: Any) -> dict[str, Any] | None:
 def keyframe_record_view(record: SessionRecord) -> dict[str, Any] | None:
     """A revision's end keyframe as the history shows it: what its render did (``recipe["keyframe"]``), else what
     was sent (a waiting direction); None: none (every earlier build's revision)."""
-    from i_am_the_director_now.domain.runtime_keyframes import RECORD_KEY, record_view
+    from i_am_the_director_now.application.runtime_keyframes import RECORD_KEY, record_view
 
     done = (record.recipe or {}).get(RECORD_KEY)
     if done:

@@ -22,7 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from i_am_the_director_now.domain.runtime import StoreDescriptionCache
+from i_am_the_director_now.application.runtime import StoreDescriptionCache
 from i_am_the_director_now.inference.protocol import ReferenceInput, encode
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
@@ -518,7 +518,7 @@ def test_an_adopted_bundle_commits_the_reference_composed_context_as_the_live_pu
     """The revision that composes the description from a changed set is published, then the app stops before
     its commit: startup recovery adopts it with the same context (description and its set) the live commit has."""
     from i_am_the_director_now.domain.references import set_sha256
-    from i_am_the_director_now.domain.runtime import ReferenceUpload, SceneRuntime
+    from i_am_the_director_now.application.runtime import ReferenceUpload, SceneRuntime
 
     rig = _rig(tmp_path)
 

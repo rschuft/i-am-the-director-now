@@ -21,11 +21,11 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from i_am_the_director_now.domain import models_in_use as miu
+from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.models_in_use import ModelsContext
-from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime, identity_hold_options
-from i_am_the_director_now.domain.runtime_bundles import identity_loras_of, video_selection_picks
+from i_am_the_director_now.application.models_in_use import ModelsContext
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, identity_hold_options
+from i_am_the_director_now.application.runtime_bundles import identity_loras_of, video_selection_picks
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import detect
 from i_am_the_director_now.imagegen import recipe as image_recipe
@@ -36,7 +36,7 @@ from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.prompts import PromptCatalog
-from i_am_the_director_now.domain.runtime_ports import CastCannot
+from i_am_the_director_now.application.runtime_ports import CastCannot
 
 from . import imagegen_fakes as fakes
 from . import test_model_overrides as tmo

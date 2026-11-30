@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import SceneRuntime, StagedAnchor, SubmissionRejected
+from i_am_the_director_now.application.runtime import SceneRuntime, StagedAnchor, SubmissionRejected
 from i_am_the_director_now.domain.types import Phase, RevisionKind
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION

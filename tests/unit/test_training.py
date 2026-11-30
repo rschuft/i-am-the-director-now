@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast.library import CastLibrary, CastRejected
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime
 from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.models import lora as loras
 from i_am_the_director_now.models import training_assets as assets

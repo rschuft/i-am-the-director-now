@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import record_lora_detections
+from i_am_the_director_now.application.runtime import record_lora_detections
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import lora as ml
 from i_am_the_director_now.models import overrides as ov

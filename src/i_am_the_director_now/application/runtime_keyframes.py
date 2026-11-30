@@ -40,9 +40,9 @@ from typing import Any
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
-from i_am_the_director_now.domain.runtime_gpu import GpuWork
-from i_am_the_director_now.domain.runtime_ports import Unsupported, or_cannot
-from i_am_the_director_now.domain.runtime_support import (
+from i_am_the_director_now.application.runtime_gpu import GpuWork
+from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
+from i_am_the_director_now.application.runtime_support import (
     GPU_LOADING_IMAGE,
     _log,
     clip_error,

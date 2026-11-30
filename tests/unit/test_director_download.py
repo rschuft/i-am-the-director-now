@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from i_am_the_director_now.domain.runtime_ports import NO_DIRECTOR_BUNDLE, DirectorNotDownloaded, ServiceDirector
+from i_am_the_director_now.application.runtime_ports import NO_DIRECTOR_BUNDLE, DirectorNotDownloaded, ServiceDirector
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.director import CaptionResult, DirectorStatus, caption_request_sha256
@@ -329,7 +329,7 @@ def test_the_port_without_a_service_refuses_every_request_plainly() -> None:
 
 
 def test_the_launch_has_no_director_until_its_files_are_there(tmp_path) -> None:
-    from i_am_the_director_now.domain.runtime_startup import launch_director_missing, model_report
+    from i_am_the_director_now.application.runtime_startup import launch_director_missing, model_report
     from i_am_the_director_now.models.manifest import DIRECTOR, ModelLock, local_file
 
     repo = Path(__file__).resolve().parents[2]
@@ -356,7 +356,7 @@ def test_the_launch_has_no_director_until_its_files_are_there(tmp_path) -> None:
 def _restored_without_director(tmp_path, hub):  # noqa: ANN001, ANN202
     """W16b's restored queue (two directions waiting when the app stopped), restored by a launch without the director's
     model (the length model is there): the queue waits for the director question."""
-    from i_am_the_director_now.domain.runtime import SceneRuntime
+    from i_am_the_director_now.application.runtime import SceneRuntime
     from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
     from .download_fakes import install, make_app_downloads

@@ -7,7 +7,6 @@ import functools
 import hashlib
 import logging
 import queue
-import re
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -25,10 +24,11 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
+from i_am_the_director_now.media.leases import UPLOAD_ID_RE
 from i_am_the_director_now.steering.director import DescriptionKey, DirectorReference, DirectorResult
 
 if TYPE_CHECKING:
-    from i_am_the_director_now.domain.runtime_core import SceneRuntime
+    from i_am_the_director_now.application.runtime_core import SceneRuntime
 
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
@@ -57,8 +57,6 @@ EVENT_LOG_LIMIT = 2048
 # The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
 # removals are retried even when no publish happens. Each run scans a bounded tree (ms).
 GC_INTERVAL_S = 60.0
-# A normalized upload is ``<uploads_root>/<upload id>.png``; the id is also its media id (S07).
-UPLOAD_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _STOP = object()
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from i_am_the_director_now.domain.runtime import SceneRuntime, SubmissionRejected
+from i_am_the_director_now.application.runtime import SceneRuntime, SubmissionRejected
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 from i_am_the_director_now.media import gc
 from i_am_the_director_now.media.hold_stills import HoldStills

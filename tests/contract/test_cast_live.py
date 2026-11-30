@@ -23,7 +23,7 @@ import pytest
 from PIL import Image
 
 from i_am_the_director_now.cast.library import CastLibrary
-from i_am_the_director_now.domain.runtime import ServiceDirector
+from i_am_the_director_now.application.runtime import ServiceDirector
 from i_am_the_director_now.models.face_detector import DetectorUnavailable
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import MAX_CAPTION_CHARS, start_director_service

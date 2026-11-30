@@ -134,7 +134,7 @@ def test_without_the_outpaint_lora_the_green_path_falls_back_to_todays(tmp_path)
 
 
 def test_settings_shows_the_outpaint_lora_without_switches_and_refuses_one(tmp_path) -> None:
-    from i_am_the_director_now.domain import models_in_use as miu
+    from i_am_the_director_now.application import models_in_use as miu
 
     found = installed(tmp_path)
     per_use = miu.uses_chosen(found, {}, stills=True)

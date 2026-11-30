@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from i_am_the_director_now.domain import models_in_use as miu
+from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.models import overrides as ov
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle

@@ -23,7 +23,7 @@ from pathlib import Path
 from PIL import Image, ImageEnhance, ImageOps
 
 from i_am_the_director_now.cast.library import CastLibrary
-from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime
 from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.models.formats import read_safetensors_header
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore

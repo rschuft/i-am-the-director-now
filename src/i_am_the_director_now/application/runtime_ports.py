@@ -254,7 +254,7 @@ class HubAccountPort(Protocol):
 
 @runtime_checkable
 class ModelsContextPort(Protocol):
-    """What Settings > Models in use reads (``domain.models_in_use.ModelsContext``)."""
+    """What Settings > Models in use reads (``application.models_in_use.ModelsContext``)."""
 
     settings: Any
     disabled: frozenset[str]

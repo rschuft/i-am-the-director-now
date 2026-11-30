@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-import i_am_the_director_now.domain.tone_hold as tones
+import i_am_the_director_now.application.tone_hold as tones
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import (
     MEDIA_FORMAT_MP4,
@@ -31,7 +31,7 @@ from i_am_the_director_now.inference.protocol import (
 )
 from i_am_the_director_now.media import tone
 from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
-from i_am_the_director_now.domain.runtime import StagedAnchor
+from i_am_the_director_now.application.runtime import StagedAnchor
 from i_am_the_director_now.steering.scene_context import SceneContext
 from tests.unit.director_replies import reply
 

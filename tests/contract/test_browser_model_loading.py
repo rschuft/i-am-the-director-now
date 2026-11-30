@@ -19,7 +19,7 @@ import threading
 from pathlib import Path
 
 from i_am_the_director_now.childproc import ManagedChild
-from i_am_the_director_now.domain.runtime import LOADING_MODEL_PHASE
+from i_am_the_director_now.application.runtime import LOADING_MODEL_PHASE
 from i_am_the_director_now.inference.client import GpuWorkerClient
 
 _spec = importlib.util.spec_from_file_location("browser_scene_model", Path(__file__).with_name("test_browser_scene_model.py"))

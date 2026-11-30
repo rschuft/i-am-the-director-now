@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.tone_hold as tones
+import i_am_the_director_now.application.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_support import _sha256_file
+from i_am_the_director_now.application.runtime_support import _sha256_file
 from i_am_the_director_now.media import tone
 
 
@@ -44,7 +44,7 @@ class HoldsMixin:
         return self.tone_hold_view()
 
     def _tone_plan(self, job: Any, image: str) -> tones.Plan:
-        """The render's tone hold (``domain/tone_hold.py``): the anchor look in force and its recipe record."""
+        """The render's tone hold (``application/tone_hold.py``): the anchor look in force and its recipe record."""
         with self._lock:
             enabled = self._tone_hold
             direction = self._directions.get(job.revision)

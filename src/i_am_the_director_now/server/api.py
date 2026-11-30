@@ -1,6 +1,6 @@
 """Loopback FastAPI application (S07): scene submissions, state, SSE and ranged media.
 
-The app owns ONE :class:`~..domain.runtime.SceneRuntime` for its lifetime (started in the
+The app owns ONE :class:`~..application.runtime.SceneRuntime` for its lifetime (started in the
 lifespan, closed on shutdown). The CPU director and the GPU worker stay child processes of
 that runtime; this process never imports torch and never renders. Routes (architecture
 "API and GPU-worker contracts"):
@@ -307,7 +307,7 @@ def _export_jobs(rt: Any, join: Callable[[Sequence[ExportClip], Path], Any] | No
 
 
 def default_runtime_factory(settings: Settings) -> Any:
-    from i_am_the_director_now.domain.runtime import start_scene_runtime
+    from i_am_the_director_now.application.runtime import start_scene_runtime
 
     return start_scene_runtime(settings)
 

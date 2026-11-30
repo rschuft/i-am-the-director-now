@@ -14,7 +14,7 @@ import os
 import shutil
 from pathlib import Path
 
-from i_am_the_director_now.domain.runtime import StagedAnchor
+from i_am_the_director_now.application.runtime import StagedAnchor
 from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
 
 _spec = importlib.util.spec_from_file_location("browser_player", Path(__file__).with_name("test_browser_player.py"))

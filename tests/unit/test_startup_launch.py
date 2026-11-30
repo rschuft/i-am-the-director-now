@@ -20,9 +20,9 @@ from types import SimpleNamespace
 import pytest
 
 import i_am_the_director_now.__main__ as entry
-from i_am_the_director_now.domain import runtime as runtime_module
-from i_am_the_director_now.domain import runtime_startup
-from i_am_the_director_now.domain.runtime import GPU_LABELS, LOADING_MODEL_PHASE, PROMPT_PHASE, SceneRuntime
+from i_am_the_director_now.application import runtime as runtime_module
+from i_am_the_director_now.application import runtime_startup
+from i_am_the_director_now.application.runtime import GPU_LABELS, LOADING_MODEL_PHASE, PROMPT_PHASE, SceneRuntime
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.inference import client as client_module
 from i_am_the_director_now.inference import protocol, worker

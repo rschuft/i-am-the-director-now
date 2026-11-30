@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import GPU_LOADING_IMAGE
+from i_am_the_director_now.application.runtime import GPU_LOADING_IMAGE
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.inference import protocol

@@ -32,16 +32,16 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import i_am_the_director_now.domain.lora_bindings as bindings
-import i_am_the_director_now.domain.scene_model as scene_models
+import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_ports import (
+from i_am_the_director_now.application.runtime_ports import (
     ExclusiveGpuJobs,
     RendererPort,
     StillsPort,
     Unsupported,
     or_cannot,
 )
-from i_am_the_director_now.domain.runtime_support import (
+from i_am_the_director_now.application.runtime_support import (
     GPU_HANDOFF_WAIT_S,
     GPU_LABELS,
     GPU_LOADING_IMAGE,

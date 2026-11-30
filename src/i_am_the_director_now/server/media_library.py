@@ -13,7 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE
+from i_am_the_director_now.application.runtime import UPLOAD_ID_RE
 from i_am_the_director_now.domain.types import UploadRef
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.media.anchors import sha256_file

@@ -18,8 +18,8 @@ from fastapi.testclient import TestClient
 
 import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_ports import DirectorCannot
-from i_am_the_director_now.domain.runtime_keyframes import RECORD_KEY
+from i_am_the_director_now.application.runtime_ports import DirectorCannot
+from i_am_the_director_now.application.runtime_keyframes import RECORD_KEY
 from i_am_the_director_now.domain.types import Phase, RevisionKind
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION

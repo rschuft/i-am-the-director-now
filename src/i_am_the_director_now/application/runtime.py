@@ -1,8 +1,8 @@
 """Runtime driver: runs the pure coordinator's effects against the real services (S06).
 
-:class:`SceneRuntime` is the single writer around one :class:`~.coordinator.Coordinator`:
+:class:`SceneRuntime` is the single writer around one :class:`~..domain.coordinator.Coordinator`:
 every input event is handled under one lock, in arrival order, and produces ordered
-:class:`~.types.StateEvent` values (kept in a bounded log for SSE, S07) plus effects. Effects
+:class:`~..domain.types.StateEvent` values (kept in a bounded log for SSE, S07) plus effects. Effects
 run off the caller's thread on two lanes, each one worker thread:
 
 * ``director`` - :class:`DirectorPort` (the resident CPU llama.cpp director);
@@ -19,7 +19,7 @@ Nothing here imports torch. The FastAPI app (S07) calls :meth:`SceneRuntime.subm
 :meth:`SceneRuntime.events_after` from its worker threads, never from the event loop.
 
 The GPU worker's progress (phases and diffusion steps) is delivered to the
-coordinator as :class:`~.types.RenderProgress` events (``job.progress`` on the SSE stream); a
+coordinator as :class:`~..domain.types.RenderProgress` events (``job.progress`` on the SSE stream); a
 submission carries the scene size (a new scene) and whether the director is off (a direct prompt).
 
 Scene references: reference images come with a starting image (:meth:`SceneRuntime.submit_seed`)
@@ -43,7 +43,7 @@ continuation carries no scene reference guide. Every render's choice is recorded
 Identity hold has one mechanism, I5's Licon MSR adapter (as above). Post-S13 W37 removed the second one,
 Lightricks' IC-LoRA Ingredients (I7), with its per-scene switch to the official LTX transformer (I8): the Owner's
 stored choice of mechanism (``identity_hold_mechanism``) was dropped by migration 24, and a scene of an earlier build
-that rendered on the official transformer reads and shows as it was recorded (``domain/scene_model.py``).
+that rendered on the official transformer reads and shows as it was recorded (``application/scene_model.py``).
 
 Identity LoRA bindings: ``identity_loras`` are the identity LoRAs the launch loaded;
 :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
@@ -66,7 +66,7 @@ switch runs between transactions (the client's job lock; never two workers), and
 published media (the anchor and the motion prefix), never on worker state.
 
 Hold opening look: a server-side preference (``preferences`` key ``tone_hold``, default
-``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``domain/tone_hold.py``:
+``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``application/tone_hold.py``:
 the scene's anchor look, from the upload or the latest requested lighting change, tracked whether the switch is
 on or off) is recorded under ``recipe_json["tone_hold"]``; with the switch on, the request carries the anchor
 look in its optional ``tone_hold`` key and the worker's report is recorded as ``applied``. A direction the director
@@ -79,7 +79,7 @@ the actor's name as the label, its crops as the slot's views (verified by SHA-25
 changed or is gone is left out) and its LoRA bound through the I6 binding when this
 launch loaded it. Without actors nothing differs from before.
 
-Keyframe directions (post-S13 W41, ``domain/runtime_keyframes.py``; they supersede the end-frame hold, H1): a
+Keyframe directions (post-S13 W41, ``application/runtime_keyframes.py``; they supersede the end-frame hold, H1): a
 direction or an opening is sent with an optional end keyframe the Owner made (an image-model edit, Generate, an upload,
 or a frame of a segment or of a video-model preview), approved with the words in one submit. The director sees the
 start and the keyframe with the words; the render carries the keyframe as its last conditioning item (a guide at the
@@ -89,7 +89,7 @@ earlier build's held segments keep their ``recipe_json["hold"]`` record and thei
 (read and pruned only). klein, resident after a keyframe edit, is released when the scene ends, when video work needs
 its room, rendering is paused for a starting image or a training, and at close.
 
-The scene's GPU bundle (``domain/scene_model.py``): recorded when a scene starts (:meth:`SceneRuntime
+The scene's GPU bundle (``application/scene_model.py``): recorded when a scene starts (:meth:`SceneRuntime
 .submit_seed`): the launch's bundle, or MSR's identity-hold bundle, and what it is made of (``sessions.model_json``).
 
 Segment length and parts: inside a render's GPU turn, before the request is built, the runtime asks the
@@ -115,7 +115,7 @@ from __future__ import annotations
 
 # The runtime's parts live in the runtime_* modules beside this one; these are the names other code imports from here.
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_bundles import (
+from i_am_the_director_now.application.runtime_bundles import (
     GpuSelection,
     HoldOptions,
     add_cast_variants,
@@ -123,8 +123,8 @@ from i_am_the_director_now.domain.runtime_bundles import (
     identity_loras_of,
     picks_subset,
 )
-from i_am_the_director_now.domain.runtime_core import SceneRuntime
-from i_am_the_director_now.domain.runtime_ports import (
+from i_am_the_director_now.application.runtime_core import SceneRuntime
+from i_am_the_director_now.application.runtime_ports import (
     DirectorPort,
     FFmpegMedia,
     MediaPort,
@@ -135,12 +135,12 @@ from i_am_the_director_now.domain.runtime_ports import (
     ServiceDirector,
     StagedAnchor,
 )
-from i_am_the_director_now.domain.runtime_startup import (
+from i_am_the_director_now.application.runtime_startup import (
     record_lora_detections,
     start_cast,
     start_scene_runtime,
 )
-from i_am_the_director_now.domain.runtime_support import (
+from i_am_the_director_now.application.runtime_support import (
     DEFAULT_RENDER_TIMEOUT_S,
     EVENT_LOG_LIMIT,
     GC_INTERVAL_S,

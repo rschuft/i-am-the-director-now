@@ -17,7 +17,7 @@ import logging
 import sqlite3
 from pathlib import Path
 
-from i_am_the_director_now.domain import runtime_startup
+from i_am_the_director_now.application import runtime_startup
 from i_am_the_director_now.models import retired
 from i_am_the_director_now.persistence import migrations
 from i_am_the_director_now.persistence.cast import CastRows

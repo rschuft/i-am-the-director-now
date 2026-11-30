@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_gpu import (
+from i_am_the_director_now.application.runtime_gpu import (
     BUSY_LANE,
     BUSY_PICTURE,
     BUSY_PREVIEW,
@@ -22,7 +22,7 @@ from i_am_the_director_now.domain.runtime_gpu import (
     GpuOwner,
     GpuWork,
 )
-from i_am_the_director_now.domain.runtime_ports import RendererCannot
+from i_am_the_director_now.application.runtime_ports import RendererCannot
 
 TIMEOUT = 10.0
 HOLD = "Rendering is paused while Wren's LoRA trains (about 20 min); new segments start after it."

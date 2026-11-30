@@ -18,16 +18,16 @@ from PIL import Image
 
 import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.domain.references as refs
-import i_am_the_director_now.domain.scene_model as scene_models
-from i_am_the_director_now.domain import models_in_use as miu
+import i_am_the_director_now.application.scene_model as scene_models
+from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
-from i_am_the_director_now.domain.runtime import SceneRuntime, identity_hold_options
+from i_am_the_director_now.application.runtime import SceneRuntime, identity_hold_options
 from i_am_the_director_now.domain.types import GpuBundleRequested, IdentityLora, Phase, ReferenceImage, RenderProfile
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.worker import CAST_LORAS_ENV, REFERENCE_ADAPTER_ENV
 from i_am_the_director_now.models.resolver import select_bundle, with_cast
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.domain.runtime_ports import CastCannot
+from i_am_the_director_now.application.runtime_ports import CastCannot
 
 from . import test_model_overrides as tmo
 from .byte_scenario import ADAPTER, HOLD_MSR
@@ -477,7 +477,7 @@ def test_a_launch_selects_the_unbound_loras_for_a_worker_it_starts(tmp_path: Pat
 def test_a_switched_off_lora_is_never_fused_a_switched_on_unbound_one_always(models, tmp_path: Path) -> None:  # noqa: ANN001
     """Real selections: an override LoRA folder is on by default (loaded, given to no actor: every render fuses it);
     switched off in Settings it does not load, and no render fuses it."""
-    from i_am_the_director_now.domain.runtime import identity_loras_of
+    from i_am_the_director_now.application.runtime import identity_loras_of
     from i_am_the_director_now.models import picks as model_picks
 
     add_lora(models, "look")

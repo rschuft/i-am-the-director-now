@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime import NormalizedUpload, ReferenceUpload
+from i_am_the_director_now.application.runtime import NormalizedUpload, ReferenceUpload
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 
 from .test_scene_runtime import TIMEOUT, Site, _published, _status, _stop_mid_job

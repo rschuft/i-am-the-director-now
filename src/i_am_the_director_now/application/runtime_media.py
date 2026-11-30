@@ -8,9 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.media.gc import Holds, tree_bytes
+from i_am_the_director_now.media.gc import USER_DELETED_NOTE, Holds, tree_bytes
 from i_am_the_director_now.media.leases import Lease, asset_for_media, iso_utc
-from i_am_the_director_now.persistence.store import USER_DELETED_NOTE
 
 
 class MediaMixin:

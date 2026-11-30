@@ -26,7 +26,9 @@ MAX_TTL_S = 300.0
 MAX_HOLDERS = 64
 MAX_MEDIA_PER_HOLDER = 32
 
-_UPLOAD_RE = re.compile(r"^upload_[0-9a-f]{16}$")  # domain.runtime.UPLOAD_ID_RE (no import: no cycle)
+# A normalized upload is ``<uploads root>/<upload id>.png``; the id is also its media id (S07). The one definition
+# (W46b): the runtime, the media library and the routes import it from here.
+UPLOAD_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -35,7 +37,7 @@ def asset_for_media(media: str) -> str | None:
     media_id, slash, file_name = media.partition("/")
     if not slash or not file_name or not _MEDIA_ID_RE.match(media_id):
         return None
-    return f"upload:{media_id}" if _UPLOAD_RE.match(media_id) else f"bundle:{media_id}"
+    return f"upload:{media_id}" if UPLOAD_ID_RE.match(media_id) else f"bundle:{media_id}"
 
 
 def iso_utc(ts: float) -> str:

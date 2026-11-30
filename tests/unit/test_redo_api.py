@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
-from i_am_the_director_now.domain.runtime import StagedAnchor
+from i_am_the_director_now.application.runtime import StagedAnchor
 
 from .test_api import BASE, SEED, BundleMedia, Rig, _seed
 from .test_timeline import FakeJoin, _until_done

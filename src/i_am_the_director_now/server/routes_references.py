@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE
+from i_am_the_director_now.application.runtime import UPLOAD_ID_RE
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.server.bodies import (
     ActorReferenceBody,

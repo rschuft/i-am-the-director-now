@@ -37,7 +37,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
+from i_am_the_director_now.application.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.bundle import publish_bundle, stage_file_record, write_part_manifest
@@ -47,7 +47,7 @@ from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorStatus, DirectorTimings
-from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
+from i_am_the_director_now.application.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
 
 REPO = Path(__file__).resolve().parents[2]
 DIST = REPO / "web" / "dist"

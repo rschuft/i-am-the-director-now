@@ -12,7 +12,7 @@ from typing import Any
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_support import writes_uploads
+from i_am_the_director_now.application.runtime_support import writes_uploads
 from i_am_the_director_now.domain.types import (
     ReferenceCrop,
     ReferenceImage,
@@ -334,7 +334,7 @@ class ReferencesMixin:
     def _actor_strength_control(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None:
         """W12: the strength control on an actor's card, kept by actor (None: the actor has no LoRA, or this runtime
         selects no models). Its file value is that of the LoRA the actor has now, when it is loaded."""
-        from i_am_the_director_now.domain import models_in_use as miu
+        from i_am_the_director_now.application import models_in_use as miu
 
         ctx = self.models_context
         if ctx is None or not lora_id or lora_id in self.plain_lora_ids():

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now.domain.runtime_bundles import (
+from i_am_the_director_now.application.runtime_bundles import (
     GpuSelection,
     actor_lora_pairs,
     identity_hold_options,
@@ -18,9 +18,9 @@ from i_am_the_director_now.domain.runtime_bundles import (
     picks_subset,
     video_selection_picks,
 )
-from i_am_the_director_now.domain.runtime_core import SceneRuntime
-from i_am_the_director_now.domain.runtime_ports import FFmpegMedia, ServiceDirector
-from i_am_the_director_now.domain.runtime_support import _startup_log
+from i_am_the_director_now.application.runtime_core import SceneRuntime
+from i_am_the_director_now.application.runtime_ports import FFmpegMedia, ServiceDirector
+from i_am_the_director_now.application.runtime_support import _startup_log
 from i_am_the_director_now.persistence.migrations import RETIRED_SHEETS_UNTIL
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
@@ -80,7 +80,7 @@ def launch_video_selection(settings: Any, disabled: frozenset[str], picks: dict[
 
 def no_hold_options() -> Any:
     """Identity hold's options for a launch without the video model (none: they come with the model)."""
-    from i_am_the_director_now.domain.runtime_bundles import HoldOptions
+    from i_am_the_director_now.application.runtime_bundles import HoldOptions
     from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
 
     return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
@@ -98,7 +98,7 @@ def launch_director_missing(settings: Any) -> bool:
 
 def model_report(service: Any, gpu: Any, settings: Any) -> dict[str, Any]:
     """The launch's model selection (S11's report), also without the director's or the video model."""
-    from i_am_the_director_now.domain.runtime_ports import DIRECTOR_NOT_DOWNLOADED
+    from i_am_the_director_now.application.runtime_ports import DIRECTOR_NOT_DOWNLOADED
     from i_am_the_director_now.models.resolver import launch_report
 
     if service is not None and gpu is not None:
@@ -227,7 +227,7 @@ def start_scene_runtime(
     removed = trained_loras.purge_scheduled(settings.training_dir, settings.trained_lora_dir)  # L1b/L7: deleted actors' LoRAs, first
     if removed:
         _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
-    from i_am_the_director_now.domain.models_in_use import ModelsContext
+    from i_am_the_director_now.application.models_in_use import ModelsContext
     from i_am_the_director_now.models import picks as model_picks
 
     tools = FFmpegTools.from_settings(settings)

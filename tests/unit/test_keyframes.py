@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_keyframes import PINNED, RECORD_KEY, _KeyframeGpu
+from i_am_the_director_now.application.runtime_keyframes import PINNED, RECORD_KEY, _KeyframeGpu
 from i_am_the_director_now.domain.types import Phase, RedoMode
 from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.inference import recipe

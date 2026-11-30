@@ -517,7 +517,7 @@ _V14 = (
 
 # --- migration 15: the GPU bundle a scene renders on ---------------------------------------------------
 #
-# ``sessions.model_json``: the bundle chosen when the scene started (``domain/scene_model.py``: its id, default |
+# ``sessions.model_json``: the bundle chosen when the scene started (``application/scene_model.py``: its id, default |
 # official, whether the scene uses Ingredients, and why a wanted Ingredients was released); NULL: a scene of an earlier
 # build (the default bundle). Each revision's own ``scenes.gpu_bundle_id`` stays what it rendered with.
 

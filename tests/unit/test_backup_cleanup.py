@@ -23,8 +23,8 @@ from types import SimpleNamespace
 import pytest
 
 from i_am_the_director_now import doctor
-from i_am_the_director_now.domain import runtime_startup, storage
-from i_am_the_director_now.domain.storage import DELETE_ACTORS, DELETE_HISTORY, Context, Places
+from i_am_the_director_now.application import runtime_startup, storage
+from i_am_the_director_now.application.storage import DELETE_ACTORS, DELETE_HISTORY, Context, Places
 from i_am_the_director_now.inference import client as client_module
 from i_am_the_director_now.persistence import migrations, store as store_module
 from i_am_the_director_now.persistence.cast import CastRows

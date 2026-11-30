@@ -133,7 +133,7 @@ def overrides_text(model: SceneModel | None) -> str | None:
     not say (an earlier build's)."""
     if model is None or model.overrides is None:
         return None
-    from i_am_the_director_now.domain.models_in_use import part_label
+    from i_am_the_director_now.application.models_in_use import part_label
 
     return ", ".join(f"{in_sentence(part_label(kind))} {name}" for kind, name in model.overrides)
 
@@ -153,7 +153,7 @@ def view(model: SceneModel | None) -> dict[str, Any] | None:
     with its Settings label) and ``overrides_text`` are None when the record does not say."""
     if model is None:
         return None
-    from i_am_the_director_now.domain.models_in_use import part_label
+    from i_am_the_director_now.application.models_in_use import part_label
 
     overrides = None if model.overrides is None else [
         {"kind": kind, "name": name, "label": part_label(kind)} for kind, name in model.overrides]  # fmt: skip

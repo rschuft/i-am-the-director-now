@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime import ReferenceUpload
+from i_am_the_director_now.application.runtime import ReferenceUpload
 from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE, AnchorError
 from i_am_the_director_now.server.bodies import FitModeBody, StartDiscardBody
 from i_am_the_director_now.server.forms import (
@@ -264,7 +264,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         """W16: Generate and Fit's outpaint ask first for the models they need; a yes makes the picture after the
         download, a no makes none (Fit's Blurred sides needs no model). ``scene_size`` (W41): a picture for the current
         scene's next keyframe, made at the scene's size."""
-        from i_am_the_director_now.domain.runtime_downloads import Gate
+        from i_am_the_director_now.application.runtime_downloads import Gate
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
         rt = runtime()

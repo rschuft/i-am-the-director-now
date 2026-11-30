@@ -15,7 +15,7 @@ from i_am_the_director_now.server.media_library import MediaLibrary
 from i_am_the_director_now.settings import Settings
 
 if TYPE_CHECKING:
-    from i_am_the_director_now.domain.runtime_core import SceneRuntime
+    from i_am_the_director_now.application.runtime_core import SceneRuntime
 
 
 NO_STORE = {"Cache-Control": "no-store"}
@@ -53,7 +53,7 @@ def gated(call: Callable[[], Any], done: Callable[[Any], tuple[int, dict[str, An
     question; nothing happened), 202 with ``download`` (the Owner said yes: the operation runs after the download),
     ``done(result)`` when it ran now, ``refused(text)`` (default 409) for a rule it broke. ``extra``: more of the body."""
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
-    from i_am_the_director_now.domain.runtime_downloads import Downloading
+    from i_am_the_director_now.application.runtime_downloads import Downloading
     from i_am_the_director_now.models.downloads import ModelsNeeded
 
     more = extra or (lambda: {})

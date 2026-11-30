@@ -7,7 +7,7 @@ from dataclasses import asdict
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from i_am_the_director_now.domain.runtime_ports import or_cannot
+from i_am_the_director_now.application.runtime_ports import or_cannot
 from i_am_the_director_now.server.routes_common import RouteContext, _json
 from i_am_the_director_now.server.views import context_health, director_context_view, scene_context_view
 
@@ -37,7 +37,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             status = {"model_id": snap.director_id, "bundle_id": snap.director_id, "multimodal_validated": None,
                       "prompt_revision": snap.director_prompt_sha256}  # fmt: skip
         if rt.director_missing:  # W17: no director yet (its model is asked for when needed)
-            from i_am_the_director_now.domain.runtime_ports import DIRECTOR_NOT_DOWNLOADED
+            from i_am_the_director_now.application.runtime_ports import DIRECTOR_NOT_DOWNLOADED
 
             status = {**status, "not_downloaded": DIRECTOR_NOT_DOWNLOADED, "server_alive": False}
         models = rt.models or {}

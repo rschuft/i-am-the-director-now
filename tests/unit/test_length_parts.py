@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
-import i_am_the_director_now.domain.runtime as runtime_mod
-from i_am_the_director_now.domain.runtime import SPLIT_DEFAULT, SceneRuntime, take_frames
+import i_am_the_director_now.application.runtime as runtime_mod
+from i_am_the_director_now.application.runtime import SPLIT_DEFAULT, SceneRuntime, take_frames
 from i_am_the_director_now.domain.types import (
     DirectionFailed,
     DirectionSplit,

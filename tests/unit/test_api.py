@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from i_am_the_director_now import __version__
-from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
+from i_am_the_director_now.application.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.bundle import (
@@ -50,7 +50,7 @@ from i_am_the_director_now.steering.director import DirectorResult, DirectorSour
 from i_am_the_director_now.steering.prompt_loader import prompt_sha256
 from i_am_the_director_now.steering.prompts import PromptCatalog
 from i_am_the_director_now.steering.scene_context import ObservedFact, SceneBeat, SceneContext
-from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot, Unsupported
+from i_am_the_director_now.application.runtime_ports import DirectorCannot, MediaCannot, RendererCannot, Unsupported
 
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
@@ -336,7 +336,7 @@ def test_server_binds_ipv4_loopback_only() -> None:
 def test_api_process_never_imports_torch() -> None:
     code = (
         "import sys, i_am_the_director_now.__main__, i_am_the_director_now.server.api,"
-        " i_am_the_director_now.domain.runtime, i_am_the_director_now.inference.client,"
+        " i_am_the_director_now.application.runtime, i_am_the_director_now.inference.client,"
         " i_am_the_director_now.media.ffmpeg, i_am_the_director_now.steering.director;"
         "print('torch' in sys.modules, 'ltx_core' in sys.modules)"
     )

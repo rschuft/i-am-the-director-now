@@ -140,7 +140,7 @@ def test_the_old_single_switch_stands_for_every_use_but_fit_until_a_per_use_swit
 
 
 def test_the_first_per_use_switch_writes_the_old_switch_into_every_use_but_fit_and_removes_it() -> None:
-    from i_am_the_director_now.domain import models_in_use as miu
+    from i_am_the_director_now.application import models_in_use as miu
 
     keys = {f"lora-use:flux2-klein-4b:t2i:{u}" for u in detect.USES} | {"lora-use:qwen-image-edit-2511:a:fit"}
     stored = {"lora-on:flux2-klein-4b:t2i": "on", "lora-use:flux2-klein-4b:t2i:stills": "off", "image-model": KLEIN}
@@ -301,7 +301,7 @@ def test_the_resident_driver_refuses_a_job_whose_loras_differ_from_its_fusion(tm
 
 
 def test_settings_shows_each_image_lora_with_a_switch_per_use_and_disables_what_its_model_cannot_serve(tmp_path) -> None:
-    from i_am_the_director_now.domain import models_in_use as miu
+    from i_am_the_director_now.application import models_in_use as miu
 
     found = installed(tmp_path)
     per_use = miu.uses_chosen(found, {}, stills=True)

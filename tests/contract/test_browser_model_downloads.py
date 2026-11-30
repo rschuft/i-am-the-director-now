@@ -20,13 +20,13 @@ import time
 from pathlib import Path
 
 from i_am_the_director_now.cast.library import CastLibrary
-from i_am_the_director_now.domain.runtime import SceneRuntime
-from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
+from i_am_the_director_now.application.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime_bundles import GpuSelection, HoldOptions
 from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.domain.runtime_ports import ServiceDirector, StillsCannot
-from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
+from i_am_the_director_now.application.runtime_ports import ServiceDirector, StillsCannot
+from i_am_the_director_now.application.runtime_startup import NO_VIDEO_BUNDLE
 from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog

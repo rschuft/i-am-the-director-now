@@ -20,9 +20,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from i_am_the_director_now.domain import storage
-from i_am_the_director_now.domain.runtime_history import WAIT_RENDERING
-from i_am_the_director_now.domain.storage import DELETE_HISTORY
+from i_am_the_director_now.application import storage
+from i_am_the_director_now.application.runtime_history import WAIT_RENDERING
+from i_am_the_director_now.application.storage import DELETE_HISTORY
 from i_am_the_director_now.domain.types import DELETE_ALL
 
 from .test_api import BASE, Rig, _jpeg, _seed
@@ -204,7 +204,7 @@ def test_every_method_that_writes_uploads_is_counted(app, tmp_path) -> None:
 
 
 def _upload(path: Path):  # noqa: ANN202
-    from i_am_the_director_now.domain.runtime_ports import ReferenceUpload
+    from i_am_the_director_now.application.runtime_ports import ReferenceUpload
 
     return ReferenceUpload(path, "", "subject")
 

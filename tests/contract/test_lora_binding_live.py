@@ -26,7 +26,7 @@ import pytest
 from PIL import Image
 
 import i_am_the_director_now.domain.references as references
-from i_am_the_director_now.domain.runtime import ReferenceUpload, SceneRuntime, ServiceDirector, StagedAnchor
+from i_am_the_director_now.application.runtime import ReferenceUpload, SceneRuntime, ServiceDirector, StagedAnchor
 from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
 from i_am_the_director_now.models.lora import LORA_DIR_ENV, read_lora_manifest

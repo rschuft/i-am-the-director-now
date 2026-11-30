@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import start_scene_runtime
+from i_am_the_director_now.application.runtime import start_scene_runtime
 from i_am_the_director_now.domain.types import DirectionMode, Phase
 from i_am_the_director_now.inference.client import WorkerConfig
 from i_am_the_director_now.media.anchors import normalize_upload, sha256_file

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
+from i_am_the_director_now.application.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, RenderRequest
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, UnsafePath, tree_bytes
@@ -25,7 +25,7 @@ from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.migrations import MIGRATIONS, migrate
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorTimings
-from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
+from i_am_the_director_now.application.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
 
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"

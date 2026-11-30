@@ -22,7 +22,7 @@ from PIL import Image
 
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast.library import CastLibrary
-from i_am_the_director_now.domain.runtime import NormalizedUpload, SceneRuntime
+from i_am_the_director_now.application.runtime import NormalizedUpload, SceneRuntime
 from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.models.face_detector import DetectorUnavailable, verified_model

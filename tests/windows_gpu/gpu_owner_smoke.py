@@ -69,8 +69,8 @@ def main() -> int:
     retired.remove_retired = refused
     from scratch_roots import scratch_settings
 
-    from i_am_the_director_now.domain.runtime import start_scene_runtime
-    from i_am_the_director_now.domain.runtime_gpu import GpuWork
+    from i_am_the_director_now.application.runtime import start_scene_runtime
+    from i_am_the_director_now.application.runtime_gpu import GpuWork
     from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
     settings = scratch_settings(args.root.resolve())

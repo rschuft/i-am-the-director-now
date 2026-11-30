@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from i_am_the_director_now.domain import models_in_use as miu
-from i_am_the_director_now.domain.runtime_bundles import identity_loras_of
+from i_am_the_director_now.application import models_in_use as miu
+from i_am_the_director_now.application.runtime_bundles import identity_loras_of
 from i_am_the_director_now.models import lora as ml
 from i_am_the_director_now.models import overrides as ov
 from i_am_the_director_now.models.resolver import select_bundle
@@ -152,7 +152,7 @@ def _models_site(tmp_path, monkeypatch):  # noqa: ANN001, ANN202
 
 def test_an_earlier_actor_binding_gives_a_plain_lora_neither_a_strength_nor_a_segment(tmp_path, monkeypatch) -> None:
     """The decision: the binding is kept as stored and ignored; a plain LoRA's strength comes from Settings only."""
-    from i_am_the_director_now.domain.runtime_bundles import video_selection_picks
+    from i_am_the_director_now.application.runtime_bundles import video_selection_picks
     from i_am_the_director_now.models import picks as model_picks
 
     models = _models_site(tmp_path, monkeypatch)

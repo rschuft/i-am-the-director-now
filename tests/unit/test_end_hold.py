@@ -22,8 +22,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import i_am_the_director_now.domain.end_hold as end_hold
-import i_am_the_director_now.domain.runtime as runtime_mod
-from i_am_the_director_now.domain.runtime import SceneRuntime, SubmissionRejected
+import i_am_the_director_now.application.runtime as runtime_mod
+from i_am_the_director_now.application.runtime import SceneRuntime, SubmissionRejected
 from i_am_the_director_now.domain.types import JobSpec, Phase, RenderProfile, RevisionKind, UploadRef
 from i_am_the_director_now.imagegen import detect
 from i_am_the_director_now.imagegen import still as stills
@@ -46,7 +46,7 @@ from i_am_the_director_now.steering.director import Director, EndStateResult
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
-from i_am_the_director_now.domain.runtime_ports import StillsCannot
+from i_am_the_director_now.application.runtime_ports import StillsCannot
 
 from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer

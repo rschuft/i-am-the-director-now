@@ -18,9 +18,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from i_am_the_director_now import childproc
-from i_am_the_director_now.domain import storage
-from i_am_the_director_now.domain.runtime_history import WAIT_RENDERING
-from i_am_the_director_now.domain.storage import DELETE_ACTORS, DELETE_HISTORY, DELETE_LOGS, Context, Places
+from i_am_the_director_now.application import storage
+from i_am_the_director_now.application.runtime_history import WAIT_RENDERING
+from i_am_the_director_now.application.storage import DELETE_ACTORS, DELETE_HISTORY, DELETE_LOGS, Context, Places
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.server import routes_storage
 from i_am_the_director_now.training import export

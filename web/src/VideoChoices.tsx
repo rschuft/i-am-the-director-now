@@ -4,7 +4,7 @@
 // "Model file" dropdown (every usable transformer file, "Automatic: ..." first, a short "Saved" after a change), the
 // text encoder's dropdown (two or more usable files), the optional download, the chosen file's own notes, the plain
 // video LoRAs in a fixed order with their switches (remembered per model file) and compact strengths, the identity hold
-// adapter's line, the 4-bit memory line. Every word comes from the API's view (domain/models_in_use.video_choices).
+// adapter's line, the 4-bit memory line. Every word comes from the API's view (application/models_in_use.video_choices).
 
 import { useState } from "react";
 import type { FileChoice, ModelPicker, VideoChoices } from "./api";

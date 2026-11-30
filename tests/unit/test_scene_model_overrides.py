@@ -18,9 +18,9 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-import i_am_the_director_now.domain.scene_model as scene_models
+import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.domain import lora_bindings
-from i_am_the_director_now.domain import models_in_use as miu
+from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.models.overrides import OVERRIDE
 from i_am_the_director_now.models.resolver import select_bundle
 

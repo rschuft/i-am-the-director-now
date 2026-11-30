@@ -22,10 +22,10 @@ from types import SimpleNamespace
 import pytest
 
 from i_am_the_director_now.cast.library import CastLibrary
-from i_am_the_director_now.domain.runtime import SceneRuntime
-from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
-from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
-from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
+from i_am_the_director_now.application.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime_bundles import GpuSelection, HoldOptions
+from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
+from i_am_the_director_now.application.runtime_startup import NO_VIDEO_BUNDLE
 from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.imagegen import detect, start_jobs
 from i_am_the_director_now.imagegen.sources import ActorPhotos
@@ -973,7 +973,7 @@ def test_a_launch_without_the_video_model_downloads_it_at_the_first_scene_and_re
 
 
 def test_the_launch_selection_starts_without_a_video_model_that_is_not_downloaded(tmp_path) -> None:
-    from i_am_the_director_now.domain.runtime_startup import launch_video_selection, no_video_probe
+    from i_am_the_director_now.application.runtime_startup import launch_video_selection, no_video_probe
     from i_am_the_director_now.inference.client import WorkerUnavailable
 
     settings = Settings(repo_root=tmp_path / "clone", port=8799, state_root=tmp_path / "state")

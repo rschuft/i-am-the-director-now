@@ -82,9 +82,9 @@ def main() -> int:
     from hold_smoke import GpuSampler, mark
     from scratch_roots import scratch_settings
 
-    import i_am_the_director_now.domain.runtime_keyframes as rk
-    from i_am_the_director_now.domain.runtime import start_scene_runtime
-    from i_am_the_director_now.domain.runtime_storyboard import words_as_end
+    import i_am_the_director_now.application.runtime_keyframes as rk
+    from i_am_the_director_now.application.runtime import start_scene_runtime
+    from i_am_the_director_now.application.runtime_storyboard import words_as_end
 
     settings = scratch_settings(root)
     image = settings.scratch / "start.png"

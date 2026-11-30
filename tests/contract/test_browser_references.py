@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from i_am_the_director_now.domain.runtime import NormalizedUpload, SceneRuntime
+from i_am_the_director_now.application.runtime import NormalizedUpload, SceneRuntime
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings

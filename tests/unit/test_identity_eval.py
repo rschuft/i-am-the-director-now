@@ -33,7 +33,7 @@ def test_the_app_never_imports_the_yardstick_and_opencv_only_for_the_cast() -> N
     # Post-S13 C2c: also the training's background step (vendored/foreground.py), imported only in its child process.
     assert sorted(p.name for p, t in texts.items() if "import cv2" in t) == ["faces.py", "foreground.py"]
     code = (
-        "import sys, i_am_the_director_now.__main__, i_am_the_director_now.server.api, i_am_the_director_now.domain.runtime;"
+        "import sys, i_am_the_director_now.__main__, i_am_the_director_now.server.api, i_am_the_director_now.application.runtime;"
         "print('cv2' in sys.modules, any(m.startswith('identity_eval') for m in sys.modules))"
     )
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True, creationflags=0x08000000)

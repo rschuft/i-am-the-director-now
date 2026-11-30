@@ -31,10 +31,10 @@ from typing import Any
 import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.coordinator_records import MAX_WAITING_DIRECTIONS
-from i_am_the_director_now.domain.runtime_gpu import GpuWork
-from i_am_the_director_now.domain.runtime_keyframes import KEYFRAME_TIMEOUT_S, MAX_DESCRIPTION_CHARS, draft_view
-from i_am_the_director_now.domain.runtime_ports import Unsupported, or_cannot
-from i_am_the_director_now.domain.runtime_support import _log, clip_error
+from i_am_the_director_now.application.runtime_gpu import GpuWork
+from i_am_the_director_now.application.runtime_keyframes import KEYFRAME_TIMEOUT_S, MAX_DESCRIPTION_CHARS, draft_view
+from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
+from i_am_the_director_now.application.runtime_support import _log, clip_error
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import keyframes as kf

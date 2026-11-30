@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 
-import i_am_the_director_now.domain.scene_model as scene_models
+import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import SessionRecord

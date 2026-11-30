@@ -10,11 +10,11 @@ from typing import Any
 
 import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.domain.references as refs
-import i_am_the_director_now.domain.scene_model as scene_models
+import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_bundles import GpuSelection, picks_subset
-from i_am_the_director_now.domain.runtime_ports import or_cannot
-from i_am_the_director_now.domain.runtime_support import _log, _sha256_file, _startup_log, _with_verified_views
+from i_am_the_director_now.application.runtime_bundles import GpuSelection, picks_subset
+from i_am_the_director_now.application.runtime_ports import or_cannot
+from i_am_the_director_now.application.runtime_support import _log, _sha256_file, _startup_log, _with_verified_views
 from i_am_the_director_now.domain.types import ActorLorasObserved, GpuBundleRequested
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import ReferenceAdapterRef, ReferenceInput
@@ -65,7 +65,7 @@ class ModelsMixin:
     def _with_parts(self, model: scene_models.SceneModel) -> scene_models.SceneModel:
         """``model`` with what its bundle is made of (W25: the video model and the user's files it includes), taken
         from the selection that made the bundle; unchanged (not recorded) when this runtime knows no such selection."""
-        from i_am_the_director_now.domain.models_in_use import scene_parts
+        from i_am_the_director_now.application.models_in_use import scene_parts
 
         ctx = self.models_context
         bundle = None if ctx is None else ctx.bundles.get(model.bundle_id)
@@ -322,7 +322,7 @@ class ModelsMixin:
         and rounded to 3 decimals (W12b: never clamped). A video LoRA's (or an actor's) applies from the next segment
         (:meth:`_apply_strengths`), an image LoRA's at the next image job (which reads the stored picks). Returns
         Settings > Models in use."""
-        from i_am_the_director_now.domain import models_in_use as miu
+        from i_am_the_director_now.application import models_in_use as miu
 
         self._check_open()
         ctx = self.models_context
@@ -350,7 +350,7 @@ class ModelsMixin:
     def set_model_pick(self, key: str, choice: str | None) -> dict[str, Any]:
         """Store (or clear) one pick and say when it applies; a video pick is selected at once (its files checked and
         hashed, so the panel shows the planned files and any fallback), adopted at the next scene start."""
-        from i_am_the_director_now.domain import models_in_use as miu
+        from i_am_the_director_now.application import models_in_use as miu
 
         self._check_open()
         ctx = self.models_context
@@ -378,8 +378,8 @@ class ModelsMixin:
 
     def models_in_use(self) -> dict[str, Any] | None:
         """Settings > Models in use: every model component, where it is, its source, what is loaded vs planned, and
-        every refusal or fallback (``domain.models_in_use``)."""
-        from i_am_the_director_now.domain import models_in_use as miu
+        every refusal or fallback (``application.models_in_use``)."""
+        from i_am_the_director_now.application import models_in_use as miu
 
         ctx = self.models_context
         if ctx is None:

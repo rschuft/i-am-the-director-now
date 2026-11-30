@@ -12,7 +12,7 @@ Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the sc
 import importlib.util
 from pathlib import Path
 
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
 

@@ -33,7 +33,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _check_checkout(config)
     # W45 (F6): every coordinator read and change in a test asserts that the runtime lock is held (after the check
     # above: the import is this checkout's).
-    import i_am_the_director_now.domain.runtime_core as runtime_core
+    import i_am_the_director_now.application.runtime_core as runtime_core
 
     runtime_core.CHECK_COORDINATOR_LOCK = True
 

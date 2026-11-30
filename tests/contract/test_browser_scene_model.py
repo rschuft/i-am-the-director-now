@@ -19,8 +19,8 @@ import json
 import threading
 from pathlib import Path
 
-import i_am_the_director_now.domain.scene_model as scene_models
-from i_am_the_director_now.domain.runtime import SceneRuntime
+import i_am_the_director_now.application.scene_model as scene_models
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig
 from i_am_the_director_now.inference.worker import FAKE_ENV, REFERENCE_ADAPTER_ENV
 from i_am_the_director_now.steering.prompts import PromptCatalog

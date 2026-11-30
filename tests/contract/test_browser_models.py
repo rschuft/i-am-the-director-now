@@ -22,8 +22,8 @@ Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the sc
 import importlib.util
 from pathlib import Path
 
-from i_am_the_director_now.domain.models_in_use import ModelsContext
-from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime, identity_hold_options, picks_subset
+from i_am_the_director_now.application.models_in_use import ModelsContext
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, identity_hold_options, picks_subset
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore

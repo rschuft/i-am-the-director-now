@@ -32,7 +32,7 @@ from i_am_the_director_now.inference.client import WorkerCrashed
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.domain.runtime_ports import RendererCannot
+from i_am_the_director_now.application.runtime_ports import RendererCannot
 
 from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22
 from .test_cast_loras import ANNA, CAST_BUNDLES, GPU_A, GPU_W, WREN

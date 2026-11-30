@@ -270,7 +270,7 @@ def test_trained_loras_are_offered_only_for_a_video_model_of_their_family(site) 
 
 
 def _video_rows(site, planned, identity_hold=None) -> dict:  # noqa: ANN001, F811
-    from i_am_the_director_now.domain.models_in_use import ModelsContext, video_group
+    from i_am_the_director_now.application.models_in_use import ModelsContext, video_group
 
     ctx = ModelsContext(site.settings, frozenset(), dict, lambda picks: None, None, None,
                         {planned.bundle_id: planned}, planned.bundle_id, {})  # fmt: skip
@@ -305,7 +305,7 @@ def test_under_a_state_root_a_trained_lora_is_shown_below_it_never_as_an_absolut
 def test_the_identity_hold_loras_are_in_use_only_while_identity_hold_uses_them(site) -> None:  # noqa: F811
     """W4 (review at de5dbc5): with identity hold off, the MSR adapter read "in use" (green) although no scene loads
     it; the row says what is true. W37: an IC-LoRA reference sheet (Ingredients) is refused, never loaded or fused."""
-    from i_am_the_director_now.domain.models_in_use import HOLD_OFF_NOTE
+    from i_am_the_director_now.application.models_in_use import HOLD_OFF_NOTE
     from i_am_the_director_now.models.lora import RETIRED_IC_LORA
 
     move_to_new_layout(site)
@@ -496,7 +496,7 @@ def test_the_downloader_places_files_in_part_folders_and_keeps_an_old_layout_in_
 
 
 def test_the_video_model_pick_reaches_the_gpu_worker_with_the_other_video_picks() -> None:
-    from i_am_the_director_now.domain.models_in_use import is_video_key
+    from i_am_the_director_now.application.models_in_use import is_video_key
     from i_am_the_director_now.models.resolver import used_pick_keys
 
     assert used_pick_keys("ltx")("video-model") and is_video_key("video-model")

@@ -19,7 +19,7 @@ TRAINING_NOW = "A LoRA is training now: delete the actors when it is done (or ca
 def storage_context(rt: Any, exports: Any) -> Any:
     """What the clean-ups must respect and the app's own removal paths, read from the running runtime now."""
     from i_am_the_director_now.cast.deletes import delete_actor
-    from i_am_the_director_now.domain import storage
+    from i_am_the_director_now.application import storage
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
     from i_am_the_director_now.persistence.cast import CastRows
     from i_am_the_director_now.persistence.training import TrainingRows
@@ -94,7 +94,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- Settings > Storage (W7; sub-tabs and the deletes since W26) ------------------------------------------------
 
     def storage_parts(rt: Any) -> tuple[Any, Any]:
-        from i_am_the_director_now.domain import storage
+        from i_am_the_director_now.application import storage
 
         places = storage.Places.of(settings, Path(rt.media.published_root).parent)
         return places, storage_context(rt, holder["exports"])
@@ -102,7 +102,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.get("/api/settings/storage")
     def storage_view() -> JSONResponse:
         """W7: every kind of file the app writes, its size and count (measured now, on request), by sub-tab."""
-        from i_am_the_director_now.domain import storage
+        from i_am_the_director_now.application import storage
 
         rt = runtime()
         places, ctx = storage_parts(rt)
@@ -117,7 +117,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.get("/api/settings/storage/clean/{action}")
     def storage_plan(action: str) -> JSONResponse:
         """W7: what a cleanup would remove now and the space it frees (nothing is removed)."""
-        from i_am_the_director_now.domain import storage
+        from i_am_the_director_now.application import storage
 
         if action not in storage.ACTIONS:
             raise HTTPException(404, "no such cleanup")
@@ -127,7 +127,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/settings/storage/clean")
     def storage_clean(body: StorageCleanBody) -> JSONResponse:
         """W7: run a cleanup (planned again now; the report says what went and the space freed)."""
-        from i_am_the_director_now.domain import storage
+        from i_am_the_director_now.application import storage
 
         if body.action not in storage.ACTIONS:
             raise HTTPException(404, "no such cleanup")

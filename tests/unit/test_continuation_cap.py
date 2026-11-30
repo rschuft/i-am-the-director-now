@@ -14,7 +14,7 @@ import json
 import pytest
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import (

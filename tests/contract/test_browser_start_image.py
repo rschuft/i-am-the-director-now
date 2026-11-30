@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.imagegen import detect, start_compose, start_jobs
 from i_am_the_director_now.imagegen.sources import ActorPhotos
 from i_am_the_director_now.media.fitting import fit_box

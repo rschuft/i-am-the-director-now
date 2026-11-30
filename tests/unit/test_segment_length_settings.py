@@ -15,9 +15,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime import SceneRuntime, take_frames
-from i_am_the_director_now.domain.runtime_ports import ServiceDirector
-from i_am_the_director_now.domain.runtime_support import (
+from i_am_the_director_now.application.runtime import SceneRuntime, take_frames
+from i_am_the_director_now.application.runtime_ports import ServiceDirector
+from i_am_the_director_now.application.runtime_support import (
     LENGTH_LONGEST,
     LONGEST_PREFERENCE_KEY,
     PREDICT_OFF,

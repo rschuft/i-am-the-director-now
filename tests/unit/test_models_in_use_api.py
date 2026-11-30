@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from i_am_the_director_now.domain.models_in_use import PICKS_NOT_SELECTED, ModelsContext
-from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime, identity_hold_options, picks_subset
+from i_am_the_director_now.application.models_in_use import PICKS_NOT_SELECTED, ModelsContext
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, identity_hold_options, picks_subset
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle
@@ -209,7 +209,7 @@ def test_an_image_pick_and_a_lora_switch_are_stored_for_the_next_image_job(mrig:
 
 
 def test_the_render_records_the_model_notes(monkeypatch) -> None:
-    from i_am_the_director_now.domain import runtime as rt
+    from i_am_the_director_now.application import runtime as rt
     from i_am_the_director_now.media import package
 
     seen = {}
@@ -286,7 +286,7 @@ def _director_site(tmp_path: Path) -> tuple[tmo.Site, Path]:
 
 
 def _director_view(site: tmo.Site, running, planned=None, fallback=None, disabled=frozenset()) -> dict:  # noqa: ANN001
-    from i_am_the_director_now.domain.models_in_use import director_group
+    from i_am_the_director_now.application.models_in_use import director_group
 
     ctx = ModelsContext(site.settings, disabled, dict, lambda picks: None, running, fallback, {}, "gpu", {})
     return director_group(ctx, running=running, planned=planned, fallback=fallback)
@@ -374,7 +374,7 @@ def test_no_group_lists_a_file_twice(mrig: ModelsRig) -> None:
 
 def test_one_image_model_used_for_starting_images_and_the_end_frame_hold_is_one_row(mrig: ModelsRig) -> None:
     """Post-S13 S1: the end-frame hold's klein is its own row only when the starting images use another model."""
-    from i_am_the_director_now.domain import models_in_use as miu
+    from i_am_the_director_now.application import models_in_use as miu
     from i_am_the_director_now.imagegen import detect
 
     settings = mrig.site.settings

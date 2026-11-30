@@ -25,7 +25,7 @@ import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import triggers
 from i_am_the_director_now.cast.library import CastLibrary, CastRejected
-from i_am_the_director_now.domain.runtime import SceneRuntime, _with_verified_views, start_cast
+from i_am_the_director_now.application.runtime import SceneRuntime, _with_verified_views, start_cast
 from i_am_the_director_now.domain.types import LEGACY_CARD_VIEW, IdentityLora, ReferenceImage, ReferenceView
 from i_am_the_director_now.models.face_detector import YUNET, DetectorUnavailable, verified_model
 from i_am_the_director_now.persistence.cast import CastRows

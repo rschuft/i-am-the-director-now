@@ -11,8 +11,8 @@ from typing import Any
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_ports import ReferenceUpload, or_cannot
-from i_am_the_director_now.domain.runtime_support import writes_uploads
+from i_am_the_director_now.application.runtime_ports import ReferenceUpload, or_cannot
+from i_am_the_director_now.application.runtime_support import writes_uploads
 from i_am_the_director_now.domain.types import (
     DirectionMode,
     EpochStatus,

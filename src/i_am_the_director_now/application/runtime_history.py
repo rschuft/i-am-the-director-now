@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_gpu import BUSY_PREVIEW
+from i_am_the_director_now.application.runtime_gpu import BUSY_PREVIEW
 from i_am_the_director_now.domain.types import (
     DELETE_ALL,
     DELETE_ENTRY,

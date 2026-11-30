@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import lora_references as lr
 from i_am_the_director_now.cast.library import CastLibrary, CastRejected
-from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.imagegen.sources import ActorPhotos
 from i_am_the_director_now.models.overrides import HashCache, select_lora_slot
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore

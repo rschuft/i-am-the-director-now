@@ -22,7 +22,7 @@ from PIL import Image
 
 import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_storyboard import words_as_end
+from i_am_the_director_now.application.runtime_storyboard import words_as_end
 
 from .test_end_hold import FakeStills
 from .test_keyframes import SIZE, _picture, _png

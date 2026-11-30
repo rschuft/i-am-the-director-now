@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media import framing as fr
-from i_am_the_director_now.domain.runtime_ports import CastCannot
+from i_am_the_director_now.application.runtime_ports import CastCannot
 
 _spec = importlib.util.spec_from_file_location("browser_player", Path(__file__).with_name("test_browser_player.py"))
 player = importlib.util.module_from_spec(_spec)

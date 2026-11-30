@@ -3,7 +3,7 @@
 // last one remembered in this browser, "#settings/models/<group>" links, the arrow keys), each model's LoRAs under it,
 // and what a row shows at a glance (name, source, state, picker, anything that needs the Owner's attention) versus what
 // waits behind its "Details" disclosure (paths, parts, notes, moves, LoRA details). No new semantics: every word comes
-// from the API's view (domain/models_in_use.py) or modelRules.ts.
+// from the API's view (application/models_in_use.py) or modelRules.ts.
 // The part files of the model in use (``part_of``) are shown under its row, listed once.
 
 import type { ModelComponent, ModelGroup, ModelsView } from "./api";

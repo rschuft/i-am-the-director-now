@@ -319,7 +319,7 @@ class HoldRig(AdapterRig):
     """The runtime as start_scene_runtime builds it: a plain bundle and an identity-hold bundle."""
 
     def factory(self, settings):  # noqa: ANN001, ANN201
-        from i_am_the_director_now.domain.runtime import SceneRuntime
+        from i_am_the_director_now.application.runtime import SceneRuntime
         from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
         from i_am_the_director_now.steering.prompts import PromptCatalog
 

@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 
-import i_am_the_director_now.domain.runtime_core as runtime_core
+import i_am_the_director_now.application.runtime_core as runtime_core
 
 from .test_scene_runtime import Site
 
-DOMAIN = Path(runtime_core.__file__).parent
+APPLICATION = Path(runtime_core.__file__).parent
 
 
 def test_the_suite_checks_the_lock_on_every_coordinator_read_and_change(tmp_path: Path) -> None:
@@ -47,7 +47,7 @@ def test_the_suite_checks_the_lock_on_every_coordinator_read_and_change(tmp_path
 
 def test_the_runtime_reads_the_coordinator_only_through_its_locked_snapshot() -> None:
     unlocked = {}
-    for path in sorted(DOMAIN.glob("runtime*.py")):
+    for path in sorted(APPLICATION.glob("runtime*.py")):
         count = len(re.findall(r"_coordinator\.snapshot\(", path.read_text(encoding="utf-8")))
         if count:
             unlocked[path.name] = count

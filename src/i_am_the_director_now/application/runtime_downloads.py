@@ -44,8 +44,8 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_ports import Unsupported
-from i_am_the_director_now.domain.runtime_support import _log, writes_uploads
+from i_am_the_director_now.application.runtime_ports import Unsupported
+from i_am_the_director_now.application.runtime_support import _log, writes_uploads
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
 

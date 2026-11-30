@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from i_am_the_director_now.domain.runtime_downloads import Downloading, DownloadsMixin
+from i_am_the_director_now.application.runtime_downloads import Downloading, DownloadsMixin
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS, LTX_NVFP4_TRANSFORMER, ModelLock

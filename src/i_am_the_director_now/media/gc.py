@@ -64,7 +64,8 @@ REPORT_LIMIT = 16
 _UPLOAD_FILE_RE = re.compile(r"^(upload_[0-9a-f]{16})\.png$")
 _JOB_RE = re.compile(r"^e(\d+)-r(\d+)-")
 _LIVE_STATES = ("active", "published", "orphan")
-USER_DELETED_NOTE = "deleted by the user"  # persistence.store.USER_DELETED_NOTE
+# The note a user delete marks its rows with (the store's delete transaction writes it; W46b: one definition).
+USER_DELETED_NOTE = "deleted by the user"
 
 
 class UnsafePath(RuntimeError):
