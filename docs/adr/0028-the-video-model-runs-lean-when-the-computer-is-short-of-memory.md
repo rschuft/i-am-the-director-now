@@ -68,7 +68,7 @@ Chosen: the worker's retention is a choice made per worker start, from the compu
   stops as before. A shortage of card memory keeps W51b's rule (no stop on a small card).
 * **The doctor**: OK from 52.1 GiB; between `RAM_LEAN_GIB` (43.6 GiB: the app's peak with the worker lean beside
   Windows, plus the floor) and that, a warning that the video model runs the slower lean way, with what it costs; below,
-  the earlier warning with the lean figures.
+  the earlier warning with the lean figures. (ADR 0030 replaced how `RAM_LEAN_GIB` is computed: 46.0 GiB.)
 
 ### Measured (RTX 5090, 61.6 GiB RAM; official files, `IATDN_DISABLE_OVERRIDES=1`, no picks; 768x448, 5 s)
 

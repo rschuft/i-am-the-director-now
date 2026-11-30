@@ -379,7 +379,7 @@ def check_ram(ctx: Context, memory: Callable[[], host_memory.Memory | None] = ho
                     f"model as typed{closed}")  # fmt: skip
     return Check("ram", WARN, f"{detail}; the app needs about {gb(host_memory.RAM_LEAN_GIB)} GB even with the video model "
                  f"run the slower lean way: it keeps {gb(retained)} GB of weights in memory once loaded and reaches about "
-                 f"{gb(lean)} GB, beside the director, the image model, Windows and the {host_memory.HOST_FLOOR_GIB:g} GB "
+                 f"{gb(lean)} GB, beside the director, Windows and the {host_memory.HOST_FLOOR_GIB:g} GB "
                  f"kept free{director}",
                  "add memory, close other large programs or, unless you use it already, pick the 4-bit video model in "
                  f"the app ({host_memory.FOUR_BIT_PLACE}, which downloads it first): it needs {gb(four)} GB available to "

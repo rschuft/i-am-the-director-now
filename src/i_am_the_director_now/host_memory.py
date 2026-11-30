@@ -178,16 +178,21 @@ SYSTEM = Need(ram_gib=12.3, commit_gib=16.6)
 # The doctor's thresholds: what the app reaches at its peak beside what Windows held, plus the floor.
 RAM_RECOMMENDED_GIB = round(SYSTEM.ram_gib + APP_PEAK.ram_gib + HOST_FLOOR_GIB, 1)  # 52.1
 COMMIT_RECOMMENDED_GIB = round(SYSTEM.commit_gib + APP_PEAK.commit_gib + HOST_FLOOR_GIB, 1)  # 82.9
-# W57: the same peak with the video worker lean: the parts it no longer keeps come off the app's peak (the peak was the
-# continuation's text-encoder pass beside the warm full worker, which held them). Below RAM_RECOMMENDED_GIB the video
-# worker runs lean (``video_retention``); below RAM_LEAN_GIB even the lean way does not fit beside everything else.
-APP_PEAK_LEAN_RAM_GIB = round(APP_PEAK.ram_gib - VIDEO_PARTS_GIB[FP8], 1)
-RAM_LEAN_GIB = round(SYSTEM.ram_gib + APP_PEAK_LEAN_RAM_GIB + HOST_FLOOR_GIB, 1)
-# W59 (ADR 0030), derived, not measured on a PC this small: what Windows (12.3), the smallest video option (the NVFP4
-# worker run lean, 17.5, plus the 6.0 floor) and the director (3.6) need together. Nothing is counted twice: the
-# director's figure is the fall from the run's start to just before the worker started, the worker's the fall from then
-# on. Below it the app starts with the director off and loads it only when something needs it.
-RAM_DIRECTOR_GIB = round(SYSTEM.ram_gib + HOST_FLOOR_GIB + VIDEO_WORKER_LEAN[NVFP4].ram_gib + DIRECTOR.ram_gib, 1)  # 39.4
+
+
+def _ram_beside_director(mode: str) -> float:
+    """W59 (ADR 0030), derived, not measured on PCs this small: the total RAM at which the lean video worker in ``mode``
+    still loads (its check, :func:`video_need`: the worker's need plus the floor) beside Windows and the director.
+    Nothing is counted twice: the director's figure is the fall from the run's start to just before the worker started,
+    the worker's the fall from then on. The image model is not in it."""
+    return round(SYSTEM.ram_gib + HOST_FLOOR_GIB + VIDEO_WORKER_LEAN[mode].ram_gib + DIRECTOR.ram_gib, 1)
+
+
+# Below RAM_RECOMMENDED_GIB the video worker runs lean (``video_retention``). Below RAM_LEAN_GIB even the default (FP8)
+# worker's lean way does not fit beside Windows and the director, so the 4-bit model is recommended. Below
+# RAM_DIRECTOR_GIB the 4-bit one's does not either, so the director starts off and is loaded only when something needs it.
+RAM_LEAN_GIB = _ram_beside_director(FP8)  # 46.0
+RAM_DIRECTOR_GIB = _ram_beside_director(NVFP4)  # 39.4
 
 
 # --- what the computer has now -------------------------------------------------------------------------------------
@@ -353,8 +358,8 @@ def commit_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float 
 
 def four_bit_advice(memory: Memory | None, mode: str, extra_gib: float = 0.0) -> str | None:
     """The recommendation of the 4-bit video model where the user picks it, or None: the computer's RAM is below
-    :data:`RAM_LEAN_GIB` (even the default file's lean way does not fit beside the rest), another file is picked, and
-    the 4-bit one needs less with the factors it would hold for the LoRAs (``extra_gib``). Unreadable memory: None.
+    :data:`RAM_LEAN_GIB` (the default file's lean way does not fit beside Windows and the director), another file is
+    picked, and the 4-bit one needs less with the factors it would hold for the LoRAs (``extra_gib``). Unreadable memory: None.
     Advice only: nothing is picked for the user (ADR 0016)."""
     if memory is None or mode == NVFP4 or memory.total_gib >= RAM_LEAN_GIB:
         return None

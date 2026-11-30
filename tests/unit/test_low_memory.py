@@ -41,7 +41,7 @@ from .test_models_video_choices import owner  # noqa: F401  (a fixture)
 from .test_nvfp4_selection import nvfp4_transformer
 from .test_startup_launch import REPO, RecordingClient
 
-DIRECTOR_AT, LEAN_AT = 39.4, 43.6
+DIRECTOR_AT, LEAN_AT = 39.4, 46.0
 
 
 def mem(total: float) -> Memory:
@@ -52,12 +52,13 @@ def mem(total: float) -> Memory:
 # --- the thresholds ---------------------------------------------------------------------------------------------------
 
 
-def test_the_director_threshold_is_the_sum_of_the_tables_parts() -> None:
-    """Windows 12.3 + the NVFP4 worker run lean 17.5 + the floor 6.0 + the director 3.6 = 39.4; 35.8 without the
-    director. It is below the threshold of the 4-bit recommendation, which a 48 GB PC is above and a 32 GB one below."""
-    four = host_memory.video_need(NVFP4, retention=LEAN).ram_gib
-    assert four == 23.5  # the floor is in it, once
-    assert host_memory.RAM_DIRECTOR_GIB == round(host_memory.SYSTEM.ram_gib + four + host_memory.DIRECTOR.ram_gib, 1)
+def test_both_thresholds_are_the_sum_of_the_tables_parts() -> None:
+    """Windows 12.3 + the lean worker (FP8 24.1, NVFP4 17.5) + the floor 6.0 + the director 3.6 = 46.0 and 39.4 (35.8
+    without the director). A 48 GB PC is above both, a 32 GB one below both."""
+    beside = host_memory.SYSTEM.ram_gib + host_memory.DIRECTOR.ram_gib
+    needs = [host_memory.video_need(mode, retention=LEAN).ram_gib for mode in (FP8, NVFP4)]
+    assert needs == [30.1, 23.5]  # the floor is in each, once
+    assert [host_memory.RAM_LEAN_GIB, host_memory.RAM_DIRECTOR_GIB] == [round(beside + need, 1) for need in needs]
     assert host_memory.RAM_DIRECTOR_GIB == DIRECTOR_AT < host_memory.RAM_LEAN_GIB == LEAN_AT < host_memory.RAM_RECOMMENDED_GIB
     assert not host_memory.director_starts_off(mem(47.6)) and host_memory.director_starts_off(mem(31.7))
 
@@ -78,7 +79,37 @@ def test_the_notes_beside_the_switch() -> None:
         "off, your words go to the video model as typed.")  # fmt: skip
 
 
-@pytest.mark.parametrize("total, shown", [(43.5, True), (43.6, False), (43.7, False), (None, False)])
+def _in_normal_use(total: float) -> Memory:
+    """A computer with ``total`` GiB where Windows and the loaded director hold exactly the table's figures (one
+    decimal, as the table has) and Windows can commit enough."""
+    avail = round(total - host_memory.SYSTEM.ram_gib - host_memory.DIRECTOR.ram_gib, 1)
+    return Memory(total_gib=total, avail_gib=avail, commit_gib=0.0, commit_limit_gib=200.0)
+
+
+@pytest.mark.parametrize("total", [46.0, 46.1, 47.6, 52.0, 52.1, 54.5, 54.6, 61.6])
+def test_at_or_above_the_threshold_the_load_check_does_not_refuse_the_default_model(total) -> None:  # noqa: ANN001
+    """The advice and the load check agree: where nothing is recommended, the check passes (lean, or full where that
+    fits) when Windows and the director use what the table says."""
+    memory = _in_normal_use(total)
+    retention = host_memory.video_retention(memory, FP8)
+    assert host_memory.four_bit_advice(memory, FP8) is None
+    assert host_memory.video_shortfall(memory, FP8, retention=LEAN) is None
+    assert host_memory.video_shortfall(memory, FP8, retention=retention) is None
+    assert retention == (host_memory.FULL if total >= 54.6 else LEAN)  # 52.1 to 54.5: full does not fit now, so lean
+
+
+@pytest.mark.parametrize("total", [45.9, 45.0, 43.6, 43.5])
+def test_below_the_threshold_the_load_check_refuses_what_the_advice_warned_of(total) -> None:  # noqa: ANN001
+    """The other way round, 43.6 (the threshold before) included: in the same use the default model is refused for RAM,
+    the 4-bit one would load and is named, and Settings recommended it."""
+    memory = _in_normal_use(total)
+    refused = host_memory.video_shortfall(memory, FP8, retention=host_memory.video_retention(memory, FP8))
+    assert refused is not None and refused.short == host_memory.RAM and "4-bit model file" in str(refused)
+    assert host_memory.four_bit_advice(memory, FP8) is not None
+
+
+@pytest.mark.parametrize("total, shown", [(43.5, True), (43.6, True), (45.0, True), (45.9, True), (46.0, False),
+                                          (46.1, False), (47.6, False), (None, False)])  # fmt: skip
 def test_the_4_bit_model_is_recommended_below_its_threshold_only(total, shown) -> None:  # noqa: ANN001
     memory = None if total is None else mem(total)
     assert (host_memory.four_bit_advice(memory, FP8) is not None) is shown
@@ -211,10 +242,10 @@ def test_the_doctor_says_the_same_in_its_own_words() -> None:
     def ram(total: float) -> doctor.Check:
         return doctor.check_ram(None, lambda: mem(total))  # type: ignore[arg-type]
 
-    for total in (LEAN_AT, 47.6, 61.6):
+    for total in (LEAN_AT, 46.1, 47.6, 61.6):
         assert "4-bit" not in ram(total).fix and "director is off" not in ram(total).detail
-    for total, off, closed in ((43.5, False, False), (39.4, False, False), (39.3, True, False), (35.8, True, False),
-                               (35.7, True, True)):  # fmt: skip
+    for total, off, closed in ((45.9, False, False), (43.6, False, False), (39.4, False, False), (39.3, True, False),
+                               (35.8, True, False), (35.7, True, True)):  # fmt: skip
         check = ram(total)
         assert check.status == doctor.WARN
         assert "pick the 4-bit video model" in check.fix and "unless you use it already" in check.fix

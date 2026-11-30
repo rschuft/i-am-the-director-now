@@ -137,7 +137,7 @@ two or more video model folders); one **Model file** dropdown, the transformer: 
 `<name> · your file | official · <format in a few words> · <size>` (an official file by what it is, "LTX-2.5
 distilled" or "LTX-2.5 distilled NVFP4"; yours by its file name without `.safetensors`), "Automatic: <the file it
 uses>" first; after a change "Saved · used from the next scene" beside it until the next change; a refused file is no
-option (its reason is under *More*); the optional NVFP4 download under it while it is not downloaded. Below 43.6 GiB of
+option (its reason is under *More*); the optional NVFP4 download under it while it is not downloaded. Below 46 GiB of
 RAM a **recommendation** of the 4-bit file is shown there (ADR 0030): the PC's memory, what each file needs to load, that
 its videos look different and take longer, and one action (the download, else a button that picks a 4-bit file, the
 official one first); not when a 4-bit file is picked or the LoRAs that are on would make it need as much. A **Text

@@ -369,7 +369,7 @@ def test_ram_warns_below_what_the_app_reaches_at_its_peak(tmp_path) -> None:
     from i_am_the_director_now import host_memory
 
     ctx = _ctx(_clone(tmp_path))
-    assert host_memory.RAM_RECOMMENDED_GIB == 52.1 and host_memory.RAM_LEAN_GIB == 43.6
+    assert host_memory.RAM_RECOMMENDED_GIB == 52.1 and host_memory.RAM_LEAN_GIB == 46.0
     owner = doctor.check_ram(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 100.6))
     assert owner.status == OK and owner.detail == "61.6 GiB total, 40.0 GiB available"
     mid = doctor.check_ram(ctx, lambda: host_memory.Memory(47.6, 36.0, 15.0, 80.0))
@@ -380,11 +380,17 @@ def test_ram_warns_below_what_the_app_reaches_at_its_peak(tmp_path) -> None:
     assert mid.fix == "add memory (at least 52 GB in all) for the full speed"
     small = doctor.check_ram(ctx, lambda: host_memory.Memory(31.7, 20.0, 12.0, 47.7))
     assert small.status == WARN
-    assert ("the app needs about 44 GB even with the video model run the slower lean way: it keeps 18 GB of weights in "
+    assert ("the app needs about 46 GB even with the video model run the slower lean way: it keeps 18 GB of weights in "
             "memory once loaded and reaches about 24 GB") in small.detail  # fmt: skip
     assert "does not load the video model and says so" in small.fix
-    assert "lean way" in doctor.check_ram(ctx, lambda: host_memory.Memory(43.6, 30.0, 12.0, 70.0)).detail
-    assert "even with" in doctor.check_ram(ctx, lambda: host_memory.Memory(43.5, 30.0, 12.0, 70.0)).detail
+    # That threshold counts Windows, the director, the worker and the floor: the image model is not in it (W59).
+    assert "beside the director, Windows and the 6 GB kept free" in small.detail and "image model" not in small.detail
+    for total in (46.0, 46.1, 47.6):  # at and above it (47.6: a 48 GB PC): the slower lean way, no 4-bit model
+        fits = doctor.check_ram(ctx, lambda: host_memory.Memory(total, 30.0, 12.0, 70.0))
+        assert "so it runs the video model the slower lean way" in fits.detail and "4-bit" not in fits.fix
+    for total in (45.9, 43.6):  # just below it, and where the earlier threshold was
+        short = doctor.check_ram(ctx, lambda: host_memory.Memory(total, 30.0, 12.0, 70.0))
+        assert "even with" in short.detail and "pick the 4-bit video model" in short.fix
     assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.0, 30.0, 12.0, 70.0)).status == WARN
     assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.2, 30.0, 12.0, 70.0)).status == OK
     assert doctor.check_ram(ctx, lambda: None).status == WARN

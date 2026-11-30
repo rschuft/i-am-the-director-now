@@ -42,11 +42,15 @@ For where the switch's default comes from: the server (`GET /api/page-rules`, ch
 Chosen: two derived thresholds in `host_memory.py`, advice, and a director started by its first use.
 
 * **The thresholds** (total RAM as Windows reports it; below, not at, the figure):
-  * **4-bit recommendation**: `RAM_LEAN_GIB`, 43.6 GiB, the doctor's existing limit (ADR 0028).
-  * **Director off**: `RAM_DIRECTOR_GIB`, 39.4 GiB = Windows and the PC's other programs 12.3 + the lean NVFP4 need
-    17.5 + the 6.0 floor + the director 3.6. Nothing is counted twice: the director's figure is the fall in available
-    RAM from the run's start to just before the worker started, the worker's the fall from there. The director's figure
-    includes the app's own process, so turning it off gives back somewhat less than 3.6. A 32 GB PC is below it, a
+  * Both are the same sum over the table (`host_memory._ram_beside_director`): Windows and the PC's other programs
+    12.3 + the lean worker's need + the 6.0 floor + the director 3.6. The worker's need and the floor are what the check
+    before a load compares (`video_need`), so the advice and that check agree.
+  * **4-bit recommendation**: `RAM_LEAN_GIB`, with the lean FP8 need of 24.1: 46.0 GiB. It is also the doctor's limit.
+    ADR 0028 had 43.6, from the app's one measured peak; up to 46.0 a load could be refused although nothing had been
+    recommended. No image model is in the sum, and the doctor no longer names it there.
+  * **Director off**: `RAM_DIRECTOR_GIB`, with the lean NVFP4 need of 17.5: 39.4 GiB. Nothing is counted twice: the
+    director's figure is the fall in available RAM from the run's start to just before the worker started, the worker's
+    the fall from there. The director's figure includes the app's own process, so turning it off gives back somewhat less than 3.6. A 32 GB PC is below it, a
     48 GB PC is not. Without the director the sum is 35.8; below that even the 4-bit model fits only with other
     programs closed, and the texts say so.
 * **The 4-bit recommendation** (`host_memory.four_bit_advice`, `models_in_use.four_bit_recommendation`), under the
@@ -74,7 +78,7 @@ Chosen: two derived thresholds in `host_memory.py`, advice, and a director start
   failed answer is asked for again at the next state. When storage is blocked, the default applies and a click holds
   for the page. On such a PC one line beside the main switch says why it is off and that it can be turned on, or, while
   it is on, what it takes; a user's own off shows no line.
-* **The doctor**: below 43.6 GiB its fix recommends the 4-bit model with its cost (it does not read the picks, so it
+* **The doctor**: below 46.0 GiB its fix recommends the 4-bit model with its cost (it does not read the picks, so it
   says "unless you use it already"); below 39.4 it says that the director starts off, why, and what off changes; below
   35.8 that even the 4-bit model then needs other programs closed.
 * **The hand-over** (a gap read in W58, reproduced here). `GpuOwner.make_room` releases an offloaded klein before a
@@ -92,17 +96,14 @@ Chosen: two derived thresholds in `host_memory.py`, advice, and a director start
 * Bad: on a very small PC the first directed request waits for the director to start, and a director that cannot start
   is found out then, not at launch; the launch record names the director it selected, not one that ran.
 * Bad: turning the director off does not unload one that is already loaded: that takes an app restart.
-* Neutral: the table's two sums do not agree exactly. `RAM_LEAN_GIB` comes from the app's one measured peak (W54,
-  when the worker had taken 30.25 GiB). Adding up the parts as `RAM_DIRECTOR_GIB` does gives 46.0 for FP8 (12.3 +
-  30.1 + 3.6), because the parts carry the largest later measurement (31.92) and the margin. Between 43.6 and 46.0 GiB
-  a typical load may therefore be refused without a recommendation in Settings (the refusal names the 4-bit model). No
-  common memory size falls there (48 GB PCs report about 47.6 GiB).
+* Neutral: `RAM_RECOMMENDED_GIB` (52.1) keeps its rule from the app's measured peak: the same sum with the full FP8
+  need (32.7) is 54.6, but between the two the app only runs lean, and no load is refused for that.
 * Neutral: everything here is derived or tested with injected readings; a real PC below 48 GB was not tested.
 
 ### Confirmation
 
-`tests/unit/test_low_memory.py` (each threshold at, below and above; unreadable memory; a 4-bit file picked; LoRAs;
-the refusals; the launch starting the director or not; what loads a deferred director, and what does not);
+`tests/unit/test_low_memory.py` (each threshold at, below and above; the 4-bit one against the load check, both ways;
+unreadable memory; a 4-bit file picked; LoRAs; the refusals; the launch starting the director or not; what loads a deferred director, and what does not);
 `tests/unit/test_memory_budget.py::test_a_fill_takes_the_offloaded_kleins_host_ram_before_it_runs_lean_or_is_refused`
 and `tests/unit/test_memory_budget.py::test_the_klein_stays_when_releasing_it_would_change_nothing` (the hand-over);
 `web/src/directorSwitch.test.ts` (every stored value with both defaults, no storage); and

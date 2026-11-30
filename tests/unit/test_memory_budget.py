@@ -65,7 +65,7 @@ def test_the_needs_are_the_measured_ones_plus_the_margin() -> None:
     assert host_memory.video_need(FP8, retention=LEAN) == host_memory.Need(30.1, 39.0)
     assert host_memory.video_need(NVFP4, retention=LEAN) == host_memory.Need(23.5, 34.8)
     assert (host_memory.retained_gib(FP8), host_memory.retained_gib(NVFP4, LEAN)) == (26.60, 11.51)
-    assert (host_memory.APP_PEAK_LEAN_RAM_GIB, host_memory.RAM_LEAN_GIB) == (25.3, 43.6)
+    assert host_memory.RAM_LEAN_GIB == 46.0  # W59: the lean need (30.1, the floor included) beside Windows and the director
     assert (host_memory.LEAN_RENDER_S, host_memory.LEAN_PROMPT_S) == (1, 6)
     # The image model's host-RAM figures live in the table; its checks keep their names.
     assert still.HOST_FLOOR_GIB == host_memory.HOST_FLOOR_GIB == 6.0

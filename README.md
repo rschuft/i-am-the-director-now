@@ -27,7 +27,7 @@ packages require, or what a measurement showed; where nothing was measured it sa
 | GPU | An NVIDIA card with CUDA. The app's PyTorch build (2.13.0 with CUDA 13.2) carries code for compute capability 7.5 to 12.0 (Turing, RTX 20 series, and newer); CUDA 13 no longer supports older cards. Only the RTX 5090 (12.0) is verified; other generations are *untested* |
 | GPU driver | An NVIDIA driver of the R580 branch or newer: the minimum NVIDIA lists for CUDA 13.x applications (CUDA 13.2 release notes, "minor version compatibility"). No CUDA toolkit is needed: the CUDA runtime comes with PyTorch |
 | Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 12 GiB; the image model works with 12 GiB, more slowly |
-| RAM | 64 GB recommended (measured on 61.6 GiB); 48 GB works, more slowly (*Smaller PCs* below). The video model keeps 26.6 GiB of weights locked in RAM once loaded and takes up to 31.9 GiB while it works (23.5 GiB with the optional 4-bit model file); the director 3.6 GiB. At its peak the app used 33.8 GiB beside Windows, so below 52 GiB of RAM, or with less than 38.7 GiB available at the moment (the 6 GiB it keeps free included), the app runs the video model the lean way: it keeps 18.1 GiB locked and needs 30.1 GiB available (23.5 GiB with the 4-bit file). Below that it says so and does not load the video model: on a 32 GB PC the default video model does not load; below 43.6 GiB of RAM the app recommends the 4-bit file, and below 39.4 GiB (both derived, not tested on such PCs) the director starts off. Windows also counts the models' video memory against RAM plus the page file (the commit limit): the app commits up to 60.3 GiB at its peak, so the doctor warns when RAM plus the page file is below 82.9 GiB and Windows does not manage the page file's size |
+| RAM | 64 GB recommended (measured on 61.6 GiB); 48 GB works, more slowly (*Smaller PCs* below). The video model keeps 26.6 GiB of weights locked in RAM once loaded and takes up to 31.9 GiB while it works (23.5 GiB with the optional 4-bit model file); the director 3.6 GiB. At its peak the app used 33.8 GiB beside Windows, so below 52 GiB of RAM, or with less than 38.7 GiB available at the moment (the 6 GiB it keeps free included), the app runs the video model the lean way: it keeps 18.1 GiB locked and needs 30.1 GiB available (23.5 GiB with the 4-bit file). Below that it says so and does not load the video model: on a 32 GB PC the default video model does not load; below 46 GiB of RAM the app recommends the 4-bit file, and below 39.4 GiB (both derived, not tested on such PCs) the director starts off. Windows also counts the models' video memory against RAM plus the page file (the commit limit): the app commits up to 60.3 GiB at its peak, so the doctor warns when RAM plus the page file is below 82.9 GiB and Windows does not manage the page file's size |
 | Disk | About 80 GB for the default download: the models 75.7 GB (the director 4.2 GB, LTX-2.5 71.1 GB, the segment-length model, BiRefNet 0.4 GB, the face detector) and `.venv` 3.6 GB. The optional models add up to 76.8 GB more (the image model 16 GB with its outpaint LoRA, the LoRA training transformer 42 GB, the NVFP4 transformer 18.7 GB). Scenes are kept under 2 GiB. The doctor and *Settings* → *Storage* show the real numbers |
 | PowerShell | PowerShell 7 (`pwsh`); the scripts require it |
 | Git | On `PATH` (setup checks out the pinned LTX-2 source) |
@@ -78,7 +78,8 @@ read again; more with a slow disk or a cold file cache). With 48 GB (47.6 GiB) t
 (it needs 30.1 GiB available); with 32 GB it does not (the 4-bit model file needs 23.5 GiB). The doctor says which
 way this PC runs.
 
-Below 43.6 GiB of RAM, *Settings* > *Models* > *Video* recommends the optional 4-bit model file with a download button,
+Below 46 GiB of RAM (what Windows, the default video model run the lean way and the director need together), *Settings* >
+*Models* > *Video* recommends the optional 4-bit model file with a download button,
 or a button that picks it once it is there; nothing is picked for you. It needs less memory, but its videos look
 different and take longer to make, and the LoRAs that are on add to what it needs (when they would make it need as much
 as the default file, it is not recommended). Below 39.4 GiB (what Windows, the 4-bit model and the director need
@@ -106,7 +107,7 @@ is missing, or Node.js when the page is not built yet, verifies every download a
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
 the GPU (an NVIDIA driver, the card's name and memory; on a smaller card it warns with what the app does there: the
 image model loading in parts, or refusing to change pictures, and training that cannot run), the RAM (below 52 GiB it
-says the video model runs the slower lean way, below 43.6 GiB that even that may not fit, with the 4-bit model as a way
+says the video model runs the slower lean way, below 46 GiB that even that may not fit, with the 4-bit model as a way
 out, and below 39.4 GiB that the director starts off), RAM plus the page file (it warns below 82.9 GiB unless Windows manages the page file), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
 driver's version or the card's generation: check those yourself against the table above (`nvidia-smi` shows the driver
 version).
