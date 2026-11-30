@@ -7,9 +7,9 @@ commands and known traps that agents learned while building the app. Paths are r
 Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and rules index), then
 [docs/adr/](docs/adr/README.md) (why each rule exists), then `docs/architecture.html` (the requirements).
 
-## The owner's rules (product authority)
+## Product rules for agents
 
-- The owner's creations are private: never upload or examine them. App-controlled content is fair game.
+- The user's creations are private: never upload or examine them. App-controlled content is fair game.
   - Open to agents (list, explore, read headers): `.local/` itself, `.local/models/**` (downloaded models, LoRAs,
     overrides), `.local/tools`, `.local/upstream`, `.local/cache`.
   - Forbidden (never open, list, stat, glob, hash, query, copy or view; they hold the user's pictures or words):
@@ -28,22 +28,20 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   explanation and an action; docs may describe them but are never the path that makes it work.
 - Correctness outranks render time for quality features: RAM and VRAM safety guards are hard gates; render time is
   measured and reported, never a pass/fail ceiling.
-- No measurement gate before a switch the owner has decided: smoke it and report.
+- No measurement gate before a switch the project owner has decided: smoke it and report.
 - Plain controls (for example a number input rather than a slider plus a toggle).
-- Overrides (`.local/models/overrides/...`) are the owner's overlay, classified by provenance (placed by hand), not by
+- Overrides (`.local/models/overrides/...`) are the user's overlay, classified by provenance (placed by hand), not by
   kind; they mirror the system tree's shape; an override wins on the same name, otherwise the two are unioned,
   override first.
 - Model files are used as they are; nothing gets converted.
 - Fix forward; never create or keep undo or rollback scripts for approved moves or deletions.
 - GPL projects: take ideas only, copy no code.
-- The owner is the only user until release hardening; upgrade and retirement paths for other installs are
-  release-hardening work. One-off clean-ups on the owner's machine are done directly, with approval.
-- Clothing changes made by image edits are out of scope unless the owner asks; do not test them.
+- Clothing changes made by image edits are out of scope unless the project owner asks; do not test them.
 
-## The owner's running app
+## A running app and real state
 
-- The owner's app listens on port 8765. Before GPU work or touching the owner's checkout, check that nothing
-  listens there; never send it a request.
+- A user's app listens on port 8765 by default. Before GPU work or touching a checkout whose app may be running,
+  check that nothing listens there; never send it a request.
 - Never run `scripts/doctor.ps1`, `start.ps1`, `update.ps1` or `bootstrap.ps1` against real state: they write
   protected logs and state (the doctor opens the database and walks the media tree).
 - A real app run writes into the real `.local/media` and database: use scratch roots instead
@@ -66,13 +64,10 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   (`vite build`) before running them; copy the main `web/dist` only when web source is unchanged.
 - After a web build, write the web stamp: `python -I -m i_am_the_director_now.ops web-stamp write --node <version>`
   (the bare version, `24.19.0`, not `v24.19.0`); otherwise the doctor's `web` check fails.
-- FFmpeg for tests and GPU runs is the one recorded in the main checkout's `.local\config\ffmpeg.json` (the setup may
-  record a folder outside the repo), passed as `IATDN_TEST_FFMPEG_DIR` set to that exact folder (and the clone's record
-  made with `ffmpeg_setup --dir` on it). Never rely on a PATH lookup. Known gap: `tests/checkout.py` falls back to
-  PATH silently, even during `--collect-only`, when the variable is unset.
 - FFmpeg for tests: `IATDN_TEST_FFMPEG_DIR=<folder with ffmpeg.exe and ffprobe.exe>` (`tests/checkout.py`);
   the FFmpeg setup records one with `python -I -m i_am_the_director_now.media.ffmpeg_setup --repo <clone> --dir <folder>`
-  (with `--dir` it never downloads).
+  (with `--dir` it never downloads). Never rely on a PATH lookup. Known gap: `tests/checkout.py` falls back to PATH
+  silently, even during `--collect-only`, when the variable is unset.
 - A fresh clone checks text out as CRLF (`core.autocrlf=true`): edit helpers normalize CRLF to LF before exact
   matching; writing LF back is fine (the index stays LF). Set `core.longpaths true` in deep clones.
 - Before deleting a slice folder, list its reparse points (pytest basetemps leave thousands of `*current` symlinks,
@@ -118,25 +113,15 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 
 - Headless, in the foreground (a background shell can be reaped under low free memory), under
   `tests/windows_gpu/memwatch.py --out <dir> -- <absolute python.exe> ...` with its 6 GiB free-RAM floor, and the
-  smokes' 1.5 GiB VRAM headroom guard. Never lower the floor without the owner's explicit yes.
+  smokes' 1.5 GiB VRAM headroom guard. Never lower the floor without the project owner's explicit yes.
 - One narrow smoke with real assets; re-run expensive checks only after relevant inference or model changes.
-- Model access from a side clone (a local procedure): junctions `<clone>\.local\{models,tools,upstream}` to the main
-  checkout's `.local\...` (`mklink /J`), the main `.local\cache\model-hashes.json` copied, an own FFmpeg record.
-  Remove the junctions (`cmd /c rmdir`) before any pytest run and before deleting the clone: drive GPU work through
-  `start_scene_runtime(scratch_settings(...))` drivers, never `python -m i_am_the_director_now` or `start.ps1` in a
-  junctioned clone.
-- Defects that show only on the owner's model selection (his overrides and plain LoRAs) do not reproduce on the
-  official files: reproduce on his selection first, then A/B with `IATDN_DISABLE_OVERRIDES=1` and the plain LoRAs
-  switched off through the app's picks.
-- "The owner's picks" live in his database (protected): a scratch root has none. There, without picks, each slot takes
-  its candidates in case-insensitive name order, so with two transformer overrides the first by name wins (not
-  necessarily his). Pick the file by name in the driver (`runtime.set_model_pick("transformer", <file name>)`), switch
-  his plain LoRAs off the same way when the dispatch says so, and record the picks in the run's evidence. The GPU
-  smokes take those names at run time (`tests/windows_gpu/smoke_picks.py`: `IATDN_SMOKE_TRANSFORMER`,
-  `IATDN_SMOKE_LORAS_OFF`, or a smoke's `--transformer`): never commit the names of the owner's own files; tests,
-  docs and fixtures use made-up names (post-S13 W48b).
+- A scratch root has no stored model picks: without picks, each slot takes its candidates in case-insensitive name
+  order. Pick a file by name in a driver (`runtime.set_model_pick("transformer", <file name>)`) and record the picks
+  in the run's evidence. The GPU smokes take those names at run time (`tests/windows_gpu/smoke_picks.py`: `IATDN_SMOKE_TRANSFORMER`,
+  `IATDN_SMOKE_LORAS_OFF`, or a smoke's `--transformer`): never commit the names of a user's own files; tests,
+  docs and fixtures use made-up names.
 - Image edits can change clothing on their own (the image model's known behaviour). Keep that out of evidence:
-  cut sheets to the upper body (`dev/w41_keyframes/analyze.py` `UPPER`), and never test clothing changes.
+  cut contact sheets to the upper body, and never test clothing changes.
 - Same seed, prompt and inputs give bit-identical decoded video across processes; compare streams with
   `ffmpeg -map 0:v:0 -c copy -f md5 -` (the near-silent audio differs slightly run to run).
 - A Windows commit-charge trap: safetensors `safe_open` and torch `UntypedStorage.from_file(shared=False)` charge the
@@ -174,7 +159,7 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 
 ## Code conventions and traps
 
-- The schema is one baseline (schema 27, `persistence/migrations.py` `BASELINE_VERSION`, post-S13 W48a); a database
+- The schema is one baseline (schema 27, `persistence/migrations.py` `BASELINE_VERSION`); a database
   from before it is refused with what to do, never migrated or changed. A new migration goes forward from the
   baseline: the next number (28, ...), an additive, nullable column or a new table (NULL means "as before"), and
   `tests/unit/test_persistence.py` `BASELINE_COLUMNS` (exactly the fresh schema) and the schema version updated with
@@ -217,7 +202,7 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - Model picks: a video pick applies at the next scene start; anything that renders without a live scene (a preview
   for the next scene) adopts the pending picks exactly as a scene start does. A pick's key is a prefix and up to three
   Windows names (`models/picks.py` `MAX_KEY`, `MAX_NAME`).
-- `IATDN_DISABLE_OVERRIDES` ignores the overlay for tests and measurements; under it the owner's plain LoRAs are not
+- `IATDN_DISABLE_OVERRIDES` ignores the overlay for tests and measurements; under it a user's plain LoRAs are not
   in the bundle, so their switches are refused there.
 - Starlette's `JSONResponse` refuses NaN and infinity: such a float in a view is a 500.
 - `immutable` cache headers need globally unique URLs; per-database counters are not (media URLs carry a content tag).
@@ -234,17 +219,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   `git status --porcelain` stops with "pathspec did not match"), and a following `; git commit` then commits only what
   was staged before. Stage the rest with `git add -A -- <dirs or files>` (or leave the deleted paths out of the list),
   and chain the commit with `&&`.
-- Push: fast-forward only to `origin main`, after the outgoing-diff sweep. The sweep is a local helper, not tracked
-  (`.local/cache/l6/tmp/scripts/sweep.py <clone>`): it scans every line of `git diff origin/main..HEAD`, context
-  included, and fails closed on user-folder paths and on any identifier containing the Hub token prefix (only two
-  reviewed identifiers in `imagegen/detect.py` are allowed). So: name new constants without that prefix, never touch
-  lines within three lines of the existing Hub environment names (in `inference/client.py`, `models/downloader.py`,
-  the doctor), and run the sweep before the final commit.
-- After a push the agent updates the owner's checkout (the owner only runs start): port 8765 free ->
-  `git pull --ff-only` -> `uv sync` if `uv.lock` changed -> if web changed, `npm ci --prefer-offline --no-audit
-  --no-fund` (never `--offline`: it fails after wiping `node_modules`) with `npm_config_cache=.local/cache/npm`,
-  `npm run build`, then the web stamp (`ops web-stamp write|check --node <bare version>`) -> an import smoke of every
-  `i_am_the_director_now.server` and `i_am_the_director_now.application` submodule plus `__main__`.
+- Push: fast-forward only; no tags. Check the outgoing diff for user-folder paths, personal file names and anything
+  token-like before pushing.
 - After adding packages to the venv, re-run the training import probe: the trainer's venv borrows the app's
   packages, and a new package once broke training. Never edit `training/requirements.txt` casually: its SHA-256 is
   in the training environment's stamp (a rebuild, with downloads).

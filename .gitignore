@@ -31,6 +31,9 @@ web/dist/
 *.wav
 *.mp3
 
+# Machine-local agent notes (Claude Code loads them beside CLAUDE.md)
+CLAUDE.local.md
+
 # OS/editor
 .DS_Store
 Thumbs.db

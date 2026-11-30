@@ -1,84 +1,63 @@
 # AGENTS.md — I Am the Director Now
 
-You are working in a user-selected Git clone. Treat this repository as a small
-open-source-first Windows application, not as a platform/framework project.
+Rules for any contributor or coding agent working in a clone of this repository. Treat it as a small
+open-source Windows application, not as a platform or framework project.
 
 ## Authority and order
 
-1. `docs/architecture.html` — canonical requirements, contracts and rationale.
-2. `docs/work-packages.json` — canonical slice dependency/order and acceptance.
-3. `docs/dependency-pins.json` — researched versions; runtime verification still required.
-4. `docs/implementation-readiness.md` — reviewed implementation constraints.
-5. `config/director.system.default.md` — initial director instruction policy.
-6. `ARCHITECTURE.md` — the structural map and rules index (follows 1; repaired when they disagree).
-7. `docs/adr/` — the decision records: one settled decision each, with its reasons.
+1. `docs/architecture.html` — the requirements, contracts and rationale (the current state).
+2. `docs/adr/` — the settled decisions, one record each, with their reasons.
+3. `ARCHITECTURE.md` — the structural map and the rules index.
+4. `docs/dependency-pins.json` — researched direct pins; runtime verification is still required.
+5. `config/director.system.default.md` — the director's default instruction policy.
 
-If texts appear to conflict, follow the architecture and the dependency graph;
-repair the inconsistent source and explain the actual defect rather than
-inventing an architectural alternative. A new requirement from the owner can
-supersede this baseline explicitly.
+When texts conflict, follow the higher source; repair the inconsistent one and explain the actual defect rather
+than inventing an architectural alternative. A new requirement from the project owner can supersede this baseline
+explicitly; the decision is then recorded in an ADR.
 
-## Build-first policy
+## Policy
 
-The engineering decisions in this repository are settled. **Implement the product, do not
-research architecture alternatives.** Work in the stated order through S13 to
-produce the first working Windows application. S14 (NVFP4 transformer files
-kept 4-bit, detected by format) is implemented, on the Owner's request of
-2026-11-28, with no compiled port and the FP8 default unchanged. S15 (optional
-further performance tuning) is a **deferred enhancement**, not an automatic
-next step or a requirement for release.
+The engineering decisions in this repository are settled: implement the product, do not research architecture
+alternatives.
 
-- No comparative frameworks, runtime bake-offs, exploratory research matrices,
-  custom model training, or large test harnesses to find an ideal architecture.
-- Implement the documented approach first. When an exact integration is blocked,
-  inspect the pinned upstream implementation, make the smallest necessary
-  compatibility adaptation, and resume the product path. Do not restart the
-  architectural selection process.
-- The first real GPU integration is a functional slice, not a research program.
-  Run one narrow smoke with actual model assets and hardware; then focus on the
-  user-facing movie experience. Re-run expensive checks only after relevant
-  inference/model changes.
-- Treat quality limitations (imperfect identity persistence, non-invisible
-  transitions, generation lag) as measured product limitations, not as a reason
-  to invent new subsystems before shipping.
-- Keep the working official Windows FP8 path the default; an NVFP4 file is
-  an option the Owner picks (S14). Do not block release on NVFP4.
-- Stop after S13 with a runnable application and concise evidence. Do not
-  autonomously begin S15 without a new owner request.
+- Own only small integration code. Favour the pinned upstream `ltx-core` / `ltx-pipelines`, llama.cpp, FastAPI,
+  React, FFmpeg, SQLite and the standard library.
+- No general-purpose plugin framework, message broker, ComfyUI, chat framework, custom diffusion, TensorRT
+  conversion or additional runtime. No comparative frameworks, runtime bake-offs, exploratory research matrices,
+  custom model training or large harnesses to find an ideal architecture.
+- When an exact integration is blocked, inspect the pinned upstream implementation, make the smallest necessary
+  compatibility adaptation, and continue on the product path.
+- The official Windows FP8 path is the default. NVFP4 transformer files are an option the user picks, kept 4-bit;
+  never block a release on them. Further end-to-end performance tuning is not planned.
+- Do not re-pin major dependencies ad hoc. Exact versions and hashes come from actually downloaded bytes, recorded
+  in the locks.
+- Treat quality limitations (imperfect identity persistence, visible joins, generation lag) as measured product
+  limitations, not as a reason to invent new subsystems.
 
-## Execution rules
+## Product rules
 
-- Work one bounded slice at a time, starting with S00. Advance when acceptance
-  is evidenced; do not impose unrelated serial approval ceremonies. Complete
-  S00–S13 first; keep S15 deferred.
-- Favor upstream `ltx-core` / `ltx-pipelines`, llama.cpp, FastAPI, React, FFmpeg,
-  SQLite and standard libraries. Own only small integration code.
-- No general-purpose plugin framework, message broker, ComfyUI, chat framework,
-  custom diffusion, TensorRT conversion, or additional runtime by default.
-- Keep all installation/state under clone `.venv` and ignored `.local`. One exception: the
-  Hugging Face sign-in token is kept by the Hub library in its own per-user place, never in
-  the clone, the database or the logs.
-- Do not re-pin major dependencies ad hoc. Check official wheel compatibility
-  and record exact hashes on the Windows machine during S01.
-- CPU Gemma directs scenes; it never uses GPU. RTX 5090 is reserved for LTX, with one Owner-approved exception:
-  the image-edit model may stay resident beside the idle LTX worker for keyframe edits when the measured
-  room check passes. Fit, Generate and training take the GPU with the video worker stopped.
+- Keep all installation and state under the clone's `.venv` and ignored `.local`. One exception: the Hugging Face
+  sign-in token is kept by the Hub library in its own per-user place, never in the clone, the database or the logs.
+- The CPU director (Gemma) directs scenes and never uses the GPU. The GPU is reserved for the video model, with one
+  exception: the image-edit model may stay resident beside the idle video worker for keyframe edits when the
+  measured room check passes. Fit, Generate and training take the GPU with the video worker stopped.
 - Always separate requested action from observed scene changes.
-- Image plus seed prompt is a seeded opening: the normalized upload is the first
-  frame and the seed prompt describes the action (it cannot change the setting).
-  The opening render's last frame, not the original upload, provides canonical A0.
+- Image plus seed prompt is a seeded opening: the normalized upload is the first frame and the seed prompt
+  describes the action (it cannot change the setting). The opening render's last frame, not the original upload,
+  provides canonical A0.
 - Only validated, atomic action+anchor bundles are published.
 - Never discard active or leased media; do not leak tokens, weights or uploads.
+- All image and video rendering stays local: no cloud or hosted generation API.
 
-## Verification discipline
+## Working practice
 
-Most tests should be parallelizable isolated mocks/in-memory data. Use focused
-real FFmpeg/HTTP/browser/Windows GPU contracts only where they add evidence.
-Do not repeat GPU checks of unchanged inference code and weights. Clearly
-label untested Windows runtime or gated asset assumptions.
-
-## Workflow
-
-Respect the clone's existing Git policies. Keep changes focused; commit
-verified slices where authorized, and never rewrite unrelated history. Avoid
-manual owner shell steps except genuine external authorization requirements.
+- Work one bounded change at a time, with its focused tests. Commit verified work with exact paths staged; never
+  rewrite unrelated history.
+- Record work in commit messages, and each settled decision in `docs/adr/` (MADR format, like the existing
+  records). Keep no build diary or slice log.
+- Most tests are isolated, parallelizable mocks or in-memory data. Use focused real FFmpeg, HTTP, browser or
+  Windows GPU contracts only where they add evidence, and do not repeat GPU checks of unchanged inference code and
+  weights. Label untested Windows runtime or gated-asset assumptions clearly.
+- The app handles its own preconditions (sign-in, gated licences, missing models) with a plain explanation and an
+  action; avoid manual setup steps beyond a genuine external authorization.
+- Respect the clone's existing Git policies.
