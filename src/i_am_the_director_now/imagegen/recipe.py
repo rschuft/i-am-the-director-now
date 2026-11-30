@@ -2,7 +2,7 @@
 
 Per family, one recipe, chosen on the families' own documentation (no tuning runs):
 
-* **qwen-image-edit** (Qwen-Image-Edit 2509/2511, ``QwenImageEditPlusPipeline``; an Owner's own model since W37): the
+* **qwen-image-edit** (Qwen-Image-Edit 2509/2511, ``QwenImageEditPlusPipeline``; a user's own model since W37): the
   card's settings (40 steps, ``true_cfg_scale`` 4.0, negative prompt ``" "``). The pipeline names the inputs
   "Picture 1", "Picture 2", ...
 * **flux2-klein** (FLUX.2 [klein], ``Flux2KleinPipeline``, distilled): the card's settings (4 steps, guidance 1.0);

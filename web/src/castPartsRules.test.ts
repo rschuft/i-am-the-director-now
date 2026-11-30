@@ -55,7 +55,7 @@ describe("the cast and the reference images (R1, the Owner's decision of 2026-11
     expect(labels(movedInPart(set, 9, 1))).toEqual(labels(set));
   });
 
-  it("the Owner's case: four unnamed photos are four people, so an actor cannot join, and says why", () => {
+  it("the user's case: four unnamed photos are four people, so an actor cannot join, and says why", () => {
     const four = [unnamed(), unnamed(), unnamed(), unnamed()];
     expect(persons(four)).toBe(4);
     const reason =

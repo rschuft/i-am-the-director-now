@@ -30,7 +30,7 @@ export function postSeed(
   keyframe: string | null = null, // W41: the opening's end keyframe (a seed prompt's)
   frame: FrameBox | null = null,
   startImage: string | null = null, // a Fit or Generate result instead of the image
-  download: boolean | null = null, // the Owner's answer to downloading the models the scene needs (null: ask)
+  download: boolean | null = null, // the user's answer to downloading the models the scene needs (null: ask)
   castFaceOnly: string[] = [], // the actors of ``cast`` that start with Face & hair on
   storyboard = false, // W42: the new scene's storyboard starts it (its picture, beat 1's words and keyframe)
 ): Promise<SeedAccepted> {
@@ -49,7 +49,7 @@ export function postSeed(
   const faceOnly = castFaceOnly.filter((id) => cast.includes(id));
   if (faceOnly.length > 0) form.append("cast_face_only", JSON.stringify(faceOnly));
   if (keyframe) form.append("keyframe", keyframe); // approved with the opening action
-  if (frame) form.append("frame", JSON.stringify(frame)); // the crop window the Owner moved
+  if (frame) form.append("frame", JSON.stringify(frame)); // the crop window the user moved
   if (download !== null) form.append("download", download ? "true" : "false");
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
@@ -87,7 +87,7 @@ export function postStartImage(
   return call<StartView>("/api/seed/start-image", { method: "POST", body: form });
 }
 
-/** Keep the Owner's Fit mode (a preference) for the next Fit. */
+/** Keep the user's Fit mode (a preference) for the next Fit. */
 export function putFitMode(mode: FitMode): Promise<StartView> {
   return call<StartView>("/api/seed/start-image/fit-mode", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }
@@ -153,7 +153,7 @@ export function removeQueued(revision: number): Promise<{ removed: number[]; que
   });
 }
 
-/** W7: the starting-image preview the Owner did not use (the panel was closed): removed now. */
+/** W7: the starting-image preview the user did not use (the panel was closed): removed now. */
 export function discardStartImage(jobId: string): Promise<StartView> {
   return call<StartView>("/api/seed/start-image/discard", { method: "POST", body: JSON.stringify({ job_id: jobId }), headers: JSON_HEADERS });
 }

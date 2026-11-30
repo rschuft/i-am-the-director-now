@@ -11,7 +11,7 @@ Recipe ``identity-v1`` (the L0 starting point; no search): video self- and cross
 loader applies to a file without alpha tensors), int8-quanto base, AdamW at 1e-4 with a linear decay, gradient
 checkpointing, 1500 steps at batch 1 (two buckets need batch 1), a checkpoint every 250 steps, BF16 weights, seed 42.
 Base model: the LTX-2.5 **dev** transformer (``models/training_assets.py``), the model LoRAs are trained on; the app
-renders with the distilled one (and the Owner's INT8 remix of it).
+renders with the distilled one (and the user's INT8 remix of it).
 
 **Result samples.** The trainer's own validation sampling renders one short silent clip
 (:data:`SAMPLE_SIZE`, :data:`SAMPLE_SEED`, :func:`sample_prompt`: the trigger in a fixed neutral sentence) at step 0

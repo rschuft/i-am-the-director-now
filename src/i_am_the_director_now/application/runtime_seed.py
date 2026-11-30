@@ -58,7 +58,7 @@ class SeedMixin:
         record: the image must already be the scene's size (it becomes the first frame pixel for pixel: no cut), and
         the record is kept as the scene's ``framing`` (its ``mode`` says how the first frame was made).
 
-        ``frame``: the crop window the Owner dragged (``{x, y, w, h}`` in the image's pixels; checked,
+        ``frame``: the crop window the user dragged (``{x, y, w, h}`` in the image's pixels; checked,
         ``SubmissionRejected``); without it the cut is placed around the image's faces (:meth:`propose_frame`).
 
         Image only -> literal anchor; image + non-blank seed prompt -> seeded opening. ``size``: the

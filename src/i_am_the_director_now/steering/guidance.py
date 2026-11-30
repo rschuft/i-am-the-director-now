@@ -15,14 +15,14 @@ guide, each non-empty part separated by one blank line. A missing or empty guide
 request is byte for byte the request text alone. HTML comments (``<!-- ... -->``: each shipped guide cites its sources
 and access date in one at the top) are removed before a guide is sent.
 
-**Owner overrides**: a file at the same relative path under ``<config dir>/guidance/`` (``.local\\config\\guidance\\``,
-beside the Owner's other prompt edits; under ``IATDN_STATE_ROOT`` when that is set) replaces the shipped guide; an empty
+**User overrides**: a file at the same relative path under ``<config dir>/guidance/`` (``.local\\config\\guidance\\``,
+beside the user's other prompt edits; under ``IATDN_STATE_ROOT`` when that is set) replaces the shipped guide; an empty
 override switches that guide off. An override that is unreadable or invalid (control characters, chat-template tokens,
 longer than :data:`MAX_GUIDE_CHARS`) is not used: the shipped guide applies and the error is reported. Overrides are
 read at each request and never written, adopted or removed by the app.
 
 **Which shipped guides a request uses** is a measured product decision per task (:data:`SHIPPED_TASKS`): a task whose
-shipped guides were not adopted by an evaluation composes only the Owner's overrides (an override is the Owner's
+shipped guides were not adopted by an evaluation composes only the user's overrides (an override is the user's
 explicit choice), so shipping a guide file changes no request until it is adopted. The guides for the LTX video
 direction (``models/ltx.md``, ``tasks/video-direction.md``) are not wired to any request yet.
 """
@@ -49,7 +49,7 @@ TASKS = (DRAFT_RESTYLE, VIDEO_DIRECTION, START_FIT, START_GENERATE)
 LTX_FAMILY = "ltx"  # the video model's guide (models/ltx.md)
 
 # Per task, the kinds of SHIPPED guides composed into its request ("tasks", "models"; the PE evaluation's decision,
-# dev/guidance_pe/RESULTS.md). A task not listed composes no shipped guide. Owner overrides apply to every task.
+# dev/guidance_pe/RESULTS.md). A task not listed composes no shipped guide. User overrides apply to every task.
 SHIPPED_TASKS: dict[str, frozenset[str]] = {}
 ALL_KINDS = frozenset({"tasks", "models"})
 
@@ -100,7 +100,7 @@ class ComposedRequest:
 
 
 class GuideLibrary:
-    """The shipped guides (``shipped_root``, the repository's ``config/guidance``) and the Owner's overrides.
+    """The shipped guides (``shipped_root``, the repository's ``config/guidance``) and the user's overrides.
 
     ``override_root`` is ``<config dir>/guidance`` (``None``: no overrides). ``shipped_tasks``: per task, the kinds of
     shipped guides composed (default :data:`SHIPPED_TASKS`; a plain list of tasks means both kinds). Nothing here
@@ -137,7 +137,7 @@ class GuideLibrary:
         return (None, f"{path.name}: {reason}") if reason else (text, None)
 
     def guide(self, kind: str, name: str, *, shipped: bool = True) -> Guide:
-        """The guide ``<kind>/<name>.md``: the Owner's override when there is a valid one, else (``shipped``) the
+        """The guide ``<kind>/<name>.md``: the user's override when there is a valid one, else (``shipped``) the
         shipped file, else none."""
         if kind not in (TASKS_DIR, MODELS_DIR):
             raise GuidanceError(f"no guide kind {kind!r}")

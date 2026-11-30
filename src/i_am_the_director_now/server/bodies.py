@@ -20,7 +20,7 @@ class SceneBody(BaseModel):
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
     keyframe: str | None = Field(default=None, pattern=r"^k_[0-9a-f]{12}$")  # W41: the end keyframe sent with it
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
+    download: StrictBool | None = None  # W16: the user's answer to downloading the models it needs (None: ask)
 
 
 class RedoBody(BaseModel):
@@ -30,7 +30,7 @@ class RedoBody(BaseModel):
     slot: int = Field(ge=1)
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
+    download: StrictBool | None = None  # W16: the user's answer to downloading the models it needs (None: ask)
 
 
 class QueueRemoveBody(BaseModel):
@@ -49,7 +49,7 @@ class QueueClearBody(BaseModel):
 
 
 class StartDiscardBody(BaseModel):
-    """W7: the starting-image preview the Owner did not use."""
+    """W7: the starting-image preview the user did not use."""
 
     model_config = ConfigDict(extra="forbid")
     job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
@@ -126,7 +126,7 @@ class StoryboardRenderBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     start: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")
     direct: StrictBool = False  # the director switch is off: each beat's words are the LTX prompt as typed
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
+    download: StrictBool | None = None  # W16: the user's answer to downloading the models it needs (None: ask)
 
 
 class TipsBody(BaseModel):
@@ -283,14 +283,14 @@ class BackgroundsBody(BaseModel):
 
 
 class AnswerBody(BaseModel):
-    """W16: the Owner's answer to a question that has no request of its own (start a scene again, face detection)."""
+    """W16: the user's answer to a question that has no request of its own (start a scene again, face detection)."""
 
     model_config = ConfigDict(extra="forbid")
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
+    download: StrictBool | None = None  # W16: the user's answer to downloading the models it needs (None: ask)
 
 
 class OptionalModelBody(BaseModel):
-    """S14: an optional video model file the Owner asked for in Settings > Models (``model``: its bundle name)."""
+    """S14: an optional video model file the user asked for in Settings > Models (``model``: its bundle name)."""
 
     model_config = ConfigDict(extra="forbid")
     model: str
@@ -298,14 +298,14 @@ class OptionalModelBody(BaseModel):
 
 
 class TrainBody(BaseModel):
-    """Train: ``download`` is the Owner's yes to downloading the models the training needs first."""
+    """Train: ``download`` is the user's yes to downloading the models the training needs first."""
 
     model_config = ConfigDict(extra="forbid")
     download: StrictBool = False
 
 
 class FitModeBody(BaseModel):
-    """How Fit fills the sides (the Owner's last choice, a preference)."""
+    """How Fit fills the sides (the user's last choice, a preference)."""
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["blurred", "outpaint"]

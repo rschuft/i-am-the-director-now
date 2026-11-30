@@ -30,11 +30,11 @@ them (detected by ``imagegen.detect``, never adopted here).
 
 **Candidates and picks (U5).** An LTX slot may hold several checkpoints, and the director slot several pairs (each in
 its own subfolder, ``director\\<name>\\model.gguf`` + ``mmproj.gguf``, or the one pair directly in ``director\\``).
-Each is a candidate; the Owner's pick (:mod:`.picks`) is tried first, then every other candidate in case-insensitive
+Each is a candidate; the user's pick (:mod:`.picks`) is tried first, then every other candidate in case-insensitive
 name order, and the first that passes every check is adopted; with none usable the slot keeps the default. Every step
 of that chain is a note of the slot's report.
 
-Rules. Overrides are read at launch (:func:`select_bundle`) and, since U5, again when the Owner picks another
+Rules. Overrides are read at launch (:func:`select_bundle`) and, since U5, again when the user picks another
 candidate (applied at the next scene); a changed file is never adopted silently (the GPU worker refuses a bundle
 id other than the app's). A candidate is adopted only when it holds exactly the files above and every check passes;
 otherwise it is refused with a reason, and a slot with nothing usable keeps the verified downloaded default
@@ -153,7 +153,7 @@ MANIFEST_NAME = "manifest.toml"
 PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 
 SELECTED, REJECTED, DISABLED = "selected", "rejected", "disabled"
-OFF = "off"  # a LoRA the Owner switched off (Settings > Models in use)
+OFF = "off"  # a LoRA the user switched off (Settings > Models in use)
 SWITCHED_OFF = "switched off in Settings → Models → Models in use"
 SWITCHED_OFF_DEFAULT = "off by default (a system LoRA of no known role): switch it on in Settings → Models"
 DISABLE_ENV = "IATDN_DISABLE_OVERRIDES"
@@ -274,7 +274,7 @@ class SlotReport:
     manifest: dict[str, Any] | None = None
     problems: tuple[str, ...] = ()  # extra findings (none since I3; kept for the report shape)
     format: str | None = None  # the weight format of a selected LTX override
-    # The slot's candidates (case-insensitive name order), the Owner's pick, the one adopted and the notes
+    # The slot's candidates (case-insensitive name order), the user's pick, the one adopted and the notes
     # of its fallback chain (picks.run_chain); a LoRA's kind (when its header told it) and where an entry of the old
     # layout belongs.
     candidates: tuple[str, ...] = ()
@@ -375,7 +375,7 @@ class SelectedBundle:
     slots: tuple[SlotReport, ...] = ()
     identity_extra: dict[str, str] = field(default_factory=dict)
     loras: tuple[LoraIdentity, ...] = ()  # the LoRAs FUSED into this bundle (I3); see ``cast_loras`` for the order
-    # The Owner's picks this bundle was selected with (picker key -> candidate name; part of no id).
+    # The user's picks this bundle was selected with (picker key -> candidate name; part of no id).
     picks: dict[str, str] = field(default_factory=dict)
     # The video or language model folder it was selected from (None: the system default as downloaded,
     # every model refused) and every model found (models.containment; part of no id).
@@ -969,7 +969,7 @@ def select_video(
 ) -> ModelChoice:
     """The video model and its part files (``models/containment.py``).
 
-    ``lock``: role -> the system ``ltx-2.5`` model's verified file. The model: the Owner's pick (``video-model``), else
+    ``lock``: role -> the system ``ltx-2.5`` model's verified file. The model: the user's pick (``video-model``), else
     the first found (override models first), else the next usable one, else the system default (the lock's files).
     Each part: its candidates top first (override files, then system files, the lock's first); ``picks[slot]`` first;
     the first that passes every header check (:func:`validate_ltx_file`, against the lock's components) is adopted; a
@@ -1088,7 +1088,7 @@ def select_language(
     models: Path, lock: dict[str, FileIdentity], hashes: HashCache, disabled: frozenset[str] = frozenset(),
     picks: dict[str, str] | None = None,
 ) -> ModelChoice:
-    """The language model the director runs and its two files: the Owner's pick (``director``), else the
+    """The language model the director runs and its two files: the user's pick (``director``), else the
     first found (override models first), else the next usable one, else the system default (the lock's pair). A pair
     other than the lock's passes :func:`validate_director_pair` against it; the director's startup probe has the last
     word (``steering.director.start_director_service``)."""

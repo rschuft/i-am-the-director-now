@@ -32,7 +32,7 @@ PIPELINE = "ltx_pipelines.distilled.DistilledPipeline"
 WIDTH = 768
 HEIGHT = 448
 FPS = 24
-# Owner-selectable render sizes, each a two-stage size (multiples of 64, stage 1
+# User-selectable render sizes, each a two-stage size (multiples of 64, stage 1
 # half of it). MEASURED_ACTION_S: the measured warm render time of one 12 s segment (a 313-frame
 # continuation) on the target PC (docs/build-provenance.md "Seamless segments").
 # Every segment of one scene renders at that scene's size. Adds 1280x704 and 1536x896:
@@ -65,7 +65,7 @@ ACTION_MODES = ("seeded_opening", "continuation")
 # the part's encoded LTX prompt, and snapped to the nearest valid published length from LENGTH_MIN_FRAMES up to the
 # longest segment. Valid published lengths are multiples of LENGTH_STEP_FRAMES: a render must sit on the causal grid
 # 8k + 1, and it is the published frames + 1 (the frame an opening drops) or + MOTION_PREFIX_FRAMES + 1 (the prefix and
-# the anchor a continuation drops), both 8k + 1 exactly when the published length is 8k. Post-S13 W38 (the Owner,
+# the anchor a continuation drops), both 8k + 1 exactly when the published length is 8k. Post-S13 W38 (the user,
 # 2026-11-29: "Just switch. Ideally the limit is a setting as is the use of the predictor."): the longest segment is a
 # setting of whole seconds, LONGEST_CHOICES_S (2-20 s, 24 frames each, so on the 8-frame grid), 20 s by default; it
 # replaced D6's fixed 10 s cap. Every published length up to LENGTH_MAX_FRAMES (20 s) is valid in a request, whatever

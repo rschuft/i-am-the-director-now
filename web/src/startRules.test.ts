@@ -125,7 +125,7 @@ describe("the starting image's three ways to begin", () => {
       caveat: "If the sides look wrong, try Blurred sides.",
     };
     expect(fitModeOf(green)).toBe("outpaint"); // the server's default on the green path
-    expect(fitModeOf({ ...green, fit_mode: "blurred" })).toBe("blurred"); // the Owner's stored choice wins
+    expect(fitModeOf({ ...green, fit_mode: "blurred" })).toBe("blurred"); // the user's stored choice wins
     const choices = fitModeChoices(green);
     expect(choices.map((c) => [c.id, c.label, c.disabled])).toEqual([
       ["blurred", "Blurred sides", false],

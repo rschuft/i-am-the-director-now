@@ -245,7 +245,7 @@ class TrainingRunner:
         self._thread: threading.Thread | None = None
         self._closed = False
         self.recovered = self._recover()
-        if downloads is None:  # the models a training needs, downloaded after the Owner says yes
+        if downloads is None:  # the models a training needs, downloaded after the user says yes
             from i_am_the_director_now.models.downloads import ModelDownloads
 
             downloads = ModelDownloads(settings)  # the app passes its shared service (models/downloads.py)
@@ -680,7 +680,7 @@ class TrainingRunner:
     def start(self, actor_id: str, *, download: bool = False) -> dict[str, Any]:
         """Start training ``actor_id``'s identity LoRA (raises KeyError / :class:`TrainingRejected`). When the
         training needs models that are not downloaded it raises :class:`ModelsNeeded` (the question), unless
-        ``download`` (the Owner said yes): then they download and the training starts when they verify."""
+        ``download`` (the user said yes): then they download and the training starts when they verify."""
         with self._lock:
             if self._closed:
                 raise TrainingRejected("the app is stopping")

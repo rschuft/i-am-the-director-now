@@ -39,7 +39,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/scene/retry")
     def retry(body: RetryBody) -> JSONResponse:
         """Make a failed direction again (a new revision, first in line); 409 with the reason. W17: a directed one asks
-        for the director's model when the launch has none (``download``: the Owner's answer; No: no retry)."""
+        for the director's model when the launch has none (``download``: the user's answer; No: no retry)."""
         rt = runtime()
         record = rt.snapshot().record(body.revision)
         directed = record is None or record.direction_mode != "direct"

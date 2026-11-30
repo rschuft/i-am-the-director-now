@@ -41,7 +41,7 @@ describe("the crop window of the starting image", () => {
     expect(frameNote({ reason: "faces", axis: "x", faces: [face, face, face], kept: 2 }, false)).toMatch(
       /around the largest faces; drag it sideways/,
     );
-    // W16b: without the face detector it says plainly that the window was not placed by face (the Owner places it).
+    // W16b: without the face detector it says plainly that the window was not placed by face (the user places it).
     expect(frameNote({ reason: "center", axis: "y", faces: [], note: NO_DETECTOR_NOTE }, false)).toBe(
       "The scene starts from the bright area, centred: not placed by face (no face detector); drag it up or down to place it.",
     );

@@ -1,7 +1,7 @@
 // The starting image's crop window (the Owner's request of 2026-11-24): pure rules of the preview.
 // The server proposes the window (around the faces, else centred: media/framing.py) in the image's own pixels; the
-// Owner may slide it along the image's free axis (the one the scene's shape cuts), never resize it. Only a window the
-// Owner moved is sent with Start scene; the server checks it again and cuts exactly there.
+// user may slide it along the image's free axis (the one the scene's shape cuts), never resize it. Only a window the
+// user moved is sent with Start scene; the server checks it again and cuts exactly there.
 
 export interface FrameBox {
   x: number;

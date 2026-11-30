@@ -10,7 +10,7 @@ The rule works on phrases, not single words, so that what remains still reads as
 at commas, semicolons and the joining words a description uses (``and``, ``with``, ``wearing``, ``in``, ``over``,
 ``under``, ``plus``, ...), and every piece that names clothing (:data:`CLOTHING_WORDS`, a garment, footwear, a hat, a
 bag or a piece of jewellery, or a word that says what someone is dressed in) is dropped with the joining word before
-it. A sentence left without a person in it is dropped whole. Glasses are not clothing here: the Owner asked for them.
+it. A sentence left without a person in it is dropped whole. Glasses are not clothing here: the user asked for them.
 """
 
 from __future__ import annotations

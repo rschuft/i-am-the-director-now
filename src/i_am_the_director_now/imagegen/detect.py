@@ -3,7 +3,7 @@
 The layout (``models/layout.py``): an image-edit model lives in ``<tree>\\image\\<model>\\`` and its LoRAs inside it,
 in ``<tree>\\image\\<model>\\lora\\<name>\\`` (the model folder names the model the LoRA is for; a LoRA whose detected
 family is another one is not used, with the reason shown). The tree is ``downloaded\\`` for what the app (or its
-maintainers, recorded in ``models.lock.json``) fetched and ``overrides\\`` for what the Owner loads by hand.
+maintainers, recorded in ``models.lock.json``) fetched and ``overrides\\`` for what the user loads by hand.
 ``overrides\\image\\<model>\\`` overlays ``downloaded\\image\\<model>\\`` part by part (:func:`scan_installed`): each
 component folder, ``model_index.json`` and each ``lora\\<name>\\`` the override has replaces the system one, the rest
 is the system copy's; an override folder of a model the system does not have must be complete. The app detects what
@@ -54,7 +54,7 @@ from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import FLUX2_KLEIN
 
 LTX_FAMILY = layout.LTX_FAMILY
-# Where the Owner puts a LoRA or image model by hand, as the messages name it (from the layout, never
+# Where the user puts a LoRA or image model by hand, as the messages name it (from the layout, never
 # the old places), and how a missing system image model is fetched (a system download, never placed by hand).
 LTX_LORA_PLACE = layout.place(layout.OVERRIDE, layout.VIDEO, layout.LTX_BASE, layout.LORA)
 IMAGE_LORA_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<model>", layout.LORA, "<name>")
@@ -242,7 +242,7 @@ class Chosen:
 
     model: ImageModel
     fast: ImageLora | None = None
-    notes: tuple[str, ...] = ()  # what the Owner's picks changed (a pick gone: the first found)
+    notes: tuple[str, ...] = ()  # what the user's picks changed (a pick gone: the first found)
     extra: tuple[ImageLora, ...] = ()  # LoRAs of no known role that are on (L8: for ``use``)
     use: str = FIT  # the use the LoRAs were chosen for
     skipped: tuple[tuple[str, str], ...] = ()  # (id, why) of every LoRA of the model not used
@@ -289,7 +289,7 @@ class ImageModels:
 
     @staticmethod
     def switched(picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> tuple[bool | None, str | None]:
-        """The Owner's switch of ``lora`` for ``use`` and where it comes from: ``(on, "set")`` from its
+        """The user's switch of ``lora`` for ``use`` and where it comes from: ``(on, "set")`` from its
         ``lora-use:`` key, ``(on, "carried")`` from the old single ``lora-on:`` key (read for every use that has no
         ``lora-use:`` key, except :data:`NOT_CARRIED`: Fit), ``(None, None)`` when he never switched it."""
         picks = picks or {}
@@ -304,7 +304,7 @@ class ImageModels:
         return None, None
 
     def use_on(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> bool:
-        """Whether ``lora`` is on for ``use``: never where its family cannot serve the use; else the Owner's switch
+        """Whether ``lora`` is on for ``use``: never where its family cannot serve the use; else the user's switch
         (:meth:`switched`), else :func:`default_use`. An outpaint LoRA is never on by a switch (Fit's
         outpaint path applies it itself, :func:`outpaint_loras`)."""
         if serves(lora.family, use) is not None or lora.role == OUTPAINT:
@@ -359,7 +359,7 @@ class ImageModels:
         in ``fast_steps`` (in that order) and its LoRAs of no known role, each only when it is on for ``use``
         (:meth:`use_on`); every other LoRA of the model is in ``skipped`` with the reason.
 
-        ``picks`` (``models/picks.py``): the Owner's image model (``image-model``) and LoRA of a role
+        ``picks`` (``models/picks.py``): the user's image model (``image-model``) and LoRA of a role
         (``image-lora:<family>:<role>``) replace the first found while they are installed and usable; a pick that is
         gone (or of another family than the model) falls back to the first found, with a note."""
         picks = picks or {}
@@ -448,7 +448,7 @@ def serves(family: str, use: str) -> str | None:
 def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
     """Whether a LoRA nobody switched is on for ``use``, and why (the Owner's decisions of 2026-11-25).
 
-    * no known role, an override (the Owner's own): on for every use but Fit ("can go on every request unless
+    * no known role, an override (the user's own): on for every use but Fit ("can go on every request unless
       performing outpaint"; "Fit defaults to loras off but allows the user to toggle it on");
     * no known role, a system LoRA: off everywhere until switched on;
     * fast-sampling: where the recipe used it before L8, Fit (Lightning-8 with Qwen); the steps follow the LoRA
@@ -461,7 +461,7 @@ def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
             return False, "a system LoRA of no known role"
         if use == FIT:
             return False, "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit"
-        return True, "the Owner's own (override) LoRA goes on every request but Fit"
+        return True, "the user's own (override) LoRA goes on every request but Fit"
     if lora.role == FAST_SAMPLING:
         return (use == FIT), ("fast sampling, as the recipe runs this use" if use == FIT else
                               "this use runs at the model's full steps")  # fmt: skip

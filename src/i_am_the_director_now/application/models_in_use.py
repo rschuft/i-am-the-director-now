@@ -1,4 +1,4 @@
-"""Settings › Models in use, and the Owner's model picks.
+"""Settings › Models in use, and the user's model picks.
 
 The Owner's requests of 2026-11-24: "It would be good if in settings you could see which model paths were used to know
 if overrides worked."; "if more than one override is present, allow the user to pick and default to the first found if
@@ -54,9 +54,9 @@ ORDER_NOTE = ("With no pick, a model file is chosen automatically: your files fi
               "when nothing else is there); image-edit models by Fit's family order (Qwen-Image-Edit, then FLUX.2 "
               "[klein]); a fast-sampling LoRA by its step count, 8 then 4. A pick that disappears or is refused falls "
               "back to the first usable one found, then to the shipped default.")  # fmt: skip
-# A group's ``attention`` lines are what in it needs the Owner's attention besides its rows' own (shown red;
+# A group's ``attention`` lines are what in it needs the user's attention besides its rows' own (shown red;
 # they mark its tab). A pending bundle switch is not one: it resolves itself at the next scene start (or launch). The
-# Owner's video picks that could not be selected are: the files shown are not his picks, and stay so until a selection
+# user's video picks that could not be selected are: the files shown are not his picks, and stay so until a selection
 # succeeds (the selection's error is in the app log).
 PICKS_NOT_SELECTED = "The new picks could not be selected yet; the next scene start tries again."
 # An actor LoRA row's notes (the Owner's decision: "a LoRA enters a scene only with its cast actor").
@@ -262,7 +262,7 @@ def switch_keys(ctx: ModelsContext) -> set[str]:
 def carry_over(stored: dict[str, str], key: str, keys: set[str]) -> None:
     """Before the first per-use switch of an image LoRA (``key``), its old single switch
     ``lora-on:<model>:<name>`` is written into every use of it that has no switch yet (``keys``: the switches that
-    exist) and removed, so nothing the Owner set is lost and the per-use switches win from then on; never into Fit (``detect.NOT_CARRIED``), which keeps its default (look-changing LoRAs off)."""
+    exist) and removed, so nothing the user set is lost and the per-use switches win from then on; never into Fit (``detect.NOT_CARRIED``), which keeps its default (look-changing LoRAs off)."""
     from i_am_the_director_now.imagegen import detect
 
     name = key[len(picks_module.LORA_USE_PREFIX):].rsplit(":", 1)[0]
@@ -975,7 +975,7 @@ def _slot_path(ctx: ModelsContext, slot: str) -> str:
 
 
 def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:
-    """The language models found, the one the director runs marked ``used_by`` the director (the Owner's
+    """The language models found, the one the director runs marked ``used_by`` the director (the user's
     report of 2026-11-25: "Language model and director model both list and seem to show the same model override"): one
     row per model. That row carries the director's picker and its refused-override and fallback notes; its two files
     (the model and the vision projector) are its parts, each with its source, path and loaded state."""
@@ -1046,7 +1046,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
     from i_am_the_director_now.imagegen import detect, recipe
 
     per_use = uses_chosen(found, picks, stills_model is not None)
-    # The image model the Owner's pick resolves to (the first found by Fit's family order without one), and its
+    # The image model the user's pick resolves to (the first found by Fit's family order without one), and its
     # fast-sampling LoRA: the row with the image-model picker.
     chosen = found.choose(detect.FAMILY_ORDER, recipe.FAST_STEPS, dict(picks), detect.FIT)
     components = []

@@ -160,7 +160,7 @@ class Settings:
     @property
     def trained_models_root(self) -> Path:
         """The models root the trained LoRAs are written to and read from: ``.local\\models``, or with
-        ``IATDN_STATE_ROOT`` (the test seam) ``<state root>\\models``, so a test run never adds a LoRA to the Owner's
+        ``IATDN_STATE_ROOT`` (the test seam) ``<state root>\\models``, so a test run never adds a LoRA to the user's
         models (and never reads his trained LoRAs)."""
         return self.state_root / "models" if self.state_root is not None else self.models_overrides_dir.parent
 
@@ -232,7 +232,7 @@ class Settings:
 
     @property
     def guidance_override_dir(self) -> Path:
-        """The Owner's guide overrides (same relative paths as the shipped guides; read only by the app)."""
+        """The user's guide overrides (same relative paths as the shipped guides; read only by the app)."""
         return self.config_dir / "guidance"
 
     @property

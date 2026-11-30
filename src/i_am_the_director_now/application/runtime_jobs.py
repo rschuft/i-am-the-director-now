@@ -198,7 +198,7 @@ class JobsMixin:
         if not predicting:
             return capped(longest, LENGTH_LONGEST, reason=PREDICT_OFF)
         fallback = longest
-        if self.length_declined(job.epoch):  # W16: the Owner said No to the length model for this scene
+        if self.length_declined(job.epoch):  # W16: the user said No to the length model for this scene
             return capped(fallback, "fallback", predicted_s=None, reason=LENGTH_DECLINED)
         if not self.renderer.predicts_length:
             return capped(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")

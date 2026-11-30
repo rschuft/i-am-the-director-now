@@ -3,7 +3,7 @@
 import type { FrameBox } from "./framingRules";
 import { call, JSON_HEADERS } from "./apiCore";
 
-/** A keyframe the Owner set, at the scene's size (a draft until a direction is sent with it). */
+/** A keyframe the user set, at the scene's size (a draft until a direction is sent with it). */
 export interface KeyframeView {
   id: string;
   source: "edit" | "generate" | "upload" | "frame" | "preview-frame";

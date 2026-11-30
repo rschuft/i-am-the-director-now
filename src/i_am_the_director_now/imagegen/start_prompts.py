@@ -5,7 +5,7 @@ The words live in ``config/guidance/tasks/``:
 * ``start-fit.md`` - the edit prompt that fills a fitted photo's empty margins. Placeholders: ``{image}`` (the photo on
   its canvas, in the model's own words: "image 1" for FLUX.2 [klein], "Picture 1" for Qwen-Image-Edit) and
   ``{sides}`` (where the margins are: "left and right" or "top and bottom").
-* ``start-generate.md`` - the prompt that makes a starting image. Placeholders: ``{text}`` (what the Owner typed),
+* ``start-generate.md`` - the prompt that makes a starting image. Placeholders: ``{text}`` (what the user typed),
   ``{photos}`` (the actors' pictures, e.g. "image 1 and image 2") and ``{cast}`` (who is in which picture, e.g.
   "image 1 shows Wren"). A line that starts with ``[actors]`` is kept only when cast actors are sent, ``[no-actors]``
   only when not. ``{count}`` (how many actors, in words: "one person", "two people") and a line that
@@ -36,14 +36,14 @@ CONDITIONS = ("actors", "no-actors", "each-actor")
 EACH = "each-actor"  # not a condition of the request: the line is repeated per actor (S1b)
 PLACEHOLDERS = ("image", "sides", "text", "photos", "cast", "count", "name", "picture")
 COUNT_WORDS = {1: "one person", 2: "two people", 3: "three people", 4: "four people"}
-MAX_TEXT_CHARS = 1000  # what the Owner types for Generate (FLUX.2 [klein] reads up to 512 tokens)
+MAX_TEXT_CHARS = 1000  # what the user types for Generate (FLUX.2 [klein] reads up to 512 tokens)
 _CONDITION_RE = re.compile(r"^\[(" + "|".join(CONDITIONS) + r")\]\s*")
 _PLACEHOLDER_RE = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
 _SPACE_RE = re.compile(r"\s+")
 
 
 def library_for(settings: Any) -> GuideLibrary:
-    """The shipped files and the Owner's overrides of a launch (settings without them: the clone's shipped files)."""
+    """The shipped files and the user's overrides of a launch (settings without them: the clone's shipped files)."""
     shipped = getattr(settings, "default_guidance_dir", None)
     if shipped is None:
         from i_am_the_director_now.settings import find_repo_root
@@ -72,7 +72,7 @@ class Template:
 
 
 def load(library: GuideLibrary, task: str) -> Template:
-    """The template of ``task``: the Owner's valid, non-empty override, else the shipped file."""
+    """The template of ``task``: the user's valid, non-empty override, else the shipped file."""
     if task not in TASKS:
         raise ValueError(f"no starting-image task {task!r}")
     guide = library.guide(TASKS_DIR, task)

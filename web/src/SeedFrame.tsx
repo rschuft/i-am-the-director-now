@@ -1,6 +1,6 @@
 // The starting image's crop, shown before the scene starts (the Owner's request of 2026-11-24).
 // The chosen image with the part the scene keeps (the scene's shape) bright and the rest dimmed: the server proposes
-// it around the faces (else centred); the Owner slides it along the free axis (pointer or arrow keys). A moved window
+// it around the faces (else centred); the user slides it along the free axis (pointer or arrow keys). A moved window
 // is handed to the panel, which sends it with Start scene; the server cuts exactly there.
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
@@ -60,7 +60,7 @@ export function SeedFrame({ file, onFrame }: Props) {
         setProposal(p);
         setBox(p.box);
         // Centred because the face detector is missing: the face-detection question (once per launch). Yes: proposed
-        // again around the faces after the download; no: the Owner places it (it is never placed by face).
+        // again around the faces after the download; no: the user places it (it is never placed by face).
         if (modelsOfferFrom(p)?.operation === "detection") void askModels(p, (download) => answerDetection(download));
       })
       .catch((err) => {

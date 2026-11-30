@@ -37,7 +37,7 @@ const Context = createContext<GateContext | null>(null);
 export const DOWNLOAD_DONE_EVENT = "iatdn:model-download-done";
 
 /** The gate: ``send(null)`` first; when the server asks, the question, then ``send(true)`` or (``declineSends``)
- * ``send(false)``; null when the Owner said no and nothing was sent. Without a provider it sends once (tests). */
+ * ``send(false)``; null when the user said no and nothing was sent. Without a provider it sends once (tests). */
 export function useModelsGate(): Gate {
   const ctx = useContext(Context);
   return useCallback(
@@ -50,7 +50,7 @@ export function useModelsGate(): Gate {
         if (!offer || !ctx) throw err;
       }
       // W16c: a yes may come back with what to do first (sign in, accept a license): the same question again, with
-      // Check again, until the download starts or the Owner says no.
+      // Check again, until the download starts or the user says no.
       for (;;) {
         const answer = await ctx.ask(offer);
         if (answer !== "download") return options?.declineSends ? await send(false) : null;

@@ -79,7 +79,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "delete-logs": "Delete logs…",
 };
 
-/** The clean-ups that delete what the Owner made (actors, history, logs): their buttons look like deletes. */
+/** The clean-ups that delete what the user made (actors, history, logs): their buttons look like deletes. */
 export function deletes(action: string): boolean {
   return action.startsWith("delete-");
 }

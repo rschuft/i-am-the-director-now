@@ -121,7 +121,7 @@ def select_bundle(
     bundle has none, and its id is exactly that of a selection without identity LoRAs. A plain video LoRA (W23,
     ``models.lora.plain_lora``: no role declared, not trained) is no identity LoRA: it is fused into every bundle.
 
-    ``picks``: the Owner's picks (picker key -> candidate name, :mod:`.picks`); ``None`` reads
+    ``picks``: the user's picks (picker key -> candidate name, :mod:`.picks`); ``None`` reads
     ``IATDN_MODEL_PICKS`` (how the GPU worker gets the app's). Each slot's chain: the pick, else the first usable
     candidate, else the default.
     """

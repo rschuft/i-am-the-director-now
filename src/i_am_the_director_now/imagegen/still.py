@@ -1,7 +1,7 @@
 """Keyframe edits (post-S13 W41; before it the end-frame hold's end still): one image edit, made beside the idle LTX
 worker.
 
-W41: the Owner asks for an edit of a picture (the current keyframe, the previous segment's last frame or the starting
+W41: the user asks for an edit of a picture (the current keyframe, the previous segment's last frame or the starting
 image) from a short description; the edit uses :data:`KEYFRAME_PROMPT` (W40 phase 2's pose-following prompt: the person,
 face, hair, clothing, lighting, place and style are kept; pose and position follow the description) and a new seed each
 time (Redo). What follows describes the machinery as the end-frame hold built it; the hold's own still (H1) is gone.
@@ -38,7 +38,7 @@ runtime loads klein early with the same checks and the same residency rule, but 
 first held direction finds it resident.
 
 **LoRAs** (the Owner's decisions of 2026-11-25): the stills take klein's LoRAs that are on for the use
-*Hold stills* (``detect.default_use``: the Owner's own LoRA of no known role by default; a system one when switched on),
+*Hold stills* (``detect.default_use``: the user's own LoRA of no known role by default; a system one when switched on),
 fused into klein's BF16 transformer when it loads (``imagegen/driver.py fuse_loras``). A resident klein is fused once:
 when the set of LoRAs on for the stills changes (a switch, a LoRA file added, removed or replaced), the next still or
 preload stops it and loads it again with the new set (:meth:`KleinStills._run`), and the driver refuses a job whose
@@ -101,7 +101,7 @@ KLEIN_HOST_LOAD_GIB = 3.0
 KLEIN_LOAD_PEAK_GIB = 20.7
 # Fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
 # klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (dev/lora_l8, arm STILLS, klein alone): with
-# the Owner's t2gloss LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
+# the user's t2gloss LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
 # without it, +0.62 GiB = 1.80x the file. 2.0x the LoRA files' size (rounded up to 0.1 GiB) is added to the load need, so
 # the 0.7 GiB margin over the measured fall (KLEIN_HOST_LOAD_GIB) still holds with LoRAs. The device peak with the LoRA
 # stayed under KLEIN_LOAD_PEAK_GIB (18.98 GiB reserved).
@@ -157,7 +157,7 @@ def edit_prompt(clause: str, template: str = EDIT_PROMPT) -> str:
 
 
 def description_clause(text: str) -> str:
-    """The Owner's description as the edit prompt's clause (lower-case start, no final period; one line)."""
+    """The user's description as the edit prompt's clause (lower-case start, no final period; one line)."""
     t = " ".join((text or "").split()).strip().rstrip(".").strip()
     return t[:1].lower() + t[1:] if t else t
 
@@ -242,7 +242,7 @@ def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[det
 class StillJob:
     job_id: str
     reference: str  # the picture edited (verified by the caller)
-    clause: str  # what the edit shows (the Owner's description as a clause)
+    clause: str  # what the edit shows (the user's description as a clause)
     seed: int
     width: int  # the scene's render size
     height: int
@@ -276,7 +276,7 @@ class KleinStills:
                  host_available: Callable[[], float | None] = host_available_gib,
                  timeout_s: float = JOB_TIMEOUT_S, picks: Callable[[], Mapping[str, str]] | None = None) -> None:  # fmt: skip
         self.settings = settings
-        self._picks = picks or (lambda: {})  # the Owner's image picks (jobs.image_picks)
+        self._picks = picks or (lambda: {})  # the user's image picks (jobs.image_picks)
         self._fused: tuple[tuple[Any, ...], ...] | None = None  # the LoRA set the running child fused
         self._spawn = spawn
         self._scan = scan or detect.installed  # the first klein found (override models first)

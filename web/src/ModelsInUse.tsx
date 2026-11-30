@@ -462,7 +462,7 @@ function Picker({
   );
 }
 
-/** What needs the Owner's attention: a pick that fell back, a refusal, a missing model. Never behind the disclosure. */
+/** What needs the user's attention: a pick that fell back, a refusal, a missing model. Never behind the disclosure. */
 function Attention({ c }: { c: ModelComponent }) {
   const fallback = c.picker ? pickerFallback(c.picker) : null;
   const lines = attentionLines(c);

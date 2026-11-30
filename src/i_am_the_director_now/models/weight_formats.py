@@ -40,7 +40,7 @@ values in cuBLAS's 128x4 tiled layout), ``X.weight_scale_2`` F32 scalar (the per
 ``X.input_scale`` (a calibrated activation scale, dropped: activations stay BF16): ``W = e2m1 * scale_2 * block``. The
 layout is ltx-kernels' (LTX-2 f0f2f860 ``packages/ltx-kernels/docs/NVFP4.md``, ``hi_first=True``) and comfy-kitchen's
 (@ 4d0a99666d7a3ca7ec5161364e0c561dc968eb46 ``tensor/nvfp4.py``, ``float_utils.py`` ``pack_uint4`` / ``to_blocked``);
-both NVFP4 files on this machine (Lightricks' official one, configured in the header; the Owner's ComfyUI one, with
+both NVFP4 files on this machine (Lightricks' official one, configured in the header; the user's ComfyUI one, with
 blobs) dequantize under exactly that reading to their BF16 counterparts (S14 check: cosine 0.99+, the other three
 readings near 0 or far worse). Its decode plan still says what each kept tensor stands for (the default's name,
 shape and dtype), so the structure check is the same. Only the transformer slot reads it

@@ -1,9 +1,9 @@
 """Suggest the movement between two pictures (post-S13 W42): one request to the CPU director, a suggestion only.
 
-A storyboard beat ends on a keyframe the Owner made; W41b measured that the render moves toward a keyframe only as far
+A storyboard beat ends on a keyframe the user made; W41b measured that the render moves toward a keyframe only as far
 as the words ask for movement, and that the small director does not read movement off two pictures by itself when it
-writes a prompt. "Suggest the movement" is therefore an explicit request the Owner asks for while drafting a beat: the
-director proposes movement words from the previous keyframe (or the start) to this beat's keyframe, and the Owner edits
+writes a prompt. "Suggest the movement" is therefore an explicit request the user asks for while drafting a beat: the
+director proposes movement words from the previous keyframe (or the start) to this beat's keyframe, and the user edits
 or accepts them. It never runs by itself and never changes a beat on its own.
 
 * **Request.** The system turn is the shipped request (``config/director.movement.default.md``, not editable; its

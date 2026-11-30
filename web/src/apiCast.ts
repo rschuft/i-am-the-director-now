@@ -313,7 +313,7 @@ export function editCastPhoto(photoId: string, change: { caption?: string; view?
 }
 
 /** Draft the caption again. W17: without the director's model the server asks first (``models_needed``);
- * ``download`` is the Owner's answer. */
+ * ``download`` is the user's answer. */
 export function redraftCaption(photoId: string, download: boolean | null = null): Promise<CastView> {
   const body = download === null ? "{}" : JSON.stringify({ download });
   return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}/caption`, { method: "POST", body, headers: JSON_HEADERS });
@@ -325,7 +325,7 @@ export function removeCastPhoto(photoId: string): Promise<CastView> {
 
 /** Train the actor's identity LoRA (the job runs in the background; the cast view reports it). When the training
  * needs models that are not downloaded the server refuses with the question (``models_needed``); ``download`` is the
- * Owner's yes: they download first and the training starts when they verify. */
+ * user's yes: they download first and the training starts when they verify. */
 export function trainActor(actorId: string, download = false): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, {
     method: "POST",

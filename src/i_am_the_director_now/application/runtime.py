@@ -63,7 +63,7 @@ the actor's name as the label, its crops as the slot's views (recorded with each
 launch loaded it. Without actors nothing differs from before.
 
 Keyframe directions (post-S13 W41, ``application/runtime_keyframes.py``; they supersede the end-frame hold, H1): a
-direction or an opening is sent with an optional end keyframe the Owner made (an image-model edit, Generate, an upload,
+direction or an opening is sent with an optional end keyframe the user made (an image-model edit, Generate, an upload,
 or a frame of a segment or of a video-model preview), approved with the words in one submit. The director sees the
 start and the keyframe with the words; the render carries the keyframe as its last conditioning item (a guide at the
 last render frame, strength 1.0), copied into ``<media>\\keyframes\\<job id>`` so that it lives as long as its segment;

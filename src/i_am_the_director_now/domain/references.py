@@ -52,8 +52,8 @@ view fingerprints (:func:`record_for`); without actors the record is exactly wha
 
 **Person** (the Owner's request of 2026-11-27: "pick a face from multiple people"). When a subject's picture is added,
 the Cast's face detector looks for faces in it (``ReferenceImage.person``; the same detection as a cast photo). One
-face: it is chosen at once; several: the Owner clicks the person the picture is for, and until then the whole picture
-is used, as before, with the hint :data:`PICK_HINT` (it never blocks a direction); none (or no detector): the Owner can
+face: it is chosen at once; several: the user clicks the person the picture is for, and until then the whole picture
+is used, as before, with the hint :data:`PICK_HINT` (it never blocks a direction); none (or no detector): the user can
 draw a box. The chosen face gives the Cast's *full body* proposal (``cast/geometry.choose_box``, the box kept clear of
 the other faces); a drawn box follows the Cast's rules for a drawn box. The **person crop** cut from it (a managed
 upload of its own) is what the director describes (:func:`as_used`, :func:`as_described`): it sees only that person.
@@ -676,7 +676,7 @@ def person_record(r: ReferenceImage) -> dict[str, Any]:
 
 
 def pick_hint(r: ReferenceImage) -> str | None:
-    """What the reference card asks of the Owner about the person, or None (nothing to do)."""
+    """What the reference card asks of the user about the person, or None (nothing to do)."""
     p = r.person
     if r.role != ROLE_SUBJECT or r.actor_id is not None or p is None or p.person is not None:
         return None

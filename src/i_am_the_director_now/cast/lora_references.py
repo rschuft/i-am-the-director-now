@@ -20,7 +20,7 @@ place (the sidecar last), so the LoRA discovery never sees a half-written file.
 **At training** the app saves one of the photos the LoRA was trained on (:func:`best_photo`): the clearest face of the
 set - a crop whose view is a face close-up before a three-quarter, a profile or a full body (the order a scene's subject
 slot prefers), then a crop that was not enlarged, then the face detector's highest score, then the earliest photo. No
-image is generated. **Without one** (a LoRA trained before P3, or one of the Owner's) the Cast asks for it: one of the
+image is generated. **Without one** (a LoRA trained before P3, or one of the user's) the Cast asks for it: one of the
 actor's cropped photos becomes it (an uploaded photo first gets its face box as usual); the sidecar then gains the
 actor's current name and trigger where it lacks them.
 

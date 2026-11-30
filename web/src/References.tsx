@@ -12,7 +12,7 @@
 // Subject for reference images, but not Face & Hair": the same switch sits beside the role wherever a subject is
 // chosen (the new scene's references and actors, and both add rows), so a subject can start with it on.
 // The Owner (2026-11-27): "unchecking a cast resource might be enough to remove the user, likewise the inverse": an
-// actor the Owner adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
+// actor the user adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
 // he removes "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with his next direction.
 // The add row shows the picture chosen (its thumbnail and file name, with Choose another and Cancel) before Add.
 
@@ -80,7 +80,7 @@ function errorText(err: unknown): string {
 interface PanelProps {
   view: ReferencesView;
   onChanged: () => void; // re-read the scene state (the panel shows what the server holds)
-  onCast?: (actorId: string, name: string, joined: boolean) => void; // an actor the Owner added or removed
+  onCast?: (actorId: string, name: string, joined: boolean) => void; // an actor the user added or removed
 }
 
 export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
@@ -342,7 +342,7 @@ function PersonLine({ slot, actor = false }: { slot: ReferenceSlotView; actor?: 
 function PersonPicker({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
   const person = slot.person;
   const asks = pickerOpen(person);
-  const [open, setOpen] = useState(asks); // stays as the Owner leaves it (open after a pick: the box shows)
+  const [open, setOpen] = useState(asks); // stays as the user leaves it (open after a pick: the box shows)
   useEffect(() => {
     if (asks) setOpen(true); // a new picture with several people asks again
   }, [asks]);

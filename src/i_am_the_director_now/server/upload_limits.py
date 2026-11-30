@@ -12,7 +12,7 @@ code that reads the image, so the page never repeats a constant:
   window slides, it never zooms in); Fit scales the whole image to fit inside the scene and its image model works on
   :func:`~i_am_the_director_now.imagegen.still.edit_size` (about one megapixel) or the outpaint canvas
   :func:`~i_am_the_director_now.imagegen.start_compose.green_size`; Generate takes no upload. The maximum over those
-  uses, for every render size the Owner can choose (``recipe.SIZES``, the largest setting, not the current one), side
+  uses, for every render size the user can choose (``recipe.SIZES``, the largest setting, not the current one), side
   by side: a cover of it holds every pixel any of them reads.
 * **reference image** (``reference``): the long side the server keeps of it
   (:data:`~i_am_the_director_now.media.anchors.MAX_REFERENCE_SIDE`, ``anchors.normalize_reference``); everything

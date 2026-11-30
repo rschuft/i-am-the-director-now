@@ -158,7 +158,7 @@ class ReferenceCrop:
 
 @dataclass(frozen=True)
 class ReferencePerson:
-    """Who a subject's picture is for: the faces the Cast's face detector found in it, the Owner's pick and the
+    """Who a subject's picture is for: the faces the Cast's face detector found in it, the user's pick and the
     crops the pick gives (``domain/references.py`` "Person").
 
     ``faces``: ``(x, y, w, h)`` per face in the picture's pixels, largest first; ``detector``: the detector's model

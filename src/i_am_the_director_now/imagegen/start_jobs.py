@@ -17,7 +17,7 @@ to image where there's no starting upload at all, it just generates."
   the output matched to the photo, the blend band). (the Owner's decision of 2026-11-25: "Outpaint worked
   great for me and should be the default"): on the green path outpaint is the default (:func:`default_fit_mode`),
   labelled :data:`GREEN_LABEL` with :data:`GREEN_CAVEAT`; without it blurred sides stays the default and the earlier
-  outpaint stays experimental. The Owner's last choice is a preference (:data:`FIT_MODE_PREFERENCE_KEY`) and wins
+  outpaint stays experimental. The user's last choice is a preference (:data:`FIT_MODE_PREFERENCE_KEY`) and wins
   (:func:`effective_fit_mode`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
   needs no margins: it is done at once without the model (an exact fit), in either mode.
 * **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
@@ -27,7 +27,7 @@ to image where there's no starting upload at all, it just generates."
   and scaled to a head-and-shoulders picture; cut out on the studio grey when the Cast's "Actors' photos for Generate"
   says ``cutout`` and BiRefNet verifies, ``imagegen/cutouts.py``), and the prompt says who is in which picture.
 
-The Owner sees the result before *Start scene*, makes it again with a new seed (*Fill again* / *Generate again*: the
+The user sees the result before *Start scene*, makes it again with a new seed (*Fill again* / *Generate again*: the
 ``attempt`` number, :func:`seed_for`), and starts the scene from it (``POST /api/seed`` with ``start_image``: the
 result becomes the scene's normalized upload, its first frame, and its record is kept with the scene).
 
@@ -39,12 +39,12 @@ outcome; the worker is not started again (the next video job starts it, W18). Ca
 the child. The end-frame hold's resident klein (``imagegen/still.py``) was not used: it is klein-only and lives beside
 an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which does not fit beside it.
 
-**Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the Owner's image-model pick when it
+**Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the user's image-model pick when it
 is installed and can do the mode, else the first found in the mode's family order: Fit :data:`FIT_FAMILIES`, Generate
 :data:`TEXT_TO_IMAGE_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a
 usable model the mode is unavailable, with the reason. Each mode takes the model's LoRAs that are on for it
 (``detect.default_use``: by default Fit takes only the fast-sampling LoRA, Lightning-8 with Qwen, and no LoRA that changes
-the look; Generate takes the Owner's own LoRAs), and the steps follow the fast-sampling LoRA applied
+the look; Generate takes the user's own LoRAs), and the steps follow the fast-sampling LoRA applied
 (``recipe.sampling``: none, the family's full-step recipe). The record lists each LoRA applied and each one skipped, why.
 
 **Files**: ``<media root>\\start-images\\<job id>\\`` (inputs, ``job.json``, events, the model's output and the
@@ -82,7 +82,7 @@ MODES = (FILL, FIT, GENERATE)
 JOB_MODES = (FIT, GENERATE)
 MODE_LABELS = {FILL: "Fill", FIT: "Fit", GENERATE: "Generate"}
 RECIPE_ID = "iatdn-start-image-v1"
-# Fit's family order when the Owner picked no image model: by the predeclared measurement's rule (fewer visible seams
+# Fit's family order when the user picked no image model: by the predeclared measurement's rule (fewer visible seams
 # + implausible margins, dev/start_s1/RESULTS.md): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
 # left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
 FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
@@ -232,7 +232,7 @@ class Result:
 
 
 def default_fit_mode(green: bool) -> str:
-    """Fit's mode when the Owner has chosen none (the Owner's decision of 2026-11-25: "Outpaint worked
+    """Fit's mode when the user has chosen none (the Owner's decision of 2026-11-25: "Outpaint worked
     great for me and should be the default"): :data:`GREEN_FIT_MODE` (outpaint) when Fit's outpaint takes the
     green-border path (``green``: FLUX.2 [klein] and its outpaint LoRA installed and :data:`FIT_GREEN`,
     :func:`green_choice`), else :data:`DEFAULT_FIT_MODE` (blurred sides: the earlier outpaint path failed its tests)."""
@@ -240,14 +240,14 @@ def default_fit_mode(green: bool) -> str:
 
 
 def effective_fit_mode(stored: Any, green: bool) -> str:
-    """The Fit mode in use: the Owner's stored choice (the preference :data:`FIT_MODE_PREFERENCE_KEY`, his last choice)
+    """The Fit mode in use: the user's stored choice (the preference :data:`FIT_MODE_PREFERENCE_KEY`, his last choice)
     when it is one of :data:`FIT_MODES`, else :func:`default_fit_mode` (nothing stored is migrated)."""
     return stored if stored in FIT_MODES else default_fit_mode(green)
 
 
 def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Chosen | None:
     """What Fit's green-border outpaint uses, or None when no FLUX.2 [klein] model with an outpaint LoRA is
-    installed: the Owner's picked image model when it is such a klein model, else the first found; its LoRAs that are
+    installed: the user's picked image model when it is such a klein model, else the first found; its LoRAs that are
     on for Fit (``detect.default_use``: by default none of the look-changing ones) and its first outpaint LoRA."""
     able = [m for m in found.ranked_models((GREEN_FAMILY,)) if m.family == GREEN_FAMILY and found.outpaint_loras(m)]
     if not able:
@@ -269,7 +269,7 @@ def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Cho
 
 def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
                green: bool | None = None) -> tuple[detect.Chosen | None, list[str], str | None]:  # fmt: skip
-    """(what ``mode`` uses, notes, why nothing) of the installed image models under the Owner's picks (see the
+    """(what ``mode`` uses, notes, why nothing) of the installed image models under the user's picks (see the
     module; also for Settings > Models, which shows what each use takes). ``green`` (default
     :data:`FIT_GREEN`): Fit's outpaint takes the green-border LoRA path when it is installed (:func:`green_choice`)."""
     notes: list[str] = []
@@ -407,7 +407,7 @@ class StartImageRunner:
         return tuple(names)
 
     def choose(self, mode: str) -> tuple[detect.Chosen | None, list[str], str | None]:
-        """(what ``mode`` uses, notes, why nothing) under the Owner's picks (see the module)."""
+        """(what ``mode`` uses, notes, why nothing) under the user's picks (see the module)."""
         return choose_for(self._scan(self.settings), mode, jobs.image_picks(self._stored()), self.fit_green)
 
     def _choices(self) -> dict[str, dict[str, Any]]:
@@ -450,13 +450,13 @@ class StartImageRunner:
                  "caveat": GREEN_CAVEAT if green else FIT_CAVEAT}]  # fmt: skip
 
     def fit_mode(self, choices: dict[str, dict[str, Any]] | None = None) -> str:
-        """The Fit mode in use (:func:`effective_fit_mode`): the Owner's last choice when one is stored, else outpaint
+        """The Fit mode in use (:func:`effective_fit_mode`): the user's last choice when one is stored, else outpaint
         when Fit's outpaint takes the green path and blurred sides when not."""
         choices = choices if choices is not None else self._choices()
         return effective_fit_mode(self._stored().get(FIT_MODE_PREFERENCE_KEY), bool(choices[FIT].get("green")))
 
     def set_fit_mode(self, mode: str) -> dict[str, Any]:
-        """Keep ``mode`` as the Owner's Fit mode (a preference, so it outlives the launch); the view."""
+        """Keep ``mode`` as the user's Fit mode (a preference, so it outlives the launch); the view."""
         if mode not in FIT_MODES:
             raise StartRejected(f"Fit fills the sides by {' or '.join(FIT_MODES)}")
         if self._store is not None:
@@ -532,7 +532,7 @@ class StartImageRunner:
         return result.path, dict(result.record)
 
     def discard(self, job_id: str) -> bool:
-        """Remove a result once a scene started from it, or when the Owner closes the starting-image panel without
+        """Remove a result once a scene started from it, or when the user closes the starting-image panel without
         using it (W7: it no longer waits for the next launch); False when ``job_id`` is not the result shown."""
         with self._lock:
             if self._result is not None and self._result.job_id == job_id:

@@ -537,7 +537,7 @@ def _with_length(task: str, length: ShotLength | None) -> str:
     return task if length is None else f"{task} {length.text()}"
 
 
-# W41: a direction the Owner sent with an end keyframe: the second image of the user turn is the shot's last frame.
+# W41: a direction the user sent with an end keyframe: the second image of the user turn is the shot's last frame.
 KEYFRAME_NOTE = ("The second attached image is the last frame the user chose for this shot: the shot ends on it. The "
                  "prompt tells how the shot gets from the first frame to that one.")  # fmt: skip
 SCENE_KEYFRAME_NOTE = "The second attached image is the shot's last frame, as the user chose it."
@@ -1063,7 +1063,7 @@ def parse_scene_reply(content: str, finish_reason: str | None = None) -> SceneDe
 
 # -- Face only: the clothing backstop and the glasses rule -----------------------------------------
 #
-# The Owner's two code rules for a Face only person (W13, W17) on the director-led reply: a garment that only that
+# The user's two code rules for a Face only person (W13, W17) on the director-led reply: a garment that only that
 # person's Cast picture shows (its raw description names it; the scene's description before this direction and the
 # user's words do not) is taken out of the reply's description and prompt, and so is any mention of glasses being
 # absent (a video model reads the word, not the "no").
@@ -1275,7 +1275,7 @@ class Director:
 
     def suggest_movement(self, start: Path, end: Path, *, timeout_s: float | None = None) -> Any:
         """W42: the movement words from ``start`` to the chosen last frame ``end`` (``steering/movement.py``
-        MovementResult): a suggestion the Owner edits or accepts; on any failure, none and why."""
+        MovementResult): a suggestion the user edits or accepts; on any failure, none and why."""
         from i_am_the_director_now.steering import movement
 
         def guard(content: str, finish_reason: str | None, max_chars: int) -> str:
@@ -1703,7 +1703,7 @@ def start_director_service(
     A failure of the default itself is raised. ``disabled``: override slots to ignore (``None``
     reads ``IATDN_DISABLE_OVERRIDES``). ``catalog``: the editable prompts
     (:class:`~.prompts.PromptCatalog`; default: the ones under ``settings.config_dir``). ``picks``: the
-    Owner's director pick (``{"director": <candidate>}``; None: none), read at each launch.
+    user's director pick (``{"director": <candidate>}``; None: none), read at each launch.
     """
     from i_am_the_director_now.models.overrides import rejected_by_validation
     from i_am_the_director_now.models.resolver import select_bundle

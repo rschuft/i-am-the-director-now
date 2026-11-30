@@ -211,7 +211,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/cast/photos/{photo_id}/caption")
     def redraft_cast_caption(photo_id: str, body: AnswerBody | None = None) -> JSONResponse:
         """Draft the photo's caption again. W17: without the director's model this asks first (409 ``models_needed``;
-        ``download``: the Owner's answer); a yes drafts it after the download, a no drafts nothing."""
+        ``download``: the user's answer); a yes drafts it after the download, a no drafts nothing."""
         rt = runtime()
         download = None if body is None else body.download
         gate = rt.director_gate()

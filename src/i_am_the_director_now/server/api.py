@@ -24,7 +24,7 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          ``generate``: + ``text`` and an optional ``cast`` JSON list of actor ids) + ``attempt`` (0, one
                          more for each *again*): 202 with the job (409 with the reason); ``POST .../cancel``;
                          ``GET .../{job}/image.png`` the result; ``PUT .../fit-mode`` JSON ``{"mode"}`` keeps the
-                         Owner's Fit mode (a preference; the view's ``fit_mode``: it, else outpaint when Fit's outpaint takes the
+                         user's Fit mode (a preference; the view's ``fit_mode``: it, else outpaint when Fit's outpaint takes the
                          green path and blurred when not).
                          ``POST /api/seed`` takes ``start_image`` (a result's job id) instead of ``image``: the
                          result is the first frame and its record the scene's ``framing``.

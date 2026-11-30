@@ -14,7 +14,7 @@ freely, as any direction.
   direction queue (the new scene's: the opening first, through the starting-image submission); each beat's real start
   is the previous segment's last frame, as for any direction, and the director writes its prompt at render time from
   that frame, the keyframe and the words. A beat is one direction: it is never split into parts (the storyboard is
-  where the Owner splits an action). A beat that waits can be edited or removed until it starts
+  where the user splits an action). A beat that waits can be edited or removed until it starts
   (:class:`~.types.QueuedDirectionEdited`; removal is the queue's own); Stop and Retry are the queue's controls.
 * **States** follow the revision a beat went into the queue as (and its Retry or automatic re-run): draft (never sent,
   or sent and taken out of the queue / cleared by Stop), queued, rendering, done (a History segment) or failed.

@@ -99,7 +99,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def start_again(body: AnswerBody | None = None) -> JSONResponse:
         """W6: a scene whose opening failed starts again as a new scene (the same starting image, seed prompt and
         settings); the failed scene stays failed. 409 with the plain reason. W16: a new scene asks for the length
-        model as a start does (``download``: the Owner's answer)."""
+        model as a start does (``download``: the user's answer)."""
         rt = runtime()
         download = None if body is None else body.download
         gates = [rt.video_model_gate(), rt.director_gate(opening_directed(rt.snapshot())),

@@ -8,7 +8,7 @@ more than one contained video model"; the director is a role, not a model name. 
 **A video model** is ``<tree>\\video\\<model>\\`` with one folder per LTX loader slot (:data:`.layout.VIDEO_PARTS`), its
 LoRAs in ``lora\\<name>\\`` and (overrides only) the actors' trained LoRAs in ``trained\\<actor-n>\\``. A part folder holds
 one checkpoint or several (the U5 per-slot picker chooses; with no pick the first found). The scan reads exactly those
-sub-paths of a model folder and never lists the model folder itself (``trained\\`` is the Owner's private cast data: it is
+sub-paths of a model folder and never lists the model folder itself (``trained\\`` is the user's private cast data: it is
 read only by the LoRA selection, and not at all when ``IATDN_DISABLE_OVERRIDES`` names ``trained``). The system model's
 ``training\\`` (the trainer's dev transformer, :func:`.layout.training_dir`) is not read here either: it is
 no render part, no LoRA and no part of a bundle's identity.
@@ -35,7 +35,7 @@ never used). The override overlays the system copy part by part (model, projecto
 spatial_upscaler}\\`` (parts of ``ltx-2.5``), ``overrides\\director\\`` (a pair directly in it: the override of
 ``gemma-4-E2B``; a pair per subfolder: a model of that name), and the old LTX LoRA places
 ``overrides\\lora\\<name>\\`` (I3) and ``lora\\ltx-2.5\\<name>\\`` (U5), whose LoRAs now belong in
-``overrides\\video\\ltx-2.5\\lora\\<name>\\`` (the Owner's).
+``overrides\\video\\ltx-2.5\\lora\\<name>\\`` (the user's).
 """
 
 from __future__ import annotations

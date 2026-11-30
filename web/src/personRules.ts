@@ -15,7 +15,7 @@ export const FACE_ONLY_HELP =
   "whole picture is used.";
 
 /** Whether a subject's Face & hair switch is on with no face crop to use (no face found, no face detector, or a box
- * drawn with no face in it), not just waiting for the Owner to pick one of several people. */
+ * drawn with no face in it), not just waiting for the user to pick one of several people. */
 export function faceHairMissing(person: ReferencePersonView | null | undefined): boolean {
   if (!person || !person.face_only || person.uses === "face") return false;
   return !(person.faces.length > 1 && person.face === null && person.box === null);

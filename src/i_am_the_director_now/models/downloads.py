@@ -1,4 +1,4 @@
-"""The models an operation needs, downloaded when the Owner says yes: one service for the whole app (W11, W16).
+"""The models an operation needs, downloaded when the user says yes: one service for the whole app (W11, W16).
 
 The Owner's words of 2026-11-27: "Yes, if we need it for an operation, it needs to be downloaded. It's fine to confirm,
 but if they say no, no training will happen." and, for every other operation that needs a model: "Yes, same rule."
@@ -76,7 +76,7 @@ FIT = "fit"  # Fit's outpaint
 DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
 VIDEO = "video"  # W16c: a scene needs the LTX-2.5 video model, not downloaded at setup (gated: sign-in and license)
 DIRECTOR = "director"  # W17: a direction, a scene start, a caption or a description needs the director's model
-VIDEO_OPTION = "video-option"  # S14: an optional video model file the Owner asked for in Settings > Models
+VIDEO_OPTION = "video-option"  # S14: an optional video model file the user asked for in Settings > Models
 
 
 @dataclass(frozen=True)
@@ -312,7 +312,7 @@ def app_requirements() -> tuple[Requirement, ...]:
         Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
                     operations=(FIT,)),
         Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(VIDEO,)),
-        # S14: optional, only when the Owner asks for it in Settings > Models (never by an operation on its own).
+        # S14: optional, only when the user asks for it in Settings > Models (never by an operation on its own).
         Requirement(LTX_NVFP4_TRANSFORMER, "LTX-2.5 NVFP4 transformer (4-bit, optional)",
                     lambda s: bundle_missing(s, LTX_NVFP4_TRANSFORMER), operations=(VIDEO_OPTION,)),
         Requirement(None, "Face detector (YuNet)", _detector_needed, operations=(DETECTION,), url=_face_detector_url()),
@@ -414,7 +414,7 @@ class ModelsNeeded(Exception):
 
 
 class AccessNeeded(ModelsNeeded):
-    """W16c: the Owner said yes, but Hugging Face would refuse a gated model (this PC is not signed in, a license is not
+    """W16c: the user said yes, but Hugging Face would refuse a gated model (this PC is not signed in, a license is not
     accepted, or the check could not be made): ``offer`` is the same question with ``access`` (what to do; Check again
     asks once more). Nothing was staged or downloaded."""
 
@@ -497,7 +497,7 @@ class ModelDownloads:
         self._thread: threading.Thread | None = None
         self._last: dict[str, Any] | None = None  # the last download's failure (or cancellation), for the page
         self._retry: _Request | None = None  # what Retry downloads again
-        self._declined: set[str] = set()  # operations the Owner said No to for this launch (only where it lasts)
+        self._declined: set[str] = set()  # operations the user said No to for this launch (only where it lasts)
         self._closed = False
         self.recovered = self._recover()
 
@@ -579,7 +579,7 @@ class ModelDownloads:
     # -- an answer that lasts for this launch ------------------------------------------------------
 
     def decline(self, op: str) -> None:
-        """The Owner said No to ``op`` (face detection): not asked again in this launch."""
+        """The user said No to ``op`` (face detection): not asked again in this launch."""
         operation(op)
         with self._lock:
             self._declined.add(op)

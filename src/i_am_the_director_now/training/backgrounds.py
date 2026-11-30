@@ -9,7 +9,7 @@ encodes it:
 * ``grey``: the person cut out (BiRefNet, ``models/birefnet.py``) and put on one plain neutral grey studio background;
 * ``varied``: cut out and put on a plain background whose colour varies from photo to photo (:data:`PALETTE`);
 * ``mask``: the crops and captions as they are, but the trainer's loss counts only the person's tokens
-  (:func:`token_mask`, :func:`loss_mask_record`; the training driver's :func:`~.driver.use_loss_masks`). The Owner
+  (:func:`token_mask`, :func:`loss_mask_record`; the training driver's :func:`~.driver.use_loss_masks`). The user
   (2026-11-24): "The masking is what I was after, not literally repainting the background."
 * ``face`` ("Face and hair only"): the crops as they are, but the loss counts only the person's tokens inside the
   photo's head region, so the outfit and the body are not learned (:func:`face_mask_record`; see "The face and the

@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
-# Split director-on directions into parts when the Owner turns it on. OFF by default, by D6's predeclared
+# Split director-on directions into parts when the user turns it on. OFF by default, by D6's predeclared
 # rule (dev/length_d6/RESULTS.md): on the target PC the director split both multi-beat directions into their beats, but
 # it also split one single long action in two ("... leading it by its rope" / "the yak plods after her step by step").
 # Off, every direction is one segment whose length still follows its action.

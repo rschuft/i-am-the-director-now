@@ -14,7 +14,7 @@ same shape); the window slides along it, in whole pixels of the scaled image (:a
   by its box alone (centred on its box when even that does not fit).
 * **center** - no free axis, no face found, or no detector installed: upstream's centred cut, ``(new - target) // 2``,
   exactly as before U4 (the same bytes).
-* **user** - the window the Owner dragged in the starting-image panel (:func:`user_framing`), in the oriented
+* **user** - the window the user dragged in the starting-image panel (:func:`user_framing`), in the oriented
   image's pixels: it must have the scene's shape (its size within :data:`TOLERANCE_PX` of the window's) and lie inside
   the image (at most :data:`TOLERANCE_PX` outside, which is clamped); anything else is refused.
 

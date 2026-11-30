@@ -1,7 +1,7 @@
 // Settings > Models, broken down (the Owner's request of 2026-11-25: "In the settings, the models section
 // is huge and needs to be broken down a bit."). Pure: one view per model group the API returns (a sub-tab each, the
 // last one remembered in this browser, "#settings/models/<group>" links, the arrow keys), each model's LoRAs under it,
-// and what a row shows at a glance (name, source, state, picker, anything that needs the Owner's attention) versus what
+// and what a row shows at a glance (name, source, state, picker, anything that needs the user's attention) versus what
 // waits behind its "Details" disclosure (paths, parts, notes, moves, LoRA details). No new semantics: every word comes
 // from the API's view (application/models_in_use.py) or modelRules.ts.
 // The part files of the model in use (``part_of``) are shown under its row, listed once.
@@ -162,7 +162,7 @@ export function loraName(c: ModelComponent): string {
 
 // --- what a row shows at a glance, and what waits behind "Details" ------------------------------------------------
 
-/** States that need the Owner's attention: their reason stays visible. */
+/** States that need the user's attention: their reason stays visible. */
 export const ATTENTION_STATES = ["refused", "rejected", "fallback", "not installed"];
 
 /** The lines a row shows without opening its details: why a refused / fallen-back / missing component is so (its
@@ -182,12 +182,12 @@ export function detailNotes(c: ModelComponent): string[] {
   return c.notes.filter((n) => n.trim() !== "" && !shown.has(n));
 }
 
-/** Whether the row needs the Owner's attention (its group's tab is marked). */
+/** Whether the row needs the user's attention (its group's tab is marked). */
 export function needsAttention(c: ModelComponent): boolean {
   return attentionLines(c).length > 0 || (c.picker !== null && pickerFallback(c.picker) !== null);
 }
 
-/** The group-wide lines that need the Owner's attention, shown red under the group's status line (the
+/** The group-wide lines that need the user's attention, shown red under the group's status line (the
  * video picks that could not be selected). */
 export function groupAttentionLines(group: Pick<ModelGroup, "attention">): string[] {
   return (group.attention ?? []).filter((n) => n.trim() !== "");

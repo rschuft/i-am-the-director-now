@@ -189,7 +189,7 @@ def start_scene_runtime(
             raise
     scene_store = store
 
-    # The Owner's model picks (Settings > Models in use), stored with the preferences; the video ones are
+    # The user's model picks (Settings > Models in use), stored with the preferences; the video ones are
     # selected with here and handed to the GPU worker (IATDN_MODEL_PICKS), the director's at its start.
     def stored_picks() -> dict[str, str]:
         return model_picks.normalized(scene_store.load_preferences().get(model_picks.PREFERENCE_KEY))
@@ -238,7 +238,7 @@ def start_scene_runtime(
 
     def reselect(picks: dict[str, str] | None = None) -> GpuSelection:
         """The models selected again (a trained LoRA was added), as at launch; with the
-        Owner's current video picks (``picks``: these instead, W12's strength change keeps the other picks)."""
+        user's current video picks (``picks``: these instead, W12's strength change keeps the other picks)."""
         if picks is None:
             picks = video_selection_picks(stored_picks(), actor_loras())
         again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)

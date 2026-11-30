@@ -17,9 +17,9 @@ operation's question, yes and no are:
   detector is missing, the starting image's crop proposal (``POST /api/seed/frame``) and a new scene whose crop or
   reference pictures need faces found; once per launch (one answer for all of them). Yes: the pictures waiting get their
   faces found after the download, the proposal is made again around the faces, a new scene starts after it. No: boxes
-  are drawn by hand and the starting image's crop is centred (the Owner drags it), never placed by face.
+  are drawn by hand and the starting image's crop is centred (the user drags it), never placed by face.
 * **A restored queue** (W16b): directions restored after a restart in a scene that never answered the length question
-  wait (the queue is held, :meth:`DownloadsMixin.resume_restored_queue`) until the Owner answers; yes downloads the
+  wait (the queue is held, :meth:`DownloadsMixin.resume_restored_queue`) until the user answers; yes downloads the
   length model and then renders them with predicted lengths, no renders them at the longest, each record saying so.
   W17: the same when the launch has no director's model: the question names it too; no leaves the queue held (nothing that needs
   the director runs) until a later operation's yes starts the director.
@@ -47,9 +47,9 @@ from i_am_the_director_now.models.downloads import ModelsNeeded
 
 T = TypeVar("T")
 
-LENGTH_DECLINED_KEY = "length_model_declined"  # preference: the scenes (epochs) whose Owner said No to the length model
+LENGTH_DECLINED_KEY = "length_model_declined"  # preference: the scenes (epochs) whose user said No to the length model
 LENGTH_DECLINED_KEEP = 200
-LENGTH_DECLINED = ("the Owner declined the length model for this scene, so every segment is the longest (it is asked "
+LENGTH_DECLINED = ("you declined the length model for this scene, so every segment is the longest (it is asked "
                    "again at the next scene)")  # fmt: skip
 HEAD_MODEL = "duration-head"
 HOLD_MODEL = "flux2-klein-4b"
@@ -109,7 +109,7 @@ class DownloadsMixin:
                 "no_text": " ".join(o["no_text"] for _, o in found)}  # fmt: skip
 
     def download_optional_model(self, name: str, download: bool | None) -> Any:
-        """S14: an optional video model file the Owner asked for in Settings > Models (``models.downloads.VIDEO_OPTION``):
+        """S14: an optional video model file the user asked for in Settings > Models (``models.downloads.VIDEO_OPTION``):
         asked, downloaded, then the models are selected again (:meth:`~.runtime_models.ModelsMixin.reload_models`) so its
         part's picker offers it; a pick chooses it, at the next scene. ``LookupError``: no such optional file."""
         downloads = self.downloads
@@ -146,7 +146,7 @@ class DownloadsMixin:
     def _models_gate(self, gates: Sequence[Gate], download: bool | None, act: Callable[[], T], *,
                      key: str | None = None, who: str | None = None) -> T | Downloading:  # fmt: skip
         """Run ``act()`` now when no gate misses a model (or this runtime has no download service). Missing: without an
-        answer (``download`` None) raise :class:`ModelsNeeded` with the question; with the Owner's yes start the download
+        answer (``download`` None) raise :class:`ModelsNeeded` with the question; with the user's yes start the download
         (one at a time: ``SubmissionRejected`` when one runs) and run ``act`` when every model verified, returning
         :class:`Downloading`. A no (``download`` False) is the caller's: it decides what the operation does without."""
         offer = self.needed_offer(gates)
@@ -176,7 +176,7 @@ class DownloadsMixin:
         return {int(e) for e in stored if isinstance(e, int)} if isinstance(stored, list) else set()
 
     def length_declined(self, epoch: int) -> bool:
-        """Whether the Owner said No to the length model for scene ``epoch`` (a No given for "the next scene" binds to
+        """Whether the user said No to the length model for scene ``epoch`` (a No given for "the next scene" binds to
         the first scene started after it)."""
         with self._lock:
             if epoch in self._declined_epochs():
@@ -193,7 +193,7 @@ class DownloadsMixin:
         self.store.save_preferences({LENGTH_DECLINED_KEY: kept})
 
     def decline_length(self, epoch: int | None) -> None:
-        """The Owner said No: scene ``epoch`` (None: the next scene to start) renders every segment at the longest."""
+        """The user said No: scene ``epoch`` (None: the next scene to start) renders every segment at the longest."""
         with self._lock:
             if epoch is None:
                 self._length_next = self.snapshot().epoch + 1
@@ -206,7 +206,7 @@ class DownloadsMixin:
 
     def resume_restored_queue(self) -> bool:
         """The launch's start of a restored queue (``resume_queue``), unless its scene never answered the length
-        question while the length model is missing: then the queue is held until the Owner answers (the page asks,
+        question while the length model is missing: then the queue is held until the user answers (the page asks,
         ``length_question``). Returns whether it was held."""
         recovery = self.recovery
         waiting = bool(recovery.waiting or recovery.reruns)
@@ -234,14 +234,14 @@ class DownloadsMixin:
             return None
         director = self.director_gate()
         if director.names and downloads is not None and (downloads.declined(dl.DIRECTOR) or downloads.running):
-            return None  # W17: the Owner said No to the director (the queue stays held), or a download runs
+            return None  # W17: the user said No to the director (the queue stays held), or a download runs
         offer = self.needed_offer([director, self.length_gate(new_scene=False)])
         if offer is None and not director.names:  # installed or answered meanwhile
             self._release_length_hold()
         return offer
 
     def answer_length_question(self, download: bool) -> dict[str, Any] | None:
-        """The Owner's answer for a held restored queue: yes downloads the length model and then lets the queue render
+        """The user's answer for a held restored queue: yes downloads the length model and then lets the queue render
         with predicted lengths; no renders it at the longest (the scene's records say so). Returns the download's view,
         or None (nothing to download, or no)."""
         with self._lock:
@@ -360,7 +360,7 @@ class DownloadsMixin:
             self._release_length_hold()
 
     def director_offer(self) -> dict[str, Any] | None:
-        """The question a Cast photo's caption asks (None: the director is there, the Owner said No in this launch, or
+        """The question a Cast photo's caption asks (None: the director is there, the user said No in this launch, or
         a download runs)."""
         downloads = self.downloads
         if downloads is None or not self.director_missing:
@@ -370,7 +370,7 @@ class DownloadsMixin:
         return downloads.offer(dl.DIRECTOR)
 
     def download_director(self, download: bool) -> dict[str, Any] | None:
-        """The Owner's answer to the caption's director question: yes downloads the model, starts the director and
+        """The user's answer to the caption's director question: yes downloads the model, starts the director and
         drafts the waiting captions; no is remembered for this launch (no caption is drafted). Returns the download's
         view (None for a no, or when nothing is missing)."""
         downloads = self.downloads
@@ -386,7 +386,7 @@ class DownloadsMixin:
 
     def detection_gate(self, wanted: bool) -> Gate:
         """The face detector a new scene needs when ``wanted`` (its crop placed by face, or reference pictures whose
-        faces are found): asked unless a detector is there or the Owner said No in this launch. While its download
+        faces are found): asked unless a detector is there or the user said No in this launch. While its download
         runs the start is refused (it would cut without it)."""
         downloads = self.downloads
         finds, detector = self._cast_detector()
@@ -415,7 +415,7 @@ class DownloadsMixin:
             self.cast.rearm_detector()
 
     def detection_offer(self) -> dict[str, Any] | None:
-        """The question a picture added without a face detector asks (None: a detector is there, the Owner said No
+        """The question a picture added without a face detector asks (None: a detector is there, the user said No
         in this launch, or its download runs)."""
         downloads = self.downloads
         finds, detector = self._cast_detector()
@@ -426,7 +426,7 @@ class DownloadsMixin:
         return downloads.offer(dl.DETECTION)
 
     def download_detector(self, download: bool) -> dict[str, Any] | None:
-        """The Owner's answer to the face-detection question: yes downloads the detector, then the waiting pictures
+        """The user's answer to the face-detection question: yes downloads the detector, then the waiting pictures
         get their faces found; no is remembered for this launch (boxes are drawn by hand). Returns the download's
         view (None for a no, or when nothing is missing)."""
         downloads = self.downloads
@@ -449,7 +449,7 @@ class DownloadsMixin:
 
     @writes_uploads
     def detect_waiting_references(self) -> int:
-        """The current scene's reference pictures whose faces no detector looked at (and that the Owner did not pick or
+        """The current scene's reference pictures whose faces no detector looked at (and that the user did not pick or
         draw a box in): found now."""
         if self._cast_detector()[1] is None:
             return 0

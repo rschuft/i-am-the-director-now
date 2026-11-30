@@ -4,7 +4,7 @@
 export type StartMode = "fill" | "fit" | "generate";
 // (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides needs no image model;
 // outpaint: the image model paints them. (the Owner's decision of 2026-11-25): the server says which is in
-// use (``fit_mode``: the Owner's last choice, else outpaint when it takes the green-border path, else blurred sides);
+// use (``fit_mode``: the user's last choice, else outpaint when it takes the green-border path, else blurred sides);
 // DEFAULT_FIT_MODE is only what the panel assumes before the server answered.
 export type FitMode = "blurred" | "outpaint";
 export const DEFAULT_FIT_MODE: FitMode = "blurred";
@@ -15,7 +15,7 @@ export interface StartModeView {
   available: boolean;
   note: string | null; // why not, when unavailable
   model: { id: string; family: string; label: string } | null;
-  notes: string[]; // what the Owner's picks changed
+  notes: string[]; // what the user's picks changed
   caveat?: string | null; // a mode that did not pass its measured test (still offered, experimental)
   download?: boolean; // not installed, but making a picture asks to download its model first
 }
@@ -80,10 +80,10 @@ export interface StartView {
   max_text_chars: number;
   actors_caveat?: string | null; // Generate with actors did not pass its measured test
   fit_modes?: FitModeView[]; // Fit's ways to fill the sides
-  fit_mode?: FitMode; // the Owner's last choice (a preference)
+  fit_mode?: FitMode; // the user's last choice (a preference)
 }
 
-/** The Fit mode in use, as the server decides it (the Owner's last choice, else outpaint on the green
+/** The Fit mode in use, as the server decides it (the user's last choice, else outpaint on the green
  * path, else blurred sides); blurred sides before the server answered. */
 export function fitModeOf(view: StartView | null): FitMode {
   return view?.fit_mode === "outpaint" ? "outpaint" : DEFAULT_FIT_MODE;

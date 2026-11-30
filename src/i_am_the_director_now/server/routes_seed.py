@@ -343,7 +343,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.put("/api/seed/start-image/fit-mode")
     def set_fit_mode(body: FitModeBody) -> JSONResponse:
-        """Keep the Owner's Fit mode (blurred sides or outpaint) for the next Fit; the view."""
+        """Keep the user's Fit mode (blurred sides or outpaint) for the next Fit; the view."""
         return _json(start_runner().set_fit_mode(body.mode))
 
     @app.post("/api/seed/start-image/cancel")
@@ -355,7 +355,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/seed/start-image/discard")
     def discard_start_image(body: StartDiscardBody) -> JSONResponse:
-        """W7: the Owner closed the starting-image panel without using its preview: it is removed now."""
+        """W7: the user closed the starting-image panel without using its preview: it is removed now."""
         runner = start_runner()
         runner.discard(body.job_id)
         return _json(runner.view())

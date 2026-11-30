@@ -13,7 +13,7 @@ model name.
 =====================================================  ==============================================================
 ``downloaded\\``                                        the system tree: what the app's downloader (or its maintainers,
                                                        recorded in ``models.lock.json``) fetched
-``overrides\\``                                         the overlay: everything the Owner loads by hand
+``overrides\\``                                         the overlay: everything the user loads by hand
 ``<tree>\\video\\<model>\\<part>\\``                     a video model's parts: ``transformer``, ``text_encoder``,
                                                        ``video_vae``, ``audio_vae``, ``spatial_upscaler`` (the LTX
                                                        loader's component slots), each a folder of files
@@ -134,7 +134,7 @@ def video_lora_dir(models: Path, source: str, model: str) -> Path:
 
 def trained_dir(models: Path, model: str = TRAINING_BASE) -> Path:
     """Where the actors' LoRAs trained on ``model`` live (Owner decision 2026-11-25): an override, since
-    the Owner made them; never ``downloaded\\``."""
+    the user made them; never ``downloaded\\``."""
     return model_dir(models, OVERRIDE, VIDEO, model) / TRAINED
 
 

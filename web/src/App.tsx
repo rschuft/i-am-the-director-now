@@ -233,7 +233,7 @@ export function App() {
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
   // The direction box (its text, and the lines the cast changes added since the last send). The References panel adds
-  // a line when the Owner puts an actor into the scene or takes one out; a new scene starts without those.
+  // a line when the user puts an actor into the scene or takes one out; a new scene starts without those.
   const [draft, setDraft] = useState<DirectionDraft>(EMPTY_DRAFT);
   useEffect(() => setDraft((d) => ({ ...d, inserted: {} })), [snapshot?.epoch]);
   const castChanged = useCallback(
@@ -1152,7 +1152,7 @@ function SeedPanel({
   const [fileProblem, setFileProblem] = useState<string | null>(null); // a file the page cannot use
   const [preparing, setPreparing] = useState(false);
   const picked = useRef(0);
-  const [frame, setFrame] = useState<FrameBox | null>(null); // the crop window the Owner moved
+  const [frame, setFrame] = useState<FrameBox | null>(null); // the crop window the user moved
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);

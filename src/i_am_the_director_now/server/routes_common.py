@@ -50,7 +50,7 @@ def gated(call: Callable[[], Any], done: Callable[[Any], tuple[int, dict[str, An
           refused: Callable[[str], tuple[int, dict[str, Any]]] | None = None,
           extra: Callable[[], dict[str, Any]] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
     """W16: run an operation through its model gate (``runtime_downloads.models_gate``): 409 with ``models_needed`` (the
-    question; nothing happened), 202 with ``download`` (the Owner said yes: the operation runs after the download),
+    question; nothing happened), 202 with ``download`` (the user said yes: the operation runs after the download),
     ``done(result)`` when it ran now, ``refused(text)`` (default 409) for a rule it broke. ``extra``: more of the body."""
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
     from i_am_the_director_now.application.runtime_downloads import Downloading

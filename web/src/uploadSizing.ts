@@ -1,4 +1,4 @@
-// Big images are reduced in the browser to the size the app uses before they are sent (the Owner's
+// Big images are reduced in the browser to the size the app uses before they are sent (the user's
 // requests of 2026-11-25: "If I use a huge image, the system should just downscale it to avoid errors like: the image
 // exceeds 33554432 bytes" and "Shrink it to the size the video or training can use then.").
 //

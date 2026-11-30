@@ -1,7 +1,7 @@
 """Launch-time LoRAs (I3): the LoRA slot, header-only validation and identity (stdlib only).
 
 Layout: one folder per LoRA in its video model's ``lora\\`` (:mod:`.layout`, :mod:`.containment`):
-``.local\\models\\overrides\\video\\ltx-2.5\\lora\\<id>\\`` for the Owner's (the system copy's
+``.local\\models\\overrides\\video\\ltx-2.5\\lora\\<id>\\`` for the user's (the system copy's
 ``.local\\models\\downloaded\\video\\ltx-2.5\\lora\\<id>\\`` is read too; the app downloads no video LoRA since W49);
 the earlier places, U5's
 ``.local\\models\\lora\\ltx-2.5\\<id>\\`` and I3's ``.local\\models\\overrides\\lora\\<id>\\``, keep working, flagged

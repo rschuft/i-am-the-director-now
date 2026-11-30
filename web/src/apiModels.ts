@@ -11,7 +11,7 @@ export interface ModelOption {
   path: string;
 }
 
-/** A slot with more than one candidate: the Owner's pick (null: the first found) and the one in effect. */
+/** A slot with more than one candidate: the user's pick (null: the first found) and the one in effect. */
 export interface ModelPicker {
   key: string;
   options: ModelOption[];
@@ -104,7 +104,7 @@ export interface ModelBundleLine {
   planned: string;
   loaded: string | null;
   scene: string | null;
-  pending: boolean; // information (its note), not something that needs the Owner's attention
+  pending: boolean; // information (its note), not something that needs the user's attention
   note: string;
   cast_loras?: string[]; // the actor LoRAs the running worker has fused for the current segment's cast
 }
@@ -115,12 +115,12 @@ export interface ModelGroup {
   applies_to: string | null;
   components: ModelComponent[];
   bundle: ModelBundleLine | null;
-  attention?: string[]; // group-wide lines that need the Owner's attention (the video picks not selected)
+  attention?: string[]; // group-wide lines that need the user's attention (the video picks not selected)
   video?: VideoChoices; // W39: the Video tab's choices (the components go under "More")
 }
 
 /** W39: one part's dropdown (the model file, the text encoder): its usable files with their labels
- * ("<name> · your file | official · <format> · <size>"), the Owner's pick (null: automatic) and the file in effect. */
+ * ("<name> · your file | official · <format> · <size>"), the user's pick (null: automatic) and the file in effect. */
 export interface FileChoice {
   key: string;
   options: { name: string; label: string }[];

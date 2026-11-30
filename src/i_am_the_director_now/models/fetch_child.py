@@ -1,5 +1,5 @@
 """A confirmed model download in its own process: ``python -I -m i_am_the_director_now.models.fetch_child
-<request.json> <events.jsonl>`` (started by ``training/downloads.py`` after the Owner said yes).
+<request.json> <events.jsonl>`` (started by ``training/downloads.py`` after the user said yes).
 
 * **The same fetch.** :func:`downloader.run_fetch` with the request's bundles, every one required (an optional bundle's
   failure fails the download): the same pins, size and SHA-256 verification in the staging folder, the same move into

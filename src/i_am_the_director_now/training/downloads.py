@@ -1,4 +1,4 @@
-"""The models an actor LoRA training needs, downloaded when the Owner says yes (W11; the download itself is the app's
+"""The models an actor LoRA training needs, downloaded when the user says yes (W11; the download itself is the app's
 shared service since W16, ``models/downloads.py``).
 
 * **What a training needs**: the LTX-2.5 dev transformer, always (``models.training_assets``); BiRefNet when the

@@ -200,7 +200,7 @@ TRAINING_SPECS = (LTX_DEV_TRANSFORMER,)
 
 # S14 (the Owner, 2026-11-28: "supporting nvfp4 seems wise if we want efficient memory usage to be an option"; he
 # approved downloading it through the app): the official distilled transformer in NVFP4, 18.7 GB, from the LTX bundle's
-# own revision. Optional and fetched only when the Owner asks for it in Settings > Models; it lands in the system
+# own revision. Optional and fetched only when the user asks for it in Settings > Models; it lands in the system
 # model's transformer folder beside the BF16 file, so the transformer's picker offers it. Never the default: the BF16
 # file stays first among the system files, and nothing downloads it on its own. Kept 4-bit in memory and dequantized
 # at use (``inference/nvfp4.py``). No dev NVFP4 file exists: training keeps its dev transformer.
@@ -221,7 +221,7 @@ BUNDLE_SPECS: dict[str, BundleSpec] = {
 }
 
 # How a user-facing text says a missing system model is fetched (the app's own bundle, never a file the
-# Owner places by hand; the app never downloads at runtime).
+# user places by hand; the app never downloads at runtime).
 FETCH_COMMAND = ".venv\\Scripts\\python.exe -I -m i_am_the_director_now.models fetch"
 GATED_NOTE = "gated: accept its license on Hugging Face and log in with hf auth login first"
 

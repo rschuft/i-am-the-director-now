@@ -16,7 +16,7 @@ Two sources produce an anchor:
   fitted with upstream's conditioning geometry, ``resize_and_center_crop``:
   scale to COVER the canvas (``ceil(src * max(H/src_h, W/src_w))``) and center-crop
   (``(new - target) // 2``). No padding is ever invented. The starting image's cut may
-  slide along the overflowing axis instead (``framing``: around its faces, or where the Owner dragged it,
+  slide along the overflowing axis instead (``framing``: around its faces, or where the user dragged it,
   ``media/framing.py``); the scale, size and pixels-only PNG are unchanged. Because the anchor is already
   576x320, upstream's own resize of it at the final stage is an identity. The resampling
   filter is antialiased Lanczos (upstream's bilinear tensor interpolation has no
@@ -272,7 +272,7 @@ def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
                  frame: dict[str, Any] | None = None) -> tuple[framings.Framing, list[Any]]:  # fmt: skip
     """Where an upload is cut for a ``width x height`` scene, and the faces found (largest first).
 
-    ``frame``: the window the Owner dragged (checked: ``framing.FramingRejected``); else around the faces
+    ``frame``: the window the user dragged (checked: ``framing.FramingRejected``); else around the faces
     ``detector`` (``cast/faces.FaceDetector``; None: not installed) finds, else centred. The upload guard
     applies (AnchorError). A detector that fails leaves the centred cut, saying why.
     """

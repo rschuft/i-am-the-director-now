@@ -2,7 +2,7 @@
 
 * **Id and layout.** (the Owner's decision of 2026-11-25: "leverage the actor name in its own naming"): a
   filesystem-safe slug of the actor's name and a short unique suffix (``wren-3f9a``, :func:`new_lora_id`); LoRAs trained
-  before keep their ``<actor id>-<n>`` (renaming would change bundle ids and move the Owner's files). Which actor a LoRA
+  before keep their ``<actor id>-<n>`` (renaming would change bundle ids and move the user's files). Which actor a LoRA
   belongs to is read from its header (``iatdn.actor_id``) or sidecar, never from its name (:func:`actor_loras`); a
   renamed actor keeps its LoRA's name. One folder per LoRA in the video model
   it was trained on: ``.local\\models\\overrides\\video\\ltx-2.5\\trained\\`` (the Owner's decision of
@@ -155,7 +155,7 @@ def actor_deletion_folders(loras_dir: Path, others: Sequence[Mapping[str, Any]],
     Theirs (post-S13 W23): the current and retired LoRAs trained for them (their header or sidecar names them) and the
     trained LoRA they had (a restored actor's LoRA names the actor it was trained for), with that LoRA's own actor's
     retired versions when that actor is gone too. A LoRA another actor of the cast has now is never deleted (it is that
-    actor's). Only the trained folder is looked in: the Owner's own files are never touched."""
+    actor's). Only the trained folder is looked in: the user's own files are never touched."""
     loras_dir = Path(loras_dir)
     existing = {str(a["actor_id"]) for a in others} - {actor_id}
     taken = {str(a["lora_id"]).lower() for a in others if a.get("lora_id") and a["actor_id"] != actor_id}

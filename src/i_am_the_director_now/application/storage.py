@@ -1,8 +1,8 @@
-"""Settings > Storage (W7): every kind of file the app writes, its size and count, and the cleanups the Owner can run.
+"""Settings > Storage (W7): every kind of file the app writes, its size and count, and the cleanups the user can run.
 
 **Tabs** (post-S13 W26, the Owner: "Storage might need sub tabs."): one per kind of file (:data:`TABS`), each with its
 categories, its size and its clean-ups: Actors & LoRAs, Scenes & history, Logs, Caches & leftovers. The models folder's
-overrides (``.local\\models\\overrides\\...``: the Owner's own model files and LoRAs) are never measured, offered or
+overrides (``.local\\models\\overrides\\...``: the user's own model files and LoRAs) are never measured, offered or
 touched by any clean-up (the Owner: "Override directory contents don't need to be cleaned up in settings."); the one
 folder under it the app writes itself is the trained-LoRA folder (``overrides\\video\\<model>\\trained\\``,
 :attr:`Places.trained`), and only the LoRAs the app trained there are deleted.
@@ -63,7 +63,7 @@ Cast's own Delete actor (``cast/deletes.py``: their photos and the LoRAs the app
 hidden at once and deleted when it is let go, never offered for Restore), then every LoRA without an actor, then
 (W28b) what is left of actors no longer in the cast in the database: their finished trainings' rows and the caption
 drafts of crops no photo has (``CastRows.forget_removed_actors``; the delete is refused while a LoRA trains); video
-LoRAs the Owner installed and every other model file stay. :data:`DELETE_HISTORY` deletes every scene through the
+LoRAs the user installed and every other model file stay. :data:`DELETE_HISTORY` deletes every scene through the
 app's own delete of all scenes (``SceneRuntime.delete_history``: rows deleted in one transaction, media removed by the
 reclaimer, never while a player holds it), refused while anything renders, waits or is directed, or an export or
 job reads scene media; W28: then every uploaded picture no scene has (``SceneRuntime.delete_loose_uploads``: none

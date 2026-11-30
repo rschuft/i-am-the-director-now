@@ -333,7 +333,7 @@ class ModelsMixin:
         if planned is not None:
             group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound,
                                     cast_bundles=self.cast_bundles)  # fmt: skip
-            if ctx.dirty and planned_selection is None:  # the Owner's picks are not in effect
+            if ctx.dirty and planned_selection is None:  # the user's picks are not in effect
                 group["attention"] = [miu.PICKS_NOT_SELECTED]
             groups.append(group)
         picks = ctx.picks()

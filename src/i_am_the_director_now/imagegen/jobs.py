@@ -52,7 +52,7 @@ def default_python(settings: Any) -> Path:
 
 
 def image_picks(stored: Any) -> dict[str, str]:
-    """The Owner's image-model and image-LoRA picks among the stored preferences (``stored``: the app's
+    """The user's image-model and image-LoRA picks among the stored preferences (``stored``: the app's
     preferences mapping): what the starting images and the hold stills read."""
     from i_am_the_director_now.models import layout, picks
 

@@ -2,7 +2,7 @@
 
 ``<media root>\\keyframes\\`` (post-S13 W41) holds:
 
-* ``drafts\\<k_id>\\keyframe.png`` + ``keyframe.json`` - a keyframe the Owner set (by an image-model edit, Generate,
+* ``drafts\\<k_id>\\keyframe.png`` + ``keyframe.json`` - a keyframe the user set (by an image-model edit, Generate,
   an upload, a frame of a segment or of a preview), normalized like an upload to the scene's size
   (``media/anchors.py`` ``normalize_upload``: metadata-free, cover-cropped, Lanczos), with how it was made. A draft
   goes with the direction it was approved with: it is kept while that direction waits, renders or failed (a Retry

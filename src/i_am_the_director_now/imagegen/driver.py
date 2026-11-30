@@ -31,8 +31,8 @@ file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_
   their safetensors files by positional reads (:func:`load_positional`: nothing is mapped, so host RAM holds one tensor
   at a time instead of a whole mapped file; HR measured the mapped load lowering available RAM by up to 8.3 GiB),
   straight onto the GPU in BF16, then handed to the pipeline; the VAE, tokenizer and scheduler load as before. A
-  single-file transformer (another naming) still loads through ``from_single_file``. The job's LoRAs (an
-  Owner's LoRA in ``overrides\\image\\<model>\\lora\\``, on by default) are fused into the BF16 transformer once it is
+  single-file transformer (another naming) still loads through ``from_single_file``. The job's LoRAs (a
+  user's LoRA in ``overrides\\image\\<model>\\lora\\``, on by default) are fused into the BF16 transformer once it is
   built, each ``W += strength * alpha / rank * B @ A`` (:func:`fuse_loras`); a LoRA in the original FLUX.2 naming
   (``double_blocks`` / ``single_blocks``, ai-toolkit's layout) is mapped to the diffusers module names by diffusers' own
   FLUX.2 LoRA converter (:func:`klein_lora_deltas`); a LoRA weight the transformer does not have fails the job.
