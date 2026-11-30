@@ -5,7 +5,8 @@ synthetic clips and fake services of ``test_browser_player.py``.
 Four directions typed quickly queue near the direction bar (their words, their place in line, Remove); one is
 removed; the other three render in the order typed and the History shows them published in order and the removed one
 "removed by you". A full queue keeps the typed words and says so; Stop clears the queue and the page says how many
-waiting directions were cleared. Post-S13 W3: Replay, play-from and watching another scene leave the queue alone.
+waiting directions were cleared (W53: until something waits again). Post-S13 W3: Replay, play-from and watching another
+scene leave the queue alone.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves full-page screenshots of each state.
 """
@@ -138,6 +139,20 @@ def test_a_full_queue_keeps_the_words_and_stop_clears_it(edge, clips, tmp_path) 
         cleared = [r for r in app.runtime.snapshot().records if (r.queue or {}).get("cleared")]
         assert sorted((r.queue["cleared"], r.instruction) for r in cleared) == sorted(
             ("stop", f"step {n}") for n in range(1, 9))  # fmt: skip
+
+        # W53: the notice goes by itself once something waits again ("Cleared" is no longer true).
+        app.renderer.gates["continuation"] = gate = threading.Event()
+        _type(page, "step 9")  # being made
+        _type(page, "step 10")  # waits
+        expect(page.get_by_test_id("queue-item")).to_have_count(1, timeout=UI_MS)
+        page.get_by_test_id("queue-stop").click()
+        expect(page.get_by_test_id("queue-cleared")).to_have_text("Cleared 1 waiting direction (Stop). OK", timeout=UI_MS)
+        _type(page, "step 11")
+        expect(page.get_by_test_id("queue-item")).to_have_count(1, timeout=UI_MS)
+        expect(page.get_by_test_id("queue")).not_to_contain_text("Cleared")
+        gate.set()
+        app.published(app.record(lambda r: r.instruction == "step 11").revision)
+        expect(page.get_by_test_id("queue-cleared")).to_have_count(0)
         page.close()
 
 

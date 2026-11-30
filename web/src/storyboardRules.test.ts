@@ -64,7 +64,6 @@ function board(beats: BeatView[], extra: Partial<StoryboardView> = {}): Storyboa
     render_all: beats.filter((b) => b.state === "draft" || b.state === "failed").map((b) => b.id),
     can_render: true,
     sent: beats.some((b) => b.state === "queued" || b.state === "rendering"),
-    redo_note: "",
     suggest: true,
     next_starts_from: { label: null, url: null, beat: null },
     deleted: null,

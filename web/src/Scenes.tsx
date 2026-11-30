@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
+import { focusLost, handOff, takeHandOff, testId, useFocusAfter } from "./focusAfter";
 import { entryDeleteAction } from "./deleteRules";
 import { historyKeyframeText } from "./keyframeRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
@@ -422,6 +423,8 @@ export function RedoForm({
   );
 }
 
+const REDO_OPEN = testId("redo-open");
+
 function SegmentTakes({
   slot,
   r,
@@ -439,14 +442,28 @@ function SegmentTakes({
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const blocked = live ? redoBlocked(snapshot, slot) : null;
+  // W53: the switched-to take's "Use this take" goes away: the take that played until now offers the way back (the takes
+  // are shown under the take that plays, so this list mounts again there and takes the focus over); a redo form closed
+  // hands the focus back to its Redo button once another redo can start.
+  const { container, hold } = useFocusAfter<HTMLDivElement>();
+  const key = `takes:${slot.slot}`;
+  useEffect(() => {
+    const selectors = takeHandOff(key);
+    if (selectors && focusLost()) hold(selectors, true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const use = async (revision: number) => {
+    const playing = slot.takes.find((t) => t.active)?.revision;
+    const back = [...(playing === undefined ? [] : [`[data-revision="${playing}"] ${testId("take-use")}`]), REDO_OPEN];
+    hold(back);
+    handOff(key, back);
     setSwitching(true);
     setError(null);
     try {
       await putTake(slot.slot, revision);
       onChanged();
     } catch (err) {
+      takeHandOff(key);
       setError(message(err));
     } finally {
       setSwitching(false);
@@ -454,7 +471,7 @@ function SegmentTakes({
   };
 
   return (
-    <div className="segment-takes" data-testid="segment-takes" data-slot={slot.slot} data-latest={slot.latest}>
+    <div ref={container} tabIndex={-1} className="segment-takes" data-testid="segment-takes" data-slot={slot.slot} data-latest={slot.latest}>
       {slot.takes.length > 1 && (
         <ol className="take-list" data-testid="take-list" aria-label={`Takes of segment ${slot.position}`}>
           {slot.takes.map((t) => (
@@ -508,8 +525,13 @@ function SegmentTakes({
           slot={slot}
           snapshot={snapshot}
           instruction={r.instruction ?? ""}
-          onCancel={() => setOpen(false)}
+          onCancel={() => {
+            hold([REDO_OPEN]);
+            setOpen(false);
+          }}
           onDone={() => {
+            hold([REDO_OPEN]);
+            handOff(key, [REDO_OPEN]); // a new latest take moves the list under it when it is made
             setOpen(false);
             onChanged();
           }}

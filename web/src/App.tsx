@@ -43,6 +43,8 @@ import {
   type StorageReport,
 } from "./api";
 import {
+  type ClearShown,
+  clearedCurrent,
   clearedText,
   countText,
   ENTRY_STATE_TEXT,
@@ -50,6 +52,7 @@ import {
   entryState,
   entryText,
   freshCleared,
+  sceneMark,
   fullText,
   heldText,
   queueHasWork,
@@ -479,6 +482,7 @@ export function App() {
         {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
+          scene={sceneMark(snapshot?.epoch, snapshot?.current?.revision)}
           error={queueError}
           onStop={() => {
             setStops((n) => n + 1); // the storyboard's next-beat box takes the focus back (the Stop button goes away)
@@ -697,14 +701,17 @@ function PartsStrip({ view }: { view: PartsView | null }) {
 // --- the direction queue ------------------------------------------------------------------
 
 /** The waiting directions in order (their words, their place in line, Remove), the failed direction the queue waits
- * behind, Stop, and how many waiting directions the last clear took. */
+ * behind, Stop, and how many waiting directions the last clear took (W53: until something waits again or the scene
+ * moves on). */
 function QueueStrip({
   view,
+  scene,
   error,
   onStop,
   onChanged,
 }: {
   view: QueueView | null;
+  scene: string; // sceneMark: the scene and its newest segment
   error: string | null;
   onStop: () => void;
   onChanged: () => void;
@@ -718,6 +725,10 @@ function QueueStrip({
   const [failure, setFailure] = useState<string | null>(null);
   const gate = useModelsGate(); // W17: a Retry of a directed direction asks for the director's model when it is missing
   const cleared = freshCleared(view, seen);
+  const [shown, setShown] = useState<ClearShown | null>(null);
+  useEffect(() => {
+    if (cleared && shown?.seq !== cleared.seq) setShown({ seq: cleared.seq, scene });
+  }, [cleared, shown, scene]);
   const remove = async (revision: number) => {
     setBusy(revision);
     setFailure(null);
@@ -743,7 +754,7 @@ function QueueStrip({
       onChanged();
     }
   };
-  const notice = cleared ? clearedText(cleared) : null;
+  const notice = cleared && clearedCurrent(cleared, view, shown, scene) ? clearedText(cleared) : null;
   if (!queueHasWork(view) && !notice && !error && !failure) return null;
   return (
     <section className="queue" data-testid="queue" aria-label="Waiting directions">

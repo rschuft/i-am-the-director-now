@@ -55,8 +55,6 @@ END_ORIGINS = (END_DIRECTOR, END_USER, END_WORDS)
 _WAITING = frozenset({Phase.RECEIVED, Phase.QUEUED, Phase.DIRECTING, Phase.DIRECTED})
 _MAKING = frozenset({Phase.RENDERING, Phase.PACKAGED, Phase.VALIDATED})
 _BEAT_RE = re.compile(r"^b_[0-9a-f]{10}$")
-NO_REDO_CASCADE = ("Redoing a segment makes a new take of that segment only: the segments after it are not "
-                   "rendered again.")  # fmt: skip
 
 
 class StoryboardRejected(ValueError):

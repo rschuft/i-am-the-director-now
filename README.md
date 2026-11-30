@@ -298,8 +298,8 @@ seconds).
   after* and moving a beat earlier or later.
 - **Changing the story**: when an earlier picture changes (or beats are inserted, moved or deleted), a later beat's
   picture made from the old one is marked on its card ("Made from …: remake it, or keep it"); it is never remade by
-  itself, so a picture you liked is never thrown away. *Delete* can be undone right away (*Undo*, until the next
-  change).
+  itself, so a picture you liked is never thrown away. *Delete* can be undone right away (*Undo*, in the beat's place,
+  has the keyboard focus; until the next change).
 - **Make the video (n beats)** is its own step: it says what starts and about how long the video model takes per
   10 s of video on this PC, and sends nothing until you confirm. The beats go, in order, into the direction queue
   (a new scene starts with its opening and the other beats wait behind it, with the references and actors chosen in

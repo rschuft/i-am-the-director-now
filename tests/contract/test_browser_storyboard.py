@@ -6,6 +6,9 @@ beat's request, with its end picture's guide, is validated by the worker process
 that writes a real picture (it can be held, to see a picture being made); the director is the browser fake with the
 end-frame description (held at its gate to keep beats waiting).
 
+W53: the keyboard focus after a card's own actions (Try again, the picture history, Delete, Undo, a new take, the redo
+form's Cancel), the Stop notice going once the scene moves on, and the "not rendered again" note shown once.
+
 Checked (W44): a new scene's storyboard built only through the new flow: the starting image chosen above is used at
 once; each beat's words typed into the next-beat box and confirmed with Enter make its end picture automatically, from
 the picture before it, through the director's "Ends on" (shown); a later beat waits for the earlier picture; Try again
@@ -151,8 +154,10 @@ def test_a_new_scene_storyboard_built_in_pictures_then_made_into_video(edge, cli
         second = _cards(page).nth(1)
         second.get_by_test_id("beat-retry").click()
         expect(second.get_by_test_id("beat-history")).to_contain_text("Picture 2 of 2", timeout=TIMEOUT * 1000)
+        expect(second.get_by_test_id("beat-retry")).to_be_focused()  # W53: back on Try again once the picture is made
         second.get_by_test_id("beat-history-earlier").click()
         expect(second.get_by_test_id("beat-history")).to_contain_text("Picture 1 of 2")
+        expect(second.get_by_test_id("beat-history-later")).to_be_focused()  # the earliest: the other arrow
         assert app.runtime.storyboard_view("new", size=(768, 448))["beats"][1]["keyframe"]["id"] == k[1]
         # Beat 1's Ends on edited: its new picture marks beat 2's (never remade by itself); Keep it.
         first.get_by_test_id("beat-end-edit").click()
@@ -180,8 +185,10 @@ def test_a_new_scene_storyboard_built_in_pictures_then_made_into_video(edge, cli
         assert app.director.described[-1][1] == WORDS[2] + " Then she stops."
         third.get_by_test_id("beat-delete").click()
         expect(_cards(page)).to_have_count(2)
+        expect(page.get_by_test_id("beat-undo")).to_be_focused()  # W53: Undo, in the deleted beat's place
         page.get_by_test_id("beat-undo").click()
         expect(_cards(page)).to_have_count(3)
+        expect(_cards(page).nth(2).get_by_test_id("beat-delete")).to_be_focused()  # back where it was
 
         # T4: Make the video is its own, confirmed step.
         app.director.gate = threading.Event()
@@ -200,7 +207,11 @@ def test_a_new_scene_storyboard_built_in_pictures_then_made_into_video(edge, cli
             expect(_cards(page).nth(i)).to_have_attribute("data-state", "done", timeout=TIMEOUT * 1000)
         expect(page.get_by_test_id("storyboard-status")).to_have_text(
             "Every beat's video is made: write a new beat to continue the story.")
-        expect(page.get_by_test_id("storyboard-redo-note")).to_contain_text("not rendered again")
+        expect(page.get_by_test_id("storyboard-redo-note")).to_have_count(0)  # W53: the redo form says it, once
+        _cards(page).nth(1).get_by_test_id("beat-redo").click()  # an earlier segment's redo form
+        expect(page.get_by_test_id("redo-no-cascade")).to_be_visible()
+        expect(board.get_by_text("not rendered again")).to_have_count(1)
+        page.get_by_test_id("storyboard-redo").get_by_role("button", name="Cancel").click()
         sent = [r for r in app.renderer.worker_requests if r["mode"] in ("seeded_opening", "continuation")]
         assert [r["mode"] for r in sent] == ["seeded_opening", "continuation", "continuation"]
         assert all(kmod._guide(r) is not None for r in sent)  # every beat ends on its end picture
@@ -273,8 +284,10 @@ def test_an_upload_from_the_card_focus_after_stop_and_a_made_beats_redo(edge, cl
         page.get_by_test_id("queue-stop").click()
         expect(_cards(page).nth(1)).to_have_attribute("data-state", "draft", timeout=TIMEOUT * 1000)
         expect(page.get_by_test_id("beat-new-input")).to_be_focused()
+        expect(page.get_by_test_id("queue-cleared")).to_have_text("Cleared 1 waiting direction (Stop). OK")
         release.set()
         expect(first).to_have_attribute("data-state", "done", timeout=TIMEOUT * 1000)
+        expect(page.get_by_test_id("queue-cleared")).to_have_count(0)  # W53: the scene moved on (beat 1 is made)
         # 3. A made beat's card: Redo segment 2 (the opening is segment 1), the History's own form, a new take.
         redo = first.get_by_test_id("beat-redo")
         expect(redo).to_have_text("Redo segment 2")
@@ -282,8 +295,12 @@ def test_an_upload_from_the_card_focus_after_stop_and_a_made_beats_redo(edge, cl
         expect(page.get_by_test_id("redo-text")).to_have_value(WORDS[0])
         _settle(page)
         player._shot(page, "w47s-01-redo-from-the-card")
+        page.get_by_test_id("storyboard-redo").get_by_role("button", name="Cancel").click()
+        expect(redo).to_be_focused()  # W53: Cancel: back on the card's Redo button
+        redo.click()
         page.get_by_test_id("redo-submit").click()
         expect(page.get_by_test_id("storyboard-redo")).to_have_count(0, timeout=TIMEOUT * 1000)
+        expect(page.get_by_test_id("beat-new-input")).to_be_focused()  # W53: the new take is on its way: write on
         app.runtime.wait_until(lambda s: any(r.redo is not None and r.status == "published" for r in s.records), TIMEOUT)
         assert app.runtime.faults == []
 

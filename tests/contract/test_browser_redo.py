@@ -107,6 +107,9 @@ def test_redo_an_earlier_and_the_latest_segment_and_switch_takes(edge, clips, tm
         _shot(page, "redo-earlier-takes")
         new_item.get_by_test_id("take-use").click()
         expect(_item(page, second.revision).get_by_test_id("take-list")).to_be_visible()
+        # W53: the focus is on the way back: the take that played until now.
+        back = _item(page, second.revision).locator(f'[data-testid=take][data-revision="{body.revision}"] [data-testid=take-use]')
+        expect(back).to_be_focused()
         page.wait_for_function("(b) => fetch('/api/state').then((r) => r.json()).then((s) => s.segments[1].bundle_id === b)",
                                arg=bundles[1], timeout=UI_MS)  # fmt: skip
         assert _segments(page) == bundles

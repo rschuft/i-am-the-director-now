@@ -177,7 +177,7 @@ def test_the_new_scenes_render_all_opens_the_scene_and_queues_the_beats_in_order
     done = rt.storyboard_view("scene")
     assert [b["state"] for b in done["beats"]] == ["done", "done", "done"]
     assert done["beats"][1]["segment"] == records[1].result.bundle_id and done["render_all"] == []
-    assert sb.NO_REDO_CASCADE in done["redo_note"]
+    assert "redo_note" not in done  # W53: the redo form says it (a made beat's card opens it), once
 
 
 def test_render_from_here_and_edits_and_removals_while_beats_wait(brig: BoardRig) -> None:

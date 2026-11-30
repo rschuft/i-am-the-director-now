@@ -8,6 +8,11 @@
 // W47s: uploading the user's own end picture is on the card itself (it was three levels deep, under More); a made
 // beat's card redoes its segment (the History's own Redo form, here); after Stop or Make the video the next beat's box
 // has the focus again.
+// W53: the focus after a card's own actions lands on the next obvious control instead of the page: Try again and the
+// picture history keep it on the card until the picture is made (then on Try again, or the other arrow); Delete puts it
+// on Undo, in the deleted beat's place, and Undo back on the beat's Delete; a new take sent from the card's redo form
+// on the next beat's box (as Make the video does), its Cancel on the card's Redo button. The redo form says once that
+// the later segments are not rendered again (the panel's own copy of that line is gone).
 
 import { type KeyboardEvent, type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { prepareImage, type StateSnapshot } from "./api";
@@ -34,6 +39,7 @@ import { isWaiting } from "./downloadRules";
 import type { FrameSourceLike } from "./keyframeRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
+import { focusLost, testId, useFocusAfter } from "./focusAfter";
 import { RedoForm } from "./Scenes";
 import {
   beatActions,
@@ -111,6 +117,8 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   const [confirming, setConfirming] = useState<{ from: BeatView | null } | null>(null);
   const [inserting, setInserting] = useState<string | null>(null); // the beat a new one goes after
   const [redoing, setRedoing] = useState<string | null>(null); // the made beat whose segment is being redone
+  const [restored, setRestored] = useState<string | null>(null); // W53: the beat an Undo brings back takes the focus
+  const board = useRef<HTMLElement>(null);
   // W47s: the control the user just used went away (the queue's Stop, the confirmation's Make the video): the next
   // beat's box takes the focus back, the one obvious next action while drafting.
   const [sent, setSent] = useState(0);
@@ -206,10 +214,10 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   const blocked = makeVideoBlocked(view);
   const ready = makeVideoReady(view);
   const status = boardStatus(view);
-  const anyDone = view.beats.some((b) => b.state === "done");
   const cards: ReactElement[] = [];
+  const undo = (id: string) => setRestored(id);
   view.beats.forEach((beat, i) => {
-    if (view.deleted && view.deleted.index === i + 1) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} />);
+    if (view.deleted && view.deleted.index === i + 1) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} />);
     cards.push(
       <BeatCard
         key={beat.id}
@@ -227,6 +235,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
         progress={progress}
         snapshot={snapshot}
         redoing={redoing === beat.id}
+        restored={restored === beat.id}
         onRedo={() => setRedoing((open) => (open === beat.id ? null : beat.id))}
         onInsert={() => setInserting(beat.id)}
         onVideoFrom={() => setConfirming({ from: beat })}
@@ -247,9 +256,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       );
     }
   });
-  if (view.deleted && view.deleted.index > view.beats.length) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} />);
+  if (view.deleted && view.deleted.index > view.beats.length) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} />);
   return (
-    <section className="storyboard" data-testid="storyboard" data-scope={scope}>
+    <section className="storyboard" data-testid="storyboard" data-scope={scope} ref={board}>
       <div className="storyboard-head">
         <h3>{scope === "new" ? `${STORYBOARD_TITLE} for the new scene` : STORYBOARD_TITLE}</h3>
         <span className="field-note" data-testid="storyboard-count">
@@ -289,10 +298,15 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
             slot={redoSlot}
             snapshot={snapshot}
             instruction={redoSlot.takes.find((t) => t.active)?.instruction ?? redoBeat.text}
-            onCancel={() => setRedoing(null)}
+            onCancel={() => {
+              // W53: back to the card's Redo button (it stays on screen), where the form was opened.
+              board.current?.querySelector<HTMLButtonElement>(`[data-beat="${redoBeat.id}"] ${testId("beat-redo")}`)?.focus({ preventScroll: true });
+              setRedoing(null);
+            }}
             onDone={() => {
               setRedoing(null);
               onSent?.();
+              setSent((n) => n + 1); // W53: the form is gone (the card's Redo waits for the take): the next beat's box
             }}
           />
         </div>
@@ -341,11 +355,6 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
           </button>
         </div>
       )}
-      {anyDone && (
-        <p className="field-note" data-testid="storyboard-redo-note">
-          {view.redo_note}
-        </p>
-      )}
       {error && (
         <p className="field-error" data-testid="storyboard-error">
           {error}
@@ -388,13 +397,28 @@ function StartCard({ view, changed, busy, onUse }: { view: StoryboardView; chang
   );
 }
 
-function UndoCard({ view, busy, run, scope }: { view: StoryboardView; busy: boolean; run: Run; scope: StoryboardScope }) {
+function UndoCard({ view, busy, run, scope, onUndo }: { view: StoryboardView; busy: boolean; run: Run; scope: StoryboardScope; onUndo: (id: string) => void }) {
   const deleted = view.deleted;
+  const button = useRef<HTMLButtonElement>(null);
+  // W53: the deleted beat's Delete went away with it: Undo, in its place, takes the focus (no scroll).
+  useEffect(() => {
+    if (focusLost()) button.current?.focus({ preventScroll: true });
+  }, []);
   if (!deleted) return null;
   return (
     <li className="beat-card beat-undo" data-testid="beat-deleted">
       <p className="field-note">Beat {deleted.index} deleted.</p>
-      <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => restoreBeat(scope, deleted.id))} data-testid="beat-undo">
+      <button
+        type="button"
+        className="secondary small"
+        ref={button}
+        disabled={busy}
+        onClick={() => {
+          onUndo(deleted.id);
+          void run(() => restoreBeat(scope, deleted.id));
+        }}
+        data-testid="beat-undo"
+      >
         Undo
       </button>
     </li>
@@ -409,8 +433,14 @@ function Composer({ view, after, focus = 0, onConfirm, onCancel }: { view: Story
   const blocked = composerBlocked(view);
   const starts = after ? (after.keyframe ? { label: `beat ${after.index}'s end picture`, url: after.keyframe.url } : after.starts_from) : view.next_starts_from;
   const number = after ? after.index + 1 : view.beats.length + 1;
+  // The first time the box can be used (the panel opened, the new scene's starting picture set), and when the beats
+  // change while the focus is nowhere (an inserted beat's box closed): writing the next beat is the next action.
+  // W53: a Delete or an Undo keeps the focus on its own card.
+  const usable = useRef(false);
   useEffect(() => {
-    if (!blocked) box.current?.focus();
+    if (blocked || (usable.current && !focusLost())) return;
+    usable.current = true;
+    box.current?.focus();
   }, [blocked, view.beats.length]);
   // W47s: after Stop or Make the video (the control the user used is gone) the box takes the focus back, where it is on
   // the page (no scroll): writing the next beat is the next action.
@@ -483,12 +513,18 @@ interface BeatCardProps {
   progress: VideoProgress | null;
   snapshot: StateSnapshot | null;
   redoing: boolean;
+  restored: boolean; // W53: an Undo brought this beat back: its Delete takes the focus
   onRedo: () => void;
   onInsert: () => void;
   onVideoFrom: () => void;
 }
 
-function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, onRedo, onInsert, onVideoFrom }: BeatCardProps) {
+// W53: where the focus goes once a card's picture action is done (its button is gone while the picture is made).
+const AFTER_PICTURE = [testId("beat-retry"), testId("beat-make"), testId("beat-remake")];
+const EARLIER = testId("beat-history-earlier");
+const LATER = testId("beat-history-later");
+
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, restored, onRedo, onInsert, onVideoFrom }: BeatCardProps) {
   const can = beatActions(view.beats, i, scope, full);
   const slot = beat.state === "done" ? beatSlot(beat, snapshot?.takes) : null;
   const redoReason = slot ? redoBlocked(snapshot, slot) : null;
@@ -499,6 +535,10 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
   const [end, setEnd] = useState(beat.end?.text ?? "");
   const [more, setMore] = useState(false);
   const wordsBox = useRef<HTMLTextAreaElement>(null);
+  const { container, hold } = useFocusAfter<HTMLLIElement>();
+  useEffect(() => {
+    if (restored && focusLost()) hold([testId("beat-delete"), testId("beat-text")], true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const el = wordsBox.current;
     if (!editing || !el) return;
@@ -528,11 +568,13 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
   const step = (delta: -1 | 1) => {
     const at = beat.pictures.findIndex((p) => p.current);
     const target = beat.pictures[at + delta];
-    if (target) void run(() => patchBeat(scope, beat.id, { keyframe: target.id }));
+    if (!target) return;
+    hold(delta < 0 ? [EARLIER, LATER] : [LATER, EARLIER]); // the same arrow, or the other one at the end
+    void run(() => patchBeat(scope, beat.id, { keyframe: target.id }));
   };
   const current = beat.keyframe;
   return (
-    <li className={`beat-card beat-${beat.state}${pending ? " beat-making" : ""}`} data-testid="beat-card" data-beat={beat.id} data-state={beat.state} data-index={beat.index} data-picture={beat.picture?.state ?? ""}>
+    <li ref={container} tabIndex={-1} className={`beat-card beat-${beat.state}${pending ? " beat-making" : ""}`} data-testid="beat-card" data-beat={beat.id} data-state={beat.state} data-index={beat.index} data-picture={beat.picture?.state ?? ""}>
       <div className="beat-picture">
         {current ? (
           <img className="beat-thumb" src={current.url} alt={`Beat ${beat.index}'s end picture`} data-testid="beat-thumb" />
@@ -664,21 +706,58 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
       <div className="beat-actions">
         {line?.action === "remake" && can.picture && (
           <>
-            <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => picture(beat.id, null, true))} data-testid="beat-remake">
+            <button
+              type="button"
+              className="secondary small"
+              disabled={busy}
+              onClick={() => {
+                hold(AFTER_PICTURE);
+                void run(() => picture(beat.id, null, true));
+              }}
+              data-testid="beat-remake"
+            >
               Remake
             </button>
-            <button type="button" className="link" disabled={busy} onClick={() => run(() => patchBeat(scope, beat.id, { keep_picture: true }))} data-testid="beat-keep">
+            <button
+              type="button"
+              className="link"
+              disabled={busy}
+              onClick={() => {
+                hold(AFTER_PICTURE);
+                void run(() => patchBeat(scope, beat.id, { keep_picture: true }));
+              }}
+              data-testid="beat-keep"
+            >
               Keep it
             </button>
           </>
         )}
         {(line?.action === "make" || line?.action === "retry") && can.picture && beat.text.trim() && (
-          <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => picture(beat.id, null, line.action === "retry"))} data-testid="beat-make">
+          <button
+            type="button"
+            className="secondary small"
+            disabled={busy}
+            onClick={() => {
+              hold(AFTER_PICTURE);
+              void run(() => picture(beat.id, null, line.action === "retry"));
+            }}
+            data-testid="beat-make"
+          >
             {line.action === "retry" ? "Try again" : MAKE_PICTURE}
           </button>
         )}
         {current && can.picture && !pending && line?.action === undefined && (
-          <button type="button" className="secondary small" disabled={busy} onClick={() => run(() => picture(beat.id, null, true))} data-testid="beat-retry" title="Another end picture from the same Ends on (a new seed)">
+          <button
+            type="button"
+            className="secondary small"
+            disabled={busy}
+            onClick={() => {
+              hold(AFTER_PICTURE);
+              void run(() => picture(beat.id, null, true));
+            }}
+            data-testid="beat-retry"
+            title="Another end picture from the same Ends on (a new seed)"
+          >
             Try again
           </button>
         )}

@@ -209,7 +209,7 @@ class StoryboardMixin:
                 "start": start, "beats": beats, "max_beats": sb.MAX_BEATS,
                 "render_all": [board["beats"][i]["id"] for i in sb.renders_all(plain)],
                 "can_render": scene_ready or (scope == sb.NEW and start is not None and bool(beats)),
-                "sent": any(sb.is_sent(s) for s in plain), "redo_note": sb.NO_REDO_CASCADE,
+                "sent": any(sb.is_sent(s) for s in plain),
                 "suggest": self.director.suggests_movement,
                 # W44: where the next beat starts, a deleted beat to put back, the end pictures' maker, the estimate.
                 "next_starts_from": self._starts_from(scope, start, keyframes),

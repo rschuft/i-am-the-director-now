@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QueueEntry, QueueView } from "./api";
 import {
+  clearedCurrent,
   clearedText,
   countText,
   entryPart,
@@ -10,6 +11,7 @@ import {
   fullText,
   heldText,
   queueHasWork,
+  sceneMark,
   submittedNote,
 } from "./queueRules";
 
@@ -68,6 +70,24 @@ describe("the direction queue", () => {
     expect(freshCleared(view({ cleared }), 39)).toEqual(cleared);
     expect(freshCleared(view({ cleared }), 40)).toBeNull(); // shown or dismissed already
     expect(freshCleared(view({ cleared }), null)).toBeNull(); // before the page's first snapshot
+  });
+
+  it("drops the clear's notice once something waits again or the scene moves on (W53)", () => {
+    const cleared = { count: 2, reason: "stop", label: "Stop", revisions: [3, 4], seq: 57 };
+    const at = sceneMark(1, 2); // beat 1's segment was being made when Stop cleared the two waiting ones
+    expect(at).toBe("1|2");
+    expect(sceneMark(null, null)).toBe("|");
+    expect(clearedCurrent(cleared, view({ cleared }), null, at)).toBe(true); // just cleared: shown at once
+    expect(clearedCurrent(cleared, view({ cleared }), { seq: 57, scene: at }, at)).toBe(true); // nothing new yet
+    // The segment being made is published: the scene moved on, the notice goes.
+    expect(clearedCurrent(cleared, view({ cleared }), { seq: 57, scene: at }, sceneMark(1, 5))).toBe(false);
+    // Another scene.
+    expect(clearedCurrent(cleared, view({ cleared }), { seq: 57, scene: at }, sceneMark(2, null))).toBe(false);
+    // Directions wait again: "Cleared" is no longer true.
+    expect(clearedCurrent(cleared, view({ cleared, waiting: [entry(1)], count: 1 }), { seq: 57, scene: at }, at)).toBe(false);
+    // A newer clear is shown, whatever the scene did before it.
+    expect(clearedCurrent({ ...cleared, seq: 80 }, view(), { seq: 57, scene: at }, sceneMark(1, 9))).toBe(true);
+    expect(clearedCurrent(null, view(), null, at)).toBe(false);
   });
 
   it("acknowledges a direction with its place in line", () => {

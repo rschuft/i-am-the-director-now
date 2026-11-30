@@ -80,6 +80,30 @@ export function clearedText(cleared: QueueCleared | null | undefined): string | 
   return `Cleared ${plural(cleared.count, "waiting direction")} (${why}).`;
 }
 
+/** W53: when the page first showed a clear's notice: the clear's ``seq`` and the scene's place then (``sceneMark``). */
+export interface ClearShown {
+  seq: number;
+  scene: string;
+}
+
+/** The scene's place for the clear's notice: which scene, and the segment playing as its newest. */
+export function sceneMark(epoch: number | null | undefined, current: number | null | undefined): string {
+  return `${epoch ?? ""}|${current ?? ""}`;
+}
+
+/** W53: whether a clear's notice still says something current: nothing waits again since (it would no longer be true),
+ * and the scene has not moved on since the page first showed it (a segment made, another scene). */
+export function clearedCurrent(
+  cleared: QueueCleared | null,
+  view: QueueView | null | undefined,
+  shown: ClearShown | null,
+  scene: string,
+): boolean {
+  if (!cleared || queueHasWork(view)) return false;
+  if (!shown || shown.seq !== cleared.seq) return true; // just cleared: shown now
+  return shown.scene === scene;
+}
+
 /** A clear newer than the page's baseline (the clears this page has not shown or dismissed yet). */
 export function freshCleared(view: QueueView | null | undefined, seen: number | null): QueueCleared | null {
   const cleared = view?.cleared ?? null;

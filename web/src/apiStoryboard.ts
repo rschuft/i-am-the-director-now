@@ -89,7 +89,6 @@ export interface StoryboardView {
   render_all: string[];
   can_render: boolean;
   sent: boolean;
-  redo_note: string;
   suggest: boolean;
   queued?: number[];
   queue?: QueueView;
