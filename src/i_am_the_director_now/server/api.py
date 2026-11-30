@@ -64,8 +64,6 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          size choices with their measured action time.
 ``PUT /api/settings/prompts/{id}``  ``{"text": ...}``: save an edit (validated); it applies at
                          the next direction. ``POST .../{id}/restore``: back to the shipped default.
-``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look, persisted, applied
-                         from the next segment (no reload).
 ``GET /api/settings/models`` Settings > Models in use (the Owner's requests of 2026-11-24): every model
                          component's file or folder (relative to the clone), its source, loaded vs planned (the GPU
                          worker's report), refusal and fallback reasons, "move to" flags and the pickers.
@@ -221,7 +219,6 @@ from i_am_the_director_now.server.bodies import (
     StartDiscardBody,
     StorageCleanBody,
     TakeBody,
-    ToneHoldBody,
 )
 from i_am_the_director_now.server.events import HEARTBEAT_S
 from i_am_the_director_now.server.forms import (
@@ -269,7 +266,6 @@ from i_am_the_director_now.server.views import (
     scene_summary,
     split_view,
     start_summary,
-    tone_hold_view,
 )
 from i_am_the_director_now.settings import Settings
 

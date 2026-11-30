@@ -84,7 +84,6 @@ class RenderResult:
     peak_vram_reserved_bytes: int
     vram_allocated_after_bytes: int
     vram_reserved_after_bytes: int
-    tone: dict | None = None  # the tone hold's report (only for a request with ``tone_hold``)
     splice: dict | None = None  # the pinned tail's splice report (only for a request with ``tail``)
 
 

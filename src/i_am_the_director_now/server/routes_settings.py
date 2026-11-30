@@ -17,13 +17,11 @@ from i_am_the_director_now.server.bodies import (
     PromptBody,
     SegmentLengthBody,
     SplitBody,
-    ToneHoldBody,
 )
 from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json
 from i_am_the_director_now.server.views import (
     segment_length_view,
     split_view,
-    tone_hold_view,
 )
 from i_am_the_director_now.steering.prompt_loader import PromptRejected
 
@@ -83,21 +81,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "applies_to": "the next new scene",
             },
             "prompts_apply_to": "the next direction",
-            "tone_hold": tone_hold_view(rt),
             "split": split_view(rt),
             "segment_length": segment_length_view(rt),
         })  # fmt: skip
-
-    @app.put("/api/settings/tone-hold")
-    def put_tone_hold(body: ToneHoldBody) -> JSONResponse:
-        rt = runtime()
-        try:
-            view = rt.set_tone_hold(body.enabled)
-        except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "tone_hold": tone_hold_view(rt)}, 409)
-        except RuntimeError:
-            raise HTTPException(503, "the scene runtime is not running") from None
-        return _json({"tone_hold": view})
 
     @app.get("/api/settings/models")
     def get_models_in_use() -> JSONResponse:

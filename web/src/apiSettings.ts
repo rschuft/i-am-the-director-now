@@ -94,21 +94,10 @@ export interface PromptSetting {
   required: string[];
 }
 
-/** Hold opening look: each segment's overall brightness and colour held to the scene's look. */
-export interface ToneHold {
-  enabled: boolean; // the preference
-  default?: boolean;
-  applies_to?: string;
-  note?: string; // what the switch does in its current state
-  caveat?: string; // the measured limitation (T1)
-  direct_note?: string | null; // the direction hint with the director off (only while on)
-}
-
 export interface SettingsView {
   prompts: PromptSetting[];
   size: { next: Size; scene: Size | null; choices: Profile[]; applies_to: string };
   prompts_apply_to: string;
-  tone_hold?: ToneHold | null;
   split?: SplitSetting | null;
   segment_length?: SegmentLengthSetting | null;
 }
@@ -149,14 +138,6 @@ export function putSegmentLength(change: { longest_s?: number; predict?: boolean
   return call<{ segment_length: SegmentLengthSetting; split: SplitSetting | null }>("/api/settings/segment-length", {
     method: "PUT",
     body: JSON.stringify(change),
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> {
-  return call<{ tone_hold: ToneHold }>("/api/settings/tone-hold", {
-    method: "PUT",
-    body: JSON.stringify({ enabled }),
     headers: { "Content-Type": "application/json" },
   });
 }

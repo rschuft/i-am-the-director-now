@@ -343,8 +343,6 @@ class JobSpec:
     # The revision's user-supplied reference images (its effective set, slot order). They
     # ride in the worker request's optional ``references`` key and are not attached to the render.
     references: tuple[ReferenceImage, ...] = ()
-    # The scene's starting image (the normalized upload): the look the tone hold measures for an opening.
-    starting_image: UploadRef | None = None
     # A redo's new take of an existing segment (None: a new segment).
     redo: RedoSpec | None = None
     # The direction's end keyframe as the Owner approved it with the words (post-S13 W41; ``domain/keyframes.py``

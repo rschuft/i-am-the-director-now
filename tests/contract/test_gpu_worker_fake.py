@@ -235,20 +235,6 @@ def test_reference_images_cross_the_pipe_and_are_ignored(harness) -> None:
     assert "Zebulon" not in "\n".join(harness.client.log_tail())
 
 
-def test_a_tone_hold_crosses_the_pipe_and_its_report_comes_back(harness) -> None:
-    """Post-S13 T1: ``tone_hold`` reaches the worker as sent and ``complete`` carries the engine's report;
-    without the key, ``complete`` has no ``tone`` (the message it always was)."""
-    from i_am_the_director_now.media.tone import ToneStats
-
-    plain = harness.render(harness.request())
-    assert plain.tone is None
-    anchor = ToneStats(50.0, 1.0, 2.0, 20.0, 3.0, 4.0, 20.0, 50.0, 80.0)
-    done = harness.render(dataclasses.replace(harness.request(), tone_hold=protocol.ToneHold(anchor)))
-    sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
-    assert sent["tone_hold"] == {"anchor": anchor.to_json()}
-    assert done.tone == {"fake": True, "anchor": anchor.to_json()} and done.worker_pid == plain.worker_pid
-
-
 def test_a_reference_guide_crosses_the_pipe_and_its_image_is_checked(harness, tmp_path) -> None:
     reference = harness.media / "published" / "e0001-r000001-anchor" / "anchor.png"
     reference.parent.mkdir(parents=True, exist_ok=True)

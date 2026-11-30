@@ -3,7 +3,7 @@
 import { type PreparedUpload, prepareUpload, uploadLimits, type UploadLimits, type UploadUse } from "./uploadSizing";
 import { call } from "./apiCore";
 import type { QueueView } from "./apiScene";
-import type { GpuView, ToneHold } from "./apiSettings";
+import type { GpuView } from "./apiSettings";
 import type { ModelsOfferLike } from "./downloadRules";
 import type { KeyframesView, RevisionKeyframe } from "./apiKeyframes";
 
@@ -308,7 +308,6 @@ export interface StateSnapshot {
   epoch_status: "none" | "initializing" | "ready" | "failed";
   preview: PreviewView | null;
   references?: ReferencesView;
-  tone_hold?: ToneHold | null; // hold opening look (the direction hint reads it)
   split?: SplitSetting | null; // whether directions are split into parts
   queued_revisions?: number[]; // every waiting revision behind the pending one
   queue?: QueueView; // the waiting directions in order, the held one, the last clear

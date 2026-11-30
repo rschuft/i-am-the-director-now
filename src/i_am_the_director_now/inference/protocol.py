@@ -45,11 +45,8 @@ Post-S13 W37 removed the ``reference_sheet`` key (identity hold through the Ingr
 ``reference_adapter`` key (identity hold through the MSR reference adapter, the Owner: "Keep the usage of this app
 straight forward"): a request naming either is refused as an unknown key.
 
-With the optional ``tone_hold`` key (:class:`ToneHold`, hold opening look) the worker holds the
-published frames' global tone and colour to the scene's anchor look (``media/tone.py``: one global L* tone curve
-and a*/b* affine map per frame, weighted from 0 at the first frame to 1 at the last, bounded per segment), and
-its ``complete`` carries an optional ``tone`` report (the map and the statistics before and after). Absent: the
-frames are written as decoded, and the request and ``complete`` are the ones they always were, byte for byte.
+W49 also removed the ``tone_hold`` key (hold opening look) and ``complete``'s ``tone`` report: a request or a
+``complete`` naming either is refused as an unknown key.
 
 With an optional last conditioning item (the end-frame hold, H1; since post-S13 W41 the direction's end keyframe)
 a render is also guided toward the direction's end picture: ``guide`` at the render's last pixel frame
@@ -88,7 +85,6 @@ from i_am_the_director_now.domain.references import MAX_LABEL_CHARS as MAX_REFER
 from i_am_the_director_now.domain.references import MAX_REFERENCES
 from i_am_the_director_now.domain.references import ROLES as REFERENCE_ROLES
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.media.tone import ToneStats
 
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 64 * 1024
@@ -298,32 +294,6 @@ class ReferenceInput:
 
 
 @dataclass(frozen=True)
-class ToneHold:
-    """Hold the render's published frames to the scene's anchor look (``media/tone.py``)."""
-
-    anchor: ToneStats
-
-    KEYS: ClassVar[tuple[str, ...]] = ("anchor",)
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.anchor, ToneStats):
-            raise ProtocolError("tone_hold anchor must be ToneStats")
-
-    def to_json(self) -> dict[str, Any]:
-        return {"anchor": self.anchor.to_json()}
-
-    @classmethod
-    def from_json(cls, data: Any) -> ToneHold:
-        if not isinstance(data, dict):
-            raise ProtocolError("tone_hold must be an object")
-        _exact_keys(data, cls.KEYS, "tone_hold")
-        try:
-            return cls(ToneStats.from_json(data["anchor"]))
-        except ValueError as exc:
-            raise ProtocolError(f"tone_hold anchor: {exc}") from None
-
-
-@dataclass(frozen=True)
 class MotionPrefix:
     """The previous action's last frames before its anchor (video extend, ``recipe.MOTION_PREFIX_*``).
 
@@ -454,8 +424,6 @@ class RenderRequest:
     prefix: MotionPrefix | None = None  # continuation only: the motion prefix (video extend)
     # The scene's reference images (slot order); None: the key is absent.
     references: tuple[ReferenceInput, ...] | None = None
-    # Hold the published frames to the scene's anchor look; None: the key is absent.
-    tone_hold: ToneHold | None = None
     # A body redo's pinned end (the old take's last frames, guided and then kept); None: absent.
     tail: PinnedTail | None = None
     type: str = field(default="render", init=False)
@@ -466,7 +434,7 @@ class RenderRequest:
     )  # fmt: skip
     # Absent means no prefix / no references: a request without them is exactly the protocol-1 request it
     # always was.
-    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "tone_hold", "tail")
+    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "tail")
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -515,8 +483,6 @@ class RenderRequest:
             if sum(1 for r in refs if r.role == "background") > 1:
                 raise ProtocolError("at most one reference is a background")
             object.__setattr__(self, "references", refs)
-        if self.tone_hold is not None and not isinstance(self.tone_hold, ToneHold):
-            raise ProtocolError("tone_hold must be a ToneHold")
         if self.tail is not None:
             if not isinstance(self.tail, PinnedTail):
                 raise ProtocolError("tail must be a PinnedTail")
@@ -601,8 +567,6 @@ class RenderRequest:
             data["prefix"] = self.prefix.to_json()
         if self.references is not None:
             data["references"] = [r.to_json() for r in self.references]
-        if self.tone_hold is not None:
-            data["tone_hold"] = self.tone_hold.to_json()
         if self.tail is not None:
             data["tail"] = self.tail.to_json()
         return data
@@ -620,13 +584,10 @@ class RenderRequest:
             if not isinstance(data["references"], list):
                 raise ProtocolError("references must be a list when present")
             references = tuple(ReferenceInput.from_json(item) for item in data["references"])
-        if "tone_hold" in data and data["tone_hold"] is None:
-            raise ProtocolError("tone_hold must be an object when present")
         if "tail" in data and data["tail"] is None:
             raise ProtocolError("tail must be an object when present")
         return cls(
             tail=PinnedTail.from_json(data["tail"]) if "tail" in data else None,
-            tone_hold=ToneHold.from_json(data["tone_hold"]) if "tone_hold" in data else None,
             references=references,
             prefix=MotionPrefix.from_json(data["prefix"]) if "prefix" in data else None,
             job_id=_job_id(data["job_id"]),
@@ -924,8 +885,6 @@ class Complete:
     load_count: int
     cuda_init_count: int
     jobs_completed: int
-    # What the tone hold did (only for a request with ``tone_hold``); None: the key is absent.
-    tone: dict[str, Any] | None = None
     # How a pinned-tail render was spliced (only for a request with ``tail``); None: the key is absent.
     splice: dict[str, Any] | None = None
     type: str = field(default="complete", init=False)
@@ -943,17 +902,13 @@ class Complete:
         for key in self.KEYS[1:]:
             data[key] = getattr(self, key)
         data["timings"] = dict(self.timings)
-        if self.tone is not None:
-            data["tone"] = self.tone
         if self.splice is not None:
             data["splice"] = self.splice
         return data
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Complete:
-        _exact_keys(data, cls.KEYS, "complete", optional=("tone", "splice"))
-        if "tone" in data and not isinstance(data["tone"], dict):
-            raise ProtocolError("tone must be an object when present")
+        _exact_keys(data, cls.KEYS, "complete", optional=("splice",))
         if "splice" in data and not isinstance(data["splice"], dict):
             raise ProtocolError("splice must be an object when present")
         timings = data["timings"]
@@ -986,7 +941,6 @@ class Complete:
             load_count=_int(data, "load_count", low=0),
             cuda_init_count=_int(data, "cuda_init_count", low=0),
             jobs_completed=_int(data, "jobs_completed", low=1),
-            tone=data.get("tone"),
             splice=data.get("splice"),
         )
 

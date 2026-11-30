@@ -24,7 +24,7 @@ pytestmark = player.pytestmark
 edge = player.edge
 clips = player.clips
 expect = player.expect
-TABS = ("general", "identity", "models", "prompts", "storage")
+TABS = ("general", "models", "prompts", "storage")
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -54,7 +54,7 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         # The roles, the default tab and its sections.
         tablist = page.get_by_role("tablist", name="Settings")
         expect(tablist.get_by_role("tab")).to_have_count(len(TABS))
-        expect(tablist.get_by_role("tab")).to_have_text(["General", "Identity and look", "Models", "Prompts", "Storage"])
+        expect(tablist.get_by_role("tab")).to_have_text(["General", "Models", "Prompts", "Storage"])
         _selected(page, "general")
         panel = page.get_by_role("tabpanel")
         expect(panel).to_have_attribute("aria-labelledby", "settings-tab-general")
@@ -65,8 +65,8 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         # The keyboard: arrows move selection and focus, wrapping; Home and End.
         page.get_by_test_id("settings-tab-general").focus()
         page.keyboard.press("ArrowRight")
-        _selected(page, "identity")
-        expect(page.get_by_test_id("settings-tab-identity")).to_be_focused()
+        _selected(page, "models")
+        expect(page.get_by_test_id("settings-tab-models")).to_be_focused()
         expect(page.get_by_test_id("settings-tab-general")).to_have_attribute("tabindex", "-1")  # one tab stop
         page.keyboard.press("End")
         _selected(page, "storage")
@@ -81,7 +81,6 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         page.keyboard.press("Home")
         _selected(page, "general")
         page.keyboard.press("ArrowRight")
-        page.keyboard.press("ArrowRight")
         _selected(page, "models")
         page.get_by_test_id("settings-close").click()
 
@@ -93,11 +92,11 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         page.get_by_test_id("settings-close").click()
 
         # A deep link on load lands on its tab; Close clears it (a reload does not open Settings again).
-        page.goto(app.base + "/#settings/identity")
+        page.goto(app.base + "/#settings/prompts")
         expect(page.get_by_test_id("settings")).to_be_visible()
-        _selected(page, "identity")
-        expect(page.get_by_test_id("settings-tone-hold")).to_be_visible()
-        player._shot(page, "tabs-02-deep-link-identity")
+        _selected(page, "prompts")
+        expect(page.get_by_test_id("settings-prompts")).to_be_visible()
+        player._shot(page, "tabs-02-deep-link-prompts")
         page.get_by_test_id("settings-close").click()
         expect(page.get_by_test_id("settings")).to_have_count(0)
         assert page.evaluate("location.hash") == ""

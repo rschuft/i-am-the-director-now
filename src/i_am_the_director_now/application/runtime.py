@@ -54,18 +54,12 @@ this is safe: a transaction renders, validates and publishes with one bundle, th
 switch runs between transactions (the client's job lock; never two workers), and a continuation is conditioned on
 published media (the anchor and the motion prefix), never on worker state.
 
-Hold opening look: a server-side preference (``preferences`` key ``tone_hold``, default
-``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``application/tone_hold.py``:
-the scene's anchor look, from the upload or the latest requested lighting change, tracked whether the switch is
-on or off) is recorded under ``recipe_json["tone_hold"]``; with the switch on, the request carries the anchor
-look in its optional ``tone_hold`` key and the worker's report is recorded as ``applied``. A direction the director
-marks ``lighting_requested`` is not held and re-anchors the look. Off: the request is exactly what it was.
+Hold opening look (T1, the tone hold) was removed in W49 with identity hold: no render is held to a look.
 
 The cast: ``cast`` is the launch's :class:`~..cast.library.CastLibrary` (actors, photos, boxes,
 crops, captions drafted by the director in the background). :meth:`SceneRuntime.add_actor_reference` (and
 ``submit_seed(actors=...)``) fills a subject slot from an actor: its primary crop normalized into the managed uploads,
-the actor's name as the label, its crops as the slot's views (verified by SHA-256 at each render; a view whose crop
-changed or is gone is left out) and its LoRA bound through the I6 binding when this
+the actor's name as the label, its crops as the slot's views (recorded with each revision) and its LoRA bound through the I6 binding when this
 launch loaded it. Without actors nothing differs from before.
 
 Keyframe directions (post-S13 W41, ``application/runtime_keyframes.py``; they supersede the end-frame hold, H1): a

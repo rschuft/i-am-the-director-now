@@ -11,7 +11,6 @@ from typing import Any
 
 import i_am_the_director_now.application.runtime_support as support
 import i_am_the_director_now.application.scene_model as scene_models
-import i_am_the_director_now.application.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
 from i_am_the_director_now.application.runtime_bundles import GpuSelection
 from i_am_the_director_now.application.runtime_directions import DirectionsMixin
@@ -215,8 +214,6 @@ class SceneRuntime(
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
         stored_preferences = self.store.load_preferences()
-        stored = stored_preferences.get(tones.PREFERENCE_KEY)  # hold opening look
-        self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
         stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # split directions into parts
         self._split = stored if isinstance(stored, bool) else SPLIT_DEFAULT
         # W38: the segment length settings (a stored value outside the choices reads as the default).

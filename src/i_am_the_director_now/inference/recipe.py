@@ -255,21 +255,6 @@ def redo_tail_frame_indices(render_frames: int, prefix_frames: int | None) -> tu
         raise ValueError(f"a {render_frames}-frame render has no room for the {REDO_TAIL_FRAMES}-frame pinned tail")
     return tuple(range(first, first + REDO_TAIL_FRAMES))
 
-# --- Hold opening look ----------------------------------------------------------------------
-# A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the
-# upload, or of the last frame of the latest segment that carried out a requested lighting change); the worker maps
-# each published frame by one global tone curve on L* (through the 5/50/95 % quantiles) and one affine map on a*
-# and b* (mean and deviation), weighted smoothly from 0 (first frame) to 1 (last frame), that brings the segment's
-# last TONE_HOLD_TAIL_FRAMES toward the anchor look within the bounds below.
-# Basis: docs/build-provenance.md "Hold opening look".
-TONE_HOLD_MEASURE_BLOCK = 8  # statistics on the frame averaged over 8x8 pixel blocks (global, no detail)
-TONE_HOLD_QUANTILES = (0.05, 0.50, 0.95)  # the L* tone curve's knots: shadows, mid-tones, highlights
-TONE_HOLD_TAIL_FRAMES = 24  # the segment's last 1 s defines the correction at full weight
-TONE_HOLD_MAX_SHIFT_L = 6.0  # no L* knot moves by more than this per segment
-TONE_HOLD_MAX_SLOPE = 1.5  # the L* curve's slope (contrast) stays within 1/1.5 .. 1.5
-TONE_HOLD_MAX_SHIFT_AB = 4.0  # a*, b* means move by at most this per segment
-TONE_HOLD_MAX_SCALE_AB = 1.25  # a*, b* deviations (colourfulness) change by at most x1.25 (or /1.25) per segment
-
 # Weight policy: BF16 checkpoint, upstream fp8-cast on load (transformer block linears).
 QUANTIZATION = "fp8-cast"
 # Upstream OffloadMode value: "cpu" is the prescribed 32 GiB mode (dependency-pins.json

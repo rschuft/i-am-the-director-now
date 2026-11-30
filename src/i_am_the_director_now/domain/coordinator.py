@@ -520,7 +520,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
             job_seed(job_id, prompt), rec.gpu_bundle_id, rec.profile, reference, reference_note, rec.ref_images,
-            self._preview, rec.redo_spec, rec.keyframe,
+            rec.redo_spec, rec.keyframe,
         )  # fmt: skip
 
     # -- scheduling --------------------------------------------------------------------

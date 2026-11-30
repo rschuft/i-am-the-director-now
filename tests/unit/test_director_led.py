@@ -261,7 +261,7 @@ def test_the_users_words_never_change_what_the_application_does_with_a_reply(pro
         AnchorRef("a", png, 1), words, _context(), prompts.current().sha256)  # fmt: skip
     assert (result.prompt, result.appearance, result.appearance_origin, result.changes) == (
         PROMPT, description(), "kept", ())  # fmt: skip
-    assert result.original_text == words and not result.lighting_requested
+    assert result.original_text == words
 
 
 def test_the_guidance_says_what_the_gates_enforced() -> None:

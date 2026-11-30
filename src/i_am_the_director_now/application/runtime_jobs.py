@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.application.tone_hold as tones
 from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.application.runtime_support import (
     LENGTH_LONGEST,
@@ -57,7 +56,6 @@ from i_am_the_director_now.inference.protocol import (
     Progress,
     ReferenceInput,
     RenderRequest,
-    ToneHold,
 )
 from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.media.reference import choose_reference
@@ -337,11 +335,6 @@ class JobsMixin:
             if sent:
                 common["references"] = sent
             recipe_rec: dict[str, Any] = {"reference_mode": "none"}
-            # Hold opening look (the key only with the switch on; the plan is recorded either way).
-            looks = self._tone_plan(job, image)
-            if looks.anchor is not None:
-                common["tone_hold"] = ToneHold(looks.anchor)
-            recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
             # W41: the direction's end keyframe guides the render's last frame (copied into the job's folder first).
             # Recorded only for a direction that has one.
             end_still, keyframe_rec = self._keyframe_plan(job)
@@ -415,8 +408,6 @@ class JobsMixin:
             self._rendered_generation = self._worker_generation()  # this worker's models are loaded now
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
-            if complete.tone is not None:
-                recipe_rec[tones.RECORD_KEY]["applied"] = complete.tone
             if complete.splice is not None and "redo" in recipe_rec:
                 recipe_rec["redo"]["splice"] = complete.splice
             if switched is not None:  # recorded only when the worker switched bundles for this render

@@ -165,11 +165,6 @@ def keyframe_record_view(record: SessionRecord) -> dict[str, Any] | None:
     return record_view(record.keyframe, None)
 
 
-def tone_hold_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's hold-opening-look switch."""
-    return rt.tone_hold_view()
-
-
 def split_view(rt: Any) -> dict[str, Any] | None:
     """The runtime's "Split directions into parts" setting."""
     return rt.split_view()

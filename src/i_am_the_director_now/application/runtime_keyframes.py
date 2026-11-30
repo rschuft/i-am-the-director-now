@@ -732,8 +732,7 @@ class KeyframesMixin:
                        job_seed(job_id, job.prompt), bundle,
                        snap.profile if not opening else type(snap.profile)(job.width, job.height, snap.profile.fps,
                                                                            snap.profile.frames),
-                       None if as_opening else snap.reference_anchor, None, images,
-                       None if opening else snap.preview)  # fmt: skip
+                       None if as_opening else snap.reference_anchor, None, images)  # fmt: skip
 
     def _run_keyframe_preview(self, job: _KeyframeJob) -> None:
         from i_am_the_director_now.media.reference import choose_reference

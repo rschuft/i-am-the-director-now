@@ -138,33 +138,6 @@ def _shot(page, name: str) -> None:
     player._shot(page, name)
 
 
-def _switch_settled(page, test_id: str, on: bool) -> None:
-    """Wait until the switch's knob and track transitions have finished, then check what they show.
-
-    A screenshot taken right after the click catches the 0.15 s transition at its start (the knob still left
-    on the off-colour track while the label already says "on"); this waits for the switch's own animations to
-    end and asserts the settled state: knob moved right on the accent track when on, left on the line track when off.
-    """
-    switch = page.get_by_test_id(test_id)
-    page.wait_for_function("el => el.getAnimations({ subtree: true }).length === 0", arg=switch.element_handle(),
-                           timeout=TIMEOUT * 1000)  # fmt: skip
-    look = switch.evaluate(
-        """el => {
-            const css = (sel, prop) => getComputedStyle(el.querySelector(sel)).getPropertyValue(prop);
-            const root = getComputedStyle(document.documentElement);
-            return {thumb: css('.switch-thumb', 'transform'), track: css('.switch-track', 'background-color'),
-                    accent: root.getPropertyValue('--accent').trim(), line: root.getPropertyValue('--line').trim()};
-        }"""
-    )
-    hex_to_rgb = lambda h: "rgb({}, {}, {})".format(*(int(h[i : i + 2], 16) for i in (1, 3, 5)))  # noqa: E731
-    if on:
-        assert look["thumb"] == "matrix(1, 0, 0, 1, 14, 0)", look
-        assert look["track"] == hex_to_rgb(look["accent"]), look
-    else:
-        assert look["thumb"] in ("none", "matrix(1, 0, 0, 1, 0, 0)"), look
-        assert look["track"] == hex_to_rgb(look["line"]), look
-
-
 def _label(page) -> str:
     return page.get_by_test_id("progress-label").inner_text()
 
@@ -341,58 +314,4 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
             _shot(page, f"d-ui-12-settings-{width}x{height}")
             page.keyboard.press("Escape")
             expect(page.get_by_test_id("settings")).to_have_count(0)
-        page.close()
-
-
-def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) -> None:
-    """Post-S13 T1: the Settings switch (saved on the server, applied to the next render's request) and the hint
-    under the direction bar while the director is off and the hold is on."""
-    from i_am_the_director_now.application import tone_hold as tones
-
-    with App(tmp_path, clips) as app:
-        page = edge.new_page()
-        page.set_viewport_size({"width": 1280, "height": 800})
-        page.goto(app.base + "/")
-        player._upload(page)
-        app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
-        page.get_by_test_id("settings-open").click()
-        page.get_by_test_id("settings-tab-identity").click()
-        section, switch = page.get_by_test_id("settings-tone-hold"), page.get_by_test_id("tone-hold-switch")
-        expect(section).to_contain_text("Hold opening look")
-        expect(switch).to_have_attribute("aria-checked", "true" if tones.DEFAULT else "false")
-        if tones.DEFAULT:  # start from off, so the switch is seen turning on
-            switch.click()
-            expect(switch).to_have_attribute("aria-checked", "false")
-        expect(page.get_by_test_id("tone-hold-note")).to_have_text(tones.NOTE_OFF)
-        switch.click()
-        expect(switch).to_have_attribute("aria-checked", "true")
-        expect(page.get_by_test_id("tone-hold-note")).to_have_text(tones.NOTE_ON)
-        expect(page.get_by_test_id("tone-hold-caveat")).to_have_text(tones.CAVEAT)  # the measured limitation
-        assert app.runtime.tone_hold_view()["enabled"] is True
-        assert app.runtime.store.load_preferences()[tones.PREFERENCE_KEY] is True
-        _switch_settled(page, "tone-hold-switch", on=True)  # post-S13 R1: the knob and track show "on" once settled
-        _shot(page, "t1-01-settings-hold-opening-look-on")
-        page.get_by_test_id("settings-close").click()
-
-        # Director on: no hint; the next render carries the anchor look (the upload's statistics).
-        expect(page.get_by_test_id("tone-hold-hint")).to_have_count(0)
-        player._direct(page, "she smiles")
-        smiled = app.record(lambda r: r.instruction == "she smiles")
-        app.published(smiled.revision)
-        sent = [r for r in app.renderer.worker_requests if r["mode"] == "continuation"][-1]
-        assert set(sent["tone_hold"]["anchor"]) == {"L", "a", "b", "sL", "sa", "sb", "L05", "L50", "L95"}
-        done = app.runtime.wait_for_revision(smiled.revision, TIMEOUT)
-        assert done.recipe["tone_hold"]["action"] == "hold" and done.recipe["tone_hold"]["applied"]["fake"] is True
-
-        # Director off: the hint says a typed lighting change is held back.
-        page.get_by_test_id("director-switch").click()
-        expect(page.get_by_test_id("tone-hold-hint")).to_have_text(tones.DIRECT_NOTE)
-        _shot(page, "t1-03-direct-mode-tone-hint")
-        # Switched off in Settings: the hint goes (the page refreshes its state).
-        page.get_by_test_id("settings-open").click()
-        page.get_by_test_id("tone-hold-switch").click()
-        expect(page.get_by_test_id("tone-hold-switch")).to_have_attribute("aria-checked", "false")
-        page.get_by_test_id("settings-close").click()
-        expect(page.get_by_test_id("tone-hold-hint")).to_have_count(0)
-        page.get_by_test_id("director-switch").click()
         page.close()

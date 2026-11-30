@@ -1,12 +1,12 @@
 // The Settings window: the render size for the next new scene, the segment length (W38: the longest segment and
-// predicting the length, from the next segment), hold opening look, the models in use with their pickers and the editable
-// built-in prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the
-// conceptual groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Identity and look, Models,
-// Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab;
+// predicting the length, from the next segment), the models in use with their pickers and the editable built-in
+// prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the conceptual
+// groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Models, Prompts, Storage (W49 removed
+// Identity and look with identity hold and the hold opening look); the last tab is remembered in this browser and "#settings/<tab>" links open a tab;
 // the Models tab has a sub-tab per model group ("#settings/models/<group>" links open one; ModelsInUse.tsx), and the
 // Storage tab one per kind of file ("#settings/storage/<tab>"; Storage.tsx), where every scene is deleted too.
-// Everything is read and written through the local API; a prompt edit applies at the next direction,
-// hold opening look at the next segment, a size at the next new scene.
+// Everything is read and written through the local API; a prompt edit applies at the next direction, a size at the
+// next new scene.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -16,7 +16,6 @@ import {
   putPrompt,
   putSegmentLength,
   putSplitDirections,
-  putToneHold,
   restorePrompt,
   type Profile,
   type PromptSetting,
@@ -25,14 +24,12 @@ import {
   type SplitSetting,
   type StateSnapshot,
   type StorageReport,
-  type ToneHold,
 } from "./api";
 import { StoragePanel } from "./Storage";
 import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } from "./settingsTabs";
 import { ModelsInUseSection } from "./ModelsInUse";
 import { segmentLengthNote, splitNote } from "./partRules";
 import { outdatedNote, promptState, restoreTitle } from "./promptRules";
-import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 import { fetchHub, type HubStatus } from "./apiDownloads";
 import { HubSection } from "./HubSignIn";
 import { putTips } from "./apiStoryboard";
@@ -51,7 +48,6 @@ function sizeLabel(p: { width: number; height: number }): string {
 interface SettingsDialogProps {
   snapshot: StateSnapshot | null;
   onClose: () => void;
-  onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
   tab?: SettingsTab | null; // a deep link's tab (null: the tab this viewer last opened)
   place?: string | null; // a deep link's place inside its tab (the Models tab: a model group's id; Storage: a sub-tab)
   onCleaned?: (report: StorageReport) => void; // a Storage clean-up ran (the page follows a deleted history or cast)
@@ -65,7 +61,7 @@ function browserStorage(): Storage | null {
   }
 }
 
-export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null, place = null, onCleaned }: SettingsDialogProps) {
+export function SettingsDialog({ snapshot, onClose, tab: linked = null, place = null, onCleaned }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   // W16c: the Hugging Face sign-in (General): signed in or not, Sign in / Sign out. Never the token.
   const [hub, setHub] = useState<HubStatus | null>(null);
@@ -178,19 +174,6 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
               )}
               <HubSection status={hub} onChanged={setHub} />
               <TipsSection />
-            </>
-          )}
-          {settings && tab === "identity" && (
-            <>
-              {settings.tone_hold && (
-                <ToneHoldSection
-                  hold={settings.tone_hold}
-                  onChanged={(hold) => {
-                    setSettings({ ...settings, tone_hold: hold });
-                    onToneHold?.();
-                  }}
-                />
-              )}
             </>
           )}
           {tab === "models" && (
@@ -441,52 +424,6 @@ function SplitSection({ split, onChanged }: { split: SplitSetting; onChanged: (s
       </button>
       <p className="field-note" data-testid="split-note">
         {splitNote(split)} From the next direction; with the director off, a direction is always one segment.
-      </p>
-      {error && <p className="field-error">{error}</p>}
-    </section>
-  );
-}
-
-function ToneHoldSection({ hold, onChanged }: { hold: ToneHold; onChanged: (h: ToneHold) => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const on = hold.enabled;
-
-  const toggle = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await putToneHold(!on);
-      onChanged(result.tone_hold);
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <section className="settings-section" data-testid="settings-tone-hold">
-      <h3>Hold opening look</h3>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={on}
-        disabled={saving}
-        className={`director-switch ${on ? "on" : "off"}`}
-        data-testid="tone-hold-switch"
-        onClick={() => void toggle()}
-      >
-        <span className="switch-track" aria-hidden="true">
-          <span className="switch-thumb" />
-        </span>
-        <span className="switch-label">Hold opening look {on ? "on" : "off"}</span>
-      </button>
-      <p className="field-note" data-testid="tone-hold-note">
-        {toneHoldNote(hold)}
-      </p>
-      <p className="field-note" data-testid="tone-hold-caveat">
-        {toneHoldCaveat(hold)}
       </p>
       {error && <p className="field-error">{error}</p>}
     </section>

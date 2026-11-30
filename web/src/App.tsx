@@ -89,7 +89,6 @@ import { refreshCastActors } from "./castStore";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { loadPageRules } from "./pageRules";
 import { setProblem, triggerHint } from "./referenceRules";
-import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 import { SeedFrame } from "./SeedFrame";
 import { placeFromHash, tabFromHash, type SettingsTab } from "./settingsTabs";
@@ -413,7 +412,6 @@ export function App() {
           tab={settingsTab}
           place={settingsPlace}
           onClose={closeSettings}
-          onToneHold={() => dispatch({ type: "resync" })}
           onCleaned={onCleaned}
         />
       )}
@@ -924,8 +922,6 @@ function DirectionBar({
   const showNote = note !== null && (note.error || noteRecord === undefined || OPEN_STATUSES.has(noteRecord.status));
   // With the director off nothing is added to the typed text; the bound triggers are shown instead.
   const hint = enabled && !directorOn ? triggerHint(model.snapshot?.references?.slots ?? []) : null;
-  // With the director off, the tone hold holds a typed lighting change back (no re-anchor).
-  const toneHint = enabled && !directorOn ? toneDirectHint(model.snapshot?.tone_hold) : null;
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -1062,11 +1058,6 @@ function DirectionBar({
       {hint && (
         <p className="field-note direction-hint" data-testid="trigger-hint">
           {hint}
-        </p>
-      )}
-      {toneHint && (
-        <p className="field-note direction-hint" data-testid="tone-hold-hint">
-          {toneHint}
         </p>
       )}
       {sceneModelNotice(model.snapshot?.scene_model) && (

@@ -410,7 +410,6 @@ class Worker:
                 load_count=e.load_count,
                 cuda_init_count=e.cuda_init_count,
                 jobs_completed=self.jobs_completed,
-                tone=result.tone,
                 splice=result.splice,
             )
         )

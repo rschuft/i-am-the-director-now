@@ -15,14 +15,13 @@ import {
 // The Settings window's tabs (the Owner's request of 2026-11-24).
 describe("the Settings tabs", () => {
   it("group every section once, in plain words", () => {
-    expect(SETTINGS_TABS.map((t) => t.label)).toEqual(["General", "Identity and look", "Models", "Prompts", "Storage"]);
+    expect(SETTINGS_TABS.map((t) => t.label)).toEqual(["General", "Models", "Prompts", "Storage"]);
     const sections = SETTINGS_TABS.flatMap((t) => t.sections);
     expect(new Set(sections).size).toBe(sections.length);
     expect(sections).toEqual([
       "Render size",
       "Segment length",
       "Parts of a direction",
-      "Hold opening look",
       "Models in use",
       "Prompts",
       "Actors & LoRAs",
@@ -55,7 +54,7 @@ describe("the Settings tabs", () => {
   });
 
   it("move with the arrow keys, Home and End, wrapping round", () => {
-    expect(nextTab("general", "ArrowRight")).toBe("identity");
+    expect(nextTab("general", "ArrowRight")).toBe("models");
     expect(nextTab("general", "ArrowLeft")).toBe("storage");
     expect(nextTab("storage", "ArrowRight")).toBe("general");
     expect(nextTab("models", "ArrowDown")).toBe("prompts");
@@ -65,7 +64,8 @@ describe("the Settings tabs", () => {
   });
 
   it("open from a deep link and name places by their tab", () => {
-    expect(tabFromHash("#settings/identity")).toBe("identity");
+    expect(tabFromHash("#settings/prompts")).toBe("prompts");
+    expect(tabFromHash("#settings/identity")).toBe(""); // W49: the Identity and look tab is gone: Settings opens
     expect(tabFromHash("#settings")).toBe("");
     expect(tabFromHash("#settings/unknown")).toBe("");
     expect(tabFromHash("#scene")).toBeNull();
@@ -83,7 +83,7 @@ describe("the Settings tabs", () => {
     expect(placeFromHash("#settings/models/%E0%A4%A")).toBe("%E0%A4%A"); // not decodable: as written
     expect(settingsHash("models", "director")).toBe("#settings/models/director");
     expect(placeFromHash(settingsHash("models", "a b"))).toBe("a b");
-    expect(settingsPath("identity", "Hold opening look")).toBe("Settings → Identity and look → Hold opening look");
+    expect(settingsPath("general", "Segment length")).toBe("Settings → General → Segment length");
     expect(settingsPath("models")).toBe("Settings → Models");
   });
 });

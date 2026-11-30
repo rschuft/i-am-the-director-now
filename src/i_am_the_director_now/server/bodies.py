@@ -186,11 +186,6 @@ class PreferencesPatch(BaseModel):
     fps: int | None = None
 
 
-class ToneHoldBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: StrictBool
-
-
 class SplitBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool

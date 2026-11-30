@@ -130,11 +130,11 @@ def test_a_scene_without_a_description_yet_asks_for_it_even_when_nothing_changes
         description(), "observed", 1, ())  # fmt: skip
 
 
-def test_a_light_change_is_requested_by_the_second_reply_for_the_tone_hold(prompts, png) -> None:  # noqa: F811
+def test_a_light_change_is_requested_by_the_second_reply(prompts, png) -> None:  # noqa: F811
     dim = "A dim cafe with a round wooden table in blue evening light."
     transport = FakeTransport(_prompt_only(PROMPT, "light"), scenes=[description(place=dim)])
     result = _direct(transport, prompts, png, "the lights dim to evening")
-    assert result.lighting_requested and result.changes == ("light",)
+    assert result.changes == ("light",)
     assert (result.appearance, result.appearance_origin) == (description(place=dim), "requested")
 
 
@@ -160,7 +160,7 @@ def test_a_failed_description_request_fails_the_direction_plainly(prompts, png, 
     result = _direct(transport, prompts, png)
     assert not result.enhanced and result.diagnostic == ENHANCEMENT_FAILED
     assert result.failure_reason == ("timeout" if len(scenes) == 1 else "guard: reply_form: no People line")
-    assert result.prompt == HELPERS and result.changes == () and not result.lighting_requested
+    assert result.prompt == HELPERS and result.changes == ()
     assert (result.appearance, result.appearance_origin, result.appearance_people) == (description(), "kept", 1)
 
 

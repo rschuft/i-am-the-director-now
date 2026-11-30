@@ -3,7 +3,7 @@
 // remembered tab (this browser), the arrow keys, and the deep links ("#settings/<tab>") other texts point to. Since
 // a link can also name a place inside a tab ("#settings/models/<group>": a model group's sub-tab).
 
-export type SettingsTab = "general" | "identity" | "models" | "prompts" | "storage";
+export type SettingsTab = "general" | "models" | "prompts" | "storage";
 
 export interface SettingsTabInfo {
   id: SettingsTab;
@@ -13,7 +13,6 @@ export interface SettingsTabInfo {
 
 export const SETTINGS_TABS: SettingsTabInfo[] = [
   { id: "general", label: "General", sections: ["Render size", "Segment length", "Parts of a direction"] },
-  { id: "identity", label: "Identity and look", sections: ["Hold opening look"] },
   { id: "models", label: "Models", sections: ["Models in use"] },
   { id: "prompts", label: "Prompts", sections: ["Prompts"] },
   { id: "storage", label: "Storage", sections: ["Actors & LoRAs", "Scenes & history", "Logs", "Caches & leftovers"] },
@@ -86,7 +85,7 @@ export function settingsHash(tab: SettingsTab, place?: string): string {
   return place ? `${HASH_PREFIX}/${tab}/${encodeURIComponent(place)}` : `${HASH_PREFIX}/${tab}`;
 }
 
-/** How texts elsewhere name a place in Settings: "Settings → Identity and look → Identity hold". */
+/** How texts elsewhere name a place in Settings: "Settings → General → Segment length". */
 export function settingsPath(tab: SettingsTab, section?: string): string {
   return ["Settings", tabLabel(tab), ...(section ? [section] : [])].join(" → ");
 }

@@ -143,7 +143,7 @@ def test_continuation_message_order_and_payload(prompts, png) -> None:
     assert result.prompt == PROMPT  # the director's prompt as written: nothing prepended or appended
     # Its reply changes nothing: the scene keeps its description exactly (the reply's restatement is not stored).
     assert (result.appearance, result.appearance_origin, result.appearance_failure) == (APPEARANCE, "kept", None)
-    assert result.changes == () and not result.lighting_requested
+    assert result.changes == ()
     src = result.source
     assert (src.image_role, src.anchor_id, src.anchor_revision, src.epoch, src.context_revision) == (
         "anchor", "anchor_0041", 41, 3, 7,

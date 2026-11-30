@@ -40,9 +40,8 @@ request gets it as context. A description that a direction changes (its ``Change
 ``requested`` by that revision and becomes the scene's state; a continuation whose reply changes nothing keeps the
 scene's description exactly (``kept``: no second request, no rewording drifts into the state), as does a failed
 direction; the first description the director writes (an opening's, from its observed one, or a scene's without one)
-is ``observed``. The changes also tell the identity
-hold (a requested change renders without the scene's reference frame) and the tone hold (a requested light change
-re-anchors the look).
+is ``observed``. The changes also decide whether a continuation keeps the scene's reference frame (a requested
+change renders without it).
 
 The Cast. When the user supplied reference images, each is described through the same appearance request (one image
 per call, once per reference; the description is cached by the image's SHA-256, its role, the request revision and the
@@ -256,9 +255,6 @@ class DirectorResult:
     # image's description SHA-256 by image SHA-256.
     appearance_references: str | None = None
     reference_descriptions: dict[str, str] | None = None
-    # The director's reply says this direction changes the light (a requested change of the scene's look: the tone
-    # hold takes the look it produces as the scene's new anchor look). Never for an opening.
-    lighting_requested: bool = False
     # How many people the scene description counts (None: unknown: a scene from before W1 on fallback).
     appearance_people: int | None = None
     # What the director's reply says this direction changes (CHANGE_KINDS, in that order; empty: nothing or a failure).
@@ -1540,7 +1536,6 @@ class Director:
             appearance_prompt_sha256=described.prompt_sha256 or cast.prompt_sha256,
             appearance_references=cast.fingerprint if appearance else None,
             reference_descriptions=found or None,
-            lighting_requested=mode == MODE_CONTINUATION and "light" in changes,
             appearance_people=people if appearance else None,
             changes=changes,
         )
