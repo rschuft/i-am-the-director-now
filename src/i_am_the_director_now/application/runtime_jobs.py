@@ -343,7 +343,8 @@ class JobsMixin:
             if room is not None:
                 recipe_rec["gpu_room"] = room
             # W56: a worker that will fill the video model's weights first must find them room in the computer's
-            # memory (refused in plain words otherwise, before the length prediction starts filling).
+            # memory (refused in plain words otherwise, before the length prediction starts filling); W57: the check
+            # also chooses whether that worker keeps all its parts or runs lean.
             memory = self._check_video_memory(job.gpu_bundle_id, "this render")
             if memory is not None:
                 recipe_rec["host_memory"] = memory
@@ -401,6 +402,9 @@ class JobsMixin:
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s,
                                             on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
             self._rendered_generation = self._worker_generation()  # this worker's models are loaded now
+            retention = or_cannot(self.renderer.retention, None)
+            if retention is not None:  # W57: how the worker that rendered it keeps its weights (full or lean)
+                recipe_rec["retention"] = retention
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
             if complete.splice is not None and "redo" in recipe_rec:

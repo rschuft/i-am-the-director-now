@@ -377,12 +377,16 @@ class GpuOwner:
         with its LoRAs' run-time factors) plus the floor is compared with the RAM available and the commit left now;
         a worker serving another bundle that has rendered is stopped before the new one fills (the GPU client's switch),
         so its retained weights count as available. Short: :class:`~i_am_the_director_now.host_memory.HostMemoryError`
-        (plain words) is raised and nothing starts. Returns the check's record (None: no fill ahead, or a renderer that
+        (plain words) is raised and nothing starts. W57 (ADR 0028): the check also chooses how the worker keeps its
+        weights (``host_memory.video_retention``: full on a computer large enough for the app's whole budget when the
+        full need fits now, else lean, whose smaller need is then the one checked) and tells the renderer
+        (``use_retention``) before anything fills. Returns the check's record (None: no fill ahead, or a renderer that
         cannot say what it serves)."""
         from i_am_the_director_now import host_memory
 
+        renderer = self._host.renderer
         try:
-            serving = self._host.renderer.serving()
+            serving = renderer.serving()
         except Unsupported:
             return None
         loaded = self._host.worker_loaded()
@@ -391,20 +395,68 @@ class GpuOwner:
         mode, extra = self._host.video_mode(bundle_id)
         credit = 0.0
         if serving is not None and serving != bundle_id and loaded:
-            credit = host_memory.VIDEO_RETAINED_GIB[self._host.video_mode(serving)[0]]
+            running = or_cannot(renderer.retention, None) or host_memory.FULL
+            credit = host_memory.retained_gib(self._host.video_mode(serving)[0], running)
         memory = self._host.host_memory()
-        refused = host_memory.video_shortfall(memory, mode, credit_gib=credit, extra_gib=extra)
-        need = host_memory.video_need(mode, extra)
-        row: dict[str, Any] = {"what": what, "mode": mode, "need_ram_gib": need.ram_gib,
+        retention = host_memory.video_retention(memory, mode, credit_gib=credit, extra_gib=extra)
+        refused = host_memory.video_shortfall(memory, mode, credit_gib=credit, extra_gib=extra, retention=retention)
+        need = host_memory.video_need(mode, extra, retention)
+        row: dict[str, Any] = {"what": what, "mode": mode, "retention": retention, "need_ram_gib": need.ram_gib,
                                "need_commit_gib": need.commit_gib, "credit_gib": credit,
+                               "total_gib": None if memory is None else round(memory.total_gib, 2),
                                "avail_gib": None if memory is None else round(memory.avail_gib, 2),
                                "commit_avail_gib": None if memory is None else round(memory.commit_avail_gib, 2),
                                "loaded": "refused" if refused else "checked"}  # fmt: skip
-        _startup_log.info("video model memory check before %s (%s): RAM %s GiB available, %s needed; commit %s GiB left, "
-                          "%s needed (%s GiB from the running worker's stop): %s", what, mode, row["avail_gib"],
-                          need.ram_gib, row["commit_avail_gib"], need.commit_gib, credit, row["loaded"])  # fmt: skip
+        _startup_log.info("video model memory check before %s (%s, %s): RAM %s GiB of %s available, %s needed; commit %s "
+                          "GiB left, %s needed (%s GiB from the running worker's stop): %s", what, mode, retention,
+                          row["avail_gib"], row["total_gib"], need.ram_gib, row["commit_avail_gib"], need.commit_gib,
+                          credit, row["loaded"])  # fmt: skip
         if refused is not None:
             raise refused
+        try:
+            released = renderer.use_retention(retention)
+        except Unsupported:
+            released = None
+        except Exception as exc:  # noqa: BLE001 - the client stopped that worker: the render starts a lean one
+            released = {"failed": clip_error(f"{type(exc).__name__}: {exc}"), "stopped": True}
+        if released is not None:  # a started worker that had not rendered yet: it held nothing to drop
+            row["released"] = released
+        return row
+
+    def release_parts(self, short_gib: float | None, what: str) -> dict[str, Any] | None:
+        """W57 (ADR 0028), the release before a stop: work that needs host RAM (the image model's load) is
+        ``short_gib`` short while a full worker serves. When dropping its optional parts gives that back
+        (``host_memory.VIDEO_PARTS_GIB`` of its mode covers the shortfall), the worker drops them and keeps serving,
+        lean until it is restarted (no cold reload for the next render). Returns the release's record; None when it
+        does not apply (no shortfall in host RAM, no worker that rendered, a lean one already, not enough), and the
+        caller then stops the worker as before (the W18 rule). A release that fails stops the worker itself."""
+        from i_am_the_director_now import host_memory
+
+        if short_gib is None:
+            return None
+        renderer = self._host.renderer
+        serving = or_cannot(renderer.serving, None)
+        if serving is None or not self._host.worker_loaded():
+            return None
+        if or_cannot(renderer.retention, None) != host_memory.FULL:
+            return None
+        parts = host_memory.VIDEO_PARTS_GIB[self._host.video_mode(serving)[0]]
+        if short_gib > parts:
+            _startup_log.info("%s is %.1f GiB short; the video worker's optional parts give back %.1f: it stops",
+                              what, short_gib, parts)  # fmt: skip
+            return None
+        started = self._clock()
+        row: dict[str, Any] = {"what": what, "short_gib": round(short_gib, 2), "parts_gib": parts}
+        try:
+            row.update(renderer.use_retention(host_memory.LEAN) or {})
+        except Unsupported:
+            return None
+        except Exception as exc:  # noqa: BLE001 - the client stopped the worker: its memory went back that way
+            or_cannot(renderer.stop, None)
+            row.update(failed=clip_error(f"{type(exc).__name__}: {exc}"), stopped=True)
+        row["wall_ms"] = round((self._clock() - started) * 1000.0, 1)
+        _startup_log.info("%s is %.1f GiB short: the video worker released its optional parts instead of stopping (%s)",
+                          what, short_gib, row)  # fmt: skip
         return row
 
     def hand_over(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:

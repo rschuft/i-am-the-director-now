@@ -364,17 +364,27 @@ def test_disk_counts_the_models_still_to_download(tmp_path) -> None:
 
 def test_ram_warns_below_what_the_app_reaches_at_its_peak(tmp_path) -> None:
     """W56: the threshold is the measured table's (the app's peak beside Windows, the floor kept free), and the
-    warning says what the video model holds and what the app does with too little."""
+    warning says what the video model holds and what the app does with too little. W57: between the lean threshold and
+    that, the warning says the video model runs the slower lean way and what it costs (the table's figures)."""
     from i_am_the_director_now import host_memory
 
     ctx = _ctx(_clone(tmp_path))
-    assert host_memory.RAM_RECOMMENDED_GIB == 52.1
+    assert host_memory.RAM_RECOMMENDED_GIB == 52.1 and host_memory.RAM_LEAN_GIB == 43.6
     owner = doctor.check_ram(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 100.6))
     assert owner.status == OK and owner.detail == "61.6 GiB total, 40.0 GiB available"
+    mid = doctor.check_ram(ctx, lambda: host_memory.Memory(47.6, 36.0, 15.0, 80.0))
+    assert mid.status == WARN and mid.detail == (
+        "47.6 GiB total, 36.0 GiB available; below the 52 GB the app needs to keep the whole video model in memory, so "
+        "it runs the video model the slower lean way: about 8.5 GB of its weights are read again from disk when they "
+        "are used (about 1 s more per segment, about 6 s when its words are new)")  # fmt: skip
+    assert mid.fix == "add memory (at least 52 GB in all) for the full speed"
     small = doctor.check_ram(ctx, lambda: host_memory.Memory(31.7, 20.0, 12.0, 47.7))
     assert small.status == WARN
-    assert "the app needs about 52 GB: the video model keeps 27 GB of weights in memory once loaded" in small.detail
+    assert ("the app needs about 44 GB even with the video model run the slower lean way: it keeps 18 GB of weights in "
+            "memory once loaded and reaches about 24 GB") in small.detail  # fmt: skip
     assert "does not load the video model and says so" in small.fix
+    assert "lean way" in doctor.check_ram(ctx, lambda: host_memory.Memory(43.6, 30.0, 12.0, 70.0)).detail
+    assert "even with" in doctor.check_ram(ctx, lambda: host_memory.Memory(43.5, 30.0, 12.0, 70.0)).detail
     assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.0, 30.0, 12.0, 70.0)).status == WARN
     assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.2, 30.0, 12.0, 70.0)).status == OK
     assert doctor.check_ram(ctx, lambda: None).status == WARN

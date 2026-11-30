@@ -242,6 +242,56 @@ def test_an_edit_runs_whole_or_offloaded_beside_the_worker_or_after_it_stops(tmp
     assert rt.faults == []
 
 
+SHORT_A_LOT = {**SHORT_RAM, "host_short": {"avail_gib": 10.0, "need_gib": 24.6}}  # 14.6 GiB short: more than the parts
+
+
+@pytest.mark.parametrize("results, retention, releases, stops", [
+    ([SHORT_RAM, OFFLOADED], "full", 1, 0),  # W57: 5.74 GiB short, the parts give back 8.49: released, not stopped
+    ([SHORT_RAM, SHORT_RAM, OFFLOADED], "full", 1, 1),  # still short after the release: the worker stops as before
+    ([SHORT_A_LOT, OFFLOADED], "full", 0, 1),  # more than the parts give back: stopped at once
+    ([SHORT_RAM, OFFLOADED], "lean", 0, 1),  # a lean worker has nothing more to give
+])  # fmt: skip
+def test_a_full_worker_releases_its_parts_for_the_image_model_instead_of_stopping(tmp_path, results, retention,
+                                                                                   releases, stops) -> None:  # fmt: skip
+    """W57 (ADR 0028): host RAM short for the image model by no more than the worker's optional parts: the worker
+    releases them and keeps serving (the next segment needs no cold reload); the edit's draft records what happened."""
+    (tmp_path / "klein").mkdir()
+    klein = KleinRig(tmp_path / "klein")
+    klein.card = 16.0
+    rig = KeyframeRig(tmp_path / "rig", stills_=klein.maker)
+    rig.start()
+    try:
+        rt = rig.runtime
+        _scene(rig)
+        calls: list[str] = []
+        kept = {"retention": retention}
+
+        def use_retention(wanted: str) -> dict | None:
+            calls.append(f"use_retention {wanted}")
+            if wanted == "lean" and kept["retention"] == "full":
+                kept["retention"] = "lean"
+                return {"freed_gib": 8.49, "retained_gib": 18.11, "ms": 1000.0}
+            return None
+
+        rig.renderer.serving = lambda: "ltx@x"  # a worker runs (it rendered: no generation to tell otherwise)
+        rig.renderer.retention = lambda: kept["retention"]
+        rig.renderer.use_retention = use_retention
+        rig.renderer.stop = lambda: calls.append("stop")
+        for result in results:
+            klein.results.put(result)
+        job = rt.start_keyframe_edit("last", "she stands up")
+        done = rt.wait_keyframe_job(job["id"], TIMEOUT)
+        assert done["state"] == "done", done
+        assert calls.count("use_retention lean") == releases and calls.count("stop") == stops, calls
+        worker = done["result"]["made"]["video_worker"]
+        if releases:
+            assert worker["released"]["short_gib"] == 5.74 and worker["released"]["freed_gib"] == 8.49
+        assert worker.get("stopped", False) is bool(stops)
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
 # --- residency at the GPU hand-off ---------------------------------------------------------------------------------
 
 

@@ -687,6 +687,26 @@ class CancelRequest:
         return cls(_job_id(data["job_id"]))
 
 
+@dataclass(frozen=True)
+class ReleasePartsRequest:
+    """W57 (ADR 0028): drop the optional parts' page-locked weights - the embeddings processor, the video encoder, the
+    spatial upscaler, the video and audio decoders - and run lean until the worker exits (``recipe.RETENTION_LEAN``: they
+    are read from their checkpoints when a render uses them; the output is the same). Sent between requests only, when
+    the computer's memory is needed elsewhere (the image model's load) and dropping them gives enough back: the worker
+    keeps serving instead of being stopped. Answered :class:`PartsReleased`. A message of its own: render requests are
+    byte for byte what they were before."""
+
+    type: str = field(default="release_parts", init=False)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "release_parts"}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> ReleasePartsRequest:
+        _exact_keys(data, ("protocol", "type"), "release_parts")
+        return cls()
+
+
 # --- worker -> server --------------------------------------------------------------------
 
 
@@ -924,13 +944,41 @@ class ErrorMessage:
         )
 
 
-ServerMessage = RenderRequest | LengthRequest | ShutdownRequest | CancelRequest
-WorkerMessage = Ready | Progress | Complete | LengthResult | ErrorMessage
+@dataclass(frozen=True)
+class PartsReleased:
+    """The answer to :class:`ReleasePartsRequest` (``type`` ``parts_released``): the host bytes of page-locked weights
+    dropped (0 when the worker already ran lean), those still retained (the transformer's), and the time it took."""
+
+    freed_bytes: int
+    retained_bytes: int
+    ms: float
+    type: str = field(default="parts_released", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = ("protocol", "type", "freed_bytes", "retained_bytes", "ms")
+
+    def __post_init__(self) -> None:
+        _int({"freed_bytes": self.freed_bytes}, "freed_bytes", low=0)
+        _int({"retained_bytes": self.retained_bytes}, "retained_bytes", low=0)
+        _float({"ms": self.ms}, "ms")
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "parts_released", "freed_bytes": self.freed_bytes,
+                "retained_bytes": self.retained_bytes, "ms": self.ms}  # fmt: skip
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> PartsReleased:
+        _exact_keys(data, cls.KEYS, "parts_released")
+        return cls(_int(data, "freed_bytes", low=0), _int(data, "retained_bytes", low=0), _float(data, "ms"))
+
+
+ServerMessage = RenderRequest | LengthRequest | ShutdownRequest | CancelRequest | ReleasePartsRequest
+WorkerMessage = Ready | Progress | Complete | LengthResult | ErrorMessage | PartsReleased
 
 _SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "length": LengthRequest, "shutdown": ShutdownRequest,
-                                 "cancel": CancelRequest}  # fmt: skip
+                                 "cancel": CancelRequest, "release_parts": ReleasePartsRequest}  # fmt: skip
 _WORKER_TYPES: dict[str, Any] = {"ready": Ready, "progress": Progress, "complete": Complete,
-                                 "length_result": LengthResult, "error": ErrorMessage}  # fmt: skip
+                                 "length_result": LengthResult, "error": ErrorMessage,
+                                 "parts_released": PartsReleased}  # fmt: skip
 
 
 # --- framing -----------------------------------------------------------------------------

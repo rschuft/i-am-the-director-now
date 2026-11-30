@@ -32,7 +32,10 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   non-streamed units from the same entries (``state_loader.py:139-148``) after one
   checkpoint read (``:149-152``). So only the first job reads the transformer, embeddings
   processor, VAEs and upscaler; every job whose prompt is not in the prompt-encoding cache
-  re-reads the text encoder (measured trade-off, ``recipe.RETENTION``).
+  re-reads the text encoder (measured trade-off, ``recipe.RETENTION``). Lean (W57, ``recipe.RETENTION_LEAN``, chosen by
+  the app from the computer's memory): :class:`RetainOnlyCheckpoint` keeps only the transformer's units, so the
+  embeddings processor, the video encoder, the upscaler and the decoders are read from their checkpoints at each use;
+  :meth:`LtxAdapter.release_parts` turns a full worker lean between requests (:func:`release_optional_parts`).
 * Windows compatibility shim: upstream ``host_bytes`` (``ltx_core/loader/buffers.py:15-30``)
   page-locks buffers >= 2 MiB via ``mmap.mmap(-1, n, flags=MAP_PRIVATE | MAP_ANONYMOUS)``;
   those constants do not exist on Windows. :func:`install_windows_host_bytes_shim`
@@ -194,14 +197,72 @@ class RetainAllButCheckpoint:
         return self.inner.placement(spec)
 
 
-def _retention_registry(text_encoder_path: str | Path) -> ModelRegistry:
+@dataclass(frozen=True)
+class RetainOnlyCheckpoint:
+    """Upstream ``PlacementPolicy`` of the lean retention (W57, ``recipe.RETENTION_LEAN``): ``inner`` only for the units
+    read from ``kept`` alone (the transformer's), no retention for every other unit (the embeddings processor, which also
+    reads the text encoder's file, the video encoder, the spatial upscaler, the video and audio decoders, the text
+    encoder). Upstream then fills those from their checkpoints straight onto the GPU at each use
+    (``StateLoader.load_unit``) and keeps nothing of them in host RAM."""
+
+    inner: RetentionPolicy
+    kept: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kept", Path(self.kept).resolve())
+
+    def placement(self, spec: UnitSpec | PatchedUnitSpec) -> Placement:
+        clean = spec.clean if isinstance(spec, PatchedUnitSpec) else spec
+        paths = clean.load_mapping.paths
+        if len(paths) == 1 and Path(paths[0]).resolve() == self.kept:
+            return self.inner.placement(spec)
+        return NO_RETENTION
+
+
+def _pinned_policy() -> RetentionPolicy:
+    return RetentionPolicy(active=Placement(torch.device("cpu"), pin_memory=True))
+
+
+def _lean_policy(transformer_path: str | Path) -> RetainOnlyCheckpoint:
+    return RetainOnlyCheckpoint(_pinned_policy(), Path(transformer_path))
+
+
+def _retention_registry(text_encoder_path: str | Path, transformer_path: str | Path | None = None, *,
+                        lean: bool = False) -> ModelRegistry:  # fmt: skip
     if recipe.OFFLOAD_MODE == "cpu":
         # RAM streaming: keep every active (patched) unit page-locked in host RAM across builds,
-        # except the text encoder, which is disk-streamed per job (recipe.RETENTION).
-        pinned = RetentionPolicy(active=Placement(torch.device("cpu"), pin_memory=True))
-        return ModelRegistry(placement_policy=RetainAllButCheckpoint(pinned, Path(text_encoder_path)))
+        # except the text encoder, which is disk-streamed per job (recipe.RETENTION); lean (W57): only the
+        # transformer's units (recipe.RETENTION_LEAN).
+        if lean:
+            if transformer_path is None:
+                raise ValueError("the lean retention keeps the transformer's units: its path is needed")
+            return ModelRegistry(placement_policy=_lean_policy(transformer_path))
+        return ModelRegistry(placement_policy=RetainAllButCheckpoint(_pinned_policy(), Path(text_encoder_path)))
     # Alternative recipe ("none"): whole blocks built on the GPU per call, clean units kept pageable.
     return ModelRegistry(placement_policy=RetentionPolicy(clean=Placement(torch.device("cpu"), pin_memory=False)))
+
+
+def release_optional_parts(registry: ModelRegistry, transformer_path: str | Path) -> int:
+    """W57: make ``registry`` lean from now on (its placement policy, which every builder resolves at each build:
+    upstream ``SimpleBuilder.resolved_placement_policy``) and drop every retained state the lean policy would not keep;
+    returns the host bytes of the dropped states. Their page-locked memory goes back once nothing else holds them (the
+    blocks build per call and hold nothing between renders; the caller collects)."""
+    policy = _lean_policy(transformer_path)
+    registry.placement_policy = policy
+    with registry._lock:  # upstream-private (as the telemetry's read): the registry has no public listing of its states
+        dropped = [key for key, entry in registry._states.items() if policy.placement(entry.spec).device is None]
+    freed = 0
+    seen: set[int] = set()
+    for key in dropped:
+        entry = registry.pop_state(key)
+        if entry is None or entry.placement.device is None or entry.placement.device.type != "cpu":
+            continue
+        for tensor in [entry.buffer] if entry.buffer is not None else list(entry.tensors.values()):
+            storage = tensor.untyped_storage()
+            if storage.data_ptr() not in seen:
+                seen.add(storage.data_ptr())
+                freed += storage.nbytes()
+    return freed
 
 
 # --- Windows compatibility shim for upstream host_bytes ----------------------------------
@@ -1046,6 +1107,9 @@ class LtxAdapter:
         self.load_count = 1
         self.cuda_init_count = 1
         self.load_ms = 0.0
+        # W57: whether only the transformer's units stay page-locked (``recipe.RETENTION_LEAN``), and its file.
+        self.lean = False
+        self.transformer_path: Path | None = None
         # The official duration head (upstream DurationHead on the device), its identity, or why none.
         self.duration_head: Any = None
         self.duration_head_id: str | None = None
@@ -1063,11 +1127,12 @@ class LtxAdapter:
         p.audio_decoder = _Timed(p.audio_decoder, "decode", current)
 
     @classmethod
-    def load(cls, bundle: Any, duration_head: Any = None) -> LtxAdapter:
+    def load(cls, bundle: Any, duration_head: Any = None, *, lean: bool = False) -> LtxAdapter:
         """Initialize CUDA once and build the official pipeline from the verified bundle files.
 
         ``duration_head``: the verified duration head (``models.duration_head.HeadState``), or ``None``.
-        It is built here with upstream's own loader, beside the pipeline (never part of it, nor of the bundle id)."""
+        It is built here with upstream's own loader, beside the pipeline (never part of it, nor of the bundle id).
+        ``lean`` (W57): only the transformer's units are kept page-locked (``recipe.RETENTION_LEAN``)."""
         started = time.perf_counter()
         if not torch.cuda.is_available():
             raise StartupFailure("CUDA is not available to the GPU worker", code="CUDA_UNAVAILABLE")
@@ -1099,7 +1164,8 @@ class LtxAdapter:
             "building DistilledPipeline on %s (%s, %.1f GiB): quantization=%s offload=%s text-encoder offload=%s "
             "retention=%s",
             info.name, info.capability, info.total_vram_bytes / 2**30,
-            recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.TEXT_ENCODER_OFFLOAD_MODE, recipe.RETENTION,
+            recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.TEXT_ENCODER_OFFLOAD_MODE,
+            recipe.RETENTION_LEAN if lean else recipe.RETENTION,
         )  # fmt: skip
         # A weights-only text-encoder override reads the default's Gemma configuration and packed
         # tokenizer/processor assets (PromptEncoder reads them as the pipeline is built, so this comes first).
@@ -1108,7 +1174,7 @@ class LtxAdapter:
         for weights, assets in sources.items():
             log.info("text encoder %s: %s (Gemma configuration and tokenizer read from %s)", weights.name, ASSETS_NOTE,
                      assets.name)  # fmt: skip
-        registry = _retention_registry(files[TEXT_ENCODER])
+        registry = _retention_registry(files[TEXT_ENCODER], files[TRANSFORMER], lean=lean)
         loras = tuple(getattr(bundle, "loras", ()))
         # Overrides in another weight format (models/weight_formats.py) are read directly: a decode
         # stage goes in front of every builder reading such a file; default files keep today's stages.
@@ -1164,6 +1230,8 @@ class LtxAdapter:
         for builder, stage in changed.items():
             log.info("decode stage %s prepended to %s", stage, builder)
         adapter = cls(pipeline, device, info, bundle.bundle_id, registry)
+        adapter.lean = lean and recipe.OFFLOAD_MODE == "cpu"
+        adapter.transformer_path = Path(files[TRANSFORMER])
         adapter.attach_duration_head(duration_head, device, pipeline.dtype)
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
@@ -1196,6 +1264,24 @@ class LtxAdapter:
             self.duration_head = None
             self.duration_head_note = "the duration head could not be loaded (the GPU worker log has the details)"
             log.exception("duration head not usable")
+
+    def release_parts(self) -> tuple[int, int]:
+        """W57: drop the optional parts' page-locked weights (the embeddings processor, the video encoder, the spatial
+        upscaler, the video and audio decoders) and run lean from now on (:func:`release_optional_parts`); the next
+        render reads them from their checkpoints when it uses them. Returns the host bytes dropped and those still
+        retained (the transformer's). Called between requests only (the worker serves one at a time)."""
+        before = time.perf_counter()
+        freed = 0
+        if self.registry is not None and self.transformer_path is not None and recipe.OFFLOAD_MODE == "cpu":
+            freed = release_optional_parts(self.registry, self.transformer_path)
+        self.lean = True
+        gc.collect()
+        torch.cuda.empty_cache()
+        pinned, _ = _retained_bytes(self.registry)
+        log.info("optional parts released (%s): %.2f GiB of page-locked weights dropped in %.0f ms; mem: %s",
+                 recipe.RETENTION_LEAN, freed / _GiB, (time.perf_counter() - before) * 1000.0,
+                 memory_line(self._torch_device, self.registry))  # fmt: skip
+        return freed, pinned
 
     def refresh_duration_head(self, find: Callable[[], Any]) -> None:
         """W16: a worker that started without the duration head picks it up once it is installed (the app downloaded

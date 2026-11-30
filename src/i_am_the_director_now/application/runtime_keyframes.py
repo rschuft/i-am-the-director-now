@@ -114,6 +114,8 @@ class _KeyframeJob:
     approximate: bool = False  # W42: an image-to-video preview from a keyframe, not from the real start
     from_label: str | None = None
     stopped: bool = False  # W47s: a new starting picture replaced the scene it is for (it ends as REPLACED)
+    # W57: what the edit did to the video worker to make room (released its optional parts, or stopped it); None: nothing
+    video_worker: dict[str, Any] | None = None
     started: float = field(default_factory=time.time)
     timings: dict[str, float] = field(default_factory=dict)
 
@@ -576,11 +578,29 @@ class KeyframesMixin:
                 # refused, the worker keeps serving (``StillUnavailable.worker_stop_helps``).
                 if exc.code != MEMORY or not exc.worker_stop_helps or or_cannot(self.renderer.serving, None) is None:
                     raise
-                try:
-                    self.renderer.stop()
-                except Unsupported:
-                    raise exc from None  # a renderer that cannot stop its worker: the edit fails as it did
-                made = self.stills.make(still, keep_resident=True)
+                # W57 (ADR 0028): host RAM short by no more than the worker's optional parts give back: the worker
+                # releases them and keeps serving, lean (the next render needs no cold reload). Otherwise, or when the
+                # load is still short after it, the worker stops as before.
+                released = self._gpu.release_parts(exc.host_short_gib, "the image model's load")
+                made = None
+                if released is not None and not released.get("stopped"):
+                    worker = {"released": released}
+                    try:
+                        made = self.stills.make(still, keep_resident=True)
+                    except StillUnavailable as again:
+                        if again.code != MEMORY or not again.worker_stop_helps:
+                            raise
+                        worker["still_short"] = again.figures
+                else:
+                    worker = {"stopped": True, **({"release_failed": released} if released else {})}
+                if made is None:
+                    try:
+                        self.renderer.stop()
+                    except Unsupported:
+                        raise exc from None  # a renderer that cannot stop its worker: the edit fails as it did
+                    worker["stopped"] = True
+                    made = self.stills.make(still, keep_resident=True)
+                job.video_worker = worker
             job.timings["edit_ms"] = self._elapsed(started)
             if job.stopped:  # W47s: its scene was replaced while klein made it: the picture goes with the work folder
                 self._end_keyframe_job(job, FAILED, REPLACED)
@@ -592,7 +612,7 @@ class KeyframesMixin:
             result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, {
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
-                "load_s": made.load_s})  # fmt: skip
+                "load_s": made.load_s, **({"video_worker": job.video_worker} if job.video_worker else {})})  # fmt: skip
             with self._lock:  # W47s: made, or stopped by a scene start meanwhile (one or the other, never both)
                 if not job.stopped:
                     job.result = result

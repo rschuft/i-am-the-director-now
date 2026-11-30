@@ -14,6 +14,10 @@ reports ``bundle_missing`` with an actionable message instead of failing the app
 The client starts a worker only when a job needs one (or the runtime asks after a crash); the
 worker loads no model ahead of a request (post-S13 W18: W1's warm-up is gone), so the first render of a worker
 generation fills its models and reports that as its ``loading`` phase.
+
+W57 (ADR 0028): the app chooses per worker start whether the worker keeps its optional parts page-locked (full, as
+before) or not (lean: ``recipe.LEAN_ENV`` in the worker's environment), and can turn a running full worker lean between
+jobs (``release_parts``) instead of stopping it (:meth:`GpuWorkerClient.use_retention`).
 """
 
 from __future__ import annotations
@@ -31,17 +35,19 @@ from pathlib import Path
 from typing import IO, Any
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
-from i_am_the_director_now.host_memory import FILL_FAILED
-from i_am_the_director_now.inference import protocol
+from i_am_the_director_now.host_memory import FILL_FAILED, FULL, LEAN, RETENTIONS
+from i_am_the_director_now.inference import protocol, recipe
 from i_am_the_director_now.inference.protocol import (
     CancelRequest,
     Complete,
     ErrorMessage,
     LengthRequest,
     LengthResult,
+    PartsReleased,
     Progress,
     ProtocolError,
     Ready,
+    ReleasePartsRequest,
     RenderRequest,
     ShutdownRequest,
 )
@@ -51,6 +57,7 @@ WORKER_MODULE = "i_am_the_director_now.inference.worker"
 _QUEUE_LIMIT = 256
 _CANCELS_KEPT = 16  # W47: cancelled job ids kept (a render of one is refused)
 _DRAIN_S = 10.0  # bound on reading a dead worker's remaining stderr
+RELEASE_TIMEOUT_S = 120.0  # W57: a ceiling on the worker's answer to ``release_parts`` (not an estimate)
 
 log = logging.getLogger("i_am_the_director_now.gpu_worker_client")
 _EOF = object()
@@ -254,6 +261,10 @@ class GpuWorkerClient:
         # few; a render of one is refused before its request is sent).
         self._rendering: str | None = None
         self._cancels: dict[str, None] = {}
+        # W57: the retention the next worker start uses (FULL: the worker's environment exactly as before; LEAN:
+        # ``recipe.LEAN_ENV``), and the running worker's (set at its start; LEAN after it released its parts).
+        self._retention_next = FULL
+        self._retention_now = FULL
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -337,6 +348,9 @@ class GpuWorkerClient:
                 self._state, self._message = "starting", f"starting GPU worker generation {generation}"
                 env = worker_environment(self.cfg)
                 env.update(dict(self._variants.get(bundle_id, ())))
+                retention = self._retention_next
+                if retention == LEAN:  # W57: only then; a full start's environment is what it always was
+                    env[recipe.LEAN_ENV] = "1"
                 child = self._spawn(
                     build_worker_args(self.cfg, generation, bundle_id),
                     env=env,
@@ -358,6 +372,7 @@ class GpuWorkerClient:
                 if self._child is not child:  # stop() reaped it between ready and here
                     raise WorkerUnavailable("GPU worker stopped during startup")
                 self._generation, self._ready = generation, ready
+                self._retention_now = retention
                 self._state, self._message = "ready", "GPU worker ready" + (" (FAKE pipeline)" if ready.fake else "")
             return ready
 
@@ -445,6 +460,57 @@ class GpuWorkerClient:
     def log_tail(self) -> list[str]:
         child = self._child
         return child.output.lines() if child is not None else []
+
+    # -- retention (W57) ---------------------------------------------------------------
+
+    def retention(self) -> str | None:
+        """Whether the running, ready worker keeps its optional parts page-locked (``FULL``) or not (``LEAN``); None
+        when no worker is ready."""
+        with self._lock:
+            return self._retention_now if self._alive() else None
+
+    def use_retention(self, retention: str) -> dict[str, Any] | None:
+        """W57: the retention of the next worker start (``FULL`` or ``LEAN``). ``LEAN`` with a ready worker that keeps
+        its parts: it drops them now, between jobs (``release_parts``), and runs lean until it exits; returns what it
+        gave back (``freed_gib``, ``retained_gib``, ``ms``). Otherwise None (a running lean worker stays lean until its
+        restart: ``FULL`` applies from the next start). A failed release stops the worker (its memory goes back that
+        way) and raises :class:`WorkerError`."""
+        if retention not in RETENTIONS:
+            raise ValueError(f"retention must be one of {RETENTIONS}, not {retention!r}")
+        with self._lock:
+            self._retention_next = retention
+            if retention != LEAN or not self._alive() or self._retention_now == LEAN:
+                return None
+        if not self._job_lock.acquire(blocking=False):
+            raise WorkerBusy("a GPU job is already running")
+        try:
+            with self._lock:
+                child, reader = self._child, self._reader
+                if child is None or reader is None or not self._alive():
+                    return None
+                try:
+                    child.stdin.write(protocol.encode(ReleasePartsRequest()))
+                    child.stdin.flush()
+                except OSError as exc:
+                    raise WorkerError(f"the GPU worker did not take the release: {exc}") from None
+            deadline = time.monotonic() + RELEASE_TIMEOUT_S
+            while True:
+                item = self._next(reader, deadline)
+                if isinstance(item, PartsReleased):
+                    with self._lock:
+                        self._retention_now = LEAN
+                    log.info("GPU worker released its optional parts: %d bytes dropped, %d retained, %.0f ms",
+                             item.freed_bytes, item.retained_bytes, item.ms)  # fmt: skip
+                    return {"freed_gib": round(item.freed_bytes / 2**30, 2),
+                            "retained_gib": round(item.retained_bytes / 2**30, 2), "ms": item.ms}  # fmt: skip
+                if item is None or item is _EOF or isinstance(item, (ProtocolError, ErrorMessage)):
+                    why = ("no answer" if item is None else "it exited" if item is _EOF else
+                           f"{item.code}: {item.message}" if isinstance(item, ErrorMessage) else str(item))  # fmt: skip
+                    log.error("GPU worker release failed (%s); stopping it", why)
+                    self.stop()
+                    raise WorkerError(f"the GPU worker could not release its optional parts ({why}); it was stopped")
+        finally:
+            self._job_lock.release()
 
     # -- jobs ------------------------------------------------------------------------
 

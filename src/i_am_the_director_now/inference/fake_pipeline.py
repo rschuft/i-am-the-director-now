@@ -15,6 +15,8 @@ Its output JSON echoes the request.
 A ``length`` request is answered without a model: :func:`fake_seconds` of the prompt (deterministic:
 1.5 s plus 0.3 s per word), ``[fake:nolength]`` in the prompt answers that no duration head is installed and
 ``[fake:lengthfail]`` that the prediction failed.
+W57: ``lean`` (the worker started with ``recipe.LEAN_ENV``) and :meth:`FakePipeline.release_parts` keep no weights either;
+a full fake answers a release with :data:`FAKE_OPTIONAL_BYTES` dropped and turns lean (its log says which it is).
 """
 
 from __future__ import annotations
@@ -43,6 +45,9 @@ FAKE_DIFFUSION_STEPS = 11  # 8 stage-1 + 3 stage-2 steps, the real distilled sch
 FAKE_HEAD = "fake-duration-head@000000000000"
 LONG_STEPS = 600  # ``[fake:long]``: at most this many steps (2 minutes; within protocol.MAX_STEPS), each a step's GPU time
 LONG_STEP_S = 0.2
+# W57: what a full fake "drops" on a release and "keeps" (the transformer's), the measured FP8 figures in bytes.
+FAKE_OPTIONAL_BYTES = int(8.48 * 2**30)
+FAKE_KEPT_BYTES = int(18.12 * 2**30)
 
 
 def fake_seconds(prompt: str) -> float:
@@ -63,7 +68,7 @@ class FakePipeline:
     device = None
     cuda_init_count = 0
 
-    def __init__(self, model_bundle_id: str, startup: str | None = None) -> None:
+    def __init__(self, model_bundle_id: str, startup: str | None = None, *, lean: bool = False) -> None:
         started = time.perf_counter()
         if startup == "hang":
             _block_forever()
@@ -72,6 +77,7 @@ class FakePipeline:
         self.model_bundle_id = model_bundle_id
         self.load_count = 1
         self.load_ms = (time.perf_counter() - started) * 1000.0
+        self.lean = lean
 
     def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult:
         prompt = request.prompt
@@ -132,6 +138,11 @@ class FakePipeline:
         if "[fake:lengthfail]" in prompt:
             return LengthPrediction(None, "RuntimeError: fake prediction failure", FAKE_HEAD)
         return LengthPrediction(fake_seconds(prompt), None, FAKE_HEAD)
+
+    def release_parts(self) -> tuple[int, int]:
+        freed = 0 if self.lean else FAKE_OPTIONAL_BYTES
+        self.lean = True
+        return freed, FAKE_KEPT_BYTES
 
     def close(self) -> None:
         return None

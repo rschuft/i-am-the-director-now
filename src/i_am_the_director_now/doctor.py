@@ -344,21 +344,31 @@ def check_gpu(ctx: Context) -> Check:
 
 def check_ram(ctx: Context, memory: Callable[[], host_memory.Memory | None] = host_memory.read) -> Check:
     """W56: the computer's RAM against what the app reaches at its peak beside Windows, with the floor kept free
-    (``host_memory.RAM_RECOMMENDED_GIB``, from the measured table)."""
+    (``host_memory.RAM_RECOMMENDED_GIB``, from the measured table). W57: between that and ``RAM_LEAN_GIB`` the app runs
+    the video model in its slower lean way (said as a warning with what it costs); below, even that may not fit."""
     now = memory()
     if now is None:
         return Check("ram", WARN, "the computer's memory could not be read", "run the doctor on Windows")
+    gb, fp8 = host_memory.gb, host_memory.FP8
     detail = f"{now.total_gib:.1f} GiB total, {now.avail_gib:.1f} GiB available"
-    if now.total_gib < host_memory.RAM_RECOMMENDED_GIB:
-        video = host_memory.VIDEO_WORKER[host_memory.FP8].ram_gib
-        retained = host_memory.VIDEO_RETAINED_GIB[host_memory.FP8]
-        return Check("ram", WARN, f"{detail}; the app needs about {host_memory.gb(host_memory.RAM_RECOMMENDED_GIB)} GB: "
-                     f"the video model keeps {host_memory.gb(retained)} GB of weights in memory once loaded and reaches "
-                     f"about {host_memory.gb(video)} GB, beside the director, the image model, Windows and the "
-                     f"{host_memory.HOST_FLOOR_GIB:g} GB kept free",
-                     "add memory, or close other large programs; with too little available the app does not load the "
-                     "video model and says so (the 4-bit model file needs less)")  # fmt: skip
-    return Check("ram", OK, detail)
+    full = host_memory.RAM_RECOMMENDED_GIB
+    if now.total_gib >= full:
+        return Check("ram", OK, detail)
+    parts = host_memory.VIDEO_PARTS_GIB[fp8]
+    if now.total_gib >= host_memory.RAM_LEAN_GIB:
+        return Check("ram", WARN, f"{detail}; below the {gb(full)} GB the app needs to keep the whole video model in "
+                     f"memory, so it runs the video model the slower lean way: about {gb(parts)} GB of its weights are "
+                     f"read again from disk when they are used (about {host_memory.LEAN_RENDER_S} s more per "
+                     f"segment, about {host_memory.LEAN_PROMPT_S} s when its words are new)",
+                     f"add memory (at least {gb(full)} GB in all) for the full speed")  # fmt: skip
+    lean = host_memory.VIDEO_WORKER_LEAN[fp8].ram_gib
+    retained = host_memory.VIDEO_RETAINED_LEAN_GIB[fp8]
+    return Check("ram", WARN, f"{detail}; the app needs about {gb(host_memory.RAM_LEAN_GIB)} GB even with the video model "
+                 f"run the slower lean way: it keeps {gb(retained)} GB of weights in memory once loaded and reaches about "
+                 f"{gb(lean)} GB, beside the director, the image model, Windows and the {host_memory.HOST_FLOOR_GIB:g} GB "
+                 "kept free",
+                 "add memory, or close other large programs; with too little available the app does not load the "
+                 "video model and says so (the 4-bit model file needs less)")  # fmt: skip
 
 
 PAGING_FILES_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"

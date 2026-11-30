@@ -90,7 +90,8 @@ class RendererPort(Protocol):
 
     Optional: ``predict_length`` (with ``predicts_length``); ``status``, ``serving``, ``start``, ``stop``,
     ``switch_to``, ``select``, ``adopt`` raise :class:`Unsupported` in a renderer without a worker of its own;
-    ``cancel`` (W47) raises it in a renderer that cannot stop a render (its renders then run to their end)."""
+    ``cancel`` (W47) raises it in a renderer that cannot stop a render (its renders then run to their end);
+    ``retention`` and ``use_retention`` (W57) raise it in a renderer whose worker keeps nothing between renders."""
 
     predicts_length: bool
 
@@ -119,6 +120,16 @@ class RendererPort(Protocol):
     def cancel(self, job_id: str) -> bool:
         """W47: stop the render of ``job_id`` without waiting (its ``render`` then raises); whether it reached a
         running render."""
+        ...
+
+    def retention(self) -> str | None:
+        """W57: whether the ready worker keeps its optional parts page-locked (``host_memory.FULL``) or not
+        (``LEAN``); None when no worker is ready."""
+        ...
+
+    def use_retention(self, retention: str) -> dict[str, Any] | None:
+        """W57: the retention of the next worker start; ``LEAN`` with a ready full worker also drops its parts now
+        (returns what it gave back; None when nothing was dropped)."""
         ...
 
 
@@ -349,6 +360,12 @@ class RendererCannot:
 
     def cancel(self, job_id: str) -> bool:
         raise Unsupported("this renderer cannot stop a render")
+
+    def retention(self) -> str | None:
+        raise Unsupported("this renderer keeps no weights between renders")
+
+    def use_retention(self, retention: str) -> dict[str, Any] | None:
+        raise Unsupported("this renderer keeps no weights between renders")
 
 
 class DirectorCannot:

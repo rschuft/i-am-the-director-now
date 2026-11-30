@@ -8,6 +8,9 @@ at a time until ``shutdown`` or end of input. Logs go to stderr only.
 Stdin is read on its own thread (:class:`Inbox`). The worker loads no model ahead of a request (post-S13 W18: W1's
 warm-up is gone): its first render fills the models it uses and reports that as its ``loading`` phase.
 
+W57: the worker starts lean when the client sets ``recipe.LEAN_ENV`` (only the transformer's weights stay page-locked);
+a ``release_parts`` message between requests turns a full worker lean (:meth:`Worker.release_parts`).
+
 A ``cancel`` (post-S13 W47) is taken off stdin by that thread at once (:meth:`Worker.intercept`), while the render it
 names runs; the render's progress callback then stops it at its next check point (a finished denoising step, or the
 start of its next phase, never inside a model load) with :class:`~.engine.RenderCancelled`, answered ``CANCELLED``.
@@ -46,9 +49,11 @@ from i_am_the_director_now.inference.protocol import (
     ErrorMessage,
     LengthRequest,
     LengthResult,
+    PartsReleased,
     ProtocolError,
     Progress,
     Ready,
+    ReleasePartsRequest,
     RenderRequest,
     ShutdownRequest,
 )
@@ -175,12 +180,17 @@ def verify_ltx_bundle(expected_bundle_id: str):
 
 
 def load_engine(bundle_id: str) -> Engine:
+    lean = os.environ.get(recipe.LEAN_ENV) == "1"  # W57: the app chose the lean retention for this start
+    if lean:
+        log.info("lean retention (%s): only the transformer's weights stay page-locked", recipe.RETENTION_LEAN)
     if os.environ.get(FAKE_ENV) == "1":
         log.warning("FAKE pipeline selected by %s (test harness); no model is loaded", FAKE_ENV)
-        return FakePipeline(bundle_id, os.environ.get(FAKE_STARTUP_ENV))
+        return FakePipeline(bundle_id, os.environ.get(FAKE_STARTUP_ENV), lean=lean)
     bundle = verify_ltx_bundle(bundle_id)
     from i_am_the_director_now.inference.ltx_adapter import LtxAdapter  # the only torch/LTX import path
 
+    if lean:
+        return LtxAdapter.load(bundle, duration_head=find_duration_head(), lean=True)
     return LtxAdapter.load(bundle, duration_head=find_duration_head())
 
 
@@ -336,6 +346,9 @@ class Worker:
                 if code is not None:
                     return code
                 continue
+            if isinstance(message, ReleasePartsRequest):
+                self.release_parts()
+                continue
             code = self.run(message)
             if code is not None:
                 return code
@@ -456,6 +469,20 @@ class Worker:
                  f"{seconds:.3f} s" if seconds is not None else f"none ({failure})", ms, head)  # fmt: skip
         self.out.send(LengthResult(request.job_id, seconds, None if seconds is not None else failure or "unknown",
                                    head, ms))  # fmt: skip
+
+    def release_parts(self) -> None:
+        """W57: drop the optional parts' page-locked weights and run lean from now on; answered ``parts_released``. A
+        failure is answered as an ``error`` without a job (the client then stops the worker as before)."""
+        started = time.perf_counter()
+        try:
+            freed, retained = self.engine.release_parts()
+        except Exception as exc:  # noqa: BLE001 - reported; the client stops the worker instead
+            log.exception("releasing the optional parts failed")
+            self._error(None, "INTERNAL", f"{type(exc).__name__}: {exc}", False)
+            return
+        ms = round((time.perf_counter() - started) * 1000.0, 3)
+        log.info("optional parts released: %d bytes dropped, %d retained, %.0f ms", freed, retained, ms)
+        self.out.send(PartsReleased(int(freed), int(retained), ms))
 
     def _progress(self, job_id: str, phase: str, step: int | None = None, steps: int | None = None, *,
                   check: bool = False) -> None:  # fmt: skip

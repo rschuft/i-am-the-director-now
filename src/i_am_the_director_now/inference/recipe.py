@@ -267,6 +267,16 @@ TEXT_ENCODER_OFFLOAD_MODE = "disk"
 # 1.3 GiB available. In OffloadMode.CPU the text encoder is RAM-filled (24 GiB pinned) even
 # without retention, so it is disk-streamed instead. Cost: about 24.5 GB read per job.
 RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
+# Lean retention (post-S13 W57, ADR 0028; the project owner's decision of 2026-11-30): only the transformer's units stay
+# page-locked; the embeddings processor (a new prompt's encoding), the video encoder, the spatial upscaler and the video
+# and audio decoders are read from their checkpoints onto the GPU each time they are used, and nothing of them is kept in
+# host RAM (upstream ``StateLoader.load_unit`` with no retention placement fills the device straight from the
+# checkpoint). The same weights reach the same kernels, so the output is the same, byte for byte (measured). The app
+# chooses it per worker start from the computer's memory (``host_memory.video_retention``); the worker learns it from
+# :data:`LEAN_ENV` (absent: the full retention above, exactly as before), and a running worker drops the parts on the
+# app's ``release_parts`` message and stays lean until it exits.
+RETENTION_LEAN = "transformer-units-in-pinned-host-ram-only"
+LEAN_ENV = "IATDN_GPU_WORKER_LEAN"  # "1": the worker starts lean (an IATDN_GPU_WORKER_ name: never inherited)
 # Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 

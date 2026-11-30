@@ -17,7 +17,9 @@ from inside the worker. A need that a check compares with the computer's memory 
 also keeps :data:`HOST_FLOOR_GIB` free on both quantities.
 
 Who uses the table: the GPU owner's check before the video worker fills its weights
-(``application/runtime_gpu.py`` ``GpuOwner.check_video_memory``), the image model's host-RAM checks
+(``application/runtime_gpu.py`` ``GpuOwner.check_video_memory``, which also chooses whether the worker keeps all its
+parts or runs lean, W57, ADR 0028) and its release of a full worker's optional parts before a stop
+(``GpuOwner.release_parts``), the image model's host-RAM checks
 (``imagegen/still.py``, whose names alias the figures here) and the doctor's ``ram`` and ``commit`` checks.
 The table is stdlib-only: the app process, the doctor and the worker client import it.
 """
@@ -58,6 +60,10 @@ def with_margin(measured_gib: float) -> float:
 # 4-bit is NVFP4, every other one the default FP8 path).
 FP8, NVFP4 = "fp8", "nvfp4"
 VIDEO_MODES = (FP8, NVFP4)
+# W57 (ADR 0028): what the worker keeps page-locked between uses. FULL: every part but the text encoder (fastest, as
+# before); LEAN: the transformer only, the other parts read from their files each time a render uses them.
+FULL, LEAN = "full", "lean"
+RETENTIONS = (FULL, LEAN)
 # What the worker holds page-locked in host RAM once its first render filled it (the worker log's ``retained_pinned``
 # after the first render): FP8 26.60 GiB = the transformer 18.12 + the embeddings processor 5.91 + the video encoder 0.59
 # + the spatial upscaler 0.92 + the video and audio decoders 1.06 (W54 run new-u, official files); NVFP4 20.00 GiB (the
@@ -70,8 +76,9 @@ VIDEO_RETAINED_GIB = {FP8: 26.60, NVFP4: 20.00}
 # lowest available RAM and the highest commit while it ran with no image-model child beside it, over an opening and a
 # continuation at 768x448, 5 s each (the director loaded):
 #   FP8, official files: available RAM fell 30.25 GiB (W54 new-u), 30.88 (new-c12), 29.60 (new-c16), 29.20 and 31.71
-#   (W56 new, new2); commit rose 40.06 GiB (new-u) and 40.59 (W56 new2; under the measurement-only VRAM caps of 12 and
-#   16 GiB 36.21 and 36.03: card memory is commit).
+#   (W56 new, new2), 29.39 and 31.92 (W57 full1, full2: two more continuations, one with the same words); commit rose
+#   40.06 GiB (new-u), 40.59 (W56 new2), 40.05 and 41.94 (W57 full1, full2; under the measurement-only VRAM caps of 12
+#   and 16 GiB 36.21 and 36.03: card memory is commit).
 #   NVFP4 (the official file): available RAM fell 23.52 GiB, commit rose 32.46 (W55 nvfp4).
 # Before W56 the worker's start also mapped the transformer and the text encoder copy-on-write for an instant (78.4 GiB of
 # commit; ``inference/ltx_adapter.py`` ``install_windows_metadata_shim`` reads their headers instead); W56 new caught it
@@ -79,9 +86,37 @@ VIDEO_RETAINED_GIB = {FP8: 26.60, NVFP4: 20.00}
 # A larger or longer render reserves more card memory, which is commit too; these figures do not cover that (the margin
 # and the floor are what is left for it).
 VIDEO_WORKER = {
-    FP8: Need(ram_gib=with_margin(31.71), commit_gib=with_margin(40.59)),  # 32.5, 41.3
+    FP8: Need(ram_gib=with_margin(31.92), commit_gib=with_margin(41.94)),  # 32.7, 42.7
     NVFP4: Need(ram_gib=with_margin(23.52), commit_gib=with_margin(32.46)),  # 24.3, 33.2
 }
+# W57 (ADR 0028), the lean worker (``inference/recipe.py`` ``RETENTION_LEAN``): it keeps only the transformer
+# page-locked, and reads the embeddings processor, the video encoder, the upscaler and the decoders from their files when
+# a render uses them (the same video, bit for bit). Measured as above (official files, 768x448, 5 s: an opening, two
+# continuations with new words and one with the same words), the lean way chosen through an injected memory reading of a
+# 32 GiB PC (W57 lean1, lean2, nvfp4lean1) or by the worker's own switch (leancall1):
+#   retained_pinned after each render: FP8 18.11 GiB, NVFP4 11.51 (the transformer alone), so a release gives back 8.49.
+#   FP8: available RAM fell 23.25 GiB (lean1), 23.40 (lean2) and 16.45 (leancall1); commit rose 32.00, 32.23 and 28.29;
+#   the worker's peak working set 22.62-22.71 GiB (31.14-31.16 full).
+#   NVFP4: available RAM fell 16.74 GiB, commit rose 28.09 (nvfp4lean1; peak working set 16.03).
+VIDEO_RETAINED_LEAN_GIB = {FP8: 18.11, NVFP4: 11.51}
+VIDEO_WORKER_LEAN = {
+    FP8: Need(ram_gib=with_margin(23.40), commit_gib=with_margin(32.23)),  # 24.1, 33.0
+    NVFP4: Need(ram_gib=with_margin(16.74), commit_gib=with_margin(28.09)),  # 17.5, 28.8
+}
+# What lean costs per segment, whole seconds rounded up (the doctor says so), the worker's total time of the same render
+# lean minus full (W57, FP8: lean1 against full1, lean2 against full2): a render whose words the worker encoded before re-reads the
+# video encoder, the upscaler and the decoders, +0.47 to +0.70 s (12.50-12.56 s against 11.86-12.03); a render with new
+# words also the embeddings processor, +3.50 to +6.03 s (31.12-31.92 s against 25.19-28.42; 8.4 s more in leancall1,
+# measured while Windows' Disk Cleanup ran).
+LEAN_RENDER_S = 1
+LEAN_PROMPT_S = 6
+# What a full worker gives back when it drops those parts (the release before a stop, ``GpuOwner.release_parts``).
+VIDEO_PARTS_GIB = {mode: round(VIDEO_RETAINED_GIB[mode] - VIDEO_RETAINED_LEAN_GIB[mode], 2) for mode in VIDEO_MODES}
+
+
+def retained_gib(mode: str, retention: str = FULL) -> float:
+    """What a worker in ``mode`` keeps page-locked once it rendered, full or lean (what its stop gives back at least)."""
+    return (VIDEO_RETAINED_GIB if retention == FULL else VIDEO_RETAINED_LEAN_GIB)[mode]
 
 # --- the director (llama.cpp, CPU) -------------------------------------------------------------------------------
 # Measured from the run's start to the last sample before the video worker started (the director loaded and idle):
@@ -124,6 +159,11 @@ SYSTEM = Need(ram_gib=12.3, commit_gib=16.6)
 # The doctor's thresholds: what the app reaches at its peak beside what Windows held, plus the floor.
 RAM_RECOMMENDED_GIB = round(SYSTEM.ram_gib + APP_PEAK.ram_gib + HOST_FLOOR_GIB, 1)  # 52.1
 COMMIT_RECOMMENDED_GIB = round(SYSTEM.commit_gib + APP_PEAK.commit_gib + HOST_FLOOR_GIB, 1)  # 82.9
+# W57: the same peak with the video worker lean: the parts it no longer keeps come off the app's peak (the peak was the
+# continuation's text-encoder pass beside the warm full worker, which held them). Below RAM_RECOMMENDED_GIB the video
+# worker runs lean (``video_retention``); below RAM_LEAN_GIB even the lean way does not fit beside everything else.
+APP_PEAK_LEAN_RAM_GIB = round(APP_PEAK.ram_gib - VIDEO_PARTS_GIB[FP8], 1)
+RAM_LEAN_GIB = round(SYSTEM.ram_gib + APP_PEAK_LEAN_RAM_GIB + HOST_FLOOR_GIB, 1)
 
 
 # --- what the computer has now -------------------------------------------------------------------------------------
@@ -193,43 +233,59 @@ class HostMemoryError(RuntimeError):
         self.figures = figures
 
 
-def video_need(mode: str, extra_gib: float = 0.0) -> Need:
-    """What loading the video worker in ``mode`` needs available now, the floor included (GiB); ``extra_gib`` is page-locked
-    memory beyond the table's (an NVFP4 transformer's run-time LoRA factors)."""
-    need = VIDEO_WORKER[mode]
+def video_need(mode: str, extra_gib: float = 0.0, retention: str = FULL) -> Need:
+    """What loading the video worker in ``mode`` needs available now, the floor included (GiB), full or lean
+    (``retention``); ``extra_gib`` is page-locked memory beyond the table's (an NVFP4 transformer's run-time LoRA
+    factors)."""
+    need = (VIDEO_WORKER if retention == FULL else VIDEO_WORKER_LEAN)[mode]
     return Need(ram_gib=round(HOST_FLOOR_GIB + need.ram_gib + extra_gib, 1),
                 commit_gib=round(HOST_FLOOR_GIB + need.commit_gib + extra_gib, 1))  # fmt: skip
 
 
-def video_shortfall(memory: Memory | None, mode: str, *, credit_gib: float = 0.0,
-                    extra_gib: float = 0.0) -> HostMemoryError | None:  # fmt: skip
-    """None when the video worker in ``mode`` can fill its weights with the computer's memory now, else the refusal
-    (not raised). ``credit_gib``: what a running worker's stop gives back first (a model switch: its retained weights,
-    :data:`VIDEO_RETAINED_GIB`). Unreadable memory (None) passes: nothing to compare."""
+def video_retention(memory: Memory | None, mode: str, *, credit_gib: float = 0.0, extra_gib: float = 0.0) -> str:
+    """W57 (ADR 0028): how the video worker about to fill its weights keeps them. :data:`FULL` (every part page-locked,
+    the fastest) when the computer's RAM is large enough for the app's whole budget (:data:`RAM_RECOMMENDED_GIB`) and the
+    full need fits the memory available now (``credit_gib`` as in :func:`video_shortfall`); otherwise :data:`LEAN` (the
+    transformer only; :func:`video_shortfall` then checks the lean need). Unreadable memory (None): FULL, as before."""
+    if memory is None:
+        return FULL
+    full = video_need(mode, extra_gib)
+    if (memory.total_gib >= RAM_RECOMMENDED_GIB and memory.avail_gib + credit_gib >= full.ram_gib
+            and memory.commit_avail_gib + credit_gib >= full.commit_gib):  # fmt: skip
+        return FULL
+    return LEAN
+
+
+def video_shortfall(memory: Memory | None, mode: str, *, credit_gib: float = 0.0, extra_gib: float = 0.0,
+                    retention: str = FULL) -> HostMemoryError | None:  # fmt: skip
+    """None when the video worker in ``mode`` can fill its weights (full or lean: ``retention``) with the computer's
+    memory now, else the refusal (not raised). ``credit_gib``: what a running worker's stop gives back first (a model
+    switch: its retained weights, :func:`retained_gib`). Unreadable memory (None) passes: nothing to compare."""
     if memory is None:
         return None
-    need = video_need(mode, extra_gib)
+    need = video_need(mode, extra_gib, retention)
     avail = memory.avail_gib + credit_gib
     commit_avail = memory.commit_avail_gib + credit_gib
     figures: dict[str, object] = {
-        "mode": mode, "avail_gib": round(memory.avail_gib, 2), "commit_gib": round(memory.commit_gib, 2),
-        "commit_limit_gib": round(memory.commit_limit_gib, 2), "credit_gib": credit_gib, "extra_gib": extra_gib,
-        "need_ram_gib": need.ram_gib, "need_commit_gib": need.commit_gib,
+        "mode": mode, "retention": retention, "avail_gib": round(memory.avail_gib, 2),
+        "commit_gib": round(memory.commit_gib, 2), "commit_limit_gib": round(memory.commit_limit_gib, 2),
+        "credit_gib": credit_gib, "extra_gib": extra_gib, "need_ram_gib": need.ram_gib,
+        "need_commit_gib": need.commit_gib,
     }  # fmt: skip
     if avail < need.ram_gib:
-        return HostMemoryError(ram_short_text(avail, need.ram_gib, four_bit_gib=_four_bit_fits(mode, avail, commit_avail)),
-                               RAM, {**figures, "short": RAM})  # fmt: skip
+        four = _four_bit_fits(mode, avail, commit_avail, retention)
+        return HostMemoryError(ram_short_text(avail, need.ram_gib, four_bit_gib=four), RAM, {**figures, "short": RAM})
     if commit_avail < need.commit_gib:
         return HostMemoryError(commit_short_text(commit_avail, need.commit_gib), COMMIT, {**figures, "short": COMMIT})
     return None
 
 
-def _four_bit_fits(mode: str, avail: float, commit_avail: float) -> float | None:
+def _four_bit_fits(mode: str, avail: float, commit_avail: float, retention: str = FULL) -> float | None:
     """The 4-bit file's RAM need when it is worth naming: the default file is picked and the 4-bit one would load with
-    the memory there is now (else None)."""
+    the memory there is now, kept the same way (else None)."""
     if mode != FP8:
         return None
-    four = video_need(NVFP4)
+    four = video_need(NVFP4, retention=retention)
     return four.ram_gib if avail >= four.ram_gib and commit_avail >= four.commit_gib else None
 
 

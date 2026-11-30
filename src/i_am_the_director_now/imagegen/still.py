@@ -236,14 +236,17 @@ class StillUnavailable(Exception):
     """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL`, :data:`MEMORY`
     or :data:`CARD_TOO_SMALL`. The message is user-facing (plain words); the figures go to the log and the record.
     ``worker_stop_helps`` (W51b): whether stopping the video worker can make room for a :data:`MEMORY` refusal (the W18
-    rule); False for the card's memory on a small card (see :meth:`KleinStills._run`)."""
+    rule); False for the card's memory on a small card (see :meth:`KleinStills._run`). ``host_short_gib`` (W57): how much
+    host RAM the load lacked (its need minus what was available), None when the card's memory is what is short: the video
+    worker may then give that back by releasing its optional parts instead of stopping (``GpuOwner.release_parts``)."""
 
     def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None, *,
-                 worker_stop_helps: bool = True) -> None:  # fmt: skip
+                 worker_stop_helps: bool = True, host_short_gib: float | None = None) -> None:  # fmt: skip
         super().__init__(message)
         self.code = code
         self.figures = figures or {}
         self.worker_stop_helps = worker_stop_helps
+        self.host_short_gib = host_short_gib
 
 
 class StillFailed(RuntimeError):
@@ -583,7 +586,7 @@ class KleinStills:
                                    "host_need_gib": need, "was_resident": loaded}  # fmt: skip
         if avail is not None and avail < need:
             _log.info("klein not loaded: host RAM %.1f GiB available, %.1f GiB needed", avail, need)
-            raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures)
+            raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures, host_short_gib=round(need - avail, 2))
         work_dir.mkdir(parents=True, exist_ok=True)
         body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "views": views,
                 "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
@@ -615,8 +618,9 @@ class KleinStills:
                 self._stop("it does not fit in the computer's memory")
                 _log.info("klein not loaded offloaded: host RAM %s GiB available, %s GiB needed", short.get("avail_gib"),
                           short.get("need_gib"))  # fmt: skip
+                lacking = round(float(short["need_gib"]) - float(short["avail_gib"]), 2)
                 raise StillUnavailable(MEMORY, host_busy_text(float(short["avail_gib"]), float(short["need_gib"])),
-                                       figures)  # fmt: skip
+                                       figures, host_short_gib=lacking)  # fmt: skip
             self._stop("it does not fit on the device")
             _log.info("klein not loaded: VRAM %s GiB free of %s GiB, klein needs %s + %s GiB headroom (offloaded %s)",
                       result.get("free_gib_before"), total, KLEIN_LOAD_PEAK_GIB, HEADROOM_GIB,

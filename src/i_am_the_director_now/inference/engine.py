@@ -109,6 +109,11 @@ class Engine(Protocol):
 
     def predict_length(self, prompt: str, fps: int) -> LengthPrediction: ...
 
+    def release_parts(self) -> tuple[int, int]:
+        """W57: drop the optional parts' page-locked weights and run lean from now on; the host bytes dropped and those
+        still retained."""
+        ...
+
     def close(self) -> None: ...
 
 
