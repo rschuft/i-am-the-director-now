@@ -61,10 +61,19 @@ video time once. Amended decision:
 * Bad: a director request per confirmed beat (about 1-3 s on the CPU, on its background slot); the history keeps up to
   five pictures per beat on disk until the storyboard is cleared.
 
+### Amendment: the card does the beat's own work (W47s, 2026-11-29)
+
+The W44 walkthrough found two of the user's tasks reached only through other places: a picture of the user's own for a
+beat (three levels deep under More) and redoing a made beat's segment (only in History). Amended decision: a beat's
+card offers "Upload a picture" (one click to the file dialog; the picture joins the beat's history) and, once its video
+is made, "Redo segment N", which opens the History's own redo form under the cards (redo rules unchanged). After Stop or
+Make the video the next beat's box takes the focus back. The other picture sources stay under More.
+
 ### Confirmation
 
 `tests/unit/test_storyboard.py`, `tests/unit/test_storyboard_pictures.py`, `tests/contract/test_browser_storyboard.py`,
-`web/src/storyboardRules.test.ts`, `tests/windows_gpu/storyboard_smoke.py`, `tests/windows_gpu/storyboard_pictures_smoke.py`.
+`web/src/storyboardRules.test.ts`, `tests/windows_gpu/storyboard_smoke.py`, `tests/windows_gpu/storyboard_pictures_smoke.py`;
+W47s: `tests/contract/test_browser_storyboard.py::test_an_upload_from_the_card_focus_after_stop_and_a_made_beats_redo`.
 
 ## More Information
 

@@ -65,9 +65,9 @@ for every kind of GPU work (`GpuWork`): may it start now, and if not, why (`GpuO
 Locks, in the order they may be taken: the storyboard lock (`_boards`), then the runtime lock (one `RLock` with its
 condition, `application/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
 (`inference/client.py`) has its own lifecycle, start and job locks; the lanes call the renderer and the director
-outside the runtime lock. One call is made inside it: a scene start's `StopRender` (W47) asks the GPU client to cancel
-a render, which writes one line under the client's lifecycle lock and never waits (the client never takes the runtime
-lock). The media reclaimer plans inside the runtime lock (holds, choice, the `retiring` mark) and
+outside the runtime lock. One call is made inside it: a scene start's `StopRender` (W47) and its stop of the replaced
+scene's previews (W47s) ask the GPU client to cancel a render, which writes one line under the client's lifecycle lock and
+never waits (the client never takes the runtime lock). The media reclaimer plans inside the runtime lock (holds, choice, the `retiring` mark) and
 removes outside it, one run at a time; the bundle publish (verify, ready manifest, rename) stays inside it.
 
 ## 3. Module map
@@ -119,6 +119,9 @@ renders with the upload as frame 0, and A0 is the render's last frame
 directions are cleared, and its segment still rendering is stopped at once (W47,
 [ADR 0024](docs/adr/0024-a-new-starting-picture-stops-the-replaced-render.md)): the worker stops it at its next
 denoising step and keeps its models, its result is discarded with its staging, and the new opening takes the GPU next.
+The replaced scene's previews and end pictures stop in the same step (W47s): dropped while they wait, a running preview
+cancelled the same way, a running image-model edit finished and its picture discarded; work for the scene about to
+start runs to its end.
 
 **A direction becomes a segment.** `POST /api/scene` -> `InstructionSubmitted` -> the revision waits in the queue
 ([ADR 0013](docs/adr/0013-directions-queue-first-in-first-out.md)). When it is first in line and nothing renders:
@@ -227,7 +230,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | Every collaborator the runtime calls is a declared port, called directly; an optional capability answers "cannot" explicitly (`Unsupported`, or a declared flag); nothing probes a collaborator or the runtime with `getattr` | `application/runtime_ports.py`; `tests/unit/test_ports.py` | Arch "Declared ports and one owner of GPU work (W46a)" |
 | Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
 | Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
-| A new starting picture stops the render of the scene it replaces at once (nothing of it is published); other GPU work (previews, end pictures) runs to its end; within a scene a render is never interrupted | `domain/coordinator_directions.py` `_supersede_epoch`, `application/runtime_jobs.py` `_stop_render`, `inference/worker.py` | Arch "A new starting picture stops the replaced scene's render (W47)"; [0024](docs/adr/0024-a-new-starting-picture-stops-the-replaced-render.md) |
+| A new starting picture stops the render of the scene it replaces at once (nothing of it is published), and that scene's previews and end pictures (W47s); work for the scene about to start runs to its end; within a scene a render is never interrupted | `domain/coordinator_directions.py` `_supersede_epoch`, `application/runtime_jobs.py` `_stop_render`, `application/runtime_keyframes.py` `_stop_replaced_keyframe_work`, `inference/worker.py` | Arch "A new starting picture stops the replaced scene's render (W47)"; [0024](docs/adr/0024-a-new-starting-picture-stops-the-replaced-render.md) |
 | A request is never recorded as an observation | `steering/scene_context.py`, `persistence/store.py` | Arch "Grounded scene record and memory budget"; [0009](docs/adr/0009-requested-and-observed-stay-apart.md) |
 | A failed database write stops new work with a plain reason until a restart; playback goes on | `application/runtime_core.py` `_storage_failed` | Arch "Correctness fixes from the architecture pass (W45)" |
 | SQLite owns metadata, the filesystem owns media; one writer; numbered transactional migrations | `persistence/` | Arch "SQLite tables (minimal)", "Recovery"; [0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md) |

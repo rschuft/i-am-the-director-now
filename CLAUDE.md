@@ -65,6 +65,10 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - Browser contracts skip without `web/dist`: build it, or copy the main `web/dist` when web source is unchanged.
 - After a web build, write the web stamp: `python -I -m i_am_the_director_now.ops web-stamp write --node <version>`
   (the bare version, `24.19.0`, not `v24.19.0`); otherwise the doctor's `web` check fails.
+- FFmpeg for tests and GPU runs is the one recorded in the main checkout's `.local\config\ffmpeg.json` (the setup may
+  record a folder outside the repo), passed as `IATDN_TEST_FFMPEG_DIR` set to that exact folder (and the clone's record
+  made with `ffmpeg_setup --dir` on it). Never rely on a PATH lookup. Known gap: `tests/checkout.py` falls back to
+  PATH silently, even during `--collect-only`, when the variable is unset.
 - FFmpeg for tests: `IATDN_TEST_FFMPEG_DIR=<folder with ffmpeg.exe and ffprobe.exe>` (`tests/checkout.py`);
   the FFmpeg setup records one with `python -I -m i_am_the_director_now.media.ffmpeg_setup --repo <clone> --dir <folder>`
   (with `--dir` it never downloads).
@@ -146,6 +150,9 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   (each child becomes a visible console). Assert creation flags in a unit test; tests kill the whole process tree.
 - No fixed-duration sleeps: wait on the work's own completion signal (`Wait-Process -Id <pid> -Timeout <s>` in chunks,
   a process exit, a log line with a deadline). Job-object kills are asynchronous: wait on the handle, not a 0 ms probe.
+  A tool call that may outlive about 180 s (the full suite) runs as a started process with its output in the slice's
+  tmp, waited on with `Wait-Process -Id <pid> -Timeout 170` in chunks, never a busy loop. (A harness background task
+  is accepted for its small status output in the user temp folder, never for files of your own.)
 - The Microsoft Store PowerShell lets its children escape a caller's job object: launch the app's python directly.
 - `pwsh -File script.ps1 | Out-Null` hangs when the script starts a long-lived child (the pipe stays open).
 - PowerShell binds `-n` to a script parameter by prefix: pass `--numprocesses=auto`.
@@ -181,7 +188,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   import the runtime from `application/runtime.py`. The app process never imports torch.
 - The media reclaimer plans inside the runtime lock and removes on the `scene-gc` thread after it: a test that
   checks the disk, the asset rows or `media_status()` after a publish, an epoch change or a discard first calls
-  `rt.wait_reclaimed()` (`collect_media`, `delete` and `playback_release` wait themselves). A `deleted` asset row is
+  `rt.wait_reclaimed()` (`collect_media`, `delete` and `playback_release` wait themselves), also a test that calls
+  runtime internals with job ids the runtime does not know. A `deleted` asset row is
   purged by a later run, so assert that it is gone, not that it stays. Folder trees the app writes are removed with
   `media/trees.py` `remove_tree(path, root=...)`, never `shutil.rmtree` in the media and storage modules.
 - Every collaborator the runtime calls is declared in `application/runtime_ports.py` and called directly (no `getattr`
@@ -195,7 +203,11 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   (`tests/unit/test_plain_words.py` scans web string literals).
 - What the page checks before sending comes from the code that enforces it (`GET /api/page-rules`,
   `GET /api/uploads/limits`).
-- A request the worker accepts must be byte for byte the earlier request when a new option is off.
+- A request the worker accepts must be byte for byte the earlier request when a new option is off. The protocol caps a
+  progress message's step counts at 1000.
+- The runtime lock holds one renderer call by design: a scene start's cancel of the replaced scene's render and
+  previews writes one line under the GPU client's lifecycle lock and never waits. Every other renderer call stays
+  outside the runtime lock.
 - Model picks: a video pick applies at the next scene start; anything that renders without a live scene (a preview
   for the next scene) adopts the pending picks exactly as a scene start does. A pick's key is a prefix and up to three
   Windows names (`models/picks.py` `MAX_KEY`, `MAX_NAME`).

@@ -255,9 +255,10 @@ seconds).
   picture and the card says so. You can type the next beat at once: its picture waits for the one before it.
 - **Fix a beat**: *Try again* makes another end picture from the same "Ends on"; the arrows under a picture step
   back through the beat's last five pictures. Click the words to change them (Enter: a new "Ends on" and picture),
-  or *Edit* beside "Ends on" to describe the end yourself. *More* holds the other ways to set the end picture
-  (edit with your own description, Generate, upload, pick a frame or a video-model preview frame), *Suggest the
-  movement*, *Duplicate*, *Insert a beat after* and moving a beat earlier or later.
+  or *Edit* beside "Ends on" to describe the end yourself. *Upload a picture* on the card uses a picture of your own
+  (it joins the beat's pictures). *More* holds the other ways to set the end picture (edit with your own description,
+  Generate, upload, pick a frame or a video-model preview frame), *Suggest the movement*, *Duplicate*, *Insert a beat
+  after* and moving a beat earlier or later.
 - **Changing the story**: when an earlier picture changes (or beats are inserted, moved or deleted), a later beat's
   picture made from the old one is marked on its card ("Made from …: remake it, or keep it"); it is never remade by
   itself, so a picture you liked is never thrown away. *Delete* can be undone right away (*Undo*, until the next
@@ -270,9 +271,14 @@ seconds).
   director writes its video prompt then, from the movement words. A beat is one segment: it is never split.
 - **While it is made** each card says where its beat is ("In the video queue", "Video being made: about 20 s left",
   "Video made"). A beat that waits can still be edited or deleted; a beat being made cannot be changed, and a made
-  one is duplicated to change it. *Stop* and *Retry* are the queue's own buttons.
-- Made beats are segments in the History. Redoing an earlier segment makes a new take of that segment only: the
-  segments after it are not made again.
+  one is duplicated to change it. *Stop* and *Retry* are the queue's own buttons; after *Stop* the box for the next
+  beat has the focus again, so you can go on writing.
+- Made beats are segments in the History. *Redo segment N* on a made beat's card opens the same redo form as the
+  History's (the words, the director switch, *Make a new take*). Redoing an earlier segment makes a new take of that
+  segment only: the segments after it are not made again.
+- A new starting picture replaces the scene: its segment being made, and the previews and end pictures made for it,
+  stop (an end picture the image model is already making finishes and is thrown away). Pictures and previews for the
+  new scene go on.
 - A storyboard is kept when you close the app, until you clear it (*Clear the storyboard*) or delete its scene.
 
 ## Settings

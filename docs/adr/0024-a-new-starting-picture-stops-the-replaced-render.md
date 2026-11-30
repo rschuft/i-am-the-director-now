@@ -60,8 +60,28 @@ again), published 90.6 s. Both replacements decoded to the same video, bit for b
   is patched, and the protocol gains one message and one error code, a render request unchanged.
 * Bad: a render is not stopped inside a model load, a decode or an encode; it stops where that phase ends (the
   replacement then waits that long).
-* Bad: a video-model preview or an end picture (an image-model edit) waiting on the GPU lane when the scene is replaced
-  still runs to its end before the replacement's opening, also one made for the replaced scene.
+* Bad (until W47s, below): a video-model preview or an end picture (an image-model edit) waiting on the GPU lane when
+  the scene is replaced still runs to its end before the replacement's opening, also one made for the replaced scene.
+
+### Amendment: the replaced scene's previews and end pictures (W47s, 2026-11-29)
+
+The supervisor ruled that the replaced scene's continuation previews and end pictures are "for the current item" too.
+Amended decision: a keyframe job asked for the replaced scene (not for the scene about to start) and a request of that
+scene's storyboard stop in the scene start's own step, never waiting
+(`application/runtime_keyframes.py` `_stop_replaced_keyframe_work`, `application/runtime_storyboard.py`
+`_stop_replaced_pictures`):
+
+* waiting on the GPU lane or for the director: dropped (never edited or rendered; its folder goes);
+* a running video-model preview: cancelled the W47 way (`RendererPort.cancel` with its job id, models kept); a renderer
+  that cannot stop it lets it finish and nothing of it is kept;
+* a running image-model edit (klein, seconds, no stop point): it finishes and its picture is discarded with its work
+  folder (no draft kept);
+* each ends failed with one plain line ("A new starting picture replaced the scene this was for, so it was stopped.");
+  a keyframe job asked for a scene already replaced is refused with it.
+
+Work for the scene about to start (its storyboard's pictures, the starting-image panel's end picture or preview) runs to
+its end, as in W47. Confirmation: `tests/unit/test_supersede_stop.py` (the W47s tests). No worker change, no protocol
+change.
 
 ### Confirmation
 
