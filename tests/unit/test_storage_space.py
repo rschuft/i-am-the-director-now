@@ -138,7 +138,8 @@ def test_compaction_never_runs_while_something_renders_and_the_timer_runs_it_aft
     assert done["deferred"] is True and rt.store.file_bytes() == size and rt._compact_pending  # noqa: SLF001
     gate.set()
     rig.wait_published(rendering)
-    rt.wait_until(lambda s: s.active is None and s.pending_revision is None, TIMEOUT)
+    # W54: and until the published render's effect has let its inputs go (it does so after the state change)
+    rt.wait_until(lambda s: s.active is None and s.pending_revision is None and rt.history_busy() is None, TIMEOUT)
     rt._compact_later()  # noqa: SLF001 - the timer's tick
     assert not rt._compact_pending and rt.store.file_bytes() < size  # noqa: SLF001
 

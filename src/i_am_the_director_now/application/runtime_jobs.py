@@ -97,6 +97,9 @@ class JobsMixin:
         with self._lock:
             # A lane item that is not a coordinator effect (early work, a restart, a keyframe job) has no effect id.
             self._effect_inputs.pop(getattr(effect, "effect_id", -1), None)
+            # W54: what the effect held is let go after its state change (history_busy may answer None only now):
+            # waiters re-check (_changed shares this lock).
+            self._changed.notify_all()
         self._maybe_prepare()  # early work waits for the GPU to become idle
 
     # -- effect execution -----------------------------------------------------------
