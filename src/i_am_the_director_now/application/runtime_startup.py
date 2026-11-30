@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
-import re
-import stat
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +17,6 @@ from i_am_the_director_now.application.runtime_bundles import (
 from i_am_the_director_now.application.runtime_core import SceneRuntime
 from i_am_the_director_now.application.runtime_ports import FFmpegMedia, ServiceDirector
 from i_am_the_director_now.application.runtime_support import _startup_log
-from i_am_the_director_now.persistence.migrations import RETIRED_SHEETS_UNTIL
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
 
@@ -145,52 +140,6 @@ def settle_backups(store: SqliteSceneStore) -> list[Path]:
                           len(removed), store.schema_version())  # fmt: skip
     if kept is not None and store.db_path is not None:
         _log_kept_backups(store.db_path, kept)
-    return removed
-
-
-SHEET_FILE_RE = re.compile(r"^sheet-(face|front|three_quarter|side|back|card)-(?:[0-9a-f]{8}|[0-9a-f]{16})\.png$")
-ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
-SHEET_JOBS_DIR = "sheet-jobs"  # an actor's reference sheet job folders (each removed when its job ended)
-
-
-def remove_retired_sheets(cast_dir: Path, files: Sequence[tuple[str, str]], actors: Sequence[str]) -> list[str]:
-    """W37: after a verified start, the reference sheet files the app made in the actors' cast folders, as the rows
-    migration 24 dropped named them (``(actor id, file name)``: each a plain file of the sheet maker's name, never a
-    link), and each actor's then emptied ``sheet-jobs`` folder (a plain ``rmdir``: kept when not empty). Nothing is
-    listed. Returns what was removed (relative to the cast folder), and logs it in one line."""
-    removed: list[str] = []
-    root = Path(cast_dir)
-    for actor_id, name in files:
-        if not ACTOR_ID_RE.match(actor_id) or not SHEET_FILE_RE.match(name):
-            continue
-        path = root / actor_id / name
-        try:
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode) or path.is_junction():
-                continue
-            path.unlink()
-        except OSError:
-            continue
-        removed.append(f"{actor_id}\\{name}")
-    for actor_id in sorted(set(actors) | {a for a, _ in files}):
-        if not ACTOR_ID_RE.match(actor_id):
-            continue
-        folder = root / actor_id / SHEET_JOBS_DIR
-        try:
-            info = os.lstat(folder)
-            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or folder.is_junction():
-                continue
-            os.rmdir(folder)
-        except OSError:
-            continue
-        removed.append(f"{actor_id}\\{SHEET_JOBS_DIR}")
-    if removed:
-        note = (f"The reference sheet maker was removed from the app: removed {len(removed)} of its file(s) and "
-                "folder(s) from the actors' folders: " + ", ".join(removed) + ".")  # fmt: skip
-        _startup_log.info("%s", note)
-        from i_am_the_director_now.models import retired
-
-        retired.remember(note)
     return removed
 
 
@@ -359,9 +308,6 @@ def start_scene_runtime(
         runtime.close()
         raise
     settle_backups(store)  # W28b: the database is known good now; its backups have done their job
-    if store.retired_sheet_files or RETIRED_SHEETS_UNTIL in store.migration.applied:  # W37: once, after migration 24
-        remove_retired_sheets(settings.cast_dir, store.retired_sheet_files,
-                              [a["actor_id"] for a in cast.rows.actors()] if cast is not None else [])  # fmt: skip
     # A restored queue and re-runs go on (everything its renders use is set), unless the scene never answered the
     # length question while the length model is missing: then it waits for the answer (W16b).
     runtime.resume_restored_queue()

@@ -20,8 +20,7 @@ Measured from the replacement request: the old render's end (time to stop), the 
 on the GPU lane), its first denoising step, its publish. Checked: the replacement publishes, nothing of the old render
 is published and its staging is gone. Writes ``<out>/run.json``, the replacement's last frame cut to the upper body and
 the decoded video stream's MD5 (the two modes' replacements are the same request: equal MD5s show the cancelled
-worker renders exactly as a fresh one). ``guard.py`` (W40) refuses protected paths; the retired-file deletion is
-refused here. Less than 1.5 GiB of free VRAM ends the run (exit 98).
+worker renders exactly as a fresh one). ``guard.py`` (W40) refuses protected paths. Less than 1.5 GiB of free VRAM ends the run (exit 98).
 """
 
 from __future__ import annotations
@@ -129,12 +128,6 @@ def main() -> int:
     import i_am_the_director_now
 
     assert Path(i_am_the_director_now.__file__).resolve().is_relative_to(CLONE / "src"), i_am_the_director_now.__file__
-    from i_am_the_director_now.models import retired
-
-    def refused(*a, **k):  # noqa: ANN002, ANN003, ANN202
-        raise AssertionError("the retired-file deletion never runs in this check")
-
-    retired.remove_retired = refused
     from hold_smoke import GpuSampler, mark
     from scratch_roots import scratch_settings
 

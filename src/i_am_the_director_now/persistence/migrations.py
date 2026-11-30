@@ -705,20 +705,6 @@ MIGRATIONS: tuple[Migration, ...] = (
               _V26),
 )
 
-RETIRED_SHEETS_FROM = 12  # the schema level that added the actors' reference sheets (migration 12)
-RETIRED_SHEETS_UNTIL = 24  # the migration that drops them
-
-
-def retired_sheet_files(conn: sqlite3.Connection) -> list[tuple[str, str]]:
-    """Before migration 24 drops them: the files the actors' reference sheet rows name, ``(actor id, file name)``
-    (relative to the actor's cast folder); empty when the database is not between the two migrations."""
-    level = current_version(conn)
-    if not RETIRED_SHEETS_FROM <= level < RETIRED_SHEETS_UNTIL:
-        return []
-    rows = conn.execute("SELECT actor_id, file FROM actor_sheet_views UNION SELECT actor_id, file FROM actor_sheets")
-    return sorted((str(actor), str(name)) for actor, name in rows.fetchall())
-
-
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
 

@@ -161,8 +161,8 @@ BIREFNET = BundleSpec(
 # (Owner-approved; THIRD_PARTY.md), recorded here as the app's own: they live in the system tree
 # (``downloaded/image/<model>/``, their LoRAs in ``lora/<name>/`` inside), never in the overrides folder. Optional and
 # fetched only on request. Files: every file of the download but the repository's .gitattributes. (Post-S13 W37 removed
-# the reference sheet maker's Qwen-Image-Edit 2511 and its Multiple-Angles and Lightning LoRAs; ``models/retired.py``
-# deletes their files.)
+# the reference sheet maker's Qwen-Image-Edit 2511 and its Multiple-Angles and Lightning LoRAs; W49 removed the start-up
+# deletion of their files, ``models/retired.py``.)
 _KLEIN_FILES = (
     "LICENSE.md", "README.md", "model_index.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
     "text_encoder/generation_config.json", "text_encoder/model-00001-of-00002.safetensors",

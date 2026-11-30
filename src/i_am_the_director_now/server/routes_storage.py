@@ -109,11 +109,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         places, ctx = storage_parts(rt)
         started = time.perf_counter()
         categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database)
-        from i_am_the_director_now.models import retired
-
         return _json({"categories": categories, "tabs": storage.tabs(categories),
-                      "measured_ms": round((time.perf_counter() - started) * 1000, 1),
-                      "notices": retired.notices()})  # fmt: skip
+                      "measured_ms": round((time.perf_counter() - started) * 1000, 1)})  # fmt: skip
 
     @app.get("/api/settings/storage/clean/{action}")
     def storage_plan(action: str) -> JSONResponse:

@@ -53,7 +53,6 @@ interface StoragePanelProps {
 export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProps) {
   const [categories, setCategories] = useState<StorageCategory[] | null>(null);
   const [tabs, setTabs] = useState<StorageTab[]>([]);
-  const [notices, setNotices] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState<string | null>(null);
   const [wanted, setWanted] = useState<string | null>(() => linked ?? rememberedStorageTab(browserStorage()));
@@ -64,7 +63,6 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
     fetchStorage()
       .then((view) => {
         setTabs(view.tabs);
-        setNotices(view.notices ?? []);
         setCategories(view.categories);
       })
       .catch((err: unknown) => setError(message(err)));
@@ -90,11 +88,6 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
   return (
     <section className="settings-section storage" data-testid="settings-storage">
       <h3>Disk space</h3>
-      {notices.map((text) => (
-        <p className="field-note" key={text} data-testid="storage-notice">
-          {text}
-        </p>
-      ))}
       {!categories && !error && (
         <p className="field-note" role="status" data-testid="storage-measuring">
           {MEASURING_TEXT}

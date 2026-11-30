@@ -472,17 +472,6 @@ class HashCache:
         self._dirty = True
         return digest
 
-    def forget(self, paths: Iterable[Path]) -> int:
-        """Drop the entries of ``paths`` (post-S13 W37b: the retired models' files) and save; returns how many."""
-        keys = {self._key(Path(p)) for p in paths}
-        gone = [k for k in self._entries if k in keys]
-        for key in gone:
-            del self._entries[key]
-        if gone:
-            self._dirty = True
-            self.save()
-        return len(gone)
-
     def save(self) -> None:
         if not self._dirty:
             return

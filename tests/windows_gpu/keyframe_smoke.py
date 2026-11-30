@@ -22,7 +22,7 @@ longest 10 s, no length prediction), the director on:
 Per step: the submit-to-published wall time, the director, edit, preview and worker times, the request's last item
 (the keyframe's guide), the keyframe record, the device-memory peak (``nvidia-smi -lms 250``; less than 1.5 GiB free
 ends the run, exit 98). Writes ``<out>/run.json``, the published actions, the start frame and the keyframes.
-``guard.py`` (W40) refuses protected paths in this process; the retired-file deletion is refused here.
+``guard.py`` (W40) refuses protected paths in this process.
 """
 
 from __future__ import annotations
@@ -109,12 +109,6 @@ def main() -> int:
     import i_am_the_director_now
 
     assert Path(i_am_the_director_now.__file__).resolve().is_relative_to(CLONE / "src"), i_am_the_director_now.__file__
-    from i_am_the_director_now.models import retired
-
-    def refused(*a, **k):  # noqa: ANN002, ANN003, ANN202
-        raise AssertionError("the retired-file deletion never runs in this smoke")
-
-    retired.remove_retired = refused
     from hold_smoke import GpuSampler, mark
     from scratch_roots import scratch_settings
 

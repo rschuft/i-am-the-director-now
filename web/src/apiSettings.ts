@@ -51,7 +51,6 @@ export function fetchStorage(): Promise<{
   categories: StorageCategory[];
   tabs: StorageTab[];
   measured_ms: number;
-  notices?: string[]; // W37: what this launch's start removed (the retired model files), in plain words
 }> {
   return call("/api/settings/storage");
 }

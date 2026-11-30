@@ -22,9 +22,8 @@ REPO = Path(__file__).resolve().parents[2]
 # The retired places, in any spelling a text could use: U5's top-level lora\ (lora\ltx-2.5\, lora\<image base>\,
 # .local\models\lora\) and I3's overrides\lora\.
 RETIRED = re.compile(r"(?i)(lora[\\/]+ltx-2\.5|overrides[\\/]+lora[\\/]|models[\\/]+lora[\\/]|lora[\\/]+<base>)")
-# Historical records that keep the words of their time (a migration never changes; W37's retired files are at the
-# places the app or I7 put them, the old LoRA slot included).
-HISTORICAL = {Path("src/i_am_the_director_now/persistence/migrations.py"), Path("src/i_am_the_director_now/models/retired.py")}
+# Historical records that keep the words of their time (a migration never changes).
+HISTORICAL = {Path("src/i_am_the_director_now/persistence/migrations.py")}
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:

@@ -73,12 +73,6 @@ def main() -> int:
     import i_am_the_director_now
 
     assert Path(i_am_the_director_now.__file__).resolve().is_relative_to(CLONE / "src"), i_am_the_director_now.__file__
-    from i_am_the_director_now.models import retired
-
-    def refused(*a, **k):  # noqa: ANN002, ANN003, ANN202
-        raise AssertionError("the retired-file deletion never runs in this smoke")
-
-    retired.remove_retired = refused
     from hold_smoke import GpuSampler, mark
     from scratch_roots import scratch_settings
 
