@@ -317,7 +317,7 @@ def check_gpu(ctx: Context) -> Check:
     expected = ctx.components().get("gpu", {}).get("name")
     if mib < VRAM_RECOMMENDED_MIB:
         return Check("gpu", WARN, f"{detail}; the LTX recipe was verified with 32 GB of VRAM",
-                     "use an RTX 5090-class GPU with 32 GB")  # fmt: skip
+                     "see README 'What you need': what was measured with less video memory")  # fmt: skip
     if expected and name != expected:
         return Check("gpu", WARN, f"{detail}; verified on {expected}", "expect different speed or memory behavior")
     return Check("gpu", OK, detail)

@@ -15,16 +15,58 @@ but any other program running on this PC (under any account) can reach the local
 
 ## What you need
 
+The app runs on one Windows PC with one NVIDIA graphics card. It has been verified on one machine only: Windows 11 x64,
+an NVIDIA GeForce RTX 5090 (32 GB, driver 616.64), 64 GB of RAM (61.6 GiB as Windows reports it). Everything else below is what the code and the pinned
+packages require, or what a measurement showed; where nothing was measured it says *untested*.
+
+**Required**
+
 | | |
 |---|---|
-| OS | Windows 11 x64, PowerShell 7 (`pwsh`), Git on `PATH`, internet access for setup |
-| GPU | NVIDIA RTX 5090-class, 32 GB VRAM, a current driver (no CUDA toolkit needed) |
-| RAM | about 64 GB |
+| OS | Windows x64 (verified: Windows 11). Setup uses the Windows Python launcher `py`, and `uv.lock` is resolved for Windows x64 only |
+| GPU | An NVIDIA card with CUDA. The app's PyTorch build (2.13.0 with CUDA 13.2) carries code for compute capability 7.5 to 12.0 (Turing, RTX 20 series, and newer); CUDA 13 no longer supports older cards. Only the RTX 5090 (12.0) is verified; other generations are *untested* |
+| GPU driver | An NVIDIA driver of the R580 branch or newer: the minimum NVIDIA lists for CUDA 13.x applications (CUDA 13.2 release notes, "minor version compatibility"). No CUDA toolkit is needed: the CUDA runtime comes with PyTorch |
+| Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 16 GiB; edits with the image model need 22.2 GiB free |
+| RAM | About 64 GB (the video worker keeps about 27 GiB of model weights in RAM; the doctor warns below 60 GiB) |
+| Disk | About 80 GB for the default download: the models 75.7 GB (the director 4.2 GB, LTX-2.5 71.1 GB, the segment-length model, BiRefNet 0.4 GB, the face detector) and `.venv` 3.6 GB. The optional models add up to 76.8 GB more (the image model 16 GB with its outpaint LoRA, the LoRA training transformer 42 GB, the NVFP4 transformer 18.7 GB). Scenes are kept under 2 GiB. The doctor and *Settings* → *Storage* show the real numbers |
+| PowerShell | PowerShell 7 (`pwsh`); the scripts require it |
+| Git | On `PATH` (setup checks out the pinned LTX-2 source) |
 | Python | 64-bit CPython 3.12 as `py -3.12` (`py install 3.12`; 3.12.10 is verified) |
+| Node.js | 24 with npm (24.19.0 is verified), only to build the page during setup |
 | FFmpeg | Nothing to install: setup uses an FFmpeg 8.0.1 full build already on this PC, or downloads the pinned one (235 MB) into `.local\tools\ffmpeg` and checks it |
-| Node.js | 24 with npm, only to build the page during setup |
+| Internet | For setup and for the model downloads |
+| Hugging Face account | For the gated models (LTX-2.5 and the parts made from it): a free account and their license accepted. The app asks for both when it first needs them |
 | Browser | Microsoft Edge or another current browser that plays H.264/AAC |
-| Disk | about 80 GB for the default download (models about 76 GB, `.venv` about 3.5 GB); about 217 GB with every optional model (measured 2026-11). The doctor and *Settings* → *Storage* show the real numbers. |
+
+**Not supported**
+
+- **Linux and macOS.** Setup stops: `py -3.12` is the Windows Python launcher, and `uv sync --locked` refuses a
+  platform `uv.lock` was not resolved for (it is resolved for Windows x64 only).
+- **AMD and Intel graphics cards.** The app's PyTorch build is CUDA-only: the doctor's `gpu` check fails without an
+  NVIDIA driver (`nvidia-smi not found`), and the video worker refuses to start without CUDA ("CUDA is not available to
+  the GPU worker").
+
+**Smaller cards.** A measurement on the RTX 5090 capped the memory the app may use (a test setting) and ran an
+opening and one continuation (768x448, 5 s each) and one end-picture edit with the image model:
+
+| Card memory (capped) | Opening and continuation | End-picture edit (FLUX.2 [klein]) |
+|---|---|---|
+| 32 GB (not capped) | rendered; at most 26.1 GiB in use on the card (the image model beside the video model) | made |
+| 24 GiB | rendered, the same video bit for bit | made (22.45 GiB free when it loaded, the desktop using 1.55 GiB); the app then released the image model before the continuation |
+| 16 GiB | rendered, the same video bit for bit (12.2 GiB in use at most) | refused with the reason: it needs 20.7 GiB plus 1.5 GiB free. The app had stopped the video model first to make room, so the continuation loaded it again (87 s instead of 20 s) |
+
+So 16 GB of video memory was enough for video at 768x448, and an image-model edit needs 22.2 GiB free when the
+image model loads: a 24 GB card if little else uses it. A capped 5090 is not a slower card: a real card with less memory is also slower, which the measurement cannot show. Larger
+sizes, longer segments, LoRA training and *Generate* / *Fit* were not measured on less memory and are *untested*
+there.
+
+**What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
+is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor
+(`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
+the GPU (an NVIDIA driver, the card's name and memory; it warns below about 30 GB), the RAM (it warns below 60 GiB),
+the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
+driver's version or the card's generation: check those yourself against the table above (`nvidia-smi` shows the driver
+version).
 
 ## Install
 
