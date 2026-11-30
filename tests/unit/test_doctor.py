@@ -362,11 +362,66 @@ def test_disk_counts_the_models_still_to_download(tmp_path) -> None:
     assert doctor.check_disk(ctx, 71 * gib, usage(90 * gib)).status == WARN
 
 
-def test_ram_warns_below_the_recommended_size(tmp_path) -> None:
+def test_ram_warns_below_what_the_app_reaches_at_its_peak(tmp_path) -> None:
+    """W56: the threshold is the measured table's (the app's peak beside Windows, the floor kept free), and the
+    warning says what the video model holds and what the app does with too little."""
+    from i_am_the_director_now import host_memory
+
     ctx = _ctx(_clone(tmp_path))
-    gib = doctor.GIB
-    assert doctor.check_ram(ctx, lambda: (int(61.6 * gib), 40 * gib)).status == OK
-    assert doctor.check_ram(ctx, lambda: (32 * gib, 20 * gib)).status == WARN
+    assert host_memory.RAM_RECOMMENDED_GIB == 52.1
+    owner = doctor.check_ram(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 100.6))
+    assert owner.status == OK and owner.detail == "61.6 GiB total, 40.0 GiB available"
+    small = doctor.check_ram(ctx, lambda: host_memory.Memory(31.7, 20.0, 12.0, 47.7))
+    assert small.status == WARN
+    assert "the app needs about 52 GB: the video model keeps 27 GB of weights in memory once loaded" in small.detail
+    assert "does not load the video model and says so" in small.fix
+    assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.0, 30.0, 12.0, 70.0)).status == WARN
+    assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.2, 30.0, 12.0, 70.0)).status == OK
+    assert doctor.check_ram(ctx, lambda: None).status == WARN
+
+
+def test_commit_warns_below_what_the_app_commits_at_its_peak_unless_windows_sizes_the_page_file(tmp_path) -> None:
+    """W56: RAM plus the page file against the app's measured peak commit (its models' card memory counts on Windows)
+    beside Windows'; short with a fixed page file: a warning naming the fix and a size; short with a page file Windows
+    manages: OK (it grows it); never a failure."""
+    from i_am_the_director_now import host_memory
+
+    ctx = _ctx(_clone(tmp_path))
+    need = host_memory.COMMIT_RECOMMENDED_GIB
+    assert need == 82.9
+    owner = doctor.check_commit(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 100.6), lambda: False)
+    assert owner.status == OK and owner.detail == "100.6 GiB can be committed (RAM plus a 39.0 GiB page file), 20.0 GiB in use"
+    fixed = doctor.check_commit(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 77.6), lambda: False)
+    assert fixed.status == WARN
+    assert "below the 83 GB the app can need (it commits up to 60 GB at its peak" in fixed.detail
+    assert fixed.fix.startswith("let Windows manage the page file size (System Properties > Advanced >")
+    assert fixed.fix.endswith("or set its size to at least 22 GB (about 22528 MB)")  # 82.9 - 61.6, rounded up
+    managed = doctor.check_commit(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 77.6), lambda: True)
+    assert managed.status == OK and "Windows manages the page file size and grows it when needed" in managed.detail
+    unknown = doctor.check_commit(ctx, lambda: host_memory.Memory(31.7, 20.0, 12.0, 31.7), lambda: None)
+    assert unknown.status == WARN and "at least 52 GB" in unknown.fix  # no page file, and whether one is managed unknown
+    assert doctor.check_commit(ctx, lambda: None).status == WARN
+
+
+@pytest.mark.parametrize(("entries", "managed"), [
+    (["?:\\pagefile.sys"], True), (["C:\\pagefile.sys 0 0"], True), (["C:\\pagefile.sys 16384 32768"], False),
+    ([], False), ([""], False), ("C:\\pagefile.sys 0 0", True),
+])  # fmt: skip
+def test_page_file_management_is_read_from_the_registry(monkeypatch, entries, managed) -> None:
+    if sys.platform != "win32":
+        pytest.skip("the page file setting is Windows'")
+    import winreg
+
+    class Key:
+        def __enter__(self):  # noqa: ANN204
+            return self
+
+        def __exit__(self, *exc):  # noqa: ANN002, ANN204
+            return False
+
+    monkeypatch.setattr(winreg, "OpenKey", lambda root, path: Key())
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (entries, winreg.REG_MULTI_SZ))
+    assert doctor.page_file_managed() is managed
 
 
 # --- state ------------------------------------------------------------------------------------
@@ -502,7 +557,7 @@ def test_run_checks_emits_every_check_and_isolates_a_broken_one(tmp_path, monkey
     checks = doctor.run_checks(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
                                lambda c: lines.append(c.line()))  # fmt: skip
     names = [c.name for c in checks]
-    for name in ("python", "venv-sync", "pip-check", "uv", "llama.cpp", "ffmpeg", "web", "gpu", "ram", "disk",
+    for name in ("python", "venv-sync", "pip-check", "uv", "llama.cpp", "ffmpeg", "web", "gpu", "ram", "commit", "disk",
                  "models.director", "models.ltx", "models.training", "huggingface", "overrides", "database", "media",
                  "port"):
         assert name in names, name

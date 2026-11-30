@@ -21,7 +21,6 @@ whether it succeeded; the token is never read or printed.
 from __future__ import annotations
 
 import argparse
-import ctypes
 import hashlib
 import json
 import math
@@ -41,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now import __version__
+from i_am_the_director_now import __version__, host_memory
 from i_am_the_director_now.settings import (
     DEFAULT_PORT,
     LOOPBACK_HOST,
@@ -344,31 +343,66 @@ def check_gpu(ctx: Context) -> Check:
     return Check("gpu", OK, detail)
 
 
-def total_ram_bytes() -> tuple[int, int]:
-    """(total, available) physical memory."""
-    if sys.platform != "win32":
-        return 0, 0
-
-    class MemoryStatusEx(ctypes.Structure):
-        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
-            (n, ctypes.c_ulonglong)
-            for n in ("total", "avail", "page_total", "page_avail", "virt_total", "virt_avail", "ext")
-        ]
-
-    status = MemoryStatusEx()
-    status.dwLength = ctypes.sizeof(MemoryStatusEx)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-        return 0, 0
-    return int(status.total), int(status.avail)
-
-
-def check_ram(ctx: Context, memory: Callable[[], tuple[int, int]] = total_ram_bytes) -> Check:
-    total, avail = memory()
-    detail = f"{_gib(total)} total, {_gib(avail)} available"
-    if total < RAM_RECOMMENDED_GIB * GIB:
-        return Check("ram", WARN, f"{detail}; about 64 GB is needed (the GPU worker keeps ~27 GiB of weights in RAM)",
-                     "close other large applications, or add memory")  # fmt: skip
+def check_ram(ctx: Context, memory: Callable[[], host_memory.Memory | None] = host_memory.read) -> Check:
+    """W56: the computer's RAM against what the app reaches at its peak beside Windows, with the floor kept free
+    (``host_memory.RAM_RECOMMENDED_GIB``, from the measured table)."""
+    now = memory()
+    if now is None:
+        return Check("ram", WARN, "the computer's memory could not be read", "run the doctor on Windows")
+    detail = f"{now.total_gib:.1f} GiB total, {now.avail_gib:.1f} GiB available"
+    if now.total_gib < host_memory.RAM_RECOMMENDED_GIB:
+        video = host_memory.VIDEO_WORKER[host_memory.FP8].ram_gib
+        retained = host_memory.VIDEO_RETAINED_GIB[host_memory.FP8]
+        return Check("ram", WARN, f"{detail}; the app needs about {host_memory.gb(host_memory.RAM_RECOMMENDED_GIB)} GB: "
+                     f"the video model keeps {host_memory.gb(retained)} GB of weights in memory once loaded and reaches "
+                     f"about {host_memory.gb(video)} GB, beside the director, the image model, Windows and the "
+                     f"{host_memory.HOST_FLOOR_GIB:g} GB kept free",
+                     "add memory, or close other large programs; with too little available the app does not load the "
+                     "video model and says so (the 4-bit model file needs less)")  # fmt: skip
     return Check("ram", OK, detail)
+
+
+PAGING_FILES_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+
+
+def page_file_managed() -> bool | None:
+    """Whether Windows manages the page file's size (``PagingFiles``: ``?:\\pagefile.sys`` for all drives, or a file with
+    the sizes ``0 0``, system managed), False for custom sizes or no page file, None when it cannot be read."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PAGING_FILES_KEY) as key:
+            entries, _ = winreg.QueryValueEx(key, "PagingFiles")
+    except OSError:
+        return None
+    entries = [e.strip() for e in (entries if isinstance(entries, list) else [entries]) if e and e.strip()]
+    return any(e.startswith("?:") or e.split()[1:] == ["0", "0"] for e in entries)
+
+
+def check_commit(ctx: Context, memory: Callable[[], host_memory.Memory | None] = host_memory.read,
+                 managed: Callable[[], bool | None] = page_file_managed) -> Check:  # fmt: skip
+    """W56: the commit limit (RAM plus the page file) against what the app commits at its peak beside Windows: on
+    Windows the card memory the models use counts too (``host_memory.COMMIT_RECOMMENDED_GIB``). Short: a warning with
+    the page file's fix (let Windows manage it, or a size), unless Windows already manages it (it grows it)."""
+    now = memory()
+    if now is None:
+        return Check("commit", WARN, "the computer's memory could not be read", "run the doctor on Windows")
+    gb, need = host_memory.gb, host_memory.COMMIT_RECOMMENDED_GIB
+    page_file = max(0.0, now.commit_limit_gib - now.total_gib)
+    detail = (f"{now.commit_limit_gib:.1f} GiB can be committed (RAM plus a {page_file:.1f} GiB page file), "
+              f"{now.commit_gib:.1f} GiB in use")  # fmt: skip
+    if now.commit_limit_gib >= need:
+        return Check("commit", OK, detail)
+    short = (f"{detail}: below the {gb(need)} GB the app can need (it commits up to "
+             f"{gb(host_memory.APP_PEAK.commit_gib)} GB at its peak, the models' card memory included, beside Windows)")
+    if managed():
+        return Check("commit", OK, f"{short}; Windows manages the page file size and grows it when needed")
+    size = math.ceil(need - now.total_gib)
+    return Check("commit", WARN, short,
+                 f"let Windows manage the page file size ({host_memory.PAGE_FILE_PLACE}), or set its size to at least "
+                 f"{size} GB (about {size * 1024} MB)")  # fmt: skip
 
 
 # --- models -----------------------------------------------------------------------------------
@@ -796,6 +830,7 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
     guarded("web", lambda: check_web(ctx))
     guarded("gpu", lambda: check_gpu(ctx))
     guarded("ram", lambda: check_ram(ctx))
+    guarded("commit", lambda: check_commit(ctx))
     states: list[BundleState] = []
     try:
         states = bundle_states(ctx)
