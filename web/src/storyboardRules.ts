@@ -5,12 +5,15 @@
 // then spend video time once, on a plan they have already seen. The fast loop: write what happens -> see the picture it
 // ends on -> write the next beat. Every line here states the current fact and what to do next, or says nothing.
 
+import type { SlotView } from "./apiState";
 import type { BeatView, StoryboardView } from "./apiStoryboard";
 
 export const STORYBOARD_TITLE = "Storyboard";
 export const MAKE_PICTURE = "Make the end picture";
 export const MAKE_VIDEO = "Make the video";
 export const MAKE_VIDEO_FROM_HERE = "Make the video from here";
+export const UPLOAD_PICTURE = "Upload a picture"; // the keyframe menu's own words for the same source
+export const REDO_SEGMENT = "Redo segment"; // the History's own words for the same control
 /** How long the first end picture takes while the image model loads (measured: about 19 s cold, W41 / AM). */
 export const LOADING_NOTE = "Loading the image model: the first end picture takes about 20 s.";
 
@@ -216,6 +219,27 @@ export function boardStatus(view: StoryboardView): string | null {
   if (stale) return `Beat ${stale.index}'s end picture was made from an earlier picture: remake it or keep it on its card.`;
   if (beats.length > 0 && beats.every((b) => b.state === "done")) return "Every beat's video is made: write a new beat to continue the story.";
   return null;
+}
+
+/** W47s: the segment a made beat's video is (its revision is one of the slot's takes), for its card's Redo; null when
+ * the beat is not made or the scene's takes do not list it. */
+export function beatSlot(beat: BeatView, takes: SlotView[] | undefined | null): SlotView | null {
+  if (beat.state !== "done" || beat.revision === null || !takes) return null;
+  return takes.find((s) => s.slot === beat.revision || s.takes.some((t) => t.revision === beat.revision)) ?? null;
+}
+
+/** Why a beat's Delete is greyed out (null: it is not, or nothing needs saying). */
+export function deleteBlocked(beat: BeatView): string | null {
+  if (beat.state === "rendering") return "Its video is being made: delete the beat when its video is made.";
+  if (beat.opening && beat.state === "queued") return "It opens the scene and is on its way to the video model: delete it when its video is made.";
+  return null;
+}
+
+/** Why Clear the storyboard is greyed out while beats are on their way (null: it is not). */
+export function clearBlocked(view: StoryboardView): string | null {
+  const sent = view.beats.find((b) => SENT.has(b.state));
+  if (!sent) return null;
+  return `Beat ${sent.index} is on its way to the video model: clear the storyboard when its video is made.`;
 }
 
 /** Why the new-beat box cannot take words (null: it can). */

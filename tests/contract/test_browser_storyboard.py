@@ -234,6 +234,60 @@ def test_director_off_the_words_describe_the_end_picture(edge, clips, tmp_path) 
         assert app.runtime.faults == []
 
 
+def test_an_upload_from_the_card_focus_after_stop_and_a_made_beats_redo(edge, clips, tmp_path) -> None:  # noqa: ANN001
+    """W47s, the W44 walkthrough's three rough spots: the user's own end picture is uploaded from the beat's card (it
+    joins the picture history); after Stop the next beat's box has the focus again; a made beat's card opens the
+    History's redo form for its segment, and the new take is made."""
+    with App(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 1000})
+        page.goto(app.base + "/")
+        player._upload(page, "she smiles")
+        app.published(app.record(lambda r: r.kind == "seeded_opening").revision)
+        expect(page.get_by_test_id("status")).to_contain_text("Ready")
+        page.get_by_test_id("storyboard-toggle").click()
+        _write(page, WORDS[0])
+        _picture_made(page, 0)
+        _write(page, WORDS[1])
+        _picture_made(page, 1)
+        first = _cards(page).nth(0)
+        # 1. Upload a picture, from the card: the file chooser opens at once; the picture joins the history.
+        with page.expect_file_chooser() as chooser:
+            first.get_by_test_id("beat-upload").click()
+        chooser.value.set_files(str(player.IMAGE))
+        expect(first.get_by_test_id("beat-history")).to_contain_text("Picture 2 of 2", timeout=TIMEOUT * 1000)
+        assert app.runtime.storyboard_view("scene")["beats"][0]["keyframe"]["source"] == "upload"
+        expect(_cards(page).nth(1).get_by_test_id("beat-status")).to_contain_text("Made from beat 1's earlier end picture")
+        _cards(page).nth(1).get_by_test_id("beat-keep").click()
+        # 2. Make the video; Stop while beat 1 is made: beat 2 is a draft again and the next beat's box has the focus.
+        reached, release = app.renderer.hold("continuation", "diffusion", 2)
+        page.get_by_test_id("storyboard-render-all").click()
+        page.get_by_test_id("storyboard-confirm-go").click()
+        expect(page.get_by_test_id("beat-new-input")).to_be_focused()  # the confirmation's button is gone
+        assert reached.wait(TIMEOUT)
+        expect(first).to_have_attribute("data-state", "rendering", timeout=TIMEOUT * 1000)
+        expect(first.get_by_test_id("beat-delete")).to_have_attribute(
+            "title", "Its video is being made: delete the beat when its video is made.")
+        expect(page.get_by_test_id("storyboard-clear")).to_have_attribute(
+            "title", "Beat 1 is on its way to the video model: clear the storyboard when its video is made.")
+        page.get_by_test_id("queue-stop").click()
+        expect(_cards(page).nth(1)).to_have_attribute("data-state", "draft", timeout=TIMEOUT * 1000)
+        expect(page.get_by_test_id("beat-new-input")).to_be_focused()
+        release.set()
+        expect(first).to_have_attribute("data-state", "done", timeout=TIMEOUT * 1000)
+        # 3. A made beat's card: Redo segment 2 (the opening is segment 1), the History's own form, a new take.
+        redo = first.get_by_test_id("beat-redo")
+        expect(redo).to_have_text("Redo segment 2")
+        redo.click()
+        expect(page.get_by_test_id("redo-text")).to_have_value(WORDS[0])
+        _settle(page)
+        player._shot(page, "w47s-01-redo-from-the-card")
+        page.get_by_test_id("redo-submit").click()
+        expect(page.get_by_test_id("storyboard-redo")).to_have_count(0, timeout=TIMEOUT * 1000)
+        app.runtime.wait_until(lambda s: any(r.redo is not None and r.status == "published" for r in s.records), TIMEOUT)
+        assert app.runtime.faults == []
+
+
 def test_tips_are_shown_by_default_and_hidden_by_the_setting(edge, clips, tmp_path) -> None:  # noqa: ANN001
     with App(tmp_path, clips) as app:
         page = edge.new_page()

@@ -320,7 +320,9 @@ function directorDefault(): boolean {
   }
 }
 
-function RedoForm({
+/** A segment's redo: its words, the director switch, Make a new take. The History's own control, and (W47s) a made
+ * storyboard beat's. */
+export function RedoForm({
   slot,
   snapshot,
   instruction,

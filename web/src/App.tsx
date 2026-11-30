@@ -223,6 +223,7 @@ export function App() {
   const [castOpen, setCastOpen] = useState(false);
   // W42: the current scene's storyboard panel (opened from the direction bar) and Settings > General "Show tips".
   const [boardOpen, setBoardOpen] = useState(false);
+  const [stops, setStops] = useState(0); // W47s: the queue's Stop presses (the storyboard refocuses its next-beat box)
   const [tipsShown, setTipsShown] = useState(true);
   useEffect(() => {
     void fetchTips()
@@ -465,6 +466,8 @@ export function App() {
             onClose={() => setBoardOpen(false)}
             onSent={() => dispatch({ type: "resync" })}
             progress={progress}
+            snapshot={snapshot}
+            stopped={stops}
           />
         )}
         {snapshot?.renders_paused && (
@@ -482,7 +485,10 @@ export function App() {
         <QueueStrip
           view={snapshot?.queue ?? null}
           error={queueError}
-          onStop={() => void clearWaiting("stop")}
+          onStop={() => {
+            setStops((n) => n + 1); // the storyboard's next-beat box takes the focus back (the Stop button goes away)
+            void clearWaiting("stop");
+          }}
           onChanged={() => dispatch({ type: "resync" })}
         />
         {hasScene && !viewing && (

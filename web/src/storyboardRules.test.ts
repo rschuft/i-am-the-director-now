@@ -5,8 +5,11 @@ import {
   beatActions,
   beatCount,
   beatLine,
+  beatSlot,
   boardStatus,
+  clearBlocked,
   composerBlocked,
+  deleteBlocked,
   durationText,
   endNote,
   historyPlace,
@@ -222,6 +225,30 @@ describe("tips", () => {
     expect(shownTips(["models-lora-off"], false)).toEqual([]);
     expect(tipText("keyframe-movement")).toContain("how the people move");
     expect(tipText("length-continuation")).toContain("19 s");
+  });
+
+  it("find a made beat's segment for its card's Redo (W47s)", () => {
+    const take = (revision: number, active: boolean) => ({ revision, take: 1, bundle_id: `b${revision}`, instruction: `t${revision}`, redo: null, active, same_end: true, switchable: false });
+    const slots = [
+      { slot: 1, position: 1, latest: false, active: 1, takes: [take(1, true)] },
+      { slot: 2, position: 2, latest: true, active: 5, takes: [take(2, false), take(5, true)] }, // redone once
+    ];
+    expect(beatSlot(beat(2, "done", { revision: 2 }), slots)?.position).toBe(2);
+    expect(beatSlot(beat(1, "done", { revision: 1 }), slots)?.position).toBe(1);
+    expect(beatSlot(beat(3, "done", { revision: 9 }), slots)).toBeNull(); // not listed (an image-only opening)
+    expect(beatSlot(beat(2, "queued", { revision: 2 }), slots)).toBeNull(); // only a made beat is redone
+    expect(beatSlot(beat(2, "done", { revision: 2 }), undefined)).toBeNull();
+  });
+
+  it("say why Delete and Clear the storyboard are greyed out, and what to do (W47s)", () => {
+    expect(deleteBlocked(beat(2, "rendering"))).toBe("Its video is being made: delete the beat when its video is made.");
+    expect(deleteBlocked(beat(1, "queued", { opening: true }))).toBe("It opens the scene and is on its way to the video model: delete it when its video is made.");
+    expect(deleteBlocked(beat(2, "queued"))).toBeNull(); // it can be deleted (it leaves the queue)
+    expect(deleteBlocked(beat(2, "done"))).toBeNull();
+    expect(clearBlocked(board([beat(1, "done"), beat(2, "rendering"), beat(3, "queued")]))).toBe(
+      "Beat 2 is on its way to the video model: clear the storyboard when its video is made.",
+    );
+    expect(clearBlocked(board([beat(1, "done"), beat(2, "draft")]))).toBeNull();
   });
 
   it("use one term for the end picture and name actions by what they start (W44)", () => {

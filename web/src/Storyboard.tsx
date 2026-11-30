@@ -5,9 +5,13 @@
 // description (shown, editable); the words are edited on the card itself. "Make the video (n beats)" is a separate,
 // confirmed step that sends the beats into the direction queue in order; Stop and Retry stay the queue's controls.
 // Secondary actions (other picture sources, Suggest the movement, duplicate, move, insert) sit under "More".
+// W47s: uploading the user's own end picture is on the card itself (it was three levels deep, under More); a made
+// beat's card redoes its segment (the History's own Redo form, here); after Stop or Make the video the next beat's box
+// has the focus again.
 
 import { type KeyboardEvent, type ReactElement, useCallback, useEffect, useRef, useState } from "react";
-import type { KeyframesView, KeyframeView, SceneToBe } from "./apiKeyframes";
+import { prepareImage, type StateSnapshot } from "./api";
+import { type KeyframesView, type KeyframeView, type SceneToBe, uploadKeyframe } from "./apiKeyframes";
 import {
   addBeat,
   type BeatView,
@@ -30,12 +34,16 @@ import { isWaiting } from "./downloadRules";
 import type { FrameSourceLike } from "./keyframeRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
+import { RedoForm } from "./Scenes";
 import {
   beatActions,
   beatCount,
   beatLine,
+  beatSlot,
   boardStatus,
+  clearBlocked,
   composerBlocked,
+  deleteBlocked,
   endNote,
   historyPlace,
   MAKE_PICTURE,
@@ -46,10 +54,14 @@ import {
   makeVideoLabel,
   makeVideoReady,
   picturePending,
+  REDO_SEGMENT,
   STORYBOARD_TITLE,
+  UPLOAD_PICTURE,
   type VideoProgress,
 } from "./storyboardRules";
+import { redoBlocked } from "./takeRules";
 import { Tip } from "./Tip";
+import { PICKER_ACCEPT } from "./uploadSizing";
 
 const POLL_MS = 400; // while an end picture is being made, the cards read again (the keyframe slot polls the same way)
 const DOWNLOADING = "Downloading the image model: the end picture is made when it is ready.";
@@ -83,17 +95,26 @@ export interface StoryboardPanelProps {
   // starts with the seed panel's references and cast).
   seedPicture?: SceneToBe | null;
   onRenderNew?: () => Promise<void>;
-  onSent?: () => void; // the current scene's beats went into the queue
+  onSent?: () => void; // the current scene's beats went into the queue (or a segment's redo did)
+  // W47s: the scene's state (each segment's takes, for a made beat's Redo), and a count the page bumps when the user
+  // pressed the queue's Stop: the next beat's box takes the focus back then.
+  snapshot?: StateSnapshot | null;
+  stopped?: number;
 }
 
 type Run = (call: () => Promise<StoryboardView | null | void>) => Promise<void>;
 
-export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segments, onClose, progress = null, seedPicture = null, onRenderNew, onSent }: StoryboardPanelProps) {
+export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segments, onClose, progress = null, seedPicture = null, onRenderNew, onSent, snapshot = null, stopped = 0 }: StoryboardPanelProps) {
   const [view, setView] = useState<StoryboardView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<{ from: BeatView | null } | null>(null);
   const [inserting, setInserting] = useState<string | null>(null); // the beat a new one goes after
+  const [redoing, setRedoing] = useState<string | null>(null); // the made beat whose segment is being redone
+  // W47s: the control the user just used went away (the queue's Stop, the confirmation's Make the video): the next
+  // beat's box takes the focus back, the one obvious next action while drafting.
+  const [sent, setSent] = useState(0);
+  const refocus = stopped + sent;
   const gate = useModelsGate();
   // A read that started before a change answered may answer after it: it is dropped (the change's view is newer).
   const changes = useRef(0);
@@ -168,8 +189,12 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       const next = await gate((download) => renderStoryboard(from?.id ?? null, !directorOn, download), { declineSends: true });
       if (next === null || isWaiting(next)) return null;
       onSent?.();
+      setSent((n) => n + 1);
       return next;
     });
+  // The current beat ids, so a redo whose beat went away closes.
+  const redoBeat = redoing === null ? null : (view?.beats.find((b) => b.id === redoing) ?? null);
+  const redoSlot = redoBeat ? beatSlot(redoBeat, snapshot?.takes) : null;
   if (!view) {
     return (
       <section className="storyboard" data-testid="storyboard" data-scope={scope}>
@@ -200,6 +225,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
         keyframes={keyframes}
         segments={segments}
         progress={progress}
+        snapshot={snapshot}
+        redoing={redoing === beat.id}
+        onRedo={() => setRedoing((open) => (open === beat.id ? null : beat.id))}
         onInsert={() => setInserting(beat.id)}
         onVideoFrom={() => setConfirming({ from: beat })}
       />,
@@ -246,8 +274,29 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
           />
         )}
         {cards}
-        {inserting === null && <Composer view={view} after={null} onConfirm={(text) => void addAndPicture(text, null)} />}
+        {inserting === null && <Composer view={view} after={null} focus={refocus} onConfirm={(text) => void addAndPicture(text, null)} />}
       </ol>
+      {redoBeat && redoSlot && (
+        <div className="storyboard-redo" data-testid="storyboard-redo">
+          <p className="storyboard-redo-title">
+            <strong>
+              {REDO_SEGMENT} {redoSlot.position}
+            </strong>{" "}
+            <span className="field-note">(beat {redoBeat.index})</span>
+          </p>
+          <RedoForm
+            key={redoSlot.slot}
+            slot={redoSlot}
+            snapshot={snapshot}
+            instruction={redoSlot.takes.find((t) => t.active)?.instruction ?? redoBeat.text}
+            onCancel={() => setRedoing(null)}
+            onDone={() => {
+              setRedoing(null);
+              onSent?.();
+            }}
+          />
+        </div>
+      )}
       {status && (
         <p className="field-note storyboard-status" role="status" data-testid="storyboard-status">
           {status}
@@ -280,7 +329,14 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
               {blocked}
             </span>
           )}
-          <button type="button" className="link storyboard-clear" disabled={busy || view.sent || (view.beats.length === 0 && !view.start)} onClick={() => run(() => clearStoryboard(scope))} data-testid="storyboard-clear">
+          <button
+            type="button"
+            className="link storyboard-clear"
+            disabled={busy || view.sent || (view.beats.length === 0 && !view.start)}
+            title={clearBlocked(view) ?? undefined}
+            onClick={() => run(() => clearStoryboard(scope))}
+            data-testid="storyboard-clear"
+          >
             Clear the storyboard
           </button>
         </div>
@@ -347,7 +403,7 @@ function UndoCard({ view, busy, run, scope }: { view: StoryboardView; busy: bool
 
 /** The box for a new beat: what happens next, beside the picture it starts from (Enter makes the beat and its end
  * picture). ``after``: a beat inserted after that one; null: at the end. */
-function Composer({ view, after, onConfirm, onCancel }: { view: StoryboardView; after: BeatView | null; onConfirm: (text: string) => void; onCancel?: () => void }) {
+function Composer({ view, after, focus = 0, onConfirm, onCancel }: { view: StoryboardView; after: BeatView | null; focus?: number; onConfirm: (text: string) => void; onCancel?: () => void }) {
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const blocked = composerBlocked(view);
@@ -356,6 +412,11 @@ function Composer({ view, after, onConfirm, onCancel }: { view: StoryboardView; 
   useEffect(() => {
     if (!blocked) box.current?.focus();
   }, [blocked, view.beats.length]);
+  // W47s: after Stop or Make the video (the control the user used is gone) the box takes the focus back, where it is on
+  // the page (no scroll): writing the next beat is the next action.
+  useEffect(() => {
+    if (focus > 0 && !blocked) box.current?.focus({ preventScroll: true });
+  }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
   // Not held back while another change is on its way: the next beat can be typed and confirmed at once (the server
   // adds beats in the order they arrive; each picture waits for the one before it).
   const confirm = () => {
@@ -420,12 +481,18 @@ interface BeatCardProps {
   keyframes: KeyframesView | null | undefined;
   segments: FrameSourceLike[];
   progress: VideoProgress | null;
+  snapshot: StateSnapshot | null;
+  redoing: boolean;
+  onRedo: () => void;
   onInsert: () => void;
   onVideoFrom: () => void;
 }
 
-function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, onInsert, onVideoFrom }: BeatCardProps) {
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, onRedo, onInsert, onVideoFrom }: BeatCardProps) {
   const can = beatActions(view.beats, i, scope, full);
+  const slot = beat.state === "done" ? beatSlot(beat, snapshot?.takes) : null;
+  const redoReason = slot ? redoBlocked(snapshot, slot) : null;
+  const deleteReason = deleteBlocked(beat);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(beat.text);
   const [editingEnd, setEditingEnd] = useState(false);
@@ -615,7 +682,21 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             Try again
           </button>
         )}
-        <button type="button" className="link" disabled={busy || !can.remove} onClick={() => run(() => deleteBeat(scope, beat.id))} data-testid="beat-delete" title={beat.state === "queued" ? "Also takes it out of the video queue" : undefined}>
+        {slot && (
+          <button
+            type="button"
+            className="secondary small"
+            disabled={busy || redoReason !== null}
+            aria-expanded={redoing}
+            onClick={onRedo}
+            data-testid="beat-redo"
+            title={redoReason ?? "A new take of this beat's segment, made by the video model (you confirm the words first)"}
+          >
+            {REDO_SEGMENT} {slot.position}
+          </button>
+        )}
+        {can.picture && !pending && <UploadLink scope={scope} beat={beat} busy={busy} run={run} />}
+        <button type="button" className="link" disabled={busy || !can.remove} onClick={() => run(() => deleteBeat(scope, beat.id))} data-testid="beat-delete" title={deleteReason ?? (beat.state === "queued" ? "Also takes it out of the video queue" : undefined)}>
           Delete
         </button>
         <button type="button" className="link" aria-expanded={more} onClick={() => setMore((m) => !m)} data-testid="beat-more">
@@ -641,6 +722,52 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
         />
       )}
     </li>
+  );
+}
+
+/** W47s: the user's own picture as the beat's end picture, from the card (one click to the file dialog). It is cut to the
+ * scene's shape like a starting image and joins the beat's picture history, as the other sources do. */
+function UploadLink({ scope, beat, busy, run }: { scope: StoryboardScope; beat: BeatView; busy: boolean; run: Run }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const upload = (file: File | null) => {
+    if (!file) return;
+    setUploading(true);
+    void run(async () => {
+      try {
+        const prepared = await prepareImage(file, "start");
+        if (prepared.error || !prepared.file) throw new Error(prepared.error ?? "That picture cannot be used.");
+        const made = await uploadKeyframe(prepared.file, scope === "new");
+        return await patchBeat(scope, beat.id, { keyframe: made.id });
+      } finally {
+        setUploading(false);
+        if (input.current) input.current.value = "";
+      }
+    });
+  };
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        accept={PICKER_ACCEPT}
+        className="visually-hidden"
+        onChange={(e) => upload(e.target.files?.[0] ?? null)}
+        data-testid="beat-upload-file"
+        tabIndex={-1}
+        aria-hidden="true"
+      />
+      <button
+        type="button"
+        className="link"
+        disabled={busy || uploading}
+        onClick={() => input.current?.click()}
+        data-testid="beat-upload"
+        title={`Your own picture as beat ${beat.index}'s end picture (cut to the scene's shape)`}
+      >
+        {uploading ? "Uploading…" : UPLOAD_PICTURE}
+      </button>
+    </>
   );
 }
 

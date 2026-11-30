@@ -262,6 +262,19 @@ button.beat-text:disabled {
   margin-left: auto;
 }
 
+/* W47s: a made beat's Redo opens the History's own redo form here, under the cards. */
+.storyboard-redo {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.storyboard-redo-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
 /* A tip: a muted hint line, never in the way (Settings > General "Show tips" hides them). */
 .tip {
   margin: 4px 2px 0;
