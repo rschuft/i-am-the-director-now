@@ -66,8 +66,9 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   (the bare version, `24.19.0`, not `v24.19.0`); otherwise the doctor's `web` check fails.
 - FFmpeg for tests: `IATDN_TEST_FFMPEG_DIR=<folder with ffmpeg.exe and ffprobe.exe>` (`tests/checkout.py`);
   the FFmpeg setup records one with `python -I -m i_am_the_director_now.media.ffmpeg_setup --repo <clone> --dir <folder>`
-  (with `--dir` it never downloads). Never rely on a PATH lookup. Known gap: `tests/checkout.py` falls back to PATH
-  silently, even during `--collect-only`, when the variable is unset.
+  (with `--dir` it never downloads). `tests/checkout.py` never looks on PATH: with the variable unset and no record in
+  the checkout the FFmpeg modules are skipped (the reason in `-rs`; collection still works), and every run's header
+  names the FFmpeg it tests ("FFmpeg for the tests: ...").
 - A fresh clone checks text out as CRLF (`core.autocrlf=true`): edit helpers normalize CRLF to LF before exact
   matching; writing LF back is fine (the index stays LF). Set `core.longpaths true` in deep clones.
 - Before deleting a slice folder, list its reparse points (pytest basetemps leave thousands of `*current` symlinks,

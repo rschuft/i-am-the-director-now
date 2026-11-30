@@ -4,9 +4,11 @@ Every clone of the repository runs its own tests. ``tests/conftest.py`` stops a 
 ``python -I -m i_am_the_director_now...`` children that interpreter starts, would import another checkout's
 ``src`` (see :func:`code_problems`); ``tests/checkout_venv.py`` makes a clone's own ``.venv`` in one command.
 
-The FFmpeg contracts take their tools from :func:`ffmpeg_tools`: the folder named by ``IATDN_TEST_FFMPEG_DIR``,
-else this checkout's bootstrap record (``.local\\config\\ffmpeg.json``), else ``ffmpeg`` and ``ffprobe`` on
-``PATH``. Without any of them the module fails with the three places it looked.
+The FFmpeg contracts take their tools from :func:`ffmpeg_tools`: the folder named by ``IATDN_TEST_FFMPEG_DIR``, else
+this checkout's bootstrap record (``.local\\config\\ffmpeg.json``). Never ``PATH`` (W53): an unset variable must not
+test whatever FFmpeg happens to be found there. Without either the FFmpeg modules are skipped, the reason naming both
+places (collection still works, ``--collect-only`` included); a variable or record that names missing tools fails the
+module. Every run's header names the FFmpeg it tests, or why none (``tests/conftest.py``).
 
 Test modules load this file by path (``importlib.util.spec_from_file_location``), as they load their other
 shared helpers.
@@ -15,7 +17,6 @@ shared helpers.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -51,35 +52,59 @@ def code_problems(python: str | os.PathLike[str] = sys.executable) -> list[str]:
     return problems
 
 
-def ffmpeg_tools():
-    """The FFmpeg and ffprobe these tests run, or ``pytest.fail`` naming every place that was looked at."""
-    import pytest
+class FFmpegSource:
+    """Where this run's FFmpeg comes from: ``tools`` (None without one), ``where`` (the variable or the record),
+    ``problem`` (a variable or record naming missing tools: a failure) and ``absent`` (neither: a skip's reason)."""
 
+    def __init__(self, tools=None, where: str = "", problem: str = "", absent: str = "") -> None:  # noqa: ANN001
+        self.tools, self.where, self.problem, self.absent = tools, where, problem, absent
+
+
+def ffmpeg_source() -> FFmpegSource:
+    """The FFmpeg these tests run: ``IATDN_TEST_FFMPEG_DIR``, else this checkout's bootstrap record; never ``PATH``."""
     from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools
     from i_am_the_director_now.settings import Settings
 
-    looked = []
     named = os.environ.get(FFMPEG_DIR_ENV)
     if named:
         folder = Path(named)
         tools = FFmpegTools(folder / "ffmpeg.exe", folder / "ffprobe.exe")
         missing = [str(exe) for exe in (tools.ffmpeg, tools.ffprobe) if not exe.is_file()]
-        if not missing:
-            return tools
-        pytest.fail(f"{FFMPEG_DIR_ENV}={named} does not hold {', '.join(missing)}", pytrace=False)
-    record = Settings(repo_root=CHECKOUT).ffmpeg_config_file
+        if missing:
+            return FFmpegSource(problem=f"{FFMPEG_DIR_ENV}={named} does not hold {', '.join(missing)}")
+        return FFmpegSource(tools, FFMPEG_DIR_ENV)
+    settings = Settings(repo_root=CHECKOUT)
+    record = settings.ffmpeg_config_file
     if record.is_file():
         try:
-            return FFmpegTools.from_settings(Settings(repo_root=CHECKOUT))
+            return FFmpegSource(FFmpegTools.from_settings(settings), f"this checkout's record {record}")
         except FFmpegError as exc:
-            pytest.fail(f"this checkout's FFmpeg record is unusable: {exc}", pytrace=False)
-    looked.append(f"{FFMPEG_DIR_ENV} is not set")
-    looked.append(f"{record} does not exist")
-    found = [shutil.which(name) for name in ("ffmpeg", "ffprobe")]
-    if all(found):
-        return FFmpegTools(Path(found[0]), Path(found[1]))
-    looked.append("ffmpeg and ffprobe are not both on PATH")
-    pytest.fail("FFmpeg is needed by this module and was not found: " + "; ".join(looked) + ". Set "
-                f"{FFMPEG_DIR_ENV} to the folder holding ffmpeg.exe and ffprobe.exe, or run scripts\\bootstrap.ps1",
-                pytrace=False)  # fmt: skip
+            return FFmpegSource(problem=f"this checkout's FFmpeg record is unusable: {exc}")
+    return FFmpegSource(absent=(
+        f"{FFMPEG_DIR_ENV} is not set and {record} does not exist (PATH is never used). "
+        f"Set {FFMPEG_DIR_ENV} to the folder holding ffmpeg.exe and ffprobe.exe, or record one with python -I -m "
+        "i_am_the_director_now.media.ffmpeg_setup --repo <checkout> --dir <folder>"))
+
+
+def ffmpeg_tools():
+    """The FFmpeg and ffprobe these tests run (module level). Without one the module is skipped with the reason (and so
+    is every module that loads it); a variable or record naming missing tools fails it."""
+    import pytest
+
+    source = ffmpeg_source()
+    if source.problem:
+        pytest.fail(source.problem, pytrace=False)
+    if source.tools is None:
+        pytest.skip(f"no FFmpeg for the tests: {source.absent}", allow_module_level=True)
+    return source.tools
+
+
+def ffmpeg_header() -> str:
+    """The line every run's header shows: the FFmpeg the media tests run, or why there is none."""
+    source = ffmpeg_source()
+    if source.tools is not None:
+        return f"FFmpeg for the tests: {source.tools.ffmpeg} (from {source.where})"
+    if source.problem:
+        return f"FFmpeg for the tests: {source.problem} (the FFmpeg modules fail)"
+    return f"FFmpeg for the tests: none, so the FFmpeg modules are skipped. {source.absent}"
 

@@ -50,6 +50,11 @@ def _check_checkout(config: pytest.Config) -> None:
         )  # fmt: skip
 
 
+def pytest_report_header(config: pytest.Config) -> str:
+    """W53: which FFmpeg this run tests (never one found on PATH), or why the FFmpeg modules are skipped."""
+    return checkout.ffmpeg_header()
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     if not _parallel(config):
         return

@@ -454,7 +454,8 @@ Measurements are recorded in the commit messages of the changes they accepted.
   npm --prefix web test
   ```
 
-  FFmpeg comes from `IATDN_TEST_FFMPEG_DIR`, else bootstrap's record, else `PATH`. A run always tests
+  FFmpeg comes from `IATDN_TEST_FFMPEG_DIR`, else bootstrap's record, never `PATH` (without either, the
+  FFmpeg tests are skipped and the run's header says why). A run always tests
   the checkout it runs in; give a second clone its own `.venv` (nothing is downloaded) with
   `<this checkout>\.venv\Scripts\python.exe -I tests\checkout_venv.py`, run from that clone. The
   real-hardware markers `windows_gpu` and `director_live` are opt-in; run them one at a time.

@@ -32,7 +32,7 @@ BUNDLE = "ltx-2.5@0123456789ab"
 _checkout_spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__file__).parents[1] / "checkout.py")
 checkout = importlib.util.module_from_spec(_checkout_spec)
 _checkout_spec.loader.exec_module(checkout)
-TOOLS = checkout.ffmpeg_tools()  # this checkout's FFmpeg; without one the module fails, naming where it looked
+TOOLS = checkout.ffmpeg_tools()  # this checkout's FFmpeg (never PATH); without one the module is skipped, saying why
 
 pytestmark = [pytest.mark.skipif(sys.platform != "win32", reason="Windows FFmpeg build")]
 
