@@ -312,26 +312,6 @@ button.icon {
   border-color: var(--accent);
 }
 
-/* Identity hold's switch in the References (the same preference as Settings'), its note beside it. */
-.ref-hold {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  align-items: center;
-}
-
-.ref-hold .field-note,
-.ref-hold .field-error {
-  margin: 0;
-}
-
-.director-switch.identity-hold-compact {
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-
 /* The picture chosen in the add row, before Add: its thumbnail and file name. */
 .ref-add-chosen {
   display: inline-flex;

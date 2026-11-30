@@ -7,7 +7,7 @@ but if they say no, no training will happen." and, for every other operation tha
   with its plain name, the operations that need it, and whether it is needed now (missing, or not matching its pin):
   the LTX-2.5 dev transformer (training), BiRefNet (training, Generate with actors), the length model (automatic
   segment lengths), FLUX.2 [klein] 4B (keyframe edits, Generate, Fit's outpaint), its outpaint LoRA (Fit's outpaint),
-  Licon MSR V2 (identity hold), the LTX-2.5 video model (a scene), the face detector (face boxes) and, since W17, the
+  the LTX-2.5 video model (a scene), the face detector (face boxes) and, since W17, the
   director's model (a
   direction, a scene start, a caption, a training's descriptions) and the training environment (training; built, not
   downloaded as one file: its size is an estimate). Hub models are the pinned bundles of ``models.lock.json``; the face
@@ -55,7 +55,6 @@ from i_am_the_director_now.models.manifest import (
     FLUX2_KLEIN_OUTPAINT,
     LTX,
     LTX_DEV_TRANSFORMER,
-    LTX_LICON,
     LTX_NVFP4_TRANSFORMER,
     BundleSpec,
     ModelLock,
@@ -74,7 +73,6 @@ LENGTH = "length"  # a segment's length predicted by the length model (the durat
 HOLD = "hold"  # keyframe edits' image model (post-S13 W41; the id is the end-frame hold's, H1)
 GENERATE = "generate"  # a starting image made from words
 FIT = "fit"  # Fit's outpaint
-IDENTITY = "identity"  # identity hold's reference adapter
 DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
 VIDEO = "video"  # W16c: a scene needs the LTX-2.5 video model, not downloaded at setup (gated: sign-in and license)
 DIRECTOR = "director"  # W17: a direction, a scene start, a caption or a description needs the director's model
@@ -117,10 +115,6 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
                                          "The picture is made when they're ready."),
               "No: Fit does not run (Blurred sides needs no model).", " Nothing was installed and Fit did not run.",
               "Fit did not run"),
-    Operation(IDENTITY, "Identity hold", ("Identity hold turns on when it's ready, without restarting the app.",
-                                          "Identity hold turns on when they're ready, without restarting the app."),
-              "No: identity hold stays off.", " Nothing was installed and identity hold stays off.",
-              "identity hold did not turn on"),
     Operation(VIDEO, "A scene", ("The scene starts when it's ready.", "The scene starts when they're ready."),
               "No: no scene starts until the video model is downloaded.",
               " Nothing was installed and the scene did not start.", "the scene did not start", plural=False),
@@ -317,8 +311,6 @@ def app_requirements() -> tuple[Requirement, ...]:
                     operations=(HOLD, GENERATE, FIT)),
         Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
                     operations=(FIT,)),
-        Requirement(LTX_LICON, "Licon MSR V2 reference adapter", lambda s: bundle_missing(s, LTX_LICON),
-                    operations=(IDENTITY,)),
         Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(VIDEO,)),
         # S14: optional, only when the Owner asks for it in Settings > Models (never by an operation on its own).
         Requirement(LTX_NVFP4_TRANSFORMER, "LTX-2.5 NVFP4 transformer (4-bit, optional)",

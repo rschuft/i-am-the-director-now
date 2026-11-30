@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   USE_NOTE,
-  FROM_START_NOTE,
   historyReferencesText,
   canAdd,
   draftKey,
   filledLabels,
-  identityHoldNote,
   LABEL_HELP,
   personChip,
   photoCounts,
@@ -68,24 +66,11 @@ describe("reference set rules", () => {
     expect(statusText("altered")).toMatch(/changed/);
   });
 
-  it("words the status line and the identity-hold note", () => {
-    expect(statusLine("Identity hold is on: they condition renders.")).toBe(
-      "Identity hold is on: they condition renders. Changes apply from the next segment.",
+  it("words the status line", () => {
+    expect(statusLine("Used for the scene description.")).toBe(
+      "Used for the scene description. Changes apply from the next segment.",
     );
     expect(statusLine(null)).toBe(`${USE_NOTE}. Changes apply from the next segment.`);
-    expect(identityHoldNote(null)).toBe("Unavailable: No reference adapter is installed.");
-    expect(
-      identityHoldNote({ enabled: false, available: false, note: "Identity hold is unavailable: the adapter is broken." }),
-    ).toBe("Unavailable: the adapter is broken.");
-    expect(identityHoldNote({ enabled: true, available: true })).toMatch(/^On: from the next segment/);
-    expect(identityHoldNote({ enabled: false, available: true })).toMatch(/^Off:/);
-  });
-
-  it("says identity hold runs through the reference adapter, its one mechanism since W37", () => {
-    expect(identityHoldNote({ enabled: true, available: true })).toMatch(/through the reference adapter/);
-    expect(identityHoldNote({ enabled: true, available: false, note: "Identity hold is unavailable: not measured." })).toBe(
-      "Unavailable: not measured.",
-    );
   });
 });
 
@@ -192,21 +177,9 @@ describe("a photo's Role choices say why one cannot be chosen (R1b)", () => {
   });
 });
 
-describe("W27: the faces taken from the starting image", () => {
-  it("the History says when a revision's references are the starting image's faces", () => {
-    const faces = [
-      { label: "Person 1", from_start: true },
-      { label: "Person 2", from_start: true },
-    ];
-    expect(historyReferencesText(faces, false)).toBe("References: Person 1 · Person 2 (the faces from the starting image)");
-    expect(historyReferencesText([faces[0]], true)).toBe("References changed: Person 1 (the face from the starting image)");
-    expect(historyReferencesText([faces[0], { label: "Anna" }], true)).toBe(
-      "References changed: Person 1 (from the starting image) · Anna",
-    );
-  });
-
-  it("a set without them reads as before", () => {
-    expect(historyReferencesText([{ label: "Anna" }, { label: "Ben", from_start: false }], false)).toBe("References: Anna · Ben");
-    expect(FROM_START_NOTE).toBe("From the starting image");
+describe("the History's references line", () => {
+  it("names the references, and says when they changed", () => {
+    expect(historyReferencesText([{ label: "Anna" }, { label: "Ben" }], false)).toBe("References: Anna · Ben");
+    expect(historyReferencesText([{ label: "Anna" }], true)).toBe("References changed: Anna");
   });
 });

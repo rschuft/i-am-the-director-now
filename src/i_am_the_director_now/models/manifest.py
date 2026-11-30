@@ -187,17 +187,6 @@ FLUX2_KLEIN_OUTPAINT = BundleSpec(
 )  # fmt: skip
 IMAGE_SPECS = (FLUX2_KLEIN, FLUX2_KLEIN_OUTPAINT)
 
-# The system video model's LoRA the maintainers fetched (Owner-approved, THIRD_PARTY.md), recorded as the
-# app's own in downloaded/video/ltx-2.5/lora/<name>/: Licon MSR V2 (I5, the reference adapter). Optional and fetched only
-# on request; its kind is read from the file's header (models/lora.py). (Post-S13 W37 removed Lightricks' IC-LoRA
-# Ingredients, I7; ``models/retired.py`` deletes its file.)
-LTX_LICON = BundleSpec(
-    name="licon-msr-v2", label="ltx25-licon-msr-v2", repo_id="LiconStudio/LTX-2.5-Multiple-Subject-Reference",
-    revision="aa19b48f845995525d8ace60cdc89b842e951ce6", files=("LTX-2.5-Licon-MSR-V2.safetensors",), optional=True,
-    target="video/ltx-2.5/lora/licon-msr-v2", on_request=True,
-)  # fmt: skip
-VIDEO_LORA_SPECS = (LTX_LICON,)
-
 # The LTX-2.5 dev transformer the Cast trains actor LoRAs from (``models/training_assets.py`` pins it and verifies it
 # before a training): 42 GB, gated like LTX-2.5, fetched only on request into the system video model's training folder
 # (``layout.training_dir``), never a render part. Before W10 it was placed by hand; the file, revision, size and
@@ -227,7 +216,7 @@ VIDEO_OPTION_SPECS = (LTX_NVFP4_TRANSFORMER,)
 # Processing order: the small, ungated director bundle first.
 BUNDLE_SPECS: dict[str, BundleSpec] = {
     spec.name: spec
-    for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS, *TRAINING_SPECS,
+    for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *TRAINING_SPECS,
                  *VIDEO_OPTION_SPECS)
 }
 

@@ -5,10 +5,9 @@ The cast contract's app (``test_browser_cast.py``: the real runtime, API and bui
 shared download service over the fixture models of ``tests/unit/download_fakes.py`` (one small model per operation,
 served by a local fake HTTP server: no Hugging Face, no token, no GPU). A model counts as installed when its fixture file
 is at its place: the renderer predicts lengths with the length model, a keyframe edit finds its image model (W41), the
-models are selected again with the downloaded adapter (the app's reload path, no restart), the cast's detector is built
-once the face detector is there. Covers (1) automatic lengths at a scene start, (2) a keyframe edit's image model, (5)
-identity hold in Settings and (7) face detection in the Cast, each through the same question component and the one
-download bar.
+cast's detector is built once the face detector is there. Covers (1) automatic lengths at a scene start, (2) a keyframe
+edit's image model and (7) face detection in the Cast, each through the same question component and the one download
+bar. (W49 removed (5), identity hold in Settings, with identity hold.)
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
 """
@@ -21,9 +20,8 @@ from pathlib import Path
 
 from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.application.runtime import SceneRuntime
-from i_am_the_director_now.application.runtime_bundles import GpuSelection, HoldOptions
+from i_am_the_director_now.application.runtime_bundles import BundleOptions, GpuSelection
 from i_am_the_director_now.inference.protocol import LengthResult
-from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.application.runtime_ports import ServiceDirector, StillsCannot
 from i_am_the_director_now.application.runtime_startup import NO_VIDEO_BUNDLE
@@ -52,7 +50,6 @@ expect = player.expect
 download_fakes = _load("download_fakes", UNIT / "download_fakes.py")
 _shot = cast_contract._shot
 TIMEOUT = player.TIMEOUT
-HOLD_MSR = "ltx25-distilled@feedfacecafe"
 
 
 class LengthClipRenderer(player.ClipRenderer):
@@ -105,13 +102,6 @@ class Stills(StillsCannot):
         raise StillUnavailable("no_image_model", "not in this contract")
 
 
-ADAPTER = ReferenceAdapterInfo(  # as tests/unit/byte_scenario.py's (a header-checked MSR adapter's record)
-    id="licon-msr-v2", sha256="ab" * 32, ref="downloaded/video/ltx-2.5/lora/licon-msr-v2/msr.safetensors",
-    method="Licon MSR (Multiple Subject Reference) for LTX-2.5", embedding_keys=(("slot", "msr.slot"),),
-    embedding_dim=128, frequencies=16,
-)  # fmt: skip
-
-
 class App(cast_contract.App):
     def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=(), detector: bool = True,  # noqa: ANN001
                  video: bool = True, library=None, director: bool = True) -> None:  # noqa: ANN001
@@ -131,18 +121,13 @@ class App(cast_contract.App):
         self.renderer = LengthClipRenderer(clips_, lambda: download_fakes.installed(self.settings_, "duration-head"))
         self.reselected = 0
 
-    def hold_options(self) -> HoldOptions:
-        if not download_fakes.installed(self.settings_, "licon-msr-v2"):
-            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
-        return HoldOptions(ADAPTER, "MSR", {False: player.GPU, "msr": HOLD_MSR}, None)
-
     def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
         from i_am_the_director_now.models.resolver import BundleUnavailableError
 
         if not self.video and not download_fakes.installed(self.settings_, "ltx"):
             raise BundleUnavailableError("Model bundle 'ltx' is not installed and verified.")
         self.reselected += 1
-        return GpuSelection(player.GPU, (), self.hold_options(), None)
+        return GpuSelection(player.GPU, (), BundleOptions(None), None)
 
     def detector(self):  # noqa: ANN201 - the cast's factory: built once the face detector is on disk
         if not download_fakes.installed(self.settings_, "face-detector"):
@@ -164,8 +149,7 @@ class App(cast_contract.App):
                                     cast=cast, reselect=self.reselect,
                                     prompts=PromptCatalog.open(settings.config_dir,
                                                                player.REPO / "config" / "director.system.default.md"),
-                                    stills=Stills(lambda: download_fakes.installed(settings, "flux2-klein-4b")),
-                                    **self.hold_options().runtime_kwargs())  # fmt: skip
+                                    stills=Stills(lambda: download_fakes.installed(settings, "flux2-klein-4b")))  # fmt: skip
         self.runtime.hub_account = HubAccount(self.library)
         self.runtime.downloads = download_fakes.make_app_downloads(settings, self.hub, free=812_400_000_000,
                                                                    access=self.runtime.hub_account.check_access)
@@ -290,32 +274,6 @@ def test_a_keyframe_edit_asks_for_the_image_model_no_makes_none_yes_downloads(ed
         page.get_by_test_id("keyframe-edit-go").click()  # the image model is there: the edit is made
         expect(page.get_by_test_id("keyframe-result")).to_be_visible()
         _shot(page, "w16-05-keyframe-edit-after-download")
-        page.close()
-
-
-def test_identity_hold_asks_downloads_the_adapter_and_turns_on_without_a_restart(edge, clips, tmp_path) -> None:
-    with Hub() as hub, App(tmp_path / "app", clips, hub) as app:
-        page = edge.new_page()
-        page.set_viewport_size({"width": 1280, "height": 900})
-        page.goto(app.base + "/")
-        runtime = app.runtime
-        page.get_by_test_id("settings-open").click()
-        page.get_by_test_id("settings-tab-identity").click()
-        switch = page.get_by_test_id("identity-hold-switch")
-        expect(switch).to_have_attribute("aria-checked", "false")
-        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("turning identity hold on asks to download")
-        switch.click()
-        question = _question(page, "identity")
-        expect(question.get_by_test_id("models-question-text")).to_contain_text("Identity hold needs a model")
-        expect(question.get_by_test_id("models-question-cancel")).to_have_text("Cancel")
-        _shot(page, "w16-06-identity-question")
-        question.get_by_test_id("models-question-download").click()
-        _wait_idle(app)
-        expect(switch).to_have_attribute("aria-checked", "true")
-        view = app.runtime.identity_hold_view()
-        assert view["active"] is True and "mechanism" not in view
-        assert app.runtime is runtime and app.reselected == 1  # selected again in the running app: no restart
-        _shot(page, "w16-07-identity-on")
         page.close()
 
 

@@ -192,6 +192,17 @@ def test_strict_decoding() -> None:
     assert isinstance(decode_server_message(encode(ShutdownRequest())), ShutdownRequest)
 
 
+def test_the_removed_identity_hold_keys_are_unknown_keys() -> None:
+    """Post-S13 W37 removed ``reference_sheet``, W49 ``reference_adapter`` (identity hold): a request naming either is
+    refused as an unknown key; one without them is the request it always was."""
+    good = RenderRequest.continuation(anchor_path=ANCHOR, **_common()).to_json()
+    assert set(good) == set(RenderRequest.KEYS)
+    for key, value in (("reference_sheet", {"path": UPLOAD}), ("reference_adapter", {"id": "licon-msr-v2", "sha256": "a" * 64})):
+        assert key not in RenderRequest.OPTIONAL_KEYS
+        with pytest.raises(ProtocolError):
+            decode_server_message(_line({**good, key: value}))
+
+
 ACTION = "C:\\media\\published\\e0001-r000002-action\\action.mp4"
 
 

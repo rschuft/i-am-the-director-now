@@ -23,7 +23,7 @@ import pytest
 
 from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.application.runtime import SceneRuntime
-from i_am_the_director_now.application.runtime_bundles import GpuSelection, HoldOptions
+from i_am_the_director_now.application.runtime_bundles import BundleOptions, GpuSelection
 from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.application.runtime_startup import NO_VIDEO_BUNDLE
 from i_am_the_director_now.models.hub_account import HubAccount
@@ -33,13 +33,11 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models import downloader
 from i_am_the_director_now.models import downloads as dl
-from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
 from . import imagegen_fakes as fakes
-from .byte_scenario import ADAPTER, HOLD_MSR
 from .download_fakes import APP_SPECS, FakeHub, FakeHubLibrary, app_path, install, installed
 from .test_api import GPU, REPO, TIMEOUT, FakeRenderer, _jpeg, _seed
 from .test_cast import CastRig, FakeDetector, _png_bytes
@@ -134,18 +132,13 @@ class W16Rig(CastRig):
         self.detectors_built += 1
         return FakeDetector()
 
-    def hold_options(self) -> HoldOptions:
-        if not installed(self.settings, "licon-msr-v2"):
-            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
-        return HoldOptions(ADAPTER, "MSR", {False: GPU, "msr": HOLD_MSR}, None)
-
     def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
         from i_am_the_director_now.models.resolver import BundleUnavailableError
 
         if not self.video and not installed(self.settings, "ltx"):
             raise BundleUnavailableError("Model bundle 'ltx' is not installed and verified.")
         self.reselected += 1
-        return GpuSelection(GPU, (), self.hold_options(), None)
+        return GpuSelection(GPU, (), BundleOptions(None), None)
 
     # -- the app ---------------------------------------------------------------------------------------------------
 
@@ -158,8 +151,8 @@ class W16Rig(CastRig):
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
                                     gpu_bundle_id=GPU if self.video else NO_VIDEO_BUNDLE,
-                                    store=store, prompts=prompts, cast=cast, reselect=self.reselect, stills=self.stills,
-                                    **self.hold_options().runtime_kwargs())  # fmt: skip
+                                    store=store, prompts=prompts, cast=cast, reselect=self.reselect,
+                                    stills=self.stills)  # fmt: skip
         from .download_fakes import make_app_downloads
 
         self.runtime.hub_account = HubAccount(self.library)
@@ -391,29 +384,6 @@ def test_fit_with_outpaint_asks_for_klein_and_its_lora_and_blurred_sides_needs_n
     assert len(rig.image_jobs) == 1  # the outpaint render (blurred sides used no model)
 
 
-# --- (5) identity hold, without a restart ---------------------------------------------------------------------------
-
-
-def test_identity_hold_yes_downloads_the_adapter_and_turns_on_without_a_restart(make_rig) -> None:
-    rig = make_rig(preinstall=("duration-head",))
-    with _client(rig) as c:
-        assert c.get("/").status_code == 200
-        runtime = rig.runtime
-        offer = _offer(c.put("/api/settings/identity-hold", json={"enabled": True}))
-        assert offer["operation"] == dl.IDENTITY and [m["name"] for m in offer["models"]] == ["licon-msr-v2"]
-        r = c.put("/api/settings/identity-hold", json={"enabled": True, "download": False})
-        assert r.status_code == 200 and r.json()["identity_hold"]["enabled"] is False and rig.requested() == []
-        r = c.put("/api/settings/identity-hold", json={"enabled": True, "download": True})
-        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.IDENTITY
-        assert rig.wait_download() is None
-        hold = c.get("/api/settings").json()["identity_hold"]
-        assert hold["enabled"] is True and hold["available"] is True and "mechanism" not in hold
-        assert rig.reselected == 1 and rig.runtime is runtime  # the reload path, the same running app
-        opening = rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
-    assert rig.renderer.requests[-1].model_bundle_id == HOLD_MSR  # renders through the downloaded adapter
-    assert rig.renderer.requests[-1].reference_adapter is not None and opening.recipe["reference_mode"] == "msr"
-
-
 # --- (6) this scene's model ----------------------------------------------------------------------------------------
 
 
@@ -494,8 +464,8 @@ def test_one_download_at_a_time_across_training_and_a_scene(make_rig, hub) -> No
         ada = _ready_actor(c, photos=9)["actor_id"]
         r = c.post(f"/api/cast/actors/{ada}/train", json={"download": True})
         assert r.status_code == 202 and r.json()["training"]["download"]["operation"] == dl.TRAINING
-        # A scene operation meanwhile: its question is asked, but its yes waits for the one download.
-        r = c.put("/api/settings/identity-hold", json={"enabled": True, "download": True})
+        # Another operation meanwhile: its question is asked, but its yes waits for the one download.
+        r = _start_image(c, "generate", text="A quiet kitchen at dawn.", download=True)
         assert r.status_code == 409 and r.json()["detail"] == ("The models for Ada's training are downloading; one "
                                                                 "download runs at a time.")  # fmt: skip
         assert c.get("/api/downloads").json()["download"]["operation"] == dl.TRAINING
@@ -508,33 +478,34 @@ def test_one_download_at_a_time_across_training_and_a_scene(make_rig, hub) -> No
         assert c.post("/api/downloads/cancel").status_code == 200  # dismissed
         hub.hold_after = None
         hub.release.set()
-        # Now the scene's own download runs, and the training's Train says one runs.
-        r = c.put("/api/settings/identity-hold", json={"enabled": True, "download": True})
-        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.IDENTITY
+        # Now the other operation's own download runs, and then the operation.
+        r = _start_image(c, "generate", text="A quiet kitchen at dawn.", download=True)
+        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.GENERATE
         assert rig.wait_download() is None
-        assert c.get("/api/settings").json()["identity_hold"]["enabled"] is True
+        assert _wait_image_job(rt.start_images)["last"]["state"] == "done"
 
 
 def test_a_failed_download_installs_nothing_and_retry_downloads_then_runs_the_operation(make_rig, hub) -> None:
     rig = make_rig(preinstall=("duration-head",))
-    hub.corrupt.add(APP_SPECS["licon-msr-v2"].files[0])
+    hub.corrupt.add(APP_SPECS["flux2-klein-4b"].files[0])
     with _client(rig) as c:
         assert c.get("/").status_code == 200
-        assert c.put("/api/settings/identity-hold", json={"enabled": True, "download": True}).status_code == 202
+        r = _start_image(c, "generate", text="A quiet kitchen at dawn.", download=True)
+        assert r.status_code == 202
         view = rig.wait_download()
-        assert view["state"] == "failed" and view["kind"] == "mismatch" and view["operation"] == dl.IDENTITY
-        assert view["message"] == ("The downloaded Fixture licon-msr-v2 did not match its pinned checksum, so it was "
-                                   "deleted. Nothing was installed and identity hold stays off.")  # fmt: skip
+        assert view["state"] == "failed" and view["kind"] == "mismatch" and view["operation"] == dl.GENERATE
+        assert view["message"] == ("The downloaded Fixture flux2-klein-4b did not match its pinned checksum, so it "
+                                   "was deleted. Nothing was installed and no picture was made.")  # fmt: skip
         _no_command(view["message"])
-        assert not installed(rig.settings, "licon-msr-v2")
-        folder = app_path(rig.settings, "licon-msr-v2").parent
+        assert not installed(rig.settings, "flux2-klein-4b")
+        folder = app_path(rig.settings, "flux2-klein-4b").parent
         assert not downloader.staging_dir(folder).exists()  # nothing half-installed
-        assert c.get("/api/settings").json()["identity_hold"]["enabled"] is False
+        assert rig.image_jobs == []
         hub.corrupt.clear()
         r = c.post("/api/downloads/retry")
-        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.IDENTITY
+        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.GENERATE
         assert rig.wait_download() is None
-        assert c.get("/api/settings").json()["identity_hold"]["enabled"] is True  # the operation ran after it
+        assert _wait_image_job(rig.runtime.start_images)["last"]["state"] == "done"  # the operation ran after it
         assert c.post("/api/downloads/retry").status_code == 409  # nothing left to retry
 
 
@@ -570,7 +541,7 @@ def test_every_operation_says_what_no_means_and_names_no_terminal_command(tmp_pa
     names = {r.name: set(r.operations) for r in dl.app_requirements()}
     assert names == {"ltx-dev-transformer": {dl.TRAINING}, "birefnet": {dl.TRAINING, dl.GENERATE},
                      "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.GENERATE, dl.FIT},
-                     "flux2-klein-4b-outpaint": {dl.FIT}, "licon-msr-v2": {dl.IDENTITY}, "ltx": {dl.VIDEO},
+                     "flux2-klein-4b-outpaint": {dl.FIT}, "ltx": {dl.VIDEO},
                      "face-detector": {dl.DETECTION}, "director": {dl.DIRECTOR, dl.TRAINING},
                      "training-environment": {dl.TRAINING},
                      "ltx-nvfp4-transformer": {dl.VIDEO_OPTION}}  # fmt: skip (S14: asked for in Settings only)

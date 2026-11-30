@@ -95,7 +95,6 @@ class SceneMaterial:
     primary: Path  # the primary crop
     views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds)
     face: tuple[float, float, float, float] | None = None  # the actor's face in the primary crop (fractions), if known
-    view_faces: tuple[tuple[float, float, float, float] | None, ...] = ()  # W34: the face in each view (as ``face``)
 
 
 def detect_faces(detector: Any, path: Path, unavailable: str | None = None
@@ -829,17 +828,15 @@ class CastLibrary:
             rank = {kind: i for i, kind in enumerate(PRIMARY_ORDER)}
             primary = min(crops, key=lambda p: (rank.get(self._view_kind(p), len(rank)), p["position"]))
             views: list[ReferenceView] = []
-            faces: list[tuple[float, float, float, float] | None] = []
             for kind in geo.VIEW_KINDS:
                 first = next((p for p in crops if self._view_kind(p) == kind), None)
                 if first is not None:
                     views.append(ReferenceView(kind, os.path.realpath(self.path_of(first, "crop_file")),
                                                first["crop_sha256"]))  # fmt: skip
-                    faces.append(self._crop_face(first))
             several = len(views) >= 2
             return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"],
                                  self.path_of(primary, "crop_file"), tuple(views) if several else (),
-                                 face=self._crop_face(primary), view_faces=tuple(faces) if several else ())  # fmt: skip
+                                 face=self._crop_face(primary))  # fmt: skip
 
     def _crop_face(self, row: dict[str, Any]) -> tuple[float, float, float, float] | None:
         """The face a photo's box holds, in fractions of its crop (``x, y, w, h``); None: no box or no face in it."""

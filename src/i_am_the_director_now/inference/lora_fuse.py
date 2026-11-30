@@ -1,4 +1,4 @@
-"""Launch-time LoRAs (I3) inside the pinned ltx-core loader: key stage, fuse rule, extra tensors.
+"""Launch-time LoRAs (I3) inside the pinned ltx-core loader: key stage, fuse rule, streamed factors.
 
 The LoRAs of the effective bundle (``models/lora.py``, validated from headers at launch) go to the
 pinned ``DistilledPipeline(loras=...)`` unchanged in kind: upstream binds each adapter's factor
@@ -15,8 +15,7 @@ Ours are only the two seams upstream offers for this:
 * :func:`key_stage`: the adapter's ``SDOps`` (``LoraPathStrengthAndSDOps.sd_ops``). It keeps only
   factor and ``.alpha`` tensors, renames them as :data:`..models.lora.KEY_RENAMES` says (drop the
   ``diffusion_model.`` prefix, ``lora_down``/``lora_up`` -> ``lora_A``/``lora_B``) and folds
-  ``alpha / rank`` into B. A reference adapter's other tensors never reach the binder; they are
-  read separately (:func:`load_extras`) and exposed to the worker.
+  ``alpha / rank`` into B.
 * :data:`DITHER_RULE`: the ``QuantizationPolicy.fuse_rule`` (``compose_quantization`` puts it on
   the builder). Upstream's fp8-cast rule adds a BF16 delta and rounds to FP8 to nearest (its
   stochastic Triton kernel does not exist on Windows), which drops most deltas below half an FP8
@@ -44,7 +43,6 @@ import threading
 import weakref
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -212,8 +210,8 @@ def policy(base: QuantizationPolicy, loras: Sequence[Any]) -> QuantizationPolicy
 # policy does not retain (ours retains active units only) goes to ``LoRAFuser.factor_loading_placement``: for a fuse
 # on CUDA page-locked host RAM. Those factors stay allocated until the build returns, i.e. across the whole fill,
 # while the retained FP8 transformer grows beside them. Measured (W35, the app's bundles): 11.4 GiB of page-locked
-# factors with identity hold off (two plain LoRAs, ranks 128 + 768), 13.4 GiB with the MSR reference adapter;
-# the worker's working set peaked at retained + factors (39.2 / 41.6 GiB) at the end of the fill.
+# factors (two plain LoRAs, ranks 128 + 768); the worker's working set peaked at retained + factors (39.2 GiB) at the
+# end of the fill.
 #
 # The fuser reads a bound weight's two factors only when it fuses that weight (``LoRAFuser._delta`` via ``_fused``),
 # and the RAM fill visits the transformer one streamed unit (block) at a time. The streaming builder's
@@ -347,13 +345,3 @@ def install_streamed_factors() -> bool:
         raise RuntimeError(f"streaming_builder.StateLoader is {bound!r}, not upstream's; re-review the streamed factors")
     _streaming_builder.StateLoader = StreamedFactorStateLoader  # type: ignore[misc]
     return True
-
-
-def load_extras(path: Path, names: Sequence[str]) -> dict[str, torch.Tensor]:
-    """A reference adapter's non-LoRA tensors (CPU), read by position from the file (no file mapping)."""
-    if not names:
-        return {}
-    from i_am_the_director_now.inference.ltx_adapter import PositionalSafeOpen
-
-    with PositionalSafeOpen(path) as handle:
-        return {name: handle.get_tensor(name) for name in names}

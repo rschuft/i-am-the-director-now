@@ -223,10 +223,6 @@ class GpuLaneMixin:
         rec.timings["worker_ms"] = ev.outcome.worker_ms
         rec.conditioning = ev.outcome.conditioning
         rec.recipe = ev.outcome.recipe
-        attached = (ev.outcome.recipe or {}).get("adapter")
-        if attached and rec.references is not None:
-            # Identity hold attached the references to this render through the adapter.
-            rec.references = {**rec.references, "attached": True, "adapter": attached.get("id")}
         problems = self._render_problems(active.job, ev.outcome)
         if problems:
             self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))

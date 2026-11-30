@@ -117,7 +117,7 @@ def test_the_revision_record_is_implicit_without_references_and_marks_a_user_cha
     upload = "C:\\m\\uploads\\upload_00000000000000aa.png"
     upload_sha = "a" * 64
     implicit = refs.record_for((), upload, upload_sha, None)
-    assert implicit["source"] == "implicit" and implicit["change"] is None and implicit["attached"] is False
+    assert implicit["source"] == "implicit" and implicit["change"] is None and "attached" not in implicit
     assert implicit["slots"] == [{"slot": 1, "ref_id": "upload_00000000000000aa", "role": "subject",
                                   "label": refs.IMPLICIT_LABEL, "sha256": upload_sha, "description_sha256": None}]
     again = refs.record_for((), upload, upload_sha, implicit["set_sha256"])

@@ -38,7 +38,7 @@ from i_am_the_director_now.models.overrides import (
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, actor_lora
+from i_am_the_director_now.models.lora import actor_lora
 from i_am_the_director_now.models.weight_formats import kept_layers
 
 
@@ -109,16 +109,13 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
-    reference_adapter: bool = False, picks: dict[str, str] | None = None, cast_loras: Iterable[str] = (),
+    picks: dict[str, str] | None = None, cast_loras: Iterable[str] = (),
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
     ``disabled`` are the override slots to ignore; ``None`` reads ``IATDN_DISABLE_OVERRIDES``
     (:func:`~.overrides.disabled_slots`, which raises on an unknown value).
 
-    ``reference_adapter``: fuse the LoRA slot's reference-adapter LoRA too (the identity-hold
-    bundle). Without it the adapter is only recorded (``SelectedBundle.reference_adapter``): neither fused nor
-    part of the bundle id, so with identity hold off the bundle is exactly the one without the adapter folder.
     The Owner's decision: identity LoRAs are loaded (``SelectedBundle.cast_loras``) but fused only
     when named in ``cast_loras`` (the identity LoRAs of a segment's cast actors, :func:`with_cast`); without it the
     bundle has none, and its id is exactly that of a selection without identity LoRAs. A plain video LoRA (W23,
@@ -173,13 +170,10 @@ def select_bundle(
     if name == "ltx" and kept_layers(files[BUNDLE_SPECS[name].files[0]].weight_format):
         # S14: an NVFP4 transformer applies its LoRAs at run time (inference/nvfp4.py): their identity says so.
         loras = tuple(replace(lora, fuse_rule=recipe.LORA_RUNTIME_RULE) for lora in loras)
-    adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
     # The actors' LoRAs are fused per segment cast (with_cast); a plain video LoRA (W23: no role declared) is fused into
     # every bundle like the model's other video LoRAs.
     cast = tuple(lora for lora in loras if actor_lora(lora))
     loras = tuple(lora for lora in loras if not actor_lora(lora))
-    if not reference_adapter:
-        loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
     label = BUNDLE_SPECS[name].label
     extra = identity_inputs(settings, name)
     identity = tuple(files[role] for role in BUNDLE_SPECS[name].files)
@@ -194,7 +188,6 @@ def select_bundle(
         slots=reports,
         identity_extra=extra,
         loras=loras,
-        reference_adapter=adapters[0] if adapters else None,
         picks=picks_module.subset(picks, used_pick_keys(name)),
         model=chosen_model,
         catalog=catalog,
@@ -208,7 +201,7 @@ def with_cast(bundle: SelectedBundle, lora_ids: Iterable[str]) -> SelectedBundle
     whose cast actors carry those LoRAs renders on (the Owner's decision: "a LoRA enters a scene only
     with its cast actor").
 
-    Pure: the fused LoRAs are the bundle's own (its identity-hold LoRA, if any) followed by the chosen identity LoRAs in
+    Pure: the fused LoRAs are the bundle's own (its plain video LoRAs) followed by the chosen identity LoRAs in
     load order (``bundle.cast_loras``), and the id is computed from them as for any bundle, so the app (deriving every
     cast's bundle once per selection) and the GPU worker (``select_bundle(cast_loras=...)``) arrive at the same id.
     No id: ``bundle`` itself. An id the selection did not load raises :class:`BundleUnavailableError`.
@@ -257,7 +250,7 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
     ltx_switch = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
     ltx_strength = picks_module.strength_key(layout.LTX_BASE, "")  # W12: a strength set in the app
     return lambda key: key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith(
-        (picks_module.LORA_KIND_PREFIX, ltx_switch, ltx_strength, picks_module.FILE_SWITCH_PREFIX))  # fmt: skip
+        (ltx_switch, ltx_strength, picks_module.FILE_SWITCH_PREFIX))  # fmt: skip
 
 
 def launch_report(

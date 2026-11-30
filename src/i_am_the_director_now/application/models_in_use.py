@@ -49,6 +49,7 @@ ROLE_LABELS = {
     "audio_vae": "Audio VAE", "spatial_upscaler": "Spatial upscaler",
 }  # fmt: skip
 # "reference-sheet": the Ingredients IC-LoRA (removed in W37), kept only to name it in an earlier scene's record.
+# "reference-adapter": the MSR reference adapter (removed in W49), kept likewise.
 KIND_LABELS = {"reference-sheet": "Ingredients IC-LoRA", "reference-adapter": "MSR reference adapter",
                "identity": "Actor LoRA"}  # fmt: skip
 ORDER_NOTE = ("With no pick, a model file is chosen automatically: your files first, then the official ones, "
@@ -83,7 +84,6 @@ class PickRejected(ValueError):
 
 
 LTX_SWITCH = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model (L6)
-REFERENCE_ADAPTER_KIND = "reference-adapter"  # models.lora.REFERENCE_ADAPTER (the MSR adapter: identity hold's)
 LTX_STRENGTH = picks_module.strength_key(layout.LTX_BASE, "")  # W12: an LTX LoRA's strength set in the app
 NEXT_SEGMENT, NEXT_IMAGE_JOB = "the next segment", "the next image job"
 # W12: what a strength control says (the Owner's decision of 2026-11-27: the strength is adjusted in the app).
@@ -91,7 +91,7 @@ STRENGTH_RELOAD_NOTE = ("Changing it reloads the video model at the next segment
                         "A render already running keeps its strength.")  # fmt: skip
 STRENGTH_IMAGE_NOTE = "A change applies from the next image job; a job already running keeps its strength."
 STRENGTH_FROM = {"app": "set here", "file": "from the LoRA's file", "default": "default"}
-ROLE_NAMES = {"reference-adapter": "MSR", "identity": "actor identity", "fast-sampling": "fast-sampling",
+ROLE_NAMES = {"identity": "actor identity", "fast-sampling": "fast-sampling",
               "other": "other", "outpaint": "outpaint"}  # fmt: skip
 
 
@@ -110,17 +110,11 @@ def video_switch_key(bundle: Any, name: str) -> str:
     return picks_module.file_switch_key(model, model_file, name) if model_file else LTX_SWITCH + name
 
 
-def _is_adapter(ctx: Any, name: str) -> bool:
-    bundle = ctx.planned.bundles.get(ctx.planned.bundle_id) if ctx.planned is not None else ctx.bundles.get(ctx.plain)
-    return any(s.slot.startswith("lora/") and s.slot.rsplit("/", 1)[1] == name and s.kind == REFERENCE_ADAPTER_KIND
-               for s in getattr(bundle, "slots", ()))  # fmt: skip
-
-
 def is_video_key(key: str) -> bool:
     from i_am_the_director_now.models.overrides import LTX_SLOTS
 
     return key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith((
-        picks_module.LORA_KIND_PREFIX, LTX_SWITCH, LTX_STRENGTH, picks_module.FILE_SWITCH_PREFIX))  # fmt: skip
+        LTX_SWITCH, LTX_STRENGTH, picks_module.FILE_SWITCH_PREFIX))  # fmt: skip
 
 
 def is_image_key(key: str) -> bool:
@@ -254,9 +248,9 @@ def switch_keys(ctx: ModelsContext) -> set[str]:
     bundle = ctx.planned.bundles.get(ctx.planned.bundle_id) if ctx.planned is not None else ctx.bundles.get(ctx.plain)
     model, model_file = transformer_file(bundle)
     for s in getattr(bundle, "slots", ()):
-        # W39: the reference adapter has no switch (identity hold is its control); a video LoRA's switch is remembered
-        # for the transformer file in use (``lora-with:``), its ``lora-on:`` value is still accepted.
-        if s.slot.startswith("lora/") and s.kind is not None and s.kind != REFERENCE_ADAPTER_KIND:
+        # W39: a video LoRA's switch is remembered for the transformer file in use (``lora-with:``), its ``lora-on:``
+        # value is still accepted.
+        if s.slot.startswith("lora/") and s.kind is not None:
             name = s.slot.rsplit("/", 1)[1]
             keys.add(LTX_SWITCH + name)
             if model_file is not None:
@@ -307,9 +301,6 @@ def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]
             if any(key in {detect.use_key(x, u) for u in detect.USES} | {detect.switch_key(x)}
                    for x in detect.installed(ctx.settings).loras if x.role == detect.OUTPAINT):  # fmt: skip
                 raise PickRejected("an outpaint LoRA has no switch: Fit's outpaint applies it itself")
-            if key.startswith((LTX_SWITCH, picks_module.FILE_SWITCH_PREFIX)) and _is_adapter(ctx, key.rsplit(":", 1)[1]):
-                raise PickRejected("the identity hold adapter has no switch: Identity hold (Settings > Identity and "
-                                   "look) turns it on and off")  # fmt: skip
             prefix = picks_module.LORA_USE_PREFIX if key.startswith(picks_module.LORA_USE_PREFIX) else \
                 picks_module.LORA_ON_PREFIX  # fmt: skip
             raise PickRejected(f"there is no LoRA {key[len(prefix):]!r} to switch")
@@ -338,10 +329,8 @@ def video_lora_names(ctx: ModelsContext) -> set[str]:
     for bundle in (ctx.bundles.get(ctx.plain), ctx.planned.bundles.get(ctx.planned.bundle_id) if ctx.planned else None):
         if bundle is None:
             continue
-        for lora in (*getattr(bundle, "loras", ()), *getattr(bundle, "cast_loras", ()),
-                     getattr(bundle, "reference_adapter", None)):  # fmt: skip
-            if lora is not None:
-                names.add(lora.id)
+        for lora in (*getattr(bundle, "loras", ()), *getattr(bundle, "cast_loras", ())):
+            names.add(lora.id)
         for s in getattr(bundle, "slots", ()):
             if s.status == "off" and s.slot.startswith(("lora/", "trained/")):
                 names.add(s.slot.rsplit("/", 1)[1].removesuffix(".safetensors"))
@@ -436,7 +425,7 @@ LORA_PART = "lora:"  # a scene part kind for a LoRA: "lora:<its kind>", "lora:vi
 
 def part_label(kind: str) -> str:
     """The Settings > Models label of a scene part kind (:func:`scene_parts`): a video part's row label ("Text encoder"),
-    a LoRA's ("Video LoRA", "MSR reference adapter", ...)."""
+    a LoRA's ("Video LoRA", "Actor LoRA", ...)."""
     if kind.startswith(LORA_PART):
         lora_kind = kind[len(LORA_PART):]
         return PLAIN_LORA if lora_kind == PLAIN_ROLE else KIND_LABELS.get(lora_kind, lora_kind)
@@ -460,7 +449,7 @@ def scene_parts(bundle: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
         report = next((s for s in getattr(bundle, "slots", ()) if s.status == "selected" and "/" in s.slot
                        and s.slot.rsplit("/", 1)[1] in (lora.id, lora.id + ".safetensors")), None)  # fmt: skip
         if getattr(report, "source", None) == layout.SYSTEM:
-            continue  # downloaded with the app (the MSR adapter)
+            continue  # downloaded with the app
         parts.append((LORA_PART + (PLAIN_ROLE if plain_lora(lora) else lora.kind), lora.id))
     return getattr(bundle, "model", None) or layout.SYSTEM_VIDEO_MODEL, tuple(parts)
 
@@ -473,14 +462,11 @@ def _bundle_files(bundle: Any) -> dict[str, Any]:
 
 
 def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scene_id: str | None,
-                bound: Mapping[str, str] | None = None, cast_bundles: Any = None,
-                identity_hold: tuple[bool, str | None] | None = None) -> dict[str, Any]:  # fmt: skip
+                bound: Mapping[str, str] | None = None, cast_bundles: Any = None) -> dict[str, Any]:  # fmt: skip
     """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's.
 
     ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
-    segment cast's identity LoRAs fused from one that serves another model. ``identity_hold`` (W4): ``(on, the
-    mechanism it uses)``; the MSR adapter is in use only while identity hold is on and uses it (None: not known, it
-    reads as before)."""
+    segment cast's identity LoRAs fused from one that serves another model."""
     from i_am_the_director_now.models.overrides import ASSETS_NOTE
 
     loaded = ctx.bundles.get(loaded_id) if loaded_id else None
@@ -515,22 +501,21 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
         components.append(_component(slot, ROLE_LABELS.get(slot, slot), path, source, state=state, loaded=is_loaded,
                                      notes=notes, picker=picker, loaded_path=loaded_path, part_of=owner))  # fmt: skip
     downloads = optional_downloads(ctx, owner)
-    components = [*models, *components, *downloads, *_lora_components(ctx, planned, loaded, bound or {}, identity_hold)]
+    components = [*models, *components, *downloads, *_lora_components(ctx, planned, loaded, bound or {})]
     return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
             "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id, cast_bundles),
-            "video": video_choices(ctx, planned, models, downloads, identity_hold)}  # fmt: skip
+            "video": video_choices(ctx, planned, models, downloads)}  # fmt: skip
 
 
 # --- W39: the Video tab's choices (the Owner's decisions of 2026-11-29) ---------------------------------------------
 # "The models section of the settings needs some simplification. It was confusing to pick the version of the video
 # model that I wanted and to turn off the two LoRA that fight with it." The Video tab shows the video model's choices
 # first (its model file, its text encoder when there is a choice, the notes in the chosen file, the LoRAs with this
-# model file, the identity hold adapter's line) and everything else under "More" (the components above).
+# model file) and everything else under "More" (the components above).
 
 YOUR_FILE, OFFICIAL = "your file", "official"
 CHOICES_APPLY = "Model files and LoRA switches apply from the next scene; strengths from the next segment."
 AUTOMATIC = "Automatic"
-ADAPTER_LINE = "Identity hold adapter: on or off with Identity hold (Settings > Identity and look)"
 LORAS_HEADING = "LoRAs with this model file"
 SAVED_NOTE = "Saved · used from the next scene"
 FILE_NOTES_LABEL = "Notes in this file"
@@ -675,12 +660,12 @@ def _lora_choice(planned: Any, picks: Mapping[str, str], lora_id: str, slot_name
             "strength_control": video_strength_control(picks, lora_id, {}, file_strength)}  # fmt: skip
 
 
-def video_choices(ctx: ModelsContext, planned: Any, models: list[dict[str, Any]], downloads: list[dict[str, Any]],
-                  identity_hold: tuple[bool, str | None] | None) -> dict[str, Any]:  # fmt: skip
+def video_choices(ctx: ModelsContext, planned: Any, models: list[dict[str, Any]],
+                  downloads: list[dict[str, Any]]) -> dict[str, Any]:  # fmt: skip
     """The Video tab's choices (W39): the video model folder's picker (two or more folders only), the model file
     (transformer) dropdown, the text encoder's (two or more usable), the optional download beside the model file, the
     notes in the chosen file, the plain video LoRAs in name order with their switches (remembered per model file) and
-    strengths, the identity hold adapter's line, the 4-bit memory line and when changes apply."""
+    strengths, the 4-bit memory line and when changes apply."""
     from i_am_the_director_now.models.lora import plain_lora
 
     picks = ctx.picks()
@@ -701,13 +686,6 @@ def video_choices(ctx: ModelsContext, planned: Any, models: list[dict[str, Any]]
         loras.append((name.removesuffix(".safetensors"), _lora_choice(
             planned, picks, name.removesuffix(".safetensors"), name, s.source, False,
             None if file is None else float(file))))  # fmt: skip
-    adapter = getattr(planned, "reference_adapter", None)
-    adapter_row = None
-    if adapter is not None:
-        state, _notes = _hold_state(adapter.kind, any(x is adapter for x in planned.loras), identity_hold)
-        adapter_row = {"name": adapter.id, "line": ADAPTER_LINE, "state": state,
-                       "strength_control": video_strength_control(picks, adapter.id, {},
-                                                                  getattr(adapter, "file_strength", None))}  # fmt: skip
     return {
         "model_picker": folder["picker"] if folder is not None else None,
         "model_file": file_choice(ctx, planned, "transformer", always=True),
@@ -718,7 +696,6 @@ def video_choices(ctx: ModelsContext, planned: Any, models: list[dict[str, Any]]
         "loras_heading": LORAS_HEADING,
         "loras": [row for _, row in sorted(loras, key=lambda item: (item[0].lower(), item[0]))],
         "strength_note": STRENGTHS_NOTE,
-        "adapter": adapter_row,
         "memory": memory_line(planned, on_loras),
         "applies": CHOICES_APPLY,
         "saved": SAVED_NOTE,
@@ -855,26 +832,6 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundl
             "cast_loras": list(cast)}  # fmt: skip
 
 
-HOLD_MECHANISM_OF_KIND = {"reference-adapter": "msr"}  # domain.references MECHANISM_MSR
-HOLD_OFF_NOTE = ("not used: identity hold is off (Settings > Identity and look); it loads only while identity hold "
-                 "uses it")  # fmt: skip
-
-
-def _hold_state(kind: str, is_fused: bool, identity_hold: tuple[bool, str | None] | None) -> tuple[str, list[str]]:
-    """The state and notes of the MSR adapter (W4): in use while identity hold is on; otherwise not used, and why (it is
-    fused only into the bundle of a scene with identity hold)."""
-    if is_fused:
-        return "in use", []
-    if identity_hold is None:
-        return "in use", ["loaded only into the bundle of a scene that uses it (identity hold)"]
-    on, mechanism = identity_hold
-    if not on:
-        return "not used", [HOLD_OFF_NOTE]
-    if mechanism != HOLD_MECHANISM_OF_KIND.get(kind):
-        return "not used", ["not used: identity hold has no usable way to hold faces now"]
-    return "in use", ["loaded into the bundle of each scene with identity hold on"]
-
-
 def strength_control(key: str, *, app: float | None, file: float | None, default: float, applies: str,
                      note: str) -> dict[str, Any]:  # fmt: skip
     """A LoRA's strength control (W12): the value in effect and where it comes from (the app's setting, else the
@@ -916,9 +873,8 @@ def video_strength_control(picks: Mapping[str, str], lora_id: str, actors: Mappi
                             note=STRENGTH_RELOAD_NOTE)  # fmt: skip
 
 
-def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str],
-                     identity_hold: tuple[bool, str | None] | None = None) -> list[dict[str, Any]]:  # fmt: skip
-    from i_am_the_director_now.models.overrides import SWITCHED_OFF_DEFAULT, lora_pick_key
+def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str]) -> list[dict[str, Any]]:
+    from i_am_the_director_now.models.overrides import SWITCHED_OFF_DEFAULT
 
     picks = ctx.picks()
     actors = actors_of(ctx)
@@ -928,9 +884,8 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
     fused_now = {(lora.id, lora.sha256) for lora in getattr(loaded, "loras", ())} if loaded is not None else set()
     listed = []
     seen: set[str] = set()
-    for lora in (*getattr(planned, "loras", ()), *getattr(planned, "cast_loras", ()),
-                 getattr(planned, "reference_adapter", None)):  # fmt: skip
-        if lora is None or lora.sha256 + lora.id in seen:
+    for lora in (*getattr(planned, "loras", ()), *getattr(planned, "cast_loras", ())):
+        if lora.sha256 + lora.id in seen:
             continue
         seen.add(lora.sha256 + lora.id)
         report = next((s for s in planned.slots if s.status == "selected" and "/" in s.slot
@@ -964,24 +919,15 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         state = "in use"
         if actor and not name and person:
             state = "not used"  # W6: an actor's trained LoRA given to no actor is fused into no render
-        if lora.kind in HOLD_MECHANISM_OF_KIND:
-            state, notes = _hold_state(lora.kind, is_fused, identity_hold)
-        elif lora.kind != "identity":
-            notes = [] if is_fused else ["loaded only into the bundle of a scene that uses it (identity hold)"]
         move_to = None if report is None else report.move_to
         if move_to:
             notes.append(f"found in the old layout: move to {move_to}")
-        pick_report = _slot(planned, lora_pick_key(lora.kind)) if lora.kind != "identity" else None
         picker = None
-        if pick_report is not None:
-            options = [{"name": n, "label": n, "path": _lora_option_path(ctx, planned, n)} for n in pick_report.candidates]
-            picker = picker_of(pick_report, options, pick_report.slot)
-            notes += list(pick_report.notes)
         components_loaded = None if fused is None else (lora.sha256 in fused if is_fused else None)
         if actor and fused is not None:  # fused into the worker's bundle right now
             components_loaded = True if (lora.id, lora.sha256) in fused_now else None
         switch = None
-        if report is not None and source != "trained" and lora.kind != REFERENCE_ADAPTER_KIND:
+        if report is not None and source != "trained":
             switch = _switch(video_switch_key(planned, report.slot.rsplit("/", 1)[1]), True, True, picks, NEXT_SCENE)
         row = _component(f"lora:{lora.id}", label, path, source, state=state, loaded=components_loaded, notes=notes,
                          move_to=move_to, picker=picker,
@@ -994,8 +940,6 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
     for s in planned.slots:
         if s.status == "selected" or not (s.slot == "lora" or s.slot.startswith(("lora/", "trained/"))):
             continue
-        if s.reason and "over the limit" in s.reason and s.kind == "reference-adapter":
-            continue  # another candidate of a kind that loads once: offered by that LoRA's picker
         name = s.slot.split("/")[-1]
         default_on = s.reason != SWITCHED_OFF_DEFAULT
         off = s.status == "off" and not s.slot.startswith("trained/")
@@ -1031,15 +975,6 @@ def _slot_path(ctx: ModelsContext, slot: str) -> str:
     if len(parts) >= 2 and parts[1] in layout.BASES:
         return layout.shown(layout.lora_root(models).joinpath(*parts[1:]), models)
     return layout.shown(Path(ctx.settings.models_overrides_dir).joinpath(*parts), models)
-
-
-def _lora_option_path(ctx: ModelsContext, planned: Any, name: str) -> str:
-    report = next((s for s in planned.slots if "/" in s.slot and s.slot.rsplit("/", 1)[1] == name), None)
-    if report is None:
-        return name
-    # The folder the LoRA was found in (L7: <tree>\video\<model>\lora\<name>); the slot name alone maps
-    # a lora/ltx-2.5/<name> report to U5's old top-level lora\ltx-2.5\ wherever the LoRA really is.
-    return getattr(report, "where", None) or _slot_path(ctx, report.slot)
 
 
 def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:

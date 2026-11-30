@@ -74,7 +74,7 @@ def storage_context(rt: Any, exports: Any) -> Any:
         bound=frozenset(a["lora_id"] for a in actors if a["lora_id"]),
         training_running="running" if training is not None and training.running else None,
         preview_job_running=runner is not None and runner.running,
-        rendering=snap.active is not None, clear_previews=None if runner is None else runner.forget_cleared,
+        clear_previews=None if runner is None else runner.forget_cleared,
         cast_actors=tuple(actors) if cast is not None else (), photos=photos, orphans=orphans, cast_busy=cast_busy,
         delete_actor=delete_one if cast is not None else None,
         delete_orphan=delete_orphan if training is not None else None, actors_deleted=actors_deleted,

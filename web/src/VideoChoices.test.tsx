@@ -56,12 +56,6 @@ function choices(over: Partial<VideoChoices> = {}): VideoChoices {
       strength_control: strength({ key: `lora-strength:ltx-2.5:${name}` }),
     })),
     strength_note: "Changing a strength reloads the video model at the next segment.",
-    adapter: {
-      name: "licon-msr-v2",
-      line: "Identity hold adapter: on or off with Identity hold (Settings > Identity and look)",
-      state: "not used",
-      strength_control: strength(),
-    },
     memory: null,
     applies: "Model files and LoRA switches apply from the next scene; strengths from the next segment.",
     saved: "Saved · used from the next scene",
@@ -87,7 +81,7 @@ describe("the Video tab's choices", () => {
     expect(html).not.toContain("video-text-encoder");
   });
 
-  it("lists the LoRAs in the given order with a switch each, the strength note once, the adapter without a switch", () => {
+  it("lists the LoRAs in the given order with a switch each and the strength note once", () => {
     const html = render(choices());
     expect(html.indexOf("video-lora-driftwood")).toBeLessThan(html.indexOf("video-lora-sunbeam-2-base"));
     expect(html.match(/role="switch"/g)).toHaveLength(2);
@@ -97,7 +91,6 @@ describe("the Video tab's choices", () => {
     expect(html).not.toContain("Changing it reloads"); // the per-field note is not repeated
     expect(html).not.toContain("(default)");
     expect(html).not.toContain(">default<"); // compact fields: no source word
-    expect(html).toContain("Identity hold adapter: on or off with Identity hold (Settings &gt; Identity and look)");
   });
 
   it("shows the file's own notes collapsed, the memory line and a fallen-back pick", () => {

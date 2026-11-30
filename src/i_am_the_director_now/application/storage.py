@@ -41,9 +41,8 @@ Sizes are measured on demand (when the Storage tab asks), never in the scene's h
   goes with it.
 * ``lora-references``: the reference images saved for LoRAs the app did not train; counted in LoRAs.
 * ``previews``: starting images made by Fit or Generate and not used for a scene. Cleanup :data:`PREVIEWS_CACHES`.
-* ``caches``: face sheets composed for identity hold (MSR; and the reference sheets an earlier build composed for
-  Ingredients) and half-written stream files; counted in files. Cleanup :data:`PREVIEWS_CACHES` (the sheets; stream
-  files are removed at every start).
+* ``caches``: half-written stream files; counted in files. They are removed at every start. (W49: the face sheets
+  identity hold composed went with it.)
 * ``logs``: the app's and its helpers' log files; counted in files. Cleanup :data:`DELETE_LOGS`.
 
 Not storage (W28; the Owner: "Settings are part of the app and don't reflect personal work or byproducts of work."):
@@ -52,7 +51,7 @@ media journal), the prompt edits and the models folder are configuration: never 
 
 **Cleanups** (:func:`plan` lists what goes and the space it frees; :func:`run` plans again and removes exactly that).
 Never removed: an actor's current trained LoRA, a LoRA an actor is bound to, anything a running training or
-starting-image job uses, the face-sheet cache while a render runs, and anything a scene references (none of the
+starting-image job uses, and anything a scene references (none of the
 cleaned folders is referenced by a scene: a scene keeps its own copies of what it started from). A folder whose
 ownership is unclear is never touched: a training job folder whose name is not the app's, and a retired LoRA that this
 app's training did not make (no training job of this install in its header) are listed as kept, with the reason.
@@ -90,7 +89,6 @@ from i_am_the_director_now import childproc
 from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR as PREVIEWS_DIR
 from i_am_the_director_now.media.export import EXPORT_DIR
 from i_am_the_director_now.media.keyframes import KEYFRAMES_DIR
-from i_am_the_director_now.media.reference_sheet import SHEETS_DIR
 from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.training import backgrounds, export
@@ -101,7 +99,7 @@ ACTIONS = (TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES, DELETE_ACTORS, DE
 TITLES = {
     TRAINING_LEFTOVERS: "Remove finished trainings' leftovers",
     RETIRED_LORAS: "Remove retired LoRA versions",
-    PREVIEWS_CACHES: "Clear previews and caches",
+    PREVIEWS_CACHES: "Clear starting-image previews",
     DELETE_ACTORS: "Delete all actors",
     DELETE_HISTORY: "Delete history",
     DELETE_LOGS: "Delete logs",
@@ -155,10 +153,6 @@ class Places:
     @property
     def previews(self) -> Path:
         return self.media / PREVIEWS_DIR
-
-    @property
-    def sheets(self) -> Path:
-        return self.media / SHEETS_DIR
 
     @property
     def keyframes(self) -> Path:
@@ -282,10 +276,10 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
     taken = None if bound is None else set(bound)
     orphans = [d for d in trained if taken is not None and d.name not in taken]
     trained = [d for d in trained if d not in orphans]
-    sheets, remux = walk(p.sheets), walk(p.remux)
+    remux = walk(p.remux)
     found = [
         _category("scenes", "Scenes", "The scenes' videos, images and end pictures.",
-                  walk(p.media, skip=(UPLOADS_DIR, EXPORT_DIR, PREVIEWS_DIR, SHEETS_DIR, REMUX_DIR, KEYFRAMES_DIR)),
+                  walk(p.media, skip=(UPLOADS_DIR, EXPORT_DIR, PREVIEWS_DIR, REMUX_DIR, KEYFRAMES_DIR)),
                   scenes, "scenes", DELETE_HISTORY,
                   note="Removed with the scenes (Delete history, or a scene's own Delete)."),
         # W41: the end keyframes the directions were sent with, the pictures made for them and the video previews.
@@ -333,8 +327,7 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
                   "trainer's recipe and progress.", walk(p.jobs), len(_dirs(p.jobs)), "trainings", TRAINING_LEFTOVERS),
         _category("previews", "Starting-image previews", "Pictures made by Fit or Generate that no scene started "
                   "from.", walk(p.previews), len(_dirs(p.previews)), "previews", PREVIEWS_CACHES),
-        _category("caches", "Caches", "Face sheets composed for identity hold, and stream files being "
-                  "written.", _sum(sheets, remux), sheets[1] + remux[1], "files", PREVIEWS_CACHES),
+        _category("caches", "Caches", "Stream files being written.", remux, remux[1], "files"),
     ]  # fmt: skip
     for category in found:
         category["tab"] = CATEGORY_TABS[category["id"]]
@@ -412,7 +405,6 @@ class Context:
     bound: frozenset[str]  # LoRA ids an actor is bound to
     training_running: str | None = None  # the job id a training runs now (None: none)
     preview_job_running: bool = False  # a Fit / Generate job runs now
-    rendering: bool = False  # a render (and with it the face-sheet cache) is in use now
     clear_previews: Callable[[], None] | None = None  # the starting-image runner forgets its preview
     # W26 Delete all actors: the cast's actor rows (actor_id, name, lora_id) and photo counts, its LoRAs without an
     # actor (``CastLibrary.orphan_loras``), why it cannot run now, and the Cast's own deletes.
@@ -515,11 +507,6 @@ def _previews_caches(p: Places, ctx: Context) -> Plan:
         if previews:
             plan.items.append(Item(f"Starting-image previews ({len(previews)})", tuple(previews), _size(previews)))
             plan.after = ctx.clear_previews
-    sheets = sorted(x for x in (p.sheets.glob("*.png") if p.sheets.is_dir() else ()) if x.is_file())
-    if sheets and ctx.rendering:
-        plan.kept.append(("Face-sheet cache", "a render is using it now"))
-    elif sheets:
-        plan.items.append(Item(f"Face-sheet cache ({len(sheets)} sheets)", tuple(sheets), _size(sheets)))
     return plan
 
 
@@ -668,7 +655,7 @@ def _history_kept(p: Places, ctx: Context) -> list[tuple[str, str]]:
     if ctx.cast_actors or ctx.orphans or _dirs(p.cast) or int((ctx.database or {}).get("actors", 0)):
         kept.append(("The Cast: the actors, their photos and LoRAs", "Delete all actors removes them"))
     if _dirs(p.previews):
-        kept.append(("Starting-image previews", "Clear previews and caches removes them"))
+        kept.append(("Starting-image previews", "Clear starting-image previews removes them"))
     return kept
 
 

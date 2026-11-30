@@ -73,7 +73,7 @@ export function rememberStorageTab(storage: Pick<Storage, "setItem"> | null | un
 export const ACTION_LABELS: Record<string, string> = {
   "training-leftovers": "Remove finished trainings' leftovers…",
   "retired-loras": "Remove retired LoRA versions…",
-  "previews-caches": "Clear previews and caches…",
+  "previews-caches": "Clear starting-image previews…",
   "delete-actors": "Delete all actors…",
   "delete-history": "Delete history…",
   "delete-logs": "Delete logs…",

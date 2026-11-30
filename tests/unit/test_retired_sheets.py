@@ -156,8 +156,7 @@ def test_a_start_after_migration_24_deletes_the_sheet_files_by_name_and_the_empt
         runtime = _launch(settings, monkeypatch)
     try:
         assert runtime.store.migration.applied == (24, 25, 26) and backup_files(settings.state_db_file) == []
-        view = runtime.identity_hold_view()
-        assert view["enabled"] is True and "mechanism" not in view  # the saved Ingredients choice: the one hold
+        assert runtime.store.load_preferences().get("identity_hold") is True  # kept as stored (W49: read by none)
     finally:
         runtime.close()
     assert not (cast / ADA / front).exists() and not (cast / ADA / card).exists()

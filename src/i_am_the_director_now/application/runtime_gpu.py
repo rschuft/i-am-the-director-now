@@ -522,8 +522,8 @@ class GpuMixin:
     def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
         """Before a render on another bundle than the running worker's, when the two fuse different identity LoRAs (the
         segment's cast changed): report ``switching_model``, release the image model and switch the worker (stop it,
-        start one on the job's bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold
-        on or off) stays the GPU client's own, inside its render."""
+        start one on the job's bundle). Returns the switch's record, or None. Every other switch (another base bundle: a
+        strength or pick applied) stays the GPU client's own, inside its render."""
         if not self.cast_bundles:
             return None
         running = or_cannot(self.renderer.serving, None)
@@ -531,7 +531,7 @@ class GpuMixin:
             return None  # no worker up (the render starts the right one), or already the render's bundle
         (_, running_cast), (_, job_cast) = (bindings.cast_of(self.cast_bundles, b) for b in (running, job.gpu_bundle_id))
         if running_cast == job_cast:
-            return None  # the same cast LoRAs: MSR's own switch
+            return None  # the same cast LoRAs: the GPU client's own switch
         self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
         started = self._clock()
         self._gpu.release_stills("the video model is switching")  # klein out before the worker restarts

@@ -24,7 +24,7 @@ from PIL import Image
 from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.models_in_use import ModelsContext
-from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, identity_hold_options
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, bundle_options
 from i_am_the_director_now.application.runtime_bundles import identity_loras_of, video_selection_picks
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import detect
@@ -116,7 +116,7 @@ class StrengthRig(Rig):
         def reselect(picks: dict[str, str] | None = None) -> GpuSelection:  # as start_scene_runtime does
             chosen = video_selection_picks(stored(), self.cast.pairs()) if picks is None else picks
             again = select_bundle(models, "ltx", picks=chosen)
-            options = identity_hold_options(models, again, frozenset(), chosen)
+            options = bundle_options(again, chosen)
             selection = GpuSelection(again.bundle_id, identity_loras_of(again), options, None, chosen,
                                      dict(options.bundles))  # fmt: skip
             self.selections.append(selection)
@@ -128,7 +128,7 @@ class StrengthRig(Rig):
         self.runtime = SceneRuntime(director=RefDirector(), renderer=self.renderer, media=self.media,
                                     gpu_bundle_id=launch.bundle_id, store=store, prompts=prompts, cast=self.cast,
                                     identity_loras=launch.identity_loras, fixed_length=recipe.SEGMENT_FRAMES,
-                                    reselect=reselect, **launch.hold.runtime_kwargs())  # fmt: skip
+                                    reselect=reselect, **launch.options.runtime_kwargs())  # fmt: skip
         self.runtime.models_context = ModelsContext(
             models, frozenset(), stored, lambda p: store.save_preferences({model_picks.PREFERENCE_KEY: p}),
             select_bundle(models, "director", picks={}), None, dict(launch.bundles), launch.bundle_id, dict(launch.picks),
@@ -311,7 +311,7 @@ def test_a_change_applies_from_the_next_segment_and_a_running_render_keeps_its_s
     try:
         opening = rig.published(rt.submit_seed(rig.image, SEED))
         before = rig.request(opening.revision).model_bundle_id
-        assert before == rig.launch.hold.cast_bundles[rig.launch.bundle_id][("look", "plain")]
+        assert before == rig.launch.options.cast_bundles[rig.launch.bundle_id][("look", "plain")]
         rig.renderer.gates["continuation"] = gate = threading.Event()
         running = rt.submit_instruction("he waves")
         deadline = threading.Event()
@@ -380,11 +380,11 @@ def test_the_fake_gpu_worker_is_started_on_the_new_bundle_with_exactly_the_store
         return ManagedChild(args, **kw)
 
     launch_gpu = select_bundle(models.settings, "ltx", picks={})
-    launch_hold = identity_hold_options(models.settings, launch_gpu, frozenset(), {})
+    launch_options = bundle_options(launch_gpu, {})
     client = GpuWorkerClient(
         WorkerConfig(allow_roots=(root / "media",), cwd=root, ready_timeout_s=60.0, log_file=root / "gpu-worker.log",
                      extra_env=((FAKE_ENV, "1"),)),
-        bundle_probe=pinned_bundle_probe(launch_gpu.bundle_id), spawn=spawn, variants=launch_hold.variants)  # fmt: skip
+        bundle_probe=pinned_bundle_probe(launch_gpu.bundle_id), spawn=spawn, variants=launch_options.variants)  # fmt: skip
     rig = StrengthRig(root, models, renderer=client)
     rt = rig.start()
     stored = 0.097  # W12b: 3 decimals reach the worker process unchanged

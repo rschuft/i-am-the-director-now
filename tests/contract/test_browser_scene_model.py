@@ -22,7 +22,7 @@ from pathlib import Path
 import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig
-from i_am_the_director_now.inference.worker import FAKE_ENV, REFERENCE_ADAPTER_ENV
+from i_am_the_director_now.inference.worker import FAKE_ENV
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
 _spec = importlib.util.spec_from_file_location("browser_settings", Path(__file__).with_name("test_browser_settings.py"))
@@ -48,7 +48,7 @@ class SwitchingRenderer(settings_mod.FakeWorkerRenderer):
             WorkerConfig(allow_roots=(media_root,), cwd=root, ready_timeout_s=60.0, log_file=root / "gpu-worker.log",
                          extra_env=((FAKE_ENV, "1"),)),
             bundle_probe=lambda: player.GPU,
-            variants={player.GPU: ((REFERENCE_ADAPTER_ENV, "0"),)},
+            variants={player.GPU: ()},
         )  # fmt: skip
         self.gate: tuple[threading.Event, threading.Event] | None = None
         self.switched: list[tuple[int | None, int | None]] = []  # (old worker pid, new worker pid)

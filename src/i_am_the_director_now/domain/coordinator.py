@@ -66,7 +66,7 @@ What it owns:
   one) and records it (``SessionRecord.references``), marking a set that differs from the previous
   revision's as a user-supplied change; the director describes the references for the scene's
   appearance, and a render's job carries them for the worker request's optional ``references`` key
-  (not attached to the render: no reference adapter). No references: the starting image is the implicit
+  (which the worker ignores). No references: the starting image is the implicit
   reference 1 and everything is exactly as before.
 * **Identity LoRA bindings** (:mod:`.lora_bindings`). A subject reference may be bound to an
   identity LoRA the launch loaded (``CoordinatorConfig.identity_loras``); the binding is part of the
@@ -75,7 +75,7 @@ What it owns:
   (``resolved_prompt`` is the prompt with them; the director never sees a trigger); direct prompts are
   never changed. Without a binding the prompt, its seed and the request are exactly as before.
 * **GPU bundle switch**. :class:`GpuBundleRequested` names the bundle later renders use
-  (identity hold on or off). It takes effect only while no GPU transaction is active, i.e. before the next
+  (the models selected again). It takes effect only while no GPU transaction is active, i.e. before the next
   render is dispatched: a transaction always renders, validates and publishes with one bundle.
 * **Cast LoRAs per render** (the Owner's decision: "a LoRA enters a scene only with its cast
   actor"). The requested bundle is the scene's BASE bundle (no identity LoRA fused); each render's job names the

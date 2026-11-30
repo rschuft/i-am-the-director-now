@@ -29,21 +29,10 @@ change; the current set is held for the scene's life, its director descriptions 
 a render request carries the revision's set in its optional ``references`` key (verified by SHA-256 first;
 not attached to the render). Nothing here logs a label.
 
-Identity hold: a server-side preference (``preferences`` key ``identity_hold``, default
-``references.IDENTITY_HOLD_DEFAULT``). The reference adapter's LoRA is fused only into the identity-hold GPU
-bundle (I5b): the runtime knows both bundle ids (``hold_bundles``), switching the preference asks the
-coordinator for the other bundle (applied between transactions) and the GPU client starts a worker for it
-before the next render, so a change applies from the next segment and the plain bundle is exactly the one
-without the adapter. When it is on and the launch loaded a usable MSR reference adapter, the request names the adapter
-(``reference_adapter``), carries the references in MSR slot order (the user's usable set, else the starting
-image as reference 1), its prompt gets the slot convention (``references.reference_prompt``) and a
-continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
-(``RenderOutcome.recipe`` -> ``scenes.recipe_json``).
-
-Identity hold has one mechanism, I5's Licon MSR adapter (as above). Post-S13 W37 removed the second one,
-Lightricks' IC-LoRA Ingredients (I7), with its per-scene switch to the official LTX transformer (I8): the Owner's
-stored choice of mechanism (``identity_hold_mechanism``) was dropped by migration 24, and a scene of an earlier build
-that rendered on the official transformer reads and shows as it was recorded (``application/scene_model.py``).
+Identity hold is gone: post-S13 W37 removed Lightricks' IC-LoRA Ingredients (I7) with its per-scene switch to the
+official LTX transformer (I8), and W49 the Licon MSR reference adapter (I5, the Owner: "Remove both. Let's keep the
+usage of this app straight forward."). A render's recipe record (``RenderOutcome.recipe`` -> ``scenes.recipe_json``)
+says which reference mode ran (the scene reference guide, or none).
 
 Identity LoRA bindings: ``identity_loras`` are the identity LoRAs the launch loaded;
 :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
@@ -55,13 +44,13 @@ agreement that "the video model and lora being segment based"): an identity LoRA
 into the renders whose revision's reference set holds that actor (``lora_bindings.cast_lora_ids``); a
 loaded one given to no actor is fused into every render, as before L1, except a trained (person) LoRA, which only its
 actor's segments fuse (L1c; the actors' LoRAs are observed from the cast at each step, ``ActorLorasObserved``, so giving
-a LoRA to an actor or taking it away applies from the next render). Every model selection derives, for each base bundle
-(the plain one and each identity-hold one, selected without identity LoRAs), the bundle of every set of loaded identity
+a LoRA to an actor or taking it away applies from the next render). Every model selection derives, for its base bundle
+(the plain one, selected without identity LoRAs), the bundle of every set of loaded identity
 LoRAs (``cast_bundles``, ``resolver.with_cast``, the worker variants naming the set in ``IATDN_GPU_WORKER_CAST_LORAS``);
 the coordinator names it in each job. The scene's MODEL (its base bundle) never changes inside a scene; an
 actor added to or removed from a running scene changes the LoRAs from its next revision on: before that render the GPU
 lane reports ``switching_model`` and switches the worker (one reload). The reason
-this is safe: like MSR's per-segment switch (I5b) a transaction renders, validates and publishes with one bundle, the
+this is safe: a transaction renders, validates and publishes with one bundle, the
 switch runs between transactions (the client's job lock; never two workers), and a continuation is conditioned on
 published media (the anchor and the motion prefix), never on worker state.
 
@@ -90,7 +79,7 @@ earlier build's held segments keep their ``recipe_json["hold"]`` record and thei
 its room, rendering is paused for a starting image or a training, and at close.
 
 The scene's GPU bundle (``application/scene_model.py``): recorded when a scene starts (:meth:`SceneRuntime
-.submit_seed`): the launch's bundle, or MSR's identity-hold bundle, and what it is made of (``sessions.model_json``).
+.submit_seed`): the launch's bundle and what it is made of (``sessions.model_json``).
 
 Segment length and parts: inside a render's GPU turn, before the request is built, the runtime asks the
 worker for the duration head's prediction for the exact prompt it will render (``predict_length``; the render then
@@ -116,10 +105,10 @@ from __future__ import annotations
 # The runtime's parts live in the runtime_* modules beside this one; these are the names other code imports from here.
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime_bundles import (
+    BundleOptions,
     GpuSelection,
-    HoldOptions,
     add_cast_variants,
-    identity_hold_options,
+    bundle_options,
     identity_loras_of,
     picks_subset,
 )
@@ -155,7 +144,6 @@ from i_am_the_director_now.application.runtime_support import (
     SPLIT_PREFERENCE_KEY,
     UPLOAD_ID_RE,
     StoreDescriptionCache,
-    _with_verified_views,
     clip_error,
     director_references,
     proposal_from,

@@ -23,7 +23,7 @@ from i_am_the_director_now.server.bodies import (
 )
 from i_am_the_director_now.server.forms import read_reference_form
 from i_am_the_director_now.server.routes_common import RouteContext, _json
-from i_am_the_director_now.server.views import identity_hold_view, identity_loras, references_view
+from i_am_the_director_now.server.views import identity_loras, references_view
 
 
 def register(app: FastAPI, context: RouteContext) -> None:
@@ -36,7 +36,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- scene references ----------------------------------------------------
 
     def _references_body(rt: Any) -> dict[str, Any]:
-        return references_view(rt.snapshot(), holder["library"], identity_hold_view(rt), identity_loras(rt))
+        return references_view(rt.snapshot(), holder["library"], identity_loras(rt))
 
     def _reference_change(change: Callable[[], Any], ask: bool = False) -> JSONResponse:
         """One reference operation; ``ask`` (a picture added or replaced): W16's face-detection question when no

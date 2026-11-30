@@ -746,15 +746,12 @@ class KeyframesMixin:
             common: dict[str, Any] = dict(job_id=spec.job_id, revision=0, model_bundle_id=spec.gpu_bundle_id,
                                           prompt=spec.prompt, seed=spec.seed, output_dir=os.path.realpath(folder),
                                           width=job.width, height=job.height, fps=spec.profile.fps)  # fmt: skip
-            sent, dropped = self._verified_references(spec.references)
+            sent, _ = self._verified_references(spec.references)
             # W45 (F1): what the render reads besides its start is kept until it is done too.
             self._hold_keyframe(job, *(r.path for r in spec.references),
                                 None if spec.reference is None else spec.reference.path)  # fmt: skip
             if sent:
                 common["references"] = sent
-            hold, _ = self._identity_hold_plan(spec, sent, dropped)
-            if hold is not None:
-                common.update(hold)
             image = str(job.base_path)
             as_opening = job.opening or job.approximate
             choice = None if as_opening else self.media.motion_prefix(Path(image), str(job.base_sha256))
@@ -764,8 +761,6 @@ class KeyframesMixin:
             self._make_room(spec.gpu_bundle_id, job.width, job.height, "a keyframe preview")
             if as_opening:
                 request = RenderRequest.seeded_opening(image_path=image, **common)
-            elif hold is not None and "reference_adapter" in hold:
-                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
             else:
                 ref = spec.reference
                 reference = choose_reference(None if ref is None else ref.path, None if ref is None else ref.sha256,

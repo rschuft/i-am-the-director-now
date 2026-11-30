@@ -21,16 +21,16 @@ import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
-from i_am_the_director_now.application.runtime import SceneRuntime, identity_hold_options
+from i_am_the_director_now.application.runtime import SceneRuntime, bundle_options
 from i_am_the_director_now.domain.types import GpuBundleRequested, IdentityLora, Phase, ReferenceImage, RenderProfile
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.worker import CAST_LORAS_ENV, REFERENCE_ADAPTER_ENV
+from i_am_the_director_now.inference.worker import CAST_LORAS_ENV
+from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle, with_cast
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.application.runtime_ports import CastCannot
 
 from . import test_model_overrides as tmo
-from .byte_scenario import ADAPTER, HOLD_MSR
 from .test_api import BundleMedia
 from .test_lora_slot import CONNECTOR_CONFIG, GOOD, TRANSFORMER, add_lora
 from .test_references_api import RefDirector
@@ -42,10 +42,12 @@ WREN = IdentityLora("wren-0001", "wrn person", SHA, 1.0)
 ANNA = IdentityLora("anna-v1", "ohwx woman", "cd" * 32, 0.8)
 # Synthetic per-cast bundle ids (base -> sorted LoRA ids -> bundle).
 GPU_W, GPU_A, GPU_AW = "ltx25-distilled@0000000000a1", "ltx25-distilled@0000000000a2", "ltx25-distilled@0000000000a3"
-MSR_W, MSR_A, MSR_AW = "ltx25-distilled@0000000000b1", "ltx25-distilled@0000000000b2", "ltx25-distilled@0000000000b3"
+# A second base bundle (another model selection) and its per-cast bundles.
+BASE2 = "ltx25-distilled@feedfacecafe"
+BASE2_W, BASE2_A, BASE2_AW = "ltx25-distilled@0000000000b1", "ltx25-distilled@0000000000b2", "ltx25-distilled@0000000000b3"
 CAST_BUNDLES = {
     GPU: {("wren-0001",): GPU_W, ("anna-v1",): GPU_A, ("anna-v1", "wren-0001"): GPU_AW},
-    HOLD_MSR: {("wren-0001",): MSR_W, ("anna-v1",): MSR_A, ("anna-v1", "wren-0001"): MSR_AW},
+    BASE2: {("wren-0001",): BASE2_W, ("anna-v1",): BASE2_A, ("anna-v1", "wren-0001"): BASE2_AW},
 }
 
 
@@ -73,7 +75,7 @@ class FakeCast(CastCannot):
 class Site:
     """One launch: a runtime with Wren (LoRA wren-0001), Anna (LoRA anna-v1) and Cleo (no LoRA) in its cast."""
 
-    def __init__(self, root: Path, *, hold: bool = False, cast_bundles=CAST_BUNDLES,  # noqa: ANN001
+    def __init__(self, root: Path, *, cast_bundles=CAST_BUNDLES,  # noqa: ANN001
                  actors=None, loras=(WREN, ANNA)) -> None:  # noqa: ANN001
         self.root = root
         self.media = BundleMedia(root / "media")
@@ -84,13 +86,9 @@ class Site:
         self.cast = FakeCast(root, actors or {"actor_wren": ("Wren", WREN.id), "actor_anna": ("Anna", ANNA.id),
                                               "actor_cleo": ("Cleo", None)})  # fmt: skip
         store = SqliteSceneStore.open(root / "state.sqlite3", MediaRoots.of(self.media, self.cast.root))
-        hold_kwargs = {}
-        if hold:
-            hold_kwargs = {"reference_adapter": ADAPTER, "hold_bundles": {False: GPU, "msr": HOLD_MSR}}
         self.runtime = SceneRuntime(director=RefDirector(), renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
                                     store=store, identity_loras=tuple(loras), cast=self.cast,
-                                    cast_bundles=cast_bundles, fixed_length=recipe.SEGMENT_FRAMES,
-                                    **hold_kwargs)  # fmt: skip
+                                    cast_bundles=cast_bundles, fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
 
     def published(self, revision: int):  # noqa: ANN201
         record = self.runtime.wait_for_revision(revision, TIMEOUT)
@@ -144,7 +142,7 @@ def test_the_cast_bundle_lookup_and_its_checks() -> None:
     assert bindings.cast_bundles_problem(CAST_BUNDLES, GPU, [WREN.id, ANNA.id]) is None
     assert bindings.cast_bundles_problem({GPU: {("wren-0001",): GPU_W}}, GPU, [WREN.id, ANNA.id]) is not None
     assert bindings.cast_bundles_problem({}, GPU, []) is None and bindings.cast_bundles_problem(None, GPU, ["x"]) is None
-    assert bindings.cast_of(CAST_BUNDLES, MSR_AW) == (HOLD_MSR, ("anna-v1", "wren-0001"))
+    assert bindings.cast_of(CAST_BUNDLES, BASE2_AW) == (BASE2, ("anna-v1", "wren-0001"))
     assert bindings.cast_of(CAST_BUNDLES, GPU) == (GPU, ()) and bindings.cast_of(None, "x@1") == ("x@1", ())
 
 
@@ -156,7 +154,7 @@ def test_the_coordinator_refuses_per_cast_bundles_that_cannot_serve_its_base() -
     coordinator = Coordinator(CoordinatorConfig(**config, cast_bundles=CAST_BUNDLES))
     with pytest.raises(SubmissionRejected, match="no GPU bundle is known"):
         coordinator.handle(GpuBundleRequested("ltx25-distilled@ffffffffffff", "unknown base"))
-    coordinator.handle(GpuBundleRequested(HOLD_MSR, "a known base"))  # accepted
+    coordinator.handle(GpuBundleRequested(BASE2, "a known base"))  # accepted
 
 
 # --- the runtime: each render on its cast's bundle -----------------------------------------------------------------
@@ -224,32 +222,6 @@ def test_a_redo_renders_with_the_cast_of_the_set_it_is_submitted_with(site: Site
     assert site.bundle(redo.revision) == GPU_W
 
 
-def test_the_hold_bundles_follow_the_same_rule_with_their_own_hold_lora(tmp_path: Path) -> None:
-    s = Site(tmp_path, hold=True)
-    rt = s.runtime
-    try:
-        rt.set_identity_hold(True)
-        rt.wait_prepared(TIMEOUT)
-        msr = s.published(rt.submit_seed(s.image, SEED, actors=["actor_wren"]))
-        assert s.bundle(msr.revision) == MSR_W and msr.recipe["reference_mode"] == "msr"
-        assert s.request(msr.revision).reference_adapter is not None  # the hold LoRA is the base's: still MSR
-        both = s.published(rt.submit_seed(s.image, SEED, actors=["actor_anna", "actor_wren"]))
-        assert s.bundle(both.revision) == MSR_AW and both.recipe["reference_mode"] == "msr"
-        model = scene_models.SceneModel.from_json(rt.store.session(both.epoch).model)
-        assert model.bundle_id == HOLD_MSR and not model.ingredients  # the scene's model: MSR's base bundle
-        rt.remove_reference(next(r.ref_id for r in rt.references() if r.actor_id == "actor_anna"))
-        less = s.published(rt.submit_instruction("Wren nods"))
-        assert s.bundle(less.revision) == MSR_W  # the same scene, now with Wren's LoRA only
-        assert less.recipe["reference_mode"] == "msr"
-        rt.set_identity_hold(False)
-        rt.wait_prepared(TIMEOUT)
-        plain = s.published(rt.submit_seed(s.image, SEED))
-        assert s.bundle(plain.revision) == GPU
-    finally:
-        rt.close()
-    assert rt.faults == []
-
-
 def test_a_restarted_scene_selects_the_bundle_of_its_cast(tmp_path: Path) -> None:
     s = Site(tmp_path)
     s.published(s.runtime.submit_seed(s.image, SEED, actors=["actor_wren"]))
@@ -298,14 +270,13 @@ def test_the_launch_derives_every_casts_bundle_and_the_worker_environment_that_s
     add_lora(site, "anna")
     add_lora(site, "wren", strength=0.6)
     gpu = select_bundle(site.settings, "ltx", picks={})
-    hold = identity_hold_options(site.settings, gpu, frozenset(), {})
-    assert hold.hold_bundles is None  # no identity-hold LoRA: only the plain base
+    hold = bundle_options(gpu, {})
     assert set(hold.cast_bundles) == {gpu.bundle_id}
     expected = {key: with_cast(gpu, key).bundle_id for key in (("anna",), ("wren",), ("anna", "wren"))}
     assert hold.cast_bundles[gpu.bundle_id] == expected
     assert hold.variants[gpu.bundle_id][-1] == (CAST_LORAS_ENV, "")
     assert hold.variants[expected[("anna", "wren")]][-1] == (CAST_LORAS_ENV, "anna,wren")
-    assert hold.variants[expected[("wren",)]][0] == (REFERENCE_ADAPTER_ENV, "0")
+    assert hold.variants[expected[("wren",)]][0] == (model_picks.PICKS_ENV, model_picks.to_env({}))
     # The worker, given that environment, selects exactly that bundle.
     assert select_bundle(site.settings, "ltx", picks={}, cast_loras=["anna", "wren"]).bundle_id == expected[("anna", "wren")]
     assert set(hold.bundles) == {gpu.bundle_id, *expected.values()}  # Settings and the render records know each one
@@ -315,7 +286,7 @@ def test_the_launch_derives_every_casts_bundle_and_the_worker_environment_that_s
 def test_a_launch_without_identity_loras_changes_nothing(models) -> None:  # noqa: ANN001
     site = models
     gpu = select_bundle(site.settings, "ltx", picks={})
-    hold = identity_hold_options(site.settings, gpu, frozenset(), {})
+    hold = bundle_options(gpu, {})
     assert hold.variants is None and hold.cast_bundles == {} and hold.bundles == {gpu.bundle_id: gpu}
 
 
@@ -327,7 +298,7 @@ def test_settings_says_an_actor_lora_is_used_by_the_segments_its_actor_is_in(mod
     assert line["pending"] is False and line["cast_loras"] == ["wren-0001"]
     assert "the LoRA wren-0001 fused for the current segment" in line["note"]
     assert "never switches models midway" not in line["note"]
-    other = miu._bundle_line(GPU, MSR_W, GPU, CAST_BUNDLES)  # another model: still the scene-start switch
+    other = miu._bundle_line(GPU, BASE2_W, GPU, CAST_BUNDLES)  # another model: still the scene-start switch
     assert other["pending"] is True and "never switches models midway" in other["note"]
     assert miu._bundle_line(GPU, GPU, GPU, CAST_BUNDLES)["note"] == "The GPU worker has these files loaded."
 
@@ -485,7 +456,7 @@ def test_a_switched_off_lora_is_never_fused_a_switched_on_unbound_one_always(mod
     renders = {}
     for name, picks in (("on", {}), ("off", {off_key: "off"})):
         gpu = select_bundle(models.settings, "ltx", picks=picks)
-        hold = identity_hold_options(models.settings, gpu, frozenset(), picks)
+        hold = bundle_options(gpu, picks)
         root = tmp_path / name
         root.mkdir()
         media = BundleMedia(root / "media")
@@ -553,8 +524,7 @@ def test_the_worker_gets_exactly_its_variants_cast_and_never_an_inherited_one(tm
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     monkeypatch.setattr(childproc, "_Job", FakeJob)
     monkeypatch.setenv(CAST_LORAS_ENV, "someone-else")
-    variants = {GPU: ((REFERENCE_ADAPTER_ENV, "0"), (CAST_LORAS_ENV, "")),
-                GPU_W: ((REFERENCE_ADAPTER_ENV, "0"), (CAST_LORAS_ENV, "wren-0001"))}  # fmt: skip
+    variants = {GPU: ((CAST_LORAS_ENV, ""),), GPU_W: ((CAST_LORAS_ENV, "wren-0001"),)}
     client = GpuWorkerClient(WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path, ready_timeout_s=5),
                              bundle_probe=lambda: GPU, variants=variants)  # fmt: skip
     try:

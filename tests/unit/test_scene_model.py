@@ -1,5 +1,4 @@
-"""The GPU bundle per scene: every scene on the launch's bundle (or MSR's identity-hold bundle), recorded when it
-starts. Post-S13 W37 removed I8's switch per scene (an Ingredients scene on the official transformer): the requests
+"""The GPU bundle per scene: every scene on the launch's bundle, recorded when it starts. Post-S13 W37 removed I8's switch per scene (an Ingredients scene on the official transformer): the requests
 are still exactly the pre-I8 build's bytes, and a scene, revision or recipe an earlier build recorded with Ingredients
 (``sessions.model_json`` official or released, ``reference_mode: ingredients``) still opens, lists and shows its model
 line as it was recorded.
@@ -26,20 +25,20 @@ from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server import views
 
 from . import byte_scenario
-from .byte_scenario import ADAPTER, BUNDLES, HOLD_MSR
 from .test_end_hold import FakeStills, HoldDirector
 from .test_scene_runtime import GPU, SEED, TIMEOUT, FakeMedia, FakeRenderer
 
 OFFICIAL_BUNDLE = "ltx25-distilled@5ee7c0ffee00"  # an earlier build's Ingredients scene's bundle (I8)
 
-# Encoded by the pre-I8 build (a5f46b1) from byte_scenario.run (dev/switch_i8/byte_identity.py).
+# Encoded by the pre-I8 build (a5f46b1) from byte_scenario.run (dev/switch_i8/byte_identity.py); revisions 4 and 7,
+# which that script once rendered with identity hold on, by 8174f20 with it off (W49 removed identity hold).
 GOLDEN = [
     '{"protocol":1,"type":"render","job_id":"e0001-r000001-opening","revision":1,"mode":"seeded_opening","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: he smiles and slowly turns his head toward the window. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\uploads\\\\upload_0000000000000001.png","frame_idx":0,"binding":"replace","strength":1.0}],"width":768,"height":448,"fps":24,"frames":289,"seed":841993210128169783,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000001-opening"}\n',
     '{"protocol":1,"type":"render","job_id":"e0001-r000002-action","revision":2,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: pours the wine. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":1124673564750689697,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000002-action","prefix":{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0}}\n',
     '{"protocol":1,"type":"render","job_id":"e0001-r000003-action","revision":3,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"smiles","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0001-r000002-action\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":58958782128858097,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000003-action","prefix":{"path":"<root>\\\\media\\\\published\\\\e0001-r000002-action\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0}}\n',
-    '{"protocol":1,"type":"render","job_id":"e0001-r000004-action","revision":4,"mode":"continuation","model_bundle_id":"ltx25-distilled@feedfacecafe","prompt":"Image 1: Test prompt for: looks up. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0001-r000003-action\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":707480099291432763,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000004-action","prefix":{"path":"<root>\\\\media\\\\published\\\\e0001-r000003-action\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0},"references":[{"path":"<root>\\\\media\\\\uploads\\\\upload_0000000000000001.png","role":"subject","label":"Starting image","slot":1}],"reference_adapter":{"id":"licon-msr-v2","sha256":"abababababababababababababababababababababababababababababababab"}}\n',
+    '{"protocol":1,"type":"render","job_id":"e0001-r000004-action","revision":4,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: looks up. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0001-r000003-action\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":707480099291432763,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000004-action","prefix":{"path":"<root>\\\\media\\\\published\\\\e0001-r000003-action\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0}}\n',
     '{"protocol":1,"type":"render","job_id":"e0001-r000005-action","revision":5,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: waves. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0001-r000004-action\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"<root>\\\\media\\\\published\\\\e0001-r000001-opening\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":313,"seed":966282255506842788,"output_dir":"<root>\\\\media\\\\staging\\\\e0001-r000005-action","prefix":{"path":"<root>\\\\media\\\\published\\\\e0001-r000004-action\\\\action.mp4","start_frame":263,"frames":24,"strength":1.0}}\n',
-    '{"protocol":1,"type":"render","job_id":"e0002-r000007-action","revision":7,"mode":"continuation","model_bundle_id":"ltx25-distilled@feedfacecafe","prompt":"Image 1: Test prompt for: nods. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0002-r000006-anchor\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0}],"width":768,"height":448,"fps":24,"frames":289,"seed":780341703439585985,"output_dir":"<root>\\\\media\\\\staging\\\\e0002-r000007-action","references":[{"path":"<root>\\\\media\\\\uploads\\\\upload_0000000000000002.png","role":"subject","label":"Starting image","slot":1}],"reference_adapter":{"id":"licon-msr-v2","sha256":"abababababababababababababababababababababababababababababababab"}}\n',
+    '{"protocol":1,"type":"render","job_id":"e0002-r000007-action","revision":7,"mode":"continuation","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: nods. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\published\\\\e0002-r000006-anchor\\\\anchor.png","frame_idx":0,"binding":"replace","strength":1.0},{"path":"<root>\\\\media\\\\published\\\\e0002-r000006-anchor\\\\anchor.png","frame_idx":-121,"binding":"guide","strength":1.0}],"width":768,"height":448,"fps":24,"frames":289,"seed":780341703439585985,"output_dir":"<root>\\\\media\\\\staging\\\\e0002-r000007-action"}\n',
     '{"protocol":1,"type":"render","job_id":"e0003-r000008-opening","revision":8,"mode":"seeded_opening","model_bundle_id":"ltx25-distilled@0123456789ab","prompt":"Test prompt for: he smiles and slowly turns his head toward the window. The camera holds a static frame.","conditioning":[{"path":"<root>\\\\media\\\\uploads\\\\upload_0000000000000003.png","frame_idx":0,"binding":"replace","strength":1.0}],"width":768,"height":448,"fps":24,"frames":289,"seed":711666277588975201,"output_dir":"<root>\\\\media\\\\staging\\\\e0003-r000008-opening"}\n',
 ]  # fmt: skip
 
@@ -89,13 +88,12 @@ class LoggedStills(FakeStills):
 class Site:
     """One media tree and database; ``start()`` is one launch."""
 
-    def __init__(self, root: Path, *, bundles: dict | None = None) -> None:
+    def __init__(self, root: Path) -> None:
         self.root = root
         self.media = FakeMedia(root / "media")
         self.db = root / "data" / "state.sqlite3"
         self.image = root / "table.png"
         Image.new("RGB", (64, 48), (120, 90, 60)).save(self.image)
-        self.bundles = dict(BUNDLES if bundles is None else bundles)
         self.log: list = []
         self.runtime: SceneRuntime | None = None
 
@@ -105,7 +103,7 @@ class Site:
         self.director = HoldDirector()
         store = SqliteSceneStore.open(self.db, MediaRoots.of(self.media))
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
-                                    store=store, reference_adapter=ADAPTER, hold_bundles=dict(self.bundles),
+                                    store=store,
                                     stills=self.stills, fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
         return self.runtime
 
@@ -157,7 +155,7 @@ def test_the_scene_model_record_round_trips_and_an_earlier_builds_reads_as_it_wa
 def test_the_requests_are_the_pre_i8_bytes_and_nothing_restarts(tmp_path) -> None:  # noqa: ANN001
     renderer = SwitchRenderer()
     assert byte_scenario.run(tmp_path, renderer) == GOLDEN
-    assert renderer.switches == []  # MSR's own switch stays inside the client's render
+    assert renderer.switches == []
 
 
 def test_a_default_scene_is_recorded_with_its_bundle_and_never_switches(site: Site) -> None:
@@ -171,17 +169,6 @@ def test_a_default_scene_is_recorded_with_its_bundle_and_never_switches(site: Si
     assert site.renderer.switches == [] and all(r.model_bundle_id == GPU for r in site.renderer.requests)
     assert not any(e.kind.startswith("gpu.bundle") for e in rt.events_after(0))
     assert "model_switch" not in opening.recipe
-
-
-def test_a_scene_with_identity_hold_on_starts_on_msrs_bundle_without_a_switch(site: Site) -> None:
-    rt = site.start()
-    rt.set_identity_hold(True)
-    opening = site.published(rt.submit_seed(site.image, SEED))
-    assert site.session_model(opening.epoch) == scene_models.SceneModel(HOLD_MSR, scene_models.DEFAULT, False)
-    assert site.request(opening.revision).model_bundle_id == HOLD_MSR and site.renderer.switches == []
-    assert opening.recipe["reference_mode"] == "msr"
-    view = rt.identity_hold_view()
-    assert view["applies_to"] == "the next segment" and "mechanism" not in view and "mechanisms" not in view
 
 
 # --- an earlier build's Ingredients scene ---------------------------------------------------------------------

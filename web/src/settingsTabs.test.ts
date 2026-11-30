@@ -22,7 +22,6 @@ describe("the Settings tabs", () => {
       "Render size",
       "Segment length",
       "Parts of a direction",
-      "Identity hold",
       "Hold opening look",
       "Models in use",
       "Prompts",
@@ -84,7 +83,7 @@ describe("the Settings tabs", () => {
     expect(placeFromHash("#settings/models/%E0%A4%A")).toBe("%E0%A4%A"); // not decodable: as written
     expect(settingsHash("models", "director")).toBe("#settings/models/director");
     expect(placeFromHash(settingsHash("models", "a b"))).toBe("a b");
-    expect(settingsPath("identity", "Identity hold")).toBe("Settings → Identity and look → Identity hold");
+    expect(settingsPath("identity", "Hold opening look")).toBe("Settings → Identity and look → Hold opening look");
     expect(settingsPath("models")).toBe("Settings → Models");
   });
 });

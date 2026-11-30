@@ -18,8 +18,7 @@ sent to the GPU worker contains that trigger verbatim:
 2. if the prompt names the subject nowhere (the director called her "the woman" throughout),
    ``Label (trigger).`` is put before the prompt, in slot order.
 
-Nothing else of the prompt changes. The identity-hold slot convention (``Image 1: Anna.``,
-``references.reference_prompt``) is added after this, unchanged. A result longer than
+Nothing else of the prompt changes. A result longer than
 :data:`~.references.MAX_PROMPT_CHARS` is not made (the prompt goes unchanged and the record says why).
 A binding without a usable trigger inserts nothing. **Director off** (direct mode): the typed text is
 sent exactly as typed; nothing is inserted, and the page shows the bound triggers as a hint instead.
@@ -125,7 +124,7 @@ def direct_record(slots: Sequence[dict[str, Any]]) -> dict[str, Any]:
 # holds that actor (an actor's slot whose LoRA this launch loaded). L1b (the coordinator's fix-forward of L1): a loaded
 # LoRA given to NO actor is fused into every render, as before L1 (its Settings switch decides whether it loads at all);
 # giving it to an actor moves it to that actor's segments, taking it away moves it back. The GPU bundle with a render's
-# LoRAs fused is derived once per model selection for every base bundle (the plain bundle and each identity-hold bundle)
+# LoRAs fused is derived once per model selection for every base bundle (the plain bundle)
 # and every set of loaded identity LoRAs (``CastBundles``: base bundle id -> sorted LoRA ids -> bundle id,
 # ``resolver.with_cast``: the id depends only on the set). A change applies from the next revision, like any reference
 # change; the GPU client switches the worker before that render (one reload). L1c: a trained (person) LoRA is never

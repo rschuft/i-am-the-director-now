@@ -152,7 +152,6 @@ export interface VideoChoices {
   loras_heading: string;
   loras: VideoLoraChoice[];
   strength_note: string;
-  adapter: { name: string; line: string; state: string; strength_control: StrengthControl } | null;
   memory: string | null; // a 4-bit model file with LoRAs on: about how much main memory they use
   applies: string;
   saved: string;

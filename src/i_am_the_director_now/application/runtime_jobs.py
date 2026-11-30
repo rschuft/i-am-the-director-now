@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.application.tone_hold as tones
 from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.application.runtime_support import (
@@ -61,7 +60,7 @@ from i_am_the_director_now.inference.protocol import (
     ToneHold,
 )
 from i_am_the_director_now.media.prefix import first_frame
-from i_am_the_director_now.media.reference import choose_reference, no_reference
+from i_am_the_director_now.media.reference import choose_reference
 from i_am_the_director_now.steering.director import AnchorRef
 from i_am_the_director_now.steering.split import SplitResult
 
@@ -337,16 +336,14 @@ class JobsMixin:
             sent, dropped = self._verified_references(job.references)
             if sent:
                 common["references"] = sent
-            hold, recipe_rec = self._identity_hold_plan(job, sent, dropped)
-            if hold is not None:
-                common.update(hold)
+            recipe_rec: dict[str, Any] = {"reference_mode": "none"}
             # Hold opening look (the key only with the switch on; the plan is recorded either way).
             looks = self._tone_plan(job, image)
             if looks.anchor is not None:
                 common["tone_hold"] = ToneHold(looks.anchor)
             recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
-            # W41: the direction's end keyframe guides the render's last frame (copied into the job's folder first;
-            # identity hold may be on too). Recorded only for a direction that has one.
+            # W41: the direction's end keyframe guides the render's last frame (copied into the job's folder first).
+            # Recorded only for a direction that has one.
             end_still, keyframe_rec = self._keyframe_plan(job)
             if keyframe_rec is not None:
                 recipe_rec[RECORD_KEY] = keyframe_rec
@@ -385,13 +382,6 @@ class JobsMixin:
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
                 record = choice.record
-            elif hold is not None and "reference_adapter" in hold:
-                # The adapter's references replace the scene reference guide; the motion prefix stays.
-                assert choice is not None
-                reference = no_reference("replaced by the reference adapter (identity hold)")
-                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
-                record = {**choice.record, "reference": reference.record}
-                recipe_rec["replaced_guide"] = job.reference is not None
             else:
                 # The previous action's tail, the frames that played just before this
                 # segment; without one (an image-only scene's first segment) the anchor alone (chosen above).
@@ -408,12 +398,7 @@ class JobsMixin:
                 recipe_rec["reference_mode"] = reference.record.get("mode", "none")
             if job.references:
                 kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
-                attached_via = refs.ADAPTER_NONE
-                if hold is not None:
-                    attached_via = hold["reference_adapter"].id
                 record = {**record, "references": {
-                    "attached": hold is not None,
-                    "adapter": attached_via,
                     "sent": [{"slot": item.slot, "ref_id": r.ref_id, "sha256": r.sha256} for item, r in zip(sent, kept)],
                     "dropped": dropped,
                 }}  # fmt: skip

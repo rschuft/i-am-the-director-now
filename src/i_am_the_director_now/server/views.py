@@ -129,11 +129,6 @@ def _reference_view(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLor
     if ref.actor_id is not None:  # filled from a cast actor (and its view kinds)
         view["actor_id"] = ref.actor_id
         view["views"] = [v.kind for v in ref.views]
-    if ref.from_start:  # W27: a face of the starting image; its picture is served as the starting image
-        view["from_start"] = True
-        view["from_start_note"] = refs.FROM_START_NOTE
-        if ref.status != refs.STATUS_MISSING:
-            view["url"] = media_url(Path(ref.path).stem, UPLOAD_FILE, ref.sha256)
     return view
 
 
@@ -147,14 +142,6 @@ def _reference_fields(slot: int, ref: ReferenceImage, loras: dict[str, IdentityL
         # The person the picture is for (the faces found, the pick, the boxes) and the Face only switch.
         "person": refs.person_view(ref),
     }  # fmt: skip
-
-
-_NO_HOLD = {"enabled": False, "available": False, "active": False, "status": refs.USE_NOTE}
-
-
-def identity_hold_view(rt: Any) -> dict[str, Any]:
-    """The runtime's identity-hold view."""
-    return rt.identity_hold_view()
 
 
 def gpu_view(rt: Any) -> dict[str, Any] | None:
@@ -209,10 +196,9 @@ def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:
     return tuple(rt.identity_loras)
 
 
-def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, Any] | None = None,
+def references_view(snap: SceneSnapshot, library: MediaLibrary,
                     loras: tuple[IdentityLora, ...] = ()) -> dict[str, Any]:  # fmt: skip
     """The scene's reference images, the plain status line, the limits and the bindable LoRAs."""
-    hold = hold or dict(_NO_HOLD)
     loaded = {lora.id: lora for lora in loras}
     items = [_reference_view(slot, ref, loaded) for slot, ref in enumerate(snap.references, 1)]
     usable = [r for r in snap.references if r.status == refs.STATUS_OK]
@@ -223,9 +209,7 @@ def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, 
         "implicit": scene and not usable,
         "implicit_label": refs.IMPLICIT_LABEL,
         "editable": scene,
-        "attached": bool(hold.get("active")),  # identity hold conditions the next segment on them
-        "status": hold.get("status", refs.USE_NOTE),
-        "identity_hold": hold,
+        "status": refs.USE_NOTE,
         "applies_to": "the next segment",
         # The identity LoRAs this launch loaded a subject can be bound to (each is fused only
         # into the segments its actor is in).

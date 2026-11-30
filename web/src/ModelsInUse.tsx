@@ -298,7 +298,7 @@ export function ModelGroupView({
     // W39: the video model's choices first; everything else under "More".
     const video = group.video;
     const inChoices = (c: ModelComponent) =>
-      c.role === "video" || c.role === "MSR" || c.id.startsWith("download:");
+      c.role === "video" || c.id.startsWith("download:");
     const actors = group.components.filter((c) => c.role === "actor identity");
     const rest = { ...group, components: group.components.filter((c) => !inChoices(c) && c.role !== "actor identity") };
     const offer = group.components.find((c) => c.id.startsWith("download:") && c.download);

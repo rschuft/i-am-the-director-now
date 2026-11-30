@@ -2,13 +2,11 @@
 
 A blank label is filled ("Person <n>" by the person's place, "Background"), never colliding with a typed name;
 subject photos with the same label (trimmed, case-insensitive) are one person: one spelling, one identity LoRA,
-counted once against the subject cap (the image cap still counts images), next to each other for identity hold,
-named once in the scene description and in the trigger insertion. The actor rule is unchanged.
+counted once against the subject cap (the image cap still counts images), named once in the scene description and in the trigger insertion. The actor rule is unchanged.
 """
 
 import hashlib
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 
@@ -138,7 +136,7 @@ def test_the_actor_rule_is_unchanged_and_an_actor_is_one_person() -> None:
     assert [(r.label, r.lora_id, r.actor_id) for r in joined] == [("Ben", "ben-v1", None), ("Ben", "ben-v1", "actor_1")]
 
 
-# --- each path: record, MSR, reference sheet, director, triggers -------------------------------------------------
+# --- each path: record, director, triggers -------------------------------------------------------------------
 
 
 def _grouped() -> tuple[ReferenceImage, ...]:
@@ -150,23 +148,7 @@ def test_the_revision_record_keeps_one_slot_per_photo_with_the_persons_name() ->
     record = refs.record_for(_grouped(), "C:\\m\\uploads\\upload_00000000000000aa.png", "a" * 64, None)
     assert [(s["slot"], s["role"], s["label"]) for s in record["slots"]] == [
         (1, "subject", "Anna"), (2, "subject", "Ben"), (3, "subject", "Anna"), (4, "background", "Kitchen")]  # fmt: skip
-    assert set(record) == {"source", "set_sha256", "change", "attached", "adapter", "slots"}  # no new keys
-
-
-def test_msr_sends_one_slot_per_photo_with_a_persons_photos_together() -> None:
-    items = _grouped()
-    user = [(SimpleNamespace(path=r.path), r) for r in items]
-    slots = refs.msr_slots(user, None)
-    assert [(s["slot"], s["label"], s["ref_id"]) for s in slots] == [
-        (1, "Anna", _ref(1).ref_id), (2, "Anna", _ref(3).ref_id), (3, "Ben", _ref(2).ref_id),
-        (4, "Kitchen", _ref(4).ref_id)]  # fmt: skip
-    prompt, prefix = refs.reference_prompt("They talk.", slots)
-    assert prefix == "Image 1: Anna. Image 2: Anna. Image 3: Ben. Image 4: the setting, Kitchen."
-    assert prompt == f"{prefix} They talk."
-    # Every label different: the slots are the subjects as given, then the background (as before U3).
-    plain = refs.check_set([_ref(1, "Anna"), _ref(5, "Room", "background"), _ref(2, "Ben")])
-    order = [s["ref_id"] for s in refs.msr_slots([(SimpleNamespace(path=r.path), r) for r in plain], None)]
-    assert order == [_ref(1).ref_id, _ref(2).ref_id, _ref(5).ref_id]
+    assert set(record) == {"source", "set_sha256", "change", "slots"}  # no new keys (W49: no adapter keys)
 
 
 def test_the_scene_description_names_a_person_once_from_all_their_photos() -> None:

@@ -106,7 +106,6 @@ from i_am_the_director_now.models import picks as picks_module
 from i_am_the_director_now.models.lora import (
     LORA_DIR_ENV,
     LORA_SLOT,
-    REFERENCE_ADAPTER,
     TRAINED_SIDECAR_FILES,
     LoraCandidate,
     LoraIdentity,
@@ -118,7 +117,6 @@ from i_am_the_director_now.models.lora import (
     with_strength,
 )
 from i_am_the_director_now.models.manifest import DIRECTOR, LTX
-from i_am_the_director_now.models.picks import LORA_KIND_PREFIX
 from i_am_the_director_now.models.weight_formats import (
     DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file, plain_words, short_words,
 )  # fmt: skip
@@ -377,9 +375,6 @@ class SelectedBundle:
     slots: tuple[SlotReport, ...] = ()
     identity_extra: dict[str, str] = field(default_factory=dict)
     loras: tuple[LoraIdentity, ...] = ()  # the LoRAs FUSED into this bundle (I3); see ``cast_loras`` for the order
-    # The slot's reference adapter, fused only into the identity-hold bundle
-    # (select_bundle(reference_adapter=True)); listed here in both, so the app knows it can offer it.
-    reference_adapter: LoraIdentity | None = None
     # The Owner's picks this bundle was selected with (picker key -> candidate name; part of no id).
     picks: dict[str, str] = field(default_factory=dict)
     # The video or language model folder it was selected from (None: the system default as downloaded,
@@ -417,9 +412,6 @@ class SelectedBundle:
             "identity": dict(self.identity_extra),
             "files": [f.to_json() for f in self.identity],
             "loras": [lora.to_json() for lora in self.loras],
-            "reference_adapter": None if self.reference_adapter is None else {
-                **self.reference_adapter.to_json(),
-                "fused": any(lora is self.reference_adapter for lora in self.loras)},
             "slots": [s.to_json() for s in self.slots],
             **({"cast_loras": [lora.to_json() for lora in self.cast_loras]} if self.cast_loras else {}),
             **({"picks": dict(self.picks)} if self.picks else {}),
@@ -664,31 +656,24 @@ def packed_asset_names(default: dict[str, tuple[str, tuple[int, ...]]]) -> froze
 
 
 TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file was shown in older records
-LORA_PICK_KINDS = (REFERENCE_ADAPTER,)  # the LTX LoRA kinds that load once: the Owner can pick (U5)
 REPLACED = "replaced"  # a LoRA whose name a higher folder of the model has too (that one is used)
 TRAINED_SKIP = frozenset({layout.TRAINED_RETIRED, layout.TRAINED_STAGING})
 TRAINED_FAMILY_KEY = "iatdn.family"  # written by training/export.py
 TRAINED_BASE_KEY = "iatdn.base_video_model"
 
 
-def lora_pick_key(kind: str) -> str:
-    return f"{LORA_KIND_PREFIX}{kind}"
-
-
 def default_on(kind: str | None, source: str) -> bool:
-    """Whether an LTX LoRA nobody switched loads (L6's rule): one of a known role (MSR: its role
-    decides when it is used) and one under overrides\\ (the overlay is used when it is there); a system LoRA of no
-    known role stays off until switched on. U5's lora\\ltx-2.5\\ (an old layout) keeps its U5 default: on."""
-    return kind in LORA_PICK_KINDS or source != layout.SYSTEM
+    """Whether an LTX LoRA nobody switched loads (L6's rule): one under overrides\\ (the overlay is used when it is
+    there); a system LoRA stays off until switched on (W49: the MSR reference adapter, the one system LoRA of a known
+    role, is gone). U5's lora\\ltx-2.5\\ (an old layout) keeps its U5 default: on."""
+    return source != layout.SYSTEM
 
 
 def legacy_lora_move(models: Path, folder: Any, name: str, kind: str | None) -> str | None:
-    """Where an LTX LoRA of an old place belongs: one of a known role (the maintainers' MSR) in the system
-    model's lora\\, any other in the override's."""
+    """Where an LTX LoRA of an old place belongs: in the override's lora\\."""
     if folder.legacy is None:
         return None
-    source = layout.SYSTEM if folder.legacy == "lora-root" and kind in LORA_PICK_KINDS else layout.OVERRIDE
-    return layout.legacy_lora_destination(models, layout.LTX_BASE, name, source)
+    return layout.legacy_lora_destination(models, layout.LTX_BASE, name, layout.OVERRIDE)
 
 
 def ltx_lora_folders(root: Path, environ: Any = None) -> list[Any]:
@@ -722,8 +707,8 @@ def select_lora_slot(
 
     ``folders`` (``models.containment.VideoModel.loras``): the model's LoRA folders in reading order (its
     override's ``lora\\``, the old places, its system copy's, its base's); without one, the system model's
-    (:func:`ltx_lora_folders`). A LoRA name a higher folder has too is ``replaced``. ``picks`` (``lora:<kind>`` -> name)
-    chooses among the kinds that load once; ``lora-on:ltx-2.5:<name>`` switches a LoRA on or off (default:
+    (:func:`ltx_lora_folders`). A LoRA name a higher folder has too is ``replaced``. ``picks``:
+    ``lora-on:ltx-2.5:<name>`` switches a LoRA on or off (default:
     :func:`default_on`). ``foreign`` names the base folder of a LoRA for another model (a family mismatch is not used).
 
     ``trained``: the actors' trained LoRAs, ``(video model, its trained\\ folder, that model's family)`` each
@@ -735,7 +720,6 @@ def select_lora_slot(
     model = lambda: transformer_model_keys(transformer())  # noqa: E731
     if folders is None or (environ if environ is not None else os.environ).get(LORA_DIR_ENV, "").strip():
         folders = ltx_lora_folders(root, environ)
-    kind_picks = {kind: name for kind in LORA_PICK_KINDS if (name := (picks or {}).get(lora_pick_key(kind)))}
     switched = picks_module.switches(picks or {}, layout.LTX_BASE)  # on/off by hand (L7: one key per LTX LoRA name)
     reports: list[SlotReport] = []
     loras: tuple[LoraIdentity, ...] = ()
@@ -773,9 +757,7 @@ def select_lora_slot(
             if c.lora is None:
                 continue
             folder = where[id(c)]
-            # W39: the reference adapter has no switch of its own (identity hold is its control): a stored
-            # lora-on: value for it is ignored, so it can never silently turn identity hold off.
-            wanted = None if c.lora.kind == REFERENCE_ADAPTER else switched.get(c.name)
+            wanted = switched.get(c.name)
             if wanted is False or (wanted is None and not default_on(c.lora.kind, folder.source)):
                 off.append(c)
         candidates = [c for c in candidates if c not in off]
@@ -788,7 +770,7 @@ def select_lora_slot(
                                       kind=c.lora.kind, plain=plain_lora(c.lora),  # type: ignore[union-attr]
                                       move_to=legacy_lora_move(models, folder, c.name, c.lora.kind),  # type: ignore[union-attr]
                                       where=layout.shown(folder.path / c.name, models), source=folder.source))  # fmt: skip
-        loras, entries = apply_limits(candidates, (), kind_picks)
+        loras, entries = apply_limits(candidates, ())
         for candidate, e in entries:
             folder = where[id(candidate)]
             reports.append(SlotReport(f"{candidate.group}/{e.name}", SELECTED if e.status == "selected" else REJECTED,
@@ -796,7 +778,6 @@ def select_lora_slot(
                                       move_to=legacy_lora_move(models, folder, candidate.name, e.kind),
                                       where=layout.shown(folder.path / candidate.name, models),
                                       source=folder.source))  # fmt: skip
-        reports += _pick_reports(candidates, loras, kind_picks)
     if trained is not None and TRAINED_SLOT not in disabled:
         if isinstance(trained, (str, Path)):
             trained = [(layout.TRAINING_BASE, Path(trained), layout.LTX_FAMILY)]
@@ -865,32 +846,6 @@ def _trained_family_problem(c: LoraCandidate, base: str, its_family: str | None,
     if trained_on != family:
         return f"trained on {base} ({trained_on} family): offered only for a video model of that family"
     return None
-
-
-def _pick_reports(candidates: list[LoraCandidate], loaded: tuple[LoraIdentity, ...],
-                  kind_picks: dict[str, str]) -> list[SlotReport]:  # fmt: skip
-    """One report per LoRA kind that loads once: its candidates, the pick, the one loaded and the notes
-    of the chain (the pick gone or refused: the first found)."""
-    reports = []
-    for kind in LORA_PICK_KINDS:
-        usable = [c for c in candidates if c.lora is not None and c.lora.kind == kind]
-        picked = kind_picks.get(kind)
-        if not usable and picked is None:
-            continue
-        chosen = next((lora for lora in loaded if lora.kind == kind), None)
-        names = picks_module.order(c.name for c in usable)
-        notes: list[str] = []
-        if picked is not None and chosen is not None and chosen.id != picked:
-            refused = next((c for c in candidates if c.name == picked), None)
-            why = "it is not there any more" if refused is None else (refused.reason or f"it is no {kind} LoRA")
-            notes.append(f"the picked {picked} is not used ({why}); using {chosen.id}, the first usable one found")
-        elif picked is not None and chosen is None:
-            notes.append(f"the picked {picked} is not usable and no other {kind} LoRA is: none loads")
-        reports.append(SlotReport(lora_pick_key(kind), SELECTED if chosen is not None else REJECTED, tuple(names),
-                                  None if chosen is not None else f"no usable {kind} LoRA", candidates=tuple(names),
-                                  picked=picked, chosen=None if chosen is None else chosen.id, notes=tuple(notes),
-                                  kind=kind))  # fmt: skip
-    return reports
 
 
 # --- director slot --------------------------------------------------------------------------------

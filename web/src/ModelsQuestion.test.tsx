@@ -13,7 +13,6 @@ import {
   modelsOfferFrom,
   WAITING_DIRECTION,
   WAITING_HOLD,
-  WAITING_IDENTITY,
   WAITING_PICTURE,
   WAITING_SCENE,
 } from "./downloadRules";
@@ -100,7 +99,7 @@ describe("the download's state on the page", () => {
   });
 
   it("speaks plain words while an operation waits (no terminal command)", () => {
-    for (const text of [WAITING_DIRECTION, WAITING_SCENE, WAITING_HOLD, WAITING_IDENTITY, WAITING_PICTURE]) {
+    for (const text of [WAITING_DIRECTION, WAITING_SCENE, WAITING_HOLD, WAITING_PICTURE]) {
       expect(text).toMatch(/^Downloading /);
       expect(text).not.toMatch(/python|bootstrap|--bundle|restart the app/i);
     }

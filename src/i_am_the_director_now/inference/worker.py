@@ -54,10 +54,6 @@ from i_am_the_director_now.inference.protocol import (
 )
 
 LTX_BUNDLE = "ltx"
-# The identity-hold bundle this worker serves, set by the client per generation: "1" = the MSR reference adapter
-# fused, else the plain bundle.
-REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"
-HOLD_ENV_MSR = "1"
 # The identity LoRAs fused into the bundle this worker serves (the LoRAs of the cast actors of the segments
 # that render on it), comma-separated LoRA ids, set by the client per generation; absent or empty: none. An
 # IATDN_GPU_WORKER_ name: the client never passes an inherited one on (client.worker_environment), only its variant's.
@@ -132,27 +128,7 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"pinned tail does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"pinned tail is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
-    if request.reference_adapter is not None:  # the references are read only when they condition
-        for ref in request.references or ():
-            image = _real_path_within(ref.path, roots, "reference image")
-            if not image.is_file():
-                raise BadRequest(f"reference image does not exist: {image}")
-            if image.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
-                raise BadRequest(f"reference image is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {image}")
     return out
-
-
-def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
-    """A request's reference adapter must be exactly the one this worker loaded."""
-    wanted = request.reference_adapter
-    if wanted is None:
-        return
-    held = getattr(engine, "reference_adapter_id", None)
-    if held is None:
-        raise BadRequest(f"request conditions through reference adapter {wanted.id}; this worker loaded none")
-    if (wanted.id, wanted.sha256) != tuple(held):
-        raise BadRequest(f"request conditions through reference adapter {wanted.id} ({wanted.sha256[:12]}); "
-                         f"this worker holds {held[0]} ({held[1][:12]})")
 
 
 def cast_loras_env(lora_ids) -> str:
@@ -176,11 +152,8 @@ def verify_ltx_bundle(expected_bundle_id: str):
 
     settings = load_settings()
     try:
-        # The client says per generation whether this is the identity-hold bundle (the reference
-        # adapter fused) or the plain one.
-        hold = os.environ.get(REFERENCE_ADAPTER_ENV)
         cast = cast_loras_from_env(os.environ.get(CAST_LORAS_ENV))  # the segment cast's identity LoRAs
-        bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR, cast_loras=cast)
+        bundle = select_bundle(settings, LTX_BUNDLE, cast_loras=cast)
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:
@@ -372,7 +345,6 @@ class Worker:
                 raise BadRequest(
                     f"request is for bundle {request.model_bundle_id}; this worker holds {self.engine.model_bundle_id}"
                 )
-            check_reference_adapter(request, self.engine)
             output_dir = check_request_paths(request, self.roots)
             self.out.send(Progress(request.job_id, "accepted"))
             self._check_cancel(request.job_id)

@@ -19,7 +19,7 @@ anywhere else:
   also round every activation to 4 bits (our own activation quantizer and a second loss); the activations stay BF16.
 * **LoRAs at run time.** Upstream's NVFP4 fuse rule re-quantizes ``W + delta`` to 4 bits, which loses most LoRA
   deltas. On an NVFP4 transformer nothing is fused: the pipeline gets no LoRAs, and every LoRA of the bundle (plain,
-  an actor's, the MSR reference adapter's) is applied at run time: :func:`load_runtime_factors` reads each file's factor
+  an actor's) is applied at run time: :func:`load_runtime_factors` reads each file's factor
   pairs as upstream's key stage does (``lora_fuse.key_stage``: ``diffusion_model.`` dropped, ``lora_down``/``lora_up``
   -> ``lora_A``/``lora_B``, ``alpha / rank`` folded into B) with the strength folded into B, concatenates the pairs of
   one Linear along the rank (``B_1 A_1 + B_2 A_2 = [B_1 B_2] [A_1; A_2]``), keeps them in pinned host RAM, and a

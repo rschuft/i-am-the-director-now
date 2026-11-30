@@ -340,19 +340,11 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.video-lora .lora-strength,
-.video-adapter .lora-strength {
+.video-lora .lora-strength {
   margin: 0;
 }
 .video-lora-whose {
   font-size: 12px;
-}
-.video-adapter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  font-size: 13px;
 }
 .video-download {
   font-size: 13px;

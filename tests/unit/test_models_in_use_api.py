@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from i_am_the_director_now.application.models_in_use import PICKS_NOT_SELECTED, ModelsContext
-from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, identity_hold_options, picks_subset
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, bundle_options, picks_subset
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle
@@ -54,7 +54,7 @@ class ModelsRig(Rig):
         def reselect() -> GpuSelection:  # as start_scene_runtime does
             chosen = picks_subset(stored(), "ltx")
             again = select_bundle(models, "ltx", picks=chosen)
-            options = identity_hold_options(models, again, frozenset(), chosen)
+            options = bundle_options(again, chosen)
             return GpuSelection(again.bundle_id, (), options, None, chosen, dict(options.bundles))
 
         launch = reselect()

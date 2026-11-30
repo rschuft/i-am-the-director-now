@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.application.runtime_support as support
 import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.application.tone_hold as tones
@@ -78,11 +77,9 @@ from i_am_the_director_now.domain.types import (
     TakeSelected,
 )
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.media.gc import CEILING_BYTES, MediaReclaimer
 from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.media.leases import Lease, LeaseBook, from_iso_utc, iso_utc
-from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
 from i_am_the_director_now.persistence.recovery import RecoveryReport, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult
@@ -154,9 +151,6 @@ class SceneRuntime(
         wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
         gc_interval_s: float | None = GC_INTERVAL_S,
         prompts: PromptsPort | None = None,
-        reference_adapter: Any = None,
-        reference_adapter_note: str | None = None,
-        hold_bundles: Mapping[Any, str] | None = None,
         identity_loras: Sequence[IdentityLora] = (),
         cast: CastPort | None = None,
         reselect: Callable[[], GpuSelection] | None = None,
@@ -220,17 +214,7 @@ class SceneRuntime(
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
-        # The launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
-        # or None with the plain reason, the identity-hold preference, and the GPU bundle per hold state.
-        self.reference_adapter = reference_adapter
-        self.reference_adapter_note = reference_adapter_note or (
-            f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
-            else UNAVAILABLE_NO_ADAPTER
-        )  # fmt: skip
-        self._sheets = sheets.SheetCache.for_media(media)  # W34's face sheets
         stored_preferences = self.store.load_preferences()
-        stored = stored_preferences.get(refs.IDENTITY_HOLD_KEY)
-        self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
         stored = stored_preferences.get(tones.PREFERENCE_KEY)  # hold opening look
         self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
         stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # split directions into parts
@@ -241,10 +225,6 @@ class SceneRuntime(
         self._longest_s: int = stored if valid else recipe.LONGEST_DEFAULT_S
         stored = stored_preferences.get(PREDICT_PREFERENCE_KEY)
         self._predict_length: bool = stored if isinstance(stored, bool) else recipe.PREDICT_LENGTH_DEFAULT
-        # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" = the MSR identity-hold
-        # bundle (True is accepted for "msr", the I5b form).
-        self.hold_bundles = None if hold_bundles is None else {
-            (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
         # The identity LoRAs this launch loaded, what subjects can be bound to.
         self.identity_loras = tuple(identity_loras)
         # Each base bundle's per-cast bundles (lora_bindings.CastBundles): a render fuses only the identity
@@ -255,14 +235,6 @@ class SceneRuntime(
         self._actor_loras = self._actor_loras_now()
         # The current scene's bundle record (restored with the scene).
         self._scene_model: scene_models.SceneModel | None = self._restored_scene_model()
-        if self.hold_bundles is not None:
-            keys = set(self.hold_bundles)
-            if False not in keys or not keys <= {False, refs.MECHANISM_MSR} or gpu_bundle_id != self.hold_bundles[False]:
-                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and the identity-hold "
-                                 "bundle (True or 'msr')")
-            gpu_bundle_id = self._scene_target()
-            # A worker started before the first render serves the preference's bundle.
-            or_cannot(lambda: renderer.select(gpu_bundle_id), None)
         recovery = recover(self.store, media)  # before any lane runs: the only writer
         self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(

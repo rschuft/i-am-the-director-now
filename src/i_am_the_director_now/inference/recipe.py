@@ -255,32 +255,6 @@ def redo_tail_frame_indices(render_frames: int, prefix_frames: int | None) -> tu
         raise ValueError(f"a {render_frames}-frame render has no room for the {REDO_TAIL_FRAMES}-frame pinned tail")
     return tuple(range(first, first + REDO_TAIL_FRAMES))
 
-# --- Identity hold: MSR reference conditioning ---------------------------------------
-# With identity hold on and the Licon MSR reference adapter loaded (models/reference_adapter.py), the
-# revision's references are VAE-encoded at each stage's size, given their learned slot embedding and
-# appended as clean keyframe tokens just before the clip (inference/msr.py, a port of the plugin's
-# Multi-Reference Guide). That replaces the scene reference guide above; the motion prefix is unchanged.
-# Values: the plugin's sample workflow (LTX2.5-MSR-sample-workflow-V2.json, guide nodes 108 and 169).
-MSR_REFERENCE_FRAMES = 33  # each still repeated to 33 frames (5 latent frames)
-MSR_GUIDE_STRENGTH = 1.0  # clean reference tokens
-# Stage-2 sigmas with identity hold: None = upstream's STAGE_2_DISTILLED_SIGMAS (0.909375 start). The
-# workflow's refiner starts at 0.85; the I5 measurement kept upstream's (docs/build-provenance.md).
-MSR_STAGE_2_SIGMAS: tuple[float, ...] | None = None
-# Where the reference tokens sit in time (inference/msr.py frame_offset). "plugin": the plugin's -(N - i) pixel
-# frames, which overlap the clip's first frames (I5's C1: broken first frames and cuts at the seams).
-# "before-clip" (candidate C3): one 33-frame window per slot, the last ending at pixel time 0.
-MSR_PLACEMENT = "before-clip"
-# W34: a Face & hair reference reaches the adapter as a face sheet (media/reference_sheet.py compose_face_sheet), one
-# per person: the face-and-hair crops on a white canvas at the render's size, each panel this fraction of the canvas
-# height (the head about half the frame height, like the face panel of the plugin's validation sheets), at most this
-# many head views side by side. The tight crop alone filled the frame and the renders copied that framing.
-MSR_FACE_SHEET_HEAD_FRACTION = 0.5
-MSR_FACE_SHEET_VIEWS = 3
-# The reference adapter's LoRA is fused only into the identity-hold bundle, so switching identity
-# hold starts a GPU worker for the other bundle before the next segment (its RAM fill included). Measured extra
-# time of that next segment over a warm one (docs/build-provenance.md "Identity hold").
-MEASURED_HOLD_SWITCH_S = 60
-
 # --- Hold opening look ----------------------------------------------------------------------
 # A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the
 # upload, or of the last frame of the latest segment that carried out a requested lighting change); the worker maps
@@ -330,10 +304,11 @@ LORA_DITHER_SEED = 20261119
 # S14: on an NVFP4 transformer (kept 4-bit, inference/nvfp4.py) nothing is fused: every LoRA is applied at run time,
 # W x + B A x, by a forward hook on each Linear it targets. Its identity entry says so (a bundle id of its own).
 LORA_RUNTIME_RULE = "iatdn-runtime-v1"
-# At most 4 LoRAs load: one reference adapter and two identity LoRAs; plain video LoRAs count only towards the 4. (The
-# 4 once counted a reference-sheet IC-LoRA too, Ingredients, removed in post-S13 W37; the total was kept.)
+# At most 4 LoRAs load: two identity LoRAs among them; plain video LoRAs count only towards the 4. (The 4 once counted
+# a reference-sheet IC-LoRA too, Ingredients, removed in post-S13 W37, and the MSR reference adapter, removed in W49;
+# the total was kept.)
 LORA_MAX = 4
-LORA_MAX_PER_KIND = {"reference-adapter": 1, "identity": 2}
+LORA_MAX_PER_KIND = {"identity": 2}
 LORA_STRENGTH_RANGE = (-10.0, 10.0)  # W12b: a manifest.toml strength, as the app's (models/picks.py)
 
 # Default-size profile (a scene at another size uses profile_for(mode, width, height)).

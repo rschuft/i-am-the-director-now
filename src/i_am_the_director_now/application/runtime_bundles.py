@@ -1,4 +1,4 @@
-"""The GPU bundles a scene runtime is started with: the selection, the hold options and their checks."""
+"""The GPU bundles a scene runtime is started with: the selection, its per-cast bundles and their worker variants."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.application.runtime_support import _startup_log
 from i_am_the_director_now.domain.types import IdentityLora
 
@@ -17,27 +16,23 @@ class GpuSelection:
 
     bundle_id: str
     identity_loras: tuple[IdentityLora, ...]
-    hold: Any  # HoldOptions
+    options: Any  # BundleOptions
     report: dict[str, Any] | None = None  # the launch report (resolver.launch_report)
     picks: dict[str, str] = field(default_factory=dict)  # the video picks it was selected with
     bundles: dict[str, Any] = field(default_factory=dict)  # every SelectedBundle it made, by id
 
 
 @dataclass(frozen=True)
-class HoldOptions:
-    """Identity hold for one launch: what loaded, the bundles, the worker variants."""
+class BundleOptions:
+    """The bundles of one selection: the worker variants, every bundle made, the per-cast bundles."""
 
-    adapter: Any  # models.reference_adapter.ReferenceAdapterInfo or None (MSR)
-    adapter_note: str
-    hold_bundles: dict[Any, str] | None  # False: the plain bundle; "msr": the MSR identity-hold bundle
     variants: dict[str, tuple[tuple[str, str], ...]] | None  # bundle id -> the worker environment that selects it
-    bundles: dict[str, Any] = field(default_factory=dict)  # the hold bundles' SelectedBundle, by id
+    bundles: dict[str, Any] = field(default_factory=dict)  # every SelectedBundle made, by id
     # Each base bundle's per-cast bundles (lora_bindings.CastBundles); empty: no identity LoRA loaded.
     cast_bundles: dict[str, dict[tuple[str, ...], str]] = field(default_factory=dict)
 
     def runtime_kwargs(self) -> dict[str, Any]:
-        return {"reference_adapter": self.adapter, "reference_adapter_note": self.adapter_note,
-                "hold_bundles": self.hold_bundles, "cast_bundles": self.cast_bundles}  # fmt: skip
+        return {"cast_bundles": self.cast_bundles}
 
 
 def picks_subset(picks: Mapping[str, str], bundle: str) -> dict[str, str]:
@@ -69,47 +64,25 @@ def actor_lora_pairs(store: Any) -> list[tuple[str, str]]:
         return []
 
 
-def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
-                          picks: Mapping[str, str] | None = None) -> HoldOptions:  # fmt: skip
-    """Identity hold's bundles for a launch whose plain LTX bundle is ``gpu``.
-
-    ``gpu`` is selected without the identity-hold LoRA (``select_bundle`` default). With a usable MSR reference adapter
-    its own bundle is selected too (the adapter fused), and every bundle gets the worker environment that makes its
-    worker select it.
+def bundle_options(gpu: Any, picks: Mapping[str, str] | None = None) -> BundleOptions:
+    """The bundles of a selection whose plain LTX bundle is ``gpu``: with identity LoRAs loaded, the plain bundle and its
+    per-cast bundles are worker variants, each with the worker environment that makes its worker select it; without,
+    the plain bundle alone (no variants). (W49 removed identity hold's bundle with the MSR reference adapter fused.)
     """
-    from i_am_the_director_now.inference.worker import HOLD_ENV_MSR, REFERENCE_ADAPTER_ENV
-    from i_am_the_director_now.models.reference_adapter import find_reference_adapter
-    from i_am_the_director_now.models.resolver import select_bundle
-
     from i_am_the_director_now.models import picks as model_picks
 
+    if not getattr(gpu, "cast_loras", ()):
+        return BundleOptions(None, bundles={gpu.bundle_id: gpu})
     picks = picks_subset(picks if picks is not None else getattr(gpu, "picks", {}) or {}, "ltx")
-    env = (model_picks.PICKS_ENV, model_picks.to_env(picks))  # every variant's worker selects with them
-    adapter_lora = getattr(gpu, "reference_adapter", None)
-    adapter, adapter_note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
-    if adapter is None:
-        if not getattr(gpu, "cast_loras", ()):
-            return HoldOptions(None, adapter_note, None, None, bundles={gpu.bundle_id: gpu})
-        # No identity hold, but identity LoRAs: the plain bundle and its per-cast bundles are variants.
-        variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"), env)}
-        selected = {gpu.bundle_id: gpu}
-        cast_bundles = add_cast_variants(variants, selected)
-        return HoldOptions(None, adapter_note, None, variants, bundles=selected, cast_bundles=cast_bundles)
-    hold_bundles: dict[Any, str] = {False: gpu.bundle_id}
-    variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"), env)}
+    variants = {gpu.bundle_id: ((model_picks.PICKS_ENV, model_picks.to_env(picks)),)}  # every variant selects with them
     selected = {gpu.bundle_id: gpu}
-    on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True, picks=picks)
-    hold_bundles[refs.MECHANISM_MSR] = on.bundle_id
-    variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_MSR), env)
-    selected[on.bundle_id] = on
-    cast_bundles = add_cast_variants(variants, selected) if getattr(gpu, "cast_loras", ()) else {}
-    return HoldOptions(adapter, adapter_note, hold_bundles, variants, selected, cast_bundles)
+    cast_bundles = add_cast_variants(variants, selected)
+    return BundleOptions(variants, bundles=selected, cast_bundles=cast_bundles)
 
 
 def add_cast_variants(variants: dict[str, tuple[tuple[str, str], ...]],
                       selected: dict[str, Any]) -> dict[str, dict[tuple[str, ...], str]]:  # fmt: skip
-    """For each base bundle in ``variants`` (the plain bundle and each identity-
-    hold bundle, selected without identity LoRAs) its bundle for every set of loaded identity LoRAs a segment's cast can
+    """For each base bundle in ``variants`` (the plain bundle, selected without identity LoRAs) its bundle for every set of loaded identity LoRAs a segment's cast can
     carry (``resolver.with_cast``), added to ``variants`` (the worker environment names the set) and ``selected``.
     Returns base bundle id -> sorted LoRA ids -> bundle id. The bases' environment names the empty set."""
     from i_am_the_director_now.inference.worker import CAST_LORAS_ENV, cast_loras_env
@@ -132,8 +105,7 @@ def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
     """The identity LoRAs the launch's LTX selection loaded, in load order; each is fused only
     into the renders whose cast includes its actor (``SelectedBundle.cast_loras``).
 
-    The reference adapter is no identity LoRA (it is fused only into its identity-hold bundle); a strength-0 identity
-    LoRA is loaded and listed, though it changes no weight.
+    A strength-0 identity LoRA is loaded and listed, though it changes no weight.
     """
     from i_am_the_director_now.models.lora import person_lora
 

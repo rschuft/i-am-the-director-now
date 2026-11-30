@@ -32,7 +32,6 @@ from i_am_the_director_now.inference.protocol import (
     Conditioning,
     MotionPrefix,
     ProtocolError,
-    ReferenceAdapterRef,
     ReferenceInput,
     RenderRequest,
     decode_server_message,
@@ -254,8 +253,7 @@ def test_the_end_guide_is_the_last_item_at_the_last_render_frame_and_recipe_lock
         data = json.loads(encode(request))
         assert set(data) == set(json.loads(encode(dataclasses.replace(request, conditioning=request.conditioning[:-1]))))
         assert RenderRequest.from_json(data) == request
-    # Only the recipe's frame and strength are accepted. W41: beside identity hold too (the adapter's references
-    # are appended after the pipeline's items; H1 kept the two apart as a choice, never measured as a clash).
+    # Only the recipe's frame and strength are accepted; with the references key too.
     for frame_idx, strength in ((recipe.OPENING_RENDER_FRAMES - 2, 1.0), (recipe.OPENING_RENDER_FRAMES - 1, 0.5)):
         data = json.loads(encode(opening))
         data["conditioning"][-1].update(frame_idx=frame_idx, strength=strength)
@@ -264,9 +262,8 @@ def test_the_end_guide_is_the_last_item_at_the_last_render_frame_and_recipe_lock
     both = RenderRequest.continuation(anchor_path=r"C:\m\a.png", end_still_path=still, job_id="j", revision=1,
                                       model_bundle_id="ltx25-distilled@0123456789ab", prompt="p", seed=1,
                                       output_dir=r"C:\m\o",
-                                      references=(ReferenceInput(r"C:\m\r.png", "subject", "A", 1),),
-                                      reference_adapter=ReferenceAdapterRef("msr", "c" * 64))  # fmt: skip
-    assert both.end_guide is not None and both.end_guide.path == still and both.reference_adapter is not None
+                                      references=(ReferenceInput(r"C:\m\r.png", "subject", "A", 1),))  # fmt: skip
+    assert both.end_guide is not None and both.end_guide.path == still and both.references is not None
     assert RenderRequest.from_json(json.loads(encode(both))) == both
 
 

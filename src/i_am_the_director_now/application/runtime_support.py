@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import functools
 import hashlib
 import logging
@@ -15,11 +14,9 @@ from typing import TYPE_CHECKING, Any
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.types import (
-    LEGACY_CARD_VIEW,
     Effect,
     Proposal,
     ReferenceImage,
-    ReferenceView,
     SessionRecord,
 )
 from i_am_the_director_now.inference import recipe
@@ -128,25 +125,6 @@ def _sha256_file(path: Path) -> str:
         for block in iter(lambda: fh.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
-    """``image`` keeping only the views whose crop still matches its SHA-256; fewer than two: none.
-
-    A reference of an earlier build may hold an actor's accepted reference card (view kind ``sheet``, the reference
-    sheet maker's, removed in W37): it is never used, and such a reference has no views."""
-    if not image.views:
-        return image
-    if any(v.kind == LEGACY_CARD_VIEW for v in image.views):
-        return dataclasses.replace(image, views=())
-    kept: list[ReferenceView] = []
-    for view in image.views:
-        try:
-            if _sha256_file(Path(view.path)) == view.sha256:
-                kept.append(view)
-        except OSError:
-            continue
-    return dataclasses.replace(image, views=tuple(kept) if len(kept) >= 2 else ())
 
 
 class StoreDescriptionCache:

@@ -44,7 +44,8 @@ def models_of(site) -> Path:  # noqa: F811
 
 def move_to_new_layout(site) -> None:  # noqa: F811
     """What the L7 moves do: the lock's files into their places (renames), the old override slots into the system
-    model's override folder, U5's LTX LoRAs into the system model's lora\\."""
+    model's override folder, U5's LTX LoRAs into the system model's override lora\\ (W49: the maintainers' MSR, the one
+    of them that belonged in downloaded\\, went with identity hold)."""
     models = models_of(site)
     for path in LTX.files:
         old = models / "downloaded" / "ltx" / Path(*path.split("/"))
@@ -66,14 +67,14 @@ def move_to_new_layout(site) -> None:  # noqa: F811
         (models / "overrides" / "language").mkdir(parents=True, exist_ok=True)
         os.replace(old, models / "overrides" / "language" / "gemma-4-E2B")
     for entry in (sorted((models / "lora" / "ltx-2.5").iterdir()) if (models / "lora" / "ltx-2.5").is_dir() else ()):
-        dest = models / "downloaded" / "video" / "ltx-2.5" / "lora" / entry.name
+        dest = models / "overrides" / "video" / "ltx-2.5" / "lora" / entry.name
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(entry, dest)
 
 
-def sheet_lora(folder: Path, kind: str = "reference-adapter") -> Path:
-    """A LoRA folder of a known role (``manifest.toml`` ``kind``; since W37 the reference adapter's: the reference-sheet
-    IC-LoRA these tests once used is refused)."""
+def sheet_lora(folder: Path, kind: str = "identity") -> Path:
+    """A LoRA folder of a known role (``manifest.toml`` ``kind``; since W49 an actor's identity LoRA: the reference-sheet
+    IC-LoRA and the MSR reference adapter these tests once used are refused)."""
     tmo.write_safetensors(folder / "lora.safetensors", GOOD)
     (folder / "manifest.toml").write_text(f'kind = "{kind}"\nstrength = 0.9\n', encoding="utf-8")
     return folder
@@ -91,21 +92,21 @@ def test_bundle_ids_are_unchanged_by_the_move_to_the_new_layout(site) -> None:  
     tmo.write_safetensors(site.slot("text_encoder") / "te.safetensors", STRUCT["text_encoder"], fill=4)
     tmo.write_model(site.slot("director") / "model.gguf", gemma4__attention__head_count=(4, 8))
     tmo.write_mmproj(site.slot("director") / "mmproj.gguf")
-    sheet_lora(models_of(site) / "lora" / "ltx-2.5" / "licon-msr")
+    sheet_lora(models_of(site) / "lora" / "ltx-2.5" / "look")
     before = [select_bundle(site.settings, "ltx", picks={}), select_bundle(site.settings, "director", picks={}),
-              select_bundle(site.settings, "ltx", picks={}, reference_adapter=True)]  # fmt: skip
+              select_bundle(site.settings, "ltx", picks={}, cast_loras=["look"])]  # fmt: skip
     assert before[0].source == "override" and before[1].source == "override"
     assert slot(before[0], "transformer").move_to == r".local\models\overrides\video\ltx-2.5\transformer"
     move_to_new_layout(site)
     after = [select_bundle(site.settings, "ltx", picks={}), select_bundle(site.settings, "director", picks={}),
-             select_bundle(site.settings, "ltx", picks={}, reference_adapter=True)]  # fmt: skip
+             select_bundle(site.settings, "ltx", picks={}, cast_loras=["look"])]  # fmt: skip
     assert [b.bundle_id for b in after] == [b.bundle_id for b in before]
     assert all(s.move_to is None for b in after for s in b.slots)
     new = models_of(site) / "overrides" / "video" / "ltx-2.5"
     assert after[0].files[LTX.files[0]] == new / "transformer" / "mine.safetensors"
     assert after[0].files[LTX.files[2]] == models_of(site) / "downloaded" / "video" / "ltx-2.5" / "video_vae" / \
         "ltx-2.5-video-vae-conv-bf16.safetensors"  # fmt: skip
-    assert after[2].reference_adapter.ref == "lora/ltx-2.5/licon-msr/lora.safetensors"
+    assert [lora.ref for lora in after[2].loras] == ["lora/ltx-2.5/look/lora.safetensors"]
     assert after[0].model == "ltx-2.5" and after[1].model == "gemma-4-E2B"
 
 
@@ -227,10 +228,10 @@ def test_system_loras_of_no_known_role_are_off_until_switched_and_override_ones_
 def test_an_override_lora_of_the_same_name_replaces_the_system_one(site) -> None:  # noqa: F811
     move_to_new_layout(site)
     models = models_of(site)
-    sheet_lora(models / "downloaded" / "video" / "ltx-2.5" / "lora" / "licon-msr")
-    mine = sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "licon-msr")
+    sheet_lora(models / "downloaded" / "video" / "ltx-2.5" / "lora" / "look")
+    mine = sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "look")
     gpu = select_bundle(site.settings, "ltx", picks={})
-    assert gpu.reference_adapter.path == mine / "lora.safetensors"
+    assert [lora.path for lora in gpu.cast_loras] == [mine / "lora.safetensors"]
     replaced = [s for s in gpu.slots if s.status == ov.REPLACED]
     assert len(replaced) == 1 and "has a LoRA of that name too" in replaced[0].reason
 
@@ -269,12 +270,12 @@ def test_trained_loras_are_offered_only_for_a_video_model_of_their_family(site) 
     assert "retired" not in {s.slot.split("/")[-1] for s in select_bundle(site.settings, "ltx", picks={}).slots}
 
 
-def _video_rows(site, planned, identity_hold=None) -> dict:  # noqa: ANN001, F811
+def _video_rows(site, planned) -> dict:  # noqa: ANN001, F811
     from i_am_the_director_now.application.models_in_use import ModelsContext, video_group
 
     ctx = ModelsContext(site.settings, frozenset(), dict, lambda picks: None, None, None,
                         {planned.bundle_id: planned}, planned.bundle_id, {})  # fmt: skip
-    group = video_group(ctx, planned=planned, loaded_id=None, scene_id=None, identity_hold=identity_hold)
+    group = video_group(ctx, planned=planned, loaded_id=None, scene_id=None)
     return {c["id"]: c for c in group["components"]}
 
 
@@ -302,28 +303,21 @@ def test_under_a_state_root_a_trained_lora_is_shown_below_it_never_as_an_absolut
         r"<state>\models\overrides\video\ltx-2.5\trained\actor_x-1"  # fmt: skip
 
 
-def test_the_identity_hold_loras_are_in_use_only_while_identity_hold_uses_them(site) -> None:  # noqa: F811
-    """W4 (review at de5dbc5): with identity hold off, the MSR adapter read "in use" (green) although no scene loads
-    it; the row says what is true. W37: an IC-LoRA reference sheet (Ingredients) is refused, never loaded or fused."""
-    from i_am_the_director_now.application.models_in_use import HOLD_OFF_NOTE
+def test_an_msr_reference_adapter_or_an_ic_lora_reference_sheet_is_a_refused_row(site) -> None:  # noqa: F811
+    """W37 / W49: an IC-LoRA reference sheet (Ingredients) and the MSR reference adapter are refused, never loaded or
+    fused; Settings shows each as a refused row with its reason."""
     from i_am_the_director_now.models.lora import RETIRED_IC_LORA
 
     move_to_new_layout(site)
     models = models_of(site)
     sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "ic-lora-ingredients", "reference-sheet")
-    sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "licon-msr")
+    sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "licon-msr", "reference-adapter")
     plain = select_bundle(site.settings, "ltx", picks={})
-    adapter = f"lora:{plain.reference_adapter.id}"
-    off = _video_rows(site, plain, (False, None))
-    assert off[adapter]["state"] == "not used" and off[adapter]["notes"] == [HOLD_OFF_NOTE]
-    on = _video_rows(site, plain, (True, "msr"))
-    assert on[adapter]["state"] == "in use"
-    held = select_bundle(site.settings, "ltx", picks={}, reference_adapter=True)
-    assert _video_rows(site, held, (True, "msr"))[adapter]["notes"] == []  # fused into the bundle the scene renders on
-    assert _video_rows(site, plain)[adapter]["state"] == "in use"  # not told: as before
+    rows = _video_rows(site, plain)
+    assert rows["refused:lora/ltx-2.5/licon-msr"]["state"] == "refused"
     refused = slot(plain, "lora/ltx-2.5/ic-lora-ingredients")
     assert refused.status == "rejected" and RETIRED_IC_LORA in refused.reason
-    assert all(lora.id != "ic-lora-ingredients" for b in (plain, held) for lora in (*b.loras, *b.cast_loras))
+    assert plain.loras == () and plain.cast_loras == ()
 
 
 # --- the language model --------------------------------------------------------------------------------------------
@@ -389,7 +383,7 @@ def test_disable_ignores_the_whole_overlay_and_keeps_the_system_loras(site, monk
     for part in SLOTS:
         tmo.write_safetensors(mine / part / "x.safetensors", STRUCT[part], fill=2)
     tmo.write_safetensors(models / "overrides" / "video" / "ltx-2.5" / "lora" / "my-look" / "b.safetensors", GOOD)
-    sheet_lora(models / "downloaded" / "video" / "ltx-2.5" / "lora" / "licon-msr")
+    sheet_lora(models / "downloaded" / "video" / "ltx-2.5" / "lora" / "look")
     _trained(site.settings.trained_lora_dir, "actor_aa", "ltx")
     listed: list[Path] = []
     real = Path.iterdir
@@ -401,7 +395,7 @@ def test_disable_ignores_the_whole_overlay_and_keeps_the_system_loras(site, monk
     monkeypatch.setattr(Path, "iterdir", spy)
     gpu = select_bundle(site.settings, "ltx", disabled=frozenset(ov.DISABLE_ALL), picks={})
     assert [m.name for m in gpu.catalog] == ["ltx-2.5"] and gpu.loras == ()
-    assert gpu.reference_adapter is not None  # a system LoRA stays
+    assert slot(gpu, "lora/ltx-2.5/look").status == ov.OFF  # a system LoRA stays (off until switched on)
     assert {f.role: f for f in gpu.identity} == {f.role: f for f in default.identity}
     trained = site.settings.trained_lora_dir
     assert not [p for p in listed if p == trained or trained in p.parents]  # never listed
@@ -429,8 +423,7 @@ def test_the_training_checkpoint_folder_is_no_part_no_lora_and_keeps_the_bundle_
 
     move_to_new_layout(site)
     models = models_of(site)
-    before = [select_bundle(site.settings, "ltx", picks={}),
-              select_bundle(site.settings, "ltx", picks={}, reference_adapter=True)]  # fmt: skip
+    before = [select_bundle(site.settings, "ltx", picks={})]
     training = models / "downloaded" / "video" / "ltx-2.5" / "training"
     assert site.settings.training_models_dir == training == layout.training_dir(models)
     dev = assets.asset_path(site.settings)
@@ -442,8 +435,7 @@ def test_the_training_checkpoint_folder_is_no_part_no_lora_and_keeps_the_bundle_
     listed: list[Path] = []
     real = Path.iterdir
     monkeypatch.setattr(Path, "iterdir", lambda self: listed.append(self) or real(self))
-    after = [select_bundle(site.settings, "ltx", picks={}),
-             select_bundle(site.settings, "ltx", picks={}, reference_adapter=True)]  # fmt: skip
+    after = [select_bundle(site.settings, "ltx", picks={})]
     assert [b.bundle_id for b in after] == [b.bundle_id for b in before]
     assert not [p for p in listed if p == training or training in p.parents]  # never read by the scan
     files = [f.path for b in after for f in b.identity] + [f.path for m in after[0].catalog for part in m.parts.values()

@@ -64,9 +64,6 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          size choices with their measured action time.
 ``PUT /api/settings/prompts/{id}``  ``{"text": ...}``: save an edit (validated); it applies at
                          the next direction. ``POST .../{id}/restore``: back to the shipped default.
-``PUT /api/settings/identity-hold`` ``{"enabled": bool}``: identity hold, persisted,
-                         applied from the next segment; 409 with the plain reason when no usable
-                         reference adapter is loaded.
 ``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look, persisted, applied
                          from the next segment (no reload).
 ``GET /api/settings/models`` Settings > Models in use (the Owner's requests of 2026-11-24): every model
@@ -205,7 +202,6 @@ from i_am_the_director_now.server.bodies import (
     BoxBody,
     DeleteBody,
     FitModeBody,
-    IdentityHoldBody,
     LoraReferenceBody,
     LoraStrengthBody,
     ModelPickBody,
@@ -261,7 +257,6 @@ from i_am_the_director_now.server.views import (
     context_health,
     director_context_view,
     gpu_view,
-    identity_hold_view,
     identity_loras,
     length_view,
     queue_view,

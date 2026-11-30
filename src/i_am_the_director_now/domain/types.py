@@ -127,9 +127,6 @@ class UploadRef:
         return asdict(self)
 
 
-LEGACY_CARD_VIEW = "sheet"  # an actor's accepted reference card (L1c): an earlier build's view kind, unused since W37
-
-
 @dataclass(frozen=True)
 class ReferenceView:
     """One further view of a subject filled from an actor: a cast crop, by kind, path and SHA-256."""
@@ -168,8 +165,7 @@ class ReferencePerson:
     id (None: none ran, ``note`` says why). ``face``: the chosen face's index (None: a drawn box, or nothing chosen
     yet). ``origin``: ``proposed`` (the only face, chosen by the app), ``user`` (picked or drawn) or ``cast`` (an
     actor's face as the Cast chose it). ``person``: the person crop (None: the whole picture is used). ``head``: the
-    face widened to hold the hair, which Face only uses (None: no face is known). ``view_heads`` (W34): an actor's
-    further head views (three-quarter, profile) cut the same way, the face sheet's further panels (empty: none).
+    face widened to hold the hair, which Face only uses (None: no face is known).
     """
 
     faces: tuple[tuple[float, float, float, float], ...] = ()
@@ -179,17 +175,15 @@ class ReferencePerson:
     origin: str | None = None
     person: ReferenceCrop | None = None
     head: ReferenceCrop | None = None
-    view_heads: tuple[ReferenceCrop, ...] = ()
 
     def crops(self) -> tuple[ReferenceCrop, ...]:
-        return (*(c for c in (self.person, self.head) if c is not None), *self.view_heads)
+        return tuple(c for c in (self.person, self.head) if c is not None)
 
     def to_json(self) -> dict[str, Any]:
         return {"faces": [list(f) for f in self.faces], "detector": self.detector, "note": self.note,
                 "face": self.face, "origin": self.origin,
                 "person": None if self.person is None else self.person.to_json(),
-                "head": None if self.head is None else self.head.to_json(),
-                **({"view_heads": [c.to_json() for c in self.view_heads]} if self.view_heads else {})}  # fmt: skip
+                "head": None if self.head is None else self.head.to_json()}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -202,9 +196,7 @@ class ReferenceImage:
     ``actor_id`` / ``views``: the cast actor the subject was filled from and the actor's views
     (cast crops); without an actor both are empty and nothing differs from before.
     ``person``: the faces found in a subject's picture and the person picked (None: none was looked for, as before);
-    ``face_only``: the subject's Face only switch (off: as before). ``from_start`` (W27): an automatic reference made
-    at the scene start from a face of the starting image; its picture *is* the starting image (``path``/``sha256``:
-    the scene's upload, no file of its own; ``ref_id`` is still the slot's own id), off: as before.
+    ``face_only``: the subject's Face only switch (off: as before).
     """
 
     ref_id: str  # the managed upload id (``upload_<16 hex>``); also its media id
@@ -219,8 +211,7 @@ class ReferenceImage:
     actor_id: str | None = None  # the cast actor this subject was filled from
     views: tuple[ReferenceView, ...] = ()  # the actor's views, in VIEW_KINDS order
     person: ReferencePerson | None = None  # the faces found and the person picked
-    face_only: bool = False  # describe and hold only the face and hair
-    from_start: bool = False  # W27: made from a face of the scene's starting image (its picture is that image)
+    face_only: bool = False  # describe only the face and hair
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
@@ -234,8 +225,6 @@ class ReferenceImage:
             out["person"] = self.person.to_json()
         if not self.face_only:
             del out["face_only"]
-        if not self.from_start:
-            del out["from_start"]
         return out
 
 
@@ -354,8 +343,7 @@ class JobSpec:
     # The revision's user-supplied reference images (its effective set, slot order). They
     # ride in the worker request's optional ``references`` key and are not attached to the render.
     references: tuple[ReferenceImage, ...] = ()
-    # The scene's starting image (the normalized upload), the implicit reference 1 that
-    # identity hold sends when the revision has no usable user-supplied reference.
+    # The scene's starting image (the normalized upload): the look the tone hold measures for an opening.
     starting_image: UploadRef | None = None
     # A redo's new take of an existing segment (None: a new segment).
     redo: RedoSpec | None = None
@@ -384,8 +372,8 @@ class RenderOutcome:
     # {"mode": "first_frame", "image": "anchor"|"upload", "reason": ...}; see media/prefix.py.
     # A continuation's also holds "reference": see media/reference.py.
     conditioning: dict[str, Any] | None = None
-    # The render recipe record (domain/references.py ``recipe_record``): which reference
-    # mode ran (msr / guide / none), the adapter id and SHA-256, the slots used, stage-2 sigmas if changed.
+    # The render recipe record (``scenes.recipe_json``): which reference mode ran (guide / none; an earlier build's
+    # may say msr or ingredients), the length, the keyframe, the redo, a model switch.
     recipe: dict[str, Any] | None = None
 
 
@@ -458,8 +446,8 @@ class TakeSelected:
 
 @dataclass(frozen=True)
 class GpuBundleRequested:
-    """Render with another GPU model bundle from the next transaction on (identity hold
-    switched between the plain bundle and the one with the reference adapter fused).
+    """Render with another GPU model bundle from the next transaction on (the models were selected again: a trained
+    LoRA, a strength or a pick applied).
 
     ``identity_loras``: the models were re-selected (a trained LoRA was added): the identity LoRAs
     subjects can be bound to from now on (None: unchanged). ``cast_bundles``: the per-cast bundles of
@@ -688,7 +676,6 @@ class Deletion:
     slots: tuple[int, ...] = ()
     contexts: tuple[int, ...] = ()
     assets: tuple[str, ...] = ()
-    sheet_keys: tuple[str, ...] = ()  # composed reference sheets only these revisions used (the media cache)
     description_shas: tuple[str, ...] = ()  # cached reference descriptions only these scenes' images used
     target: int | None = None  # the segment slot, or the entry / take revision
     segments: int = 0  # active segments (playable slots) that go

@@ -3,8 +3,8 @@
 // two LoRA that fight with it."). Top to bottom: "Video model" (the folder picker only with two or more folders), the
 // "Model file" dropdown (every usable transformer file, "Automatic: ..." first, a short "Saved" after a change), the
 // text encoder's dropdown (two or more usable files), the optional download, the chosen file's own notes, the plain
-// video LoRAs in a fixed order with their switches (remembered per model file) and compact strengths, the identity hold
-// adapter's line, the 4-bit memory line. Every word comes from the API's view (application/models_in_use.video_choices).
+// video LoRAs in a fixed order with their switches (remembered per model file) and compact strengths, the 4-bit memory
+// line. Every word comes from the API's view (application/models_in_use.video_choices).
 
 import { useState } from "react";
 import type { FileChoice, ModelPicker, VideoChoices } from "./api";
@@ -161,7 +161,7 @@ export function VideoChoicesView({
           {video.memory}
         </p>
       )}
-      {(video.loras.length > 0 || video.adapter) && (
+      {video.loras.length > 0 && (
         <>
           <h4 className="video-heading" data-testid="video-loras-heading">
             {video.loras_heading}
@@ -201,25 +201,9 @@ export function VideoChoicesView({
               </li>
             ))}
           </ul>
-          {video.loras.length > 0 && (
-            <p className="field-note" data-testid="video-loras-note">
-              {video.strength_note}
-            </p>
-          )}
-          {video.adapter && (
-            <div className="video-adapter" data-testid="video-adapter">
-              <span data-testid="video-adapter-line">{video.adapter.line}</span>
-              {onStrength && (
-                <StrengthInput
-                  control={video.adapter.strength_control}
-                  testId="video-adapter-strength"
-                  busy={saving}
-                  onSet={onStrength}
-                  compact
-                />
-              )}
-            </div>
-          )}
+          <p className="field-note" data-testid="video-loras-note">
+            {video.strength_note}
+          </p>
         </>
       )}
     </div>

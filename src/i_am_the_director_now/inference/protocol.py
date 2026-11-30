@@ -41,15 +41,9 @@ scene's reference images in slot order, each with its role and the user's label.
 validates the key and ignores it (the render is exactly the render of the same request without it), and the
 worker never logs a label. Absent means the request it always was, byte for byte.
 
-With the optional ``reference_adapter`` key (:class:`ReferenceAdapterRef`, identity hold) the
-references condition the render through the worker's loaded MSR reference adapter
-(``inference/msr.py``): the key names that adapter (LoRA id and SHA-256) and the worker refuses the job
-(``BAD_REQUEST``) unless it holds exactly that adapter. Such a request carries 1..5 references in MSR slot
-order (subjects first, the background, if any, last), and a continuation then carries no scene reference
-guide: the adapter replaces it. Absent: the references are ignored as before.
-
-Post-S13 W37 removed the ``reference_sheet`` key (identity hold through the Ingredients IC-LoRA, I7): a request
-naming it is refused as an unknown key.
+Post-S13 W37 removed the ``reference_sheet`` key (identity hold through the Ingredients IC-LoRA, I7) and W49 the
+``reference_adapter`` key (identity hold through the MSR reference adapter, the Owner: "Keep the usage of this app
+straight forward"): a request naming either is refused as an unknown key.
 
 With the optional ``tone_hold`` key (:class:`ToneHold`, hold opening look) the worker holds the
 published frames' global tone and colour to the scene's anchor look (``media/tone.py``: one global L* tone curve
@@ -62,9 +56,7 @@ a render is also guided toward the direction's end picture: ``guide`` at the ren
 (``recipe.hold_guide_frame_idx``), strength ``recipe.HOLD_GUIDE_STRENGTH``, after every other item (in a seeded opening
 after the upload, in a continuation after the anchor and, if present, the scene reference guide). The worker passes it
 to the pipeline like any other image input; it never becomes an anchor (the canonical next anchor is still the packaged
-action's exact last frame). W41: it may go with ``reference_adapter`` (identity hold): the adapter's references are
-appended after the pipeline's own items, the guide among them, so the two compose (H1 kept them apart as a choice,
-never measured as a clash). Absent: the request is the one it always was, byte for byte.
+action's exact last frame). Absent: the request is the one it always was, byte for byte.
 
 With the optional ``tail`` key (:class:`PinnedTail`, a body redo) the render is also end-conditioned on
 the old take's last ``recipe.REDO_TAIL_FRAMES`` published frames, each a ``guide`` at its own render frame (strength
@@ -305,36 +297,6 @@ class ReferenceInput:
         return cls(data["path"], data["role"], data["label"], data["slot"])
 
 
-_ADAPTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")  # a LoRA folder name (models/lora.py)
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-@dataclass(frozen=True)
-class ReferenceAdapterRef:
-    """The reference adapter a request's references condition through (identity hold)."""
-
-    id: str
-    sha256: str
-
-    KEYS: ClassVar[tuple[str, ...]] = ("id", "sha256")
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.id, str) or not _ADAPTER_ID_RE.match(self.id):
-            raise ProtocolError("reference_adapter id must be a LoRA folder name")
-        if not isinstance(self.sha256, str) or not _SHA256_RE.match(self.sha256):
-            raise ProtocolError("reference_adapter sha256 must be 64 lowercase hex characters")
-
-    def to_json(self) -> dict[str, Any]:
-        return {"id": self.id, "sha256": self.sha256}
-
-    @classmethod
-    def from_json(cls, data: Any) -> ReferenceAdapterRef:
-        if not isinstance(data, dict):
-            raise ProtocolError("reference_adapter must be an object")
-        _exact_keys(data, cls.KEYS, "reference_adapter")
-        return cls(data["id"], data["sha256"])
-
-
 @dataclass(frozen=True)
 class ToneHold:
     """Hold the render's published frames to the scene's anchor look (``media/tone.py``)."""
@@ -492,8 +454,6 @@ class RenderRequest:
     prefix: MotionPrefix | None = None  # continuation only: the motion prefix (video extend)
     # The scene's reference images (slot order); None: the key is absent.
     references: tuple[ReferenceInput, ...] | None = None
-    # The references condition the render through this adapter (identity hold); None: absent.
-    reference_adapter: ReferenceAdapterRef | None = None
     # Hold the published frames to the scene's anchor look; None: the key is absent.
     tone_hold: ToneHold | None = None
     # A body redo's pinned end (the old take's last frames, guided and then kept); None: absent.
@@ -506,7 +466,7 @@ class RenderRequest:
     )  # fmt: skip
     # Absent means no prefix / no references: a request without them is exactly the protocol-1 request it
     # always was.
-    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "reference_adapter", "tone_hold", "tail")
+    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "tone_hold", "tail")
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -555,16 +515,6 @@ class RenderRequest:
             if sum(1 for r in refs if r.role == "background") > 1:
                 raise ProtocolError("at most one reference is a background")
             object.__setattr__(self, "references", refs)
-        if self.reference_adapter is not None:
-            if not isinstance(self.reference_adapter, ReferenceAdapterRef):
-                raise ProtocolError("reference_adapter must be a ReferenceAdapterRef")
-            if not self.references:
-                raise ProtocolError("a reference_adapter needs the references it conditions on")
-            roles = [r.role for r in self.references]
-            if "background" in roles[:-1]:
-                raise ProtocolError("with a reference_adapter the background reference is the last slot (MSR order)")
-            if self.reference is not None:
-                raise ProtocolError("with a reference_adapter a continuation carries no scene reference guide")
         if self.tone_hold is not None and not isinstance(self.tone_hold, ToneHold):
             raise ProtocolError("tone_hold must be a ToneHold")
         if self.tail is not None:
@@ -651,8 +601,6 @@ class RenderRequest:
             data["prefix"] = self.prefix.to_json()
         if self.references is not None:
             data["references"] = [r.to_json() for r in self.references]
-        if self.reference_adapter is not None:
-            data["reference_adapter"] = self.reference_adapter.to_json()
         if self.tone_hold is not None:
             data["tone_hold"] = self.tone_hold.to_json()
         if self.tail is not None:
@@ -672,8 +620,6 @@ class RenderRequest:
             if not isinstance(data["references"], list):
                 raise ProtocolError("references must be a list when present")
             references = tuple(ReferenceInput.from_json(item) for item in data["references"])
-        if "reference_adapter" in data and data["reference_adapter"] is None:
-            raise ProtocolError("reference_adapter must be an object when present")
         if "tone_hold" in data and data["tone_hold"] is None:
             raise ProtocolError("tone_hold must be an object when present")
         if "tail" in data and data["tail"] is None:
@@ -682,7 +628,6 @@ class RenderRequest:
             tail=PinnedTail.from_json(data["tail"]) if "tail" in data else None,
             tone_hold=ToneHold.from_json(data["tone_hold"]) if "tone_hold" in data else None,
             references=references,
-            reference_adapter=ReferenceAdapterRef.from_json(data["reference_adapter"]) if "reference_adapter" in data else None,
             prefix=MotionPrefix.from_json(data["prefix"]) if "prefix" in data else None,
             job_id=_job_id(data["job_id"]),
             revision=_int(data, "revision", low=0),

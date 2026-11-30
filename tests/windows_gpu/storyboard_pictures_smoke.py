@@ -143,8 +143,6 @@ def main() -> int:
     try:
         result["split"] = runtime.set_split_directions(False)
         result["segment_length"] = runtime.set_segment_length(longest_s=w42.LONGEST_S, predict=False)
-        if runtime.identity_hold_view().get("enabled"):
-            runtime.set_identity_hold(False)
         runtime.set_model_pick("transformer", TRANSFORMER)
         for key in w42.LORAS_OFF:
             runtime.set_model_pick(key, "off")

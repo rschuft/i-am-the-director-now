@@ -14,9 +14,7 @@
 // The Owner (2026-11-27): "unchecking a cast resource might be enough to remove the user, likewise the inverse": an
 // actor the Owner adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
 // he removes "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with his next direction.
-// The Owner (2026-11-28): identity hold is switched here too (the scene's panel and the new scene's references): the
-// same preference as Settings' switch (IdentityHold.tsx). And the add row shows the picture chosen (its thumbnail and
-// file name, with Choose another and Cancel) before Add.
+// The add row shows the picture chosen (its thumbnail and file name, with Choose another and Cancel) before Add.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -31,7 +29,6 @@ import {
   replaceReference,
   setReferenceFaceOnly,
   type DraftReference,
-  type IdentityHold,
   type ReferenceSlotView,
   type ReferencesView,
 } from "./api";
@@ -44,7 +41,6 @@ import {
   canAdd,
   draftKey,
   filledLabels,
-  FROM_START_NOTE,
   fullReason,
   LABEL_HELP,
   labelProblem,
@@ -71,7 +67,6 @@ import { PICKER_ACCEPT } from "./uploadSizing";
 import { answerDetection } from "./api";
 import { modelsOfferFrom } from "./downloadRules";
 import { useModelsAsk } from "./ModelsGate";
-import { IdentityHoldSwitch } from "./IdentityHold";
 import { Tip } from "./Tip";
 
 const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
@@ -129,9 +124,6 @@ export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
         <span className="ref-summary">{summaryText(slots, view.implicit_label)}</span>
       </summary>
       <div className="ref-body">
-        <div className="ref-hold" data-testid="ref-identity-hold">
-          <IdentityHoldSwitch hold={view.identity_hold ?? null} onChanged={onChanged} testId="ref-identity-hold" note={false} />
-        </div>
         <p className="field-note" data-testid="references-status">
           {statusLine(view.status)}
         </p>
@@ -302,8 +294,8 @@ function ActorItem({
   );
 }
 
-// A subject's "Face & hair" switch: the director describes only the face, hair, age and build, and identity hold
-// uses only the face and hair (the picture's clothes never come into the scene). The same plain switch on a card
+// A subject's "Face & hair" switch: the director describes only the face, hair, age and build (the picture's clothes
+// never come into the scene). The same plain switch on a card
 // (from the next segment), beside a draft's role (from the scene's start) and in the add rows (when adding).
 function FaceHairSwitch({ on, disabled = false, testId, onToggle }: { on: boolean; disabled?: boolean; testId: string; onToggle: () => void }) {
   return (
@@ -453,11 +445,6 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
         {chip && (
           <span className="pill" data-testid="ref-person" title="The same name: one person with several photos">
             {chip}
-          </span>
-        )}
-        {slot.from_start && (
-          <span className="field-note" data-testid="ref-from-start" title="Found in the starting image when the scene started: remove it or change its box like any reference">
-            {slot.from_start_note ?? FROM_START_NOTE}
           </span>
         )}
         <FaceOnlySwitch slot={slot} busy={busy} onRun={onRun} />
@@ -841,11 +828,9 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
 interface DraftProps {
   drafts: DraftReference[];
   onChange: (drafts: DraftReference[]) => void;
-  hold?: IdentityHold | null; // identity hold as the page last read it (undefined: no switch here)
-  onHoldChanged?: () => void; // identity hold changed (the page re-reads its state)
 }
 
-export function DraftReferences({ drafts, onChange, hold, onHoldChanged }: DraftProps) {
+export function DraftReferences({ drafts, onChange }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
   const [notes, setNotes] = useState<(string | null)[]>([]); // the images reduced before they are sent
   const [problems, setProblems] = useState<(string | null)[]>([]); // files it cannot use (left out)
@@ -864,7 +849,7 @@ export function DraftReferences({ drafts, onChange, hold, onHoldChanged }: Draft
             <summary>More</summary>
             One may be the background; the others are people. {FACE_HAIR} on a person keeps just their face and
             hair, not their clothes. Without any reference, the starting image is reference 1. They describe the
-            scene, and with identity hold on they also condition every render.
+            scene.
           </details>
         </span>
         {drafts.length > 0 && (
@@ -874,11 +859,6 @@ export function DraftReferences({ drafts, onChange, hold, onHoldChanged }: Draft
         )}
       </div>
       <Tip id="references-five" />
-      {hold !== undefined && (
-        <div className="ref-hold" data-testid="seed-identity-hold">
-          <IdentityHoldSwitch hold={hold} onChanged={() => onHoldChanged?.()} testId="seed-identity-hold" />
-        </div>
-      )}
       {drafts.length > 0 && (
         <ol className="ref-list">
           {drafts.map((draft, index) => {

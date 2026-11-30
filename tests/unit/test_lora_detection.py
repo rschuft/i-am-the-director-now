@@ -1,7 +1,7 @@
 """LoRA auto-detection (post-S13 L1a): the manifest became optional; kind, base model and trigger come from the header.
 
 Synthetic header-only files (tests/unit/test_lora_slot.py's tiny transformer): kohya identity metadata, an MSR slot
-embedding and Lightricks' IC-LoRA metadata (the keys the real Ingredients 0.9 header carries:
+embedding (refused since W49 removed the MSR reference adapter) and Lightricks' IC-LoRA metadata (the keys the real Ingredients 0.9 header carries:
 ``reference_downscale_factor`` and ``model_version``). The Owner's override folders are never written: detections are
 recorded in the app's database.
 """
@@ -42,7 +42,7 @@ def _file(site, name: str, tensors: dict, metadata: dict | None = None, folder: 
 
 def _loaded(site, **kw) -> dict:
     gpu = select_bundle(site.settings, "ltx", **kw)
-    return {lora.id: lora for lora in (*gpu.loras, *gpu.cast_loras, gpu.reference_adapter) if lora is not None}
+    return {lora.id: lora for lora in (*gpu.loras, *gpu.cast_loras)}
 
 
 def bare_header(tmp_path):  # noqa: ANN001, ANN201
@@ -67,7 +67,8 @@ def test_detect_reads_kind_base_model_and_trigger_from_the_header(tmp_path) -> N
     assert bare.trigger is None and bare.base_model == ml.NOT_DECLARED and bare.kind == "identity"
     msr = read_safetensors_header(tmo.write_safetensors(tmp_path / "s.safetensors", {**GOOD, **SLOT},
                                                         metadata={"reference_slot_embedding_dim": "128"}))  # fmt: skip
-    assert ml.detect(msr).kind == "reference-adapter" and "reference_slot_embedding" in ml.detect(msr).evidence["kind"]
+    with pytest.raises(ml.LoraRejected, match="5 non-LoRA tensor"):  # W49: the MSR adapter is no LoRA kind any more
+        ml.detect(msr)
     sheet = read_safetensors_header(tmo.write_safetensors(tmp_path / "i.safetensors", GOOD, metadata=INGREDIENTS))
     with pytest.raises(ml.LoraRejected, match="IC-LoRA reference sheet"):  # W37: Ingredients is refused, never loaded
         ml.detect(sheet)
@@ -83,7 +84,8 @@ def test_unrecognisable_files_are_refused_naming_the_file_and_what_is_missing(si
     _file(site, "notalora", {"model.diffusion_model.proj_out.weight": ("BF16", [16, 32])})
     reports = lora_reports(select_bundle(site.settings, "ltx"))
     odd = reports["lora/odd"].reason
-    assert odd.startswith("lora.safetensors has 1 non-LoRA tensor(s) (e.g. something.else)") and "manifest.toml" in odd
+    assert odd.startswith("lora.safetensors has 1 non-LoRA tensor(s) (e.g. something.else)")
+    assert "not recognised as a LoRA" in odd
     assert "not recognised as a LoRA: it has no LoRA factor pairs" in reports["lora/notalora"].reason
     assert reports["lora/odd"].status == reports["lora/notalora"].status == ov.REJECTED
 
@@ -97,7 +99,8 @@ def test_manifest_free_folders_and_loose_files_load_with_detected_values(site) -
     assert (anna.kind, anna.trigger, anna.strength, anna.ref) == ("identity", "ohwx woman", 1.0,
                                                                    "overrides/lora/anna/lora.safetensors")  # fmt: skip
     assert dict(anna.detected)["kind"].startswith("LoRA factor pairs only")
-    assert loaded["msr-v2"].kind == "reference-adapter" and loaded["msr-v2"].ref == "overrides/lora/msr-v2.safetensors"
+    assert "msr-v2" not in loaded  # W49: refused (non-LoRA tensors)
+    assert "non-LoRA tensor" in lora_reports(select_bundle(site.settings, "ltx"))["lora/msr-v2.safetensors"].reason
     assert "ingredients" not in loaded  # W37: an IC-LoRA reference sheet is refused
     assert "IC-LoRA reference sheet" in lora_reports(select_bundle(site.settings, "ltx"))["lora/ingredients.safetensors"].reason
     report = lora_reports(select_bundle(site.settings, "ltx"))["lora/anna"]
@@ -153,16 +156,3 @@ def test_detections_are_recorded_in_the_apps_database(site, tmp_path) -> None:
         assert len(CastRows(store).lora_detections()) == 1
     finally:
         store.close()
-
-
-REAL = Path(__file__).resolve().parents[2] / ".local" / "models" / "overrides" / "lora"
-
-
-@pytest.mark.parametrize(("folder", "kind"), [("licon-msr-v2", "reference-adapter")])
-def test_the_real_identity_hold_headers_are_detected(folder: str, kind: str) -> None:
-    """Header-only reads of the Owner's installed files when present (never written, never hashed)."""
-    files = sorted((REAL / folder).glob("*.safetensors")) if (REAL / folder).is_dir() else []
-    if not files:
-        pytest.skip(f"{folder} is not installed here")
-    found = ml.detect(read_safetensors_header(files[0]))
-    assert found.kind == kind

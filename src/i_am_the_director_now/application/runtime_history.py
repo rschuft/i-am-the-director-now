@@ -217,7 +217,6 @@ class HistoryMixin:
             # Until the run's removals are done, every deleted asset counts as pending: a lease released meanwhile
             # starts a run of its own (the run's end keeps only those still retiring).
             self._deleted_pending |= set(deletion.assets)
-            sheets = self._remove_sheets(deletion.sheet_keys)
             if deletion.ends_live:
                 self._scene_model = None
                 self._gpu.drop_early_work()
@@ -235,7 +234,7 @@ class HistoryMixin:
             **deletion.counts(), "epochs": list(deletion.epochs), "target": deletion.target,
             "ended_scene": deletion.ends_live, "bundle_ids": list(deletion.bundle_ids),
             "head_bundle_id": snap.head_bundle_id if snap.epoch_status is not EpochStatus.NONE else None,
-            "freed": {"files": len(freed) + sheets[0], "bytes": sum(sizes.get(a, 0) for a in freed) + sheets[1]},
+            "freed": {"files": len(freed), "bytes": sum(sizes.get(a, 0) for a in freed)},
             "deferred": {"files": len(deferred), "bytes": sum(sizes.get(a, 0) for a in deferred)},
         }  # fmt: skip
 
@@ -364,23 +363,3 @@ class HistoryMixin:
             kept.update(a for a in (self.reclaimer.asset_of(p) for p in paths) if a is not None)
         return set(assets) & kept
 
-    def _remove_sheets(self, keys: Sequence[str]) -> tuple[int, int]:
-        """Remove composed reference sheets only deleted revisions used (the media root's sheet cache); never while a
-        render runs (it may read one). Returns (files, bytes)."""
-        if not keys or self.snapshot().active is not None:
-            return 0, 0
-        root = Path(self._sheets.root)
-        files = size = 0
-        for key in keys:
-            if not re.fullmatch(r"[0-9a-f]{32}", key):
-                continue
-            path = root / f"{key}.png"
-            try:
-                if path.is_symlink() or not path.is_file():
-                    continue
-                n = path.stat().st_size
-                path.unlink()
-            except OSError:
-                continue  # in use or gone: the cache prunes it later
-            files, size = files + 1, size + n
-        return files, size

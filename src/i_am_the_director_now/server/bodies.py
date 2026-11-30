@@ -186,12 +186,6 @@ class PreferencesPatch(BaseModel):
     fps: int | None = None
 
 
-class IdentityHoldBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: StrictBool
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
-
-
 class ToneHoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool

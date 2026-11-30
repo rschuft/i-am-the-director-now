@@ -248,22 +248,6 @@
         }
       ]
     },
-    "licon-msr-v2": {
-      "bundle_id": "ltx25-licon-msr-v2@aa19b48f8459",
-      "label": "ltx25-licon-msr-v2",
-      "repository": "LiconStudio/LTX-2.5-Multiple-Subject-Reference",
-      "revision": "aa19b48f845995525d8ace60cdc89b842e951ce6",
-      "gated": false,
-      "target": "video/ltx-2.5/lora/licon-msr-v2",
-      "files": [
-        {
-          "path": "LTX-2.5-Licon-MSR-V2.safetensors",
-          "bytes": 2215094328,
-          "sha256": "7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713",
-          "verification": "verified"
-        }
-      ]
-    },
     "ltx-dev-transformer": {
       "bundle_id": "ltx25-dev-transformer@49b093a39c19",
       "label": "ltx25-dev-transformer",

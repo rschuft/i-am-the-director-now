@@ -130,10 +130,9 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
     view = client.get("/api/state").json()["references"]
     assert [(s["slot"], s["role"], s["label"], s["status"]) for s in view["slots"]] == [
         (1, "subject", "Anna", "ok"), (2, "background", "Kitchen", "ok")]  # fmt: skip
-    assert view["implicit"] is False and view["attached"] is False and view["editable"] is True
-    # Post-S13 I5: the status line is identity hold's; this rig loads no reference adapter.
-    assert view["status"].startswith("Identity hold is unavailable: No reference adapter is installed:")
-    assert view["identity_hold"]["available"] is False and view["identity_hold"]["active"] is False
+    assert view["implicit"] is False and view["editable"] is True and "attached" not in view
+    # W49: identity hold is gone; the references describe the scene.
+    assert view["status"] == "Used for the scene description." and "identity_hold" not in view
     for slot in view["slots"]:  # stored as managed uploads without metadata, never cropped
         still = client.get(slot["url"])
         assert still.status_code == 200 and hashlib.sha256(still.content).hexdigest() == slot["sha256"]
@@ -146,7 +145,7 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
         (1, "subject", "Anna"), (2, "background", "Kitchen")]  # fmt: skip
     assert isinstance(kw["descriptions"], StoreDescriptionCache)
 
-    # The worker request carries them in its optional key (not attached to the render).
+    # The worker request carries them in its optional key (which the worker ignores).
     request = rig.renderer.requests[0]
     paths = [Path(rig.media.uploads_root / f"{s['ref_id']}.png").resolve() for s in view["slots"]]
     assert request.references == (ReferenceInput(str(paths[0]), "subject", "Anna", 1),
@@ -156,7 +155,7 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
 
     # The revision records its effective set: slots, roles, labels, hashes and description fingerprints.
     recorded = opening.references
-    assert recorded["source"] == "user" and recorded["change"] is None and recorded["attached"] is False
+    assert recorded["source"] == "user" and recorded["change"] is None and "attached" not in recorded
     assert [(s["slot"], s["role"], s["label"], s["sha256"]) for s in recorded["slots"]] == [
         (s["slot"], s["role"], s["label"], s["sha256"]) for s in view["slots"]]  # fmt: skip
     assert all(len(s["description_sha256"]) == 64 for s in recorded["slots"])

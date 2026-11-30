@@ -22,8 +22,8 @@ export const EVENT_KINDS = [
   "job.progress",
   "job.stage",
   "event.ignored",
-  // Identity hold switched (a bundle switch requested / applied): the page re-reads the state, so the
-  // reference panel's status line and Settings follow at once.
+  // A bundle switch requested / applied (the models selected again): the page re-reads the state, so Settings follows
+  // at once.
   "gpu.bundle_requested",
   "gpu.bundle",
   // A segment's active take was switched (the player swaps it in place; the history re-reads).

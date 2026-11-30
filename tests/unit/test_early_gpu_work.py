@@ -24,7 +24,7 @@ from i_am_the_director_now.inference.protocol import ShutdownRequest, encode
 from i_am_the_director_now.inference.worker import Inbox
 
 from .test_end_hold import FakeStills
-from .test_scene_model import HOLD_MSR, Site, SwitchRenderer
+from .test_scene_model import Site, SwitchRenderer
 from .test_scene_runtime import GPU, SEED, TIMEOUT
 
 # --- the worker's stdin ------------------------------------------------------------------------------------------
@@ -123,16 +123,6 @@ def _gpu_events(rt) -> list[str]:  # noqa: ANN001
     return [e.data["state"] for e in rt.events_after(0) if e.kind == "gpu.worker"]
 
 
-def test_msr_switches_stay_inside_the_render_as_before(early_site: EarlySite) -> None:
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    rt.set_identity_hold(True)  # from the next segment: the client's own switch (I5b), never early
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches == [] and "bundle" not in rt.gpu_view()["outstanding"]
-    looked = early_site.published(rt.submit_instruction("looks up"))
-    assert early_site.request(looked.revision).model_bundle_id == HOLD_MSR
-
-
 def test_klein_never_loads_early_without_a_running_worker_and_never_starts_one(early_site: EarlySite) -> None:
     rt = early_site.start()
     rt.prepare_keyframe_edit((768, 448))  # a keyframe edit opened right after the launch
@@ -161,9 +151,7 @@ def test_opening_a_keyframe_edit_loads_klein_early_beside_the_ready_worker(early
         rt.prepare_keyframe_edit((100, 100))  # not a recipe size
 
 
-def test_a_keyframe_edits_preload_waits_for_a_starting_worker_and_identity_hold_no_longer_excludes_it(
-        early_site: EarlySite) -> None:  # fmt: skip
-    """W41: identity hold and an end keyframe go together (H1 kept the hold and MSR apart; nothing measured a clash)."""
+def test_a_keyframe_edits_preload_waits_for_a_starting_worker(early_site: EarlySite) -> None:
     rt = early_site.start()
     early_site.published(rt.submit_seed(early_site.image, SEED))
     early_site.renderer.state = "starting"  # the worker is starting again (klein waits for it)
@@ -171,7 +159,6 @@ def test_a_keyframe_edits_preload_waits_for_a_starting_worker_and_identity_hold_
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == [] and rt.gpu_view()["outstanding"]["klein"] is True
     early_site.renderer.state = "ready"
-    rt.set_identity_hold(True)
     rt.resume_renders()  # what follows a worker start off the GPU lane
     rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)

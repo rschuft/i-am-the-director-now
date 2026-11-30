@@ -19,7 +19,6 @@ from i_am_the_director_now.models.manifest import (
     IMAGE_SPECS,
     TRAINING_SPECS,
     VIDEO_OPTION_SPECS,
-    VIDEO_LORA_SPECS,
     VERIFIED,
     LockedBundle,
     LockedFile,
@@ -36,7 +35,6 @@ REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b0
             "birefnet": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",  # post-S13 C2c: optional
             # post-S13 L6: the system image-edit models and LoRAs (optional, fetched only on request)
             **{s.name: s.revision for s in IMAGE_SPECS},
-            **{s.name: s.revision for s in VIDEO_LORA_SPECS},  # post-S13 L7: the system video LoRAs
             **{s.name: s.revision for s in TRAINING_SPECS},  # W10: the dev transformer (models.training reports it)
             **{s.name: s.revision for s in VIDEO_OPTION_SPECS}}  # S14: the official NVFP4 transformer (optional)
 
@@ -122,7 +120,7 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
     assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK),
                                                     ("models.duration-head", OK), ("models.birefnet", OK),
                                                     *((f"models.{s.name}", OK)
-                                                      for s in (*IMAGE_SPECS, *VIDEO_LORA_SPECS, *VIDEO_OPTION_SPECS))]  # fmt: skip
+                                                      for s in (*IMAGE_SPECS, *VIDEO_OPTION_SPECS))]  # fmt: skip
     assert "sizes match" in checks[1].detail
     # Post-S13 L6: the system image-edit models are fetched only on request: not installed is no problem.
     assert all("not installed (fetched only on request" in c.detail for c in checks[4:])
@@ -194,7 +192,7 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     # W16c: the gated video model not downloaded yet is a WARN (the app asks at the first scene): start.ps1 starts.
     # W17: so is the director's model (the first direction, scene start or caption asks): nothing is printed.
     assert [c.status for c in checks] == [WARN, WARN, WARN, WARN,
-                                          *(OK for _ in (*IMAGE_SPECS, *VIDEO_LORA_SPECS, *VIDEO_OPTION_SPECS)), OK]
+                                          *(OK for _ in (*IMAGE_SPECS, *VIDEO_OPTION_SPECS)), OK]
     assert lines == []
     assert "the app asks to download it" in checks[0].detail and "-Models" in checks[0].fix
 

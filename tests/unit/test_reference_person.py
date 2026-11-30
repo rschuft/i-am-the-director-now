@@ -22,7 +22,6 @@ from i_am_the_director_now.domain.types import Phase
 
 from .test_api import BASE, SEED, TIMEOUT, Rig, _seed
 from .test_cast import CastRig, FakeDetector
-from .test_identity_hold import INFO
 from .test_references_api import RefDirector, _add, _direct
 
 ONE = [geo.Face(250.0, 120.0, 80.0, 100.0, 0.9)]
@@ -30,19 +29,11 @@ TWO = [geo.Face(90.0, 110.0, 70.0, 88.0, 0.9), geo.Face(450.0, 120.0, 64.0, 80.0
 
 
 class PersonRig(CastRig):
-    """The cast rig (no identity LoRAs) whose detector's faces each test sets; optionally the reference adapter."""
+    """The cast rig (no identity LoRAs) whose detector's faces each test sets."""
 
-    def __init__(self, root: Path, faces=None, adapter=None) -> None:
+    def __init__(self, root: Path, faces=None) -> None:
         super().__init__(root, loras=())
         self.detector = FakeDetector(faces)
-        self.adapter = adapter
-
-    def factory(self, settings):
-        runtime = super().factory(settings)
-        if self.adapter is not None:
-            runtime.reference_adapter = self.adapter
-            runtime.reference_adapter_note = f"Reference adapter {self.adapter.id} (Licon MSR) is loaded."
-        return runtime
 
 
 def _picture() -> bytes:
@@ -225,7 +216,7 @@ def test_a_runtime_without_a_cast_looks_for_nothing_and_changes_nothing(tmp_path
 # --- Face only ------------------------------------------------------------------------------------------------------
 
 
-def test_face_only_describes_and_holds_the_face_from_the_next_segment(tmp_path: Path) -> None:
+def test_face_only_describes_the_face_from_the_next_segment(tmp_path: Path) -> None:
     rig = PersonRig(tmp_path, ONE)
     with _client(rig) as c:
         _start(rig, c)
@@ -238,7 +229,7 @@ def test_face_only_describes_and_holds_the_face_from_the_next_segment(tmp_path: 
         head, person = _ref(rig).person.head, _ref(rig).person.person
         sent = _last_director_refs(rig)[0]
         # W17: the director sees the whole person (apparent age and build), its Face only request keeping clothes out;
-        # identity hold holds the face crop.
+        # the slot as used (its fingerprint, the request's references) is the face crop.
         assert sent.face_only is True and (str(sent.path), sent.sha256) == (person.path, person.sha256)
         slot = record.references["slots"][0]
         assert slot["face_only"] == {"box": list(head.box), "sha256": head.sha256} and slot["used_sha256"] == head.sha256
@@ -254,26 +245,20 @@ def test_face_only_describes_and_holds_the_face_from_the_next_segment(tmp_path: 
         assert _ref(rig).face_only is False
 
 
-def test_identity_hold_receives_the_face_crop(tmp_path: Path) -> None:
-    rig = PersonRig(tmp_path, ONE, adapter=INFO)
+def test_the_request_names_the_person_crop_then_the_face_crop_with_face_and_hair(tmp_path: Path) -> None:
+    rig = PersonRig(tmp_path, ONE)
     with _client(rig) as c:
-        _start(rig, c)  # identity hold off at the start: no reference from the starting image's face (W27)
-        assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
+        _start(rig, c)
         assert _add_wren(c).status_code == 200
         ref = _ref(rig)
-        dressed = _direct(rig, c, "Wren waves")
+        _direct(rig, c, "Wren waves")
         person = rig.renderer.requests[-1]
         assert c.put(f"/api/references/{ref.ref_id}/face-only", json={"on": True}).status_code == 200
         face = _direct(rig, c, "Wren nods")
         held = rig.renderer.requests[-1]
     crop, head = ref.person.person, ref.person.head
-    assert person.reference_adapter is not None and [r.path for r in person.references] == [crop.path]
-    assert dressed.recipe["slots"][0]["sha256"] == crop.sha256
-    # W34: the adapter reads the face crop in a face sheet (test_face_sheet.py), recorded with the crop it holds.
-    assert held.reference_adapter is not None and [Path(r.path).parent.name for r in held.references] == ["sheets"]
-    assert held.prompt.startswith("Image 1: Wren's face and hair. ")
-    assert face.recipe["slots"][0]["sha256"] == head.sha256 and face.recipe["slots"][0]["ref_id"] == ref.ref_id
-    assert face.recipe["slots"][0]["face_sheet"]["faces"] == [head.sha256]
+    assert [r.path for r in person.references] == [crop.path] and [r.path for r in held.references] == [head.path]
+    assert not held.prompt.startswith("Image 1") and face.recipe["reference_mode"] in ("none", "guide")
     assert face.conditioning["references"]["sent"] == [{"slot": 1, "ref_id": ref.ref_id, "sha256": head.sha256}]
 
 
@@ -359,10 +344,9 @@ def _actor(c: TestClient, name: str) -> str:
 
 
 def test_a_cast_actor_has_the_face_only_switch_with_the_face_the_cast_chose(tmp_path: Path) -> None:
-    rig = PersonRig(tmp_path, adapter=INFO)  # the fake detector's default: one centred face per photo
+    rig = PersonRig(tmp_path)  # the fake detector's default: one centred face per photo
     with _client(rig) as c:
-        _start(rig, c)  # identity hold off at the start: no reference from the starting image's face (W27)
-        assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
+        _start(rig, c)
         actor_id = _actor(c, "Wren")
         added = c.post("/api/references/actor", json={"actor": actor_id})
         assert added.status_code == 200, added.text
@@ -378,13 +362,14 @@ def test_a_cast_actor_has_the_face_only_switch_with_the_face_the_cast_chose(tmp_
         on = c.put(f"/api/references/{ref.ref_id}/face-only", json={"on": True})
         assert on.status_code == 200 and on.json()["slots"][0]["person"]["uses"] == "face"
         face = _direct(rig, c, "Wren nods")
+        held = rig.renderer.requests[-1]
     head = ref.person.head
     # The actor's face as the Cast chose it (its photo's face box, mapped into the crop), widened to the hair.
     crop = Image.open(ref.path)
     assert 0 < head.box[0] and head.box[0] + head.box[2] < crop.width and head.box[3] < crop.height
     sent = _last_director_refs(rig)[0]
     assert sent.face_only is True and sent.sha256 == ref.sha256  # W17: the actor's whole crop (age and build)
-    assert face.recipe["slots"][0]["face_sheet"]["faces"] == [head.sha256]  # W34: in the actor's face sheet
+    assert [r.path for r in held.references] == [head.path]  # the slot as used: the actor's face crop
     assert dressed.references["slots"][0]["actor_id"] == actor_id and "face_only" not in dressed.references["slots"][0]
     assert face.references["slots"][0]["face_only"]["sha256"] == head.sha256
     assert face.references["slots"][0]["actor_id"] == actor_id

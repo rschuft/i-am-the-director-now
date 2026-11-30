@@ -12,9 +12,7 @@ export type TipId =
   | "storyboard-keyframes-first"
   | "storyboard-one-movement"
   | "storyboard-length"
-  | "identity-hold"
   | "face-hair"
-  | "actor-lora"
   | "references-five"
   | "length-cost"
   | "length-continuation"
@@ -64,20 +62,10 @@ export const TIPS: Record<TipId, Tip> = {
     where: "Storyboard panel, a beat's More",
     // Basis: W38: lengths are predicted from the prompt, capped by the longest-segment setting
   },
-  "identity-hold": {
-    text: "Identity hold shows the video model the reference pictures with every segment, so the people keep their look; faces can still drift over many segments.",
-    where: "Identity hold switch (Settings > Identity and look, References, new scene)",
-    // Basis: W34: the face sheet kept the framing; faces drifted on the Owner's selection
-  },
   "face-hair": {
     text: "Face & hair takes only the face and hair from a picture; the clothes come from the scene.",
     where: "References panel and the new scene's references",
-    // Basis: W30 / W34: Face & hair is a face sheet through the reference adapter
-  },
-  "actor-lora": {
-    text: "For a person in many scenes, an actor LoRA trained in the Cast is made for that one face; reference pictures need no training.",
-    where: "Identity hold switch (Settings > Identity and look)",
-    // Basis: W34: identity hold drifted on the face; L1: trained LoRAs bind to their actor
+    // Basis: W17 / W30: Face & hair has the director describe only the face and hair (the clothing rule)
   },
   "references-five": {
     text: "Up to five pictures. For a face, turn on Face & hair so the clothes come from the scene.",

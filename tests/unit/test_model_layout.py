@@ -47,15 +47,14 @@ def slot(bundle, name: str):
 
 
 def test_ltx_loras_are_read_from_the_base_folder_and_the_old_place_with_a_move_flag(site) -> None:  # noqa: F811
-    ltx_lora(site, "licon-msr-v2", kind="reference-adapter")
+    ltx_lora(site, "mine", kind="identity", tensors={**GOOD, **pair("transformer_blocks.0.attn1.to_k")})
     ltx_lora(site, "me", kind="identity", root="old")
     gpu = select_bundle(site.settings, "ltx", picks={})
-    assert gpu.reference_adapter.ref == "lora/ltx-2.5/licon-msr-v2/lora.safetensors"
-    assert [lora.ref for lora in gpu.cast_loras] == ["overrides/lora/me/lora.safetensors"]
-    # Post-S13 L7: both are old places now; a LoRA of a known role in U5's lora\ltx-2.5\ was the maintainers' (system),
-    # any LoRA in overrides\lora\ the Owner's (override). The identity refs stay as they were.
-    assert slot(gpu, "lora/ltx-2.5/licon-msr-v2").move_to == \
-        r".local\models\downloaded\video\ltx-2.5\lora\licon-msr-v2"  # fmt: skip
+    assert sorted(lora.ref for lora in gpu.cast_loras) == ["lora/ltx-2.5/mine/lora.safetensors",
+                                                          "overrides/lora/me/lora.safetensors"]  # fmt: skip
+    # Post-S13 L7: both are old places now; W49: every LoRA in them is the Owner's (override; the maintainers' MSR,
+    # a LoRA of a known role in U5's lora\ltx-2.5\, went with identity hold). The identity refs stay as they were.
+    assert slot(gpu, "lora/ltx-2.5/mine").move_to == r".local\models\overrides\video\ltx-2.5\lora\mine"
     assert slot(gpu, "lora/me").move_to == r".local\models\overrides\video\ltx-2.5\lora\me"
     assert "lora/me: move to .local\\models\\overrides\\video\\ltx-2.5\\lora\\me" in gpu.selection_notes()
 
@@ -190,20 +189,6 @@ def test_director_pairs_in_subfolders_are_candidates(site) -> None:  # noqa: F81
     assert fallback.chosen == "alpha" and "incomplete: no vision projector (mmproj)" in fallback.notes[0]
 
 
-def test_a_lora_kind_that_loads_once_is_picked_among_its_candidates(site) -> None:  # noqa: F811
-    ltx_lora(site, "msr-b", kind="reference-adapter")
-    ltx_lora(site, "Msr-a", kind="reference-adapter", tensors={**GOOD, **pair("transformer_blocks.0.attn1.to_k")})
-    first = select_bundle(site.settings, "ltx", picks={})
-    assert first.reference_adapter.id == "Msr-a"
-    report = slot(first, "lora:reference-adapter")
-    assert report.candidates == ("Msr-a", "msr-b") and report.chosen == "Msr-a"
-    picked = select_bundle(site.settings, "ltx", picks={"lora:reference-adapter": "msr-b"})
-    assert picked.reference_adapter.id == "msr-b"
-    gone = select_bundle(site.settings, "ltx", picks={"lora:reference-adapter": "nope"})
-    assert gone.reference_adapter.id == "Msr-a"
-    assert "the picked nope is not used" in slot(gone, "lora:reference-adapter").notes[0]
-
-
 def test_image_picks_and_their_fallback(tmp_path) -> None:
     models = tmp_path / "models"
     fakes.image_slot(models, lora=False)
@@ -259,7 +244,7 @@ def test_disable_overrides_ignores_the_override_slots_and_the_image_overlay_but_
     """Post-S13 L6: ``1`` also ignores the image overlay (overrides\\image\\ and the old places); the system's
     downloaded\\image\\ stays; the LTX LoRAs (lora\\ltx-2.5\\, unchanged until L7) stay on."""
     two_vaes(site)
-    ltx_lora(site, "licon-msr-v2", kind="reference-adapter")
+    ltx_lora(site, "me", kind="identity")
     models = models_root(site)
     fakes.image_slot(models / "downloaded", qwen=False, lora=False)  # the system's klein
     fakes.image_slot(models / "overrides", flux=False, lora=False)  # the Owner's Qwen
@@ -267,7 +252,7 @@ def test_disable_overrides_ignores_the_override_slots_and_the_image_overlay_but_
     monkeypatch.setenv(ov.DISABLE_ENV, "1")
     gpu = select_bundle(site.settings, "ltx", picks={})
     assert all(f.source == ov.DEFAULT for f in gpu.identity) and slot(gpu, "video_vae").status == ov.DISABLED
-    assert gpu.reference_adapter is not None and gpu.reference_adapter.id == "licon-msr-v2"
+    assert [lora.id for lora in gpu.cast_loras] == ["me"]
     found = detect.installed(site.settings)
     assert [(m.id, m.source) for m in found.models] == [("flux2-klein-4b", "system")] and found.loras == ()
     assert found.note == "the image overrides are ignored (IATDN_DISABLE_OVERRIDES)"
@@ -275,7 +260,7 @@ def test_disable_overrides_ignores_the_override_slots_and_the_image_overlay_but_
     assert slot(select_bundle(site.settings, "ltx", picks={}), "video_vae").status == ov.SELECTED
     assert [m.id for m in detect.installed(site.settings).models] == ["flux2-klein-4b"]
     monkeypatch.setenv(ov.DISABLE_ENV, "lora")  # named explicitly: the LTX LoRAs too
-    assert select_bundle(site.settings, "ltx", picks={}).reference_adapter is None
+    assert select_bundle(site.settings, "ltx", picks={}).cast_loras == ()
     monkeypatch.delenv(ov.DISABLE_ENV)
     assert [(m.id, m.source) for m in detect.installed(site.settings).models] == [
         ("qwen-image-edit-2511", "override"), ("flux2-klein-4b", "system")]

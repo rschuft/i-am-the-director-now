@@ -96,7 +96,7 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         page.goto(app.base + "/#settings/identity")
         expect(page.get_by_test_id("settings")).to_be_visible()
         _selected(page, "identity")
-        expect(page.get_by_test_id("settings-identity-hold")).to_be_visible()
+        expect(page.get_by_test_id("settings-tone-hold")).to_be_visible()
         player._shot(page, "tabs-02-deep-link-identity")
         page.get_by_test_id("settings-close").click()
         expect(page.get_by_test_id("settings")).to_have_count(0)

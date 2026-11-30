@@ -1,7 +1,7 @@
 """Which GPU bundle a scene renders on, recorded when it starts.
 
 Every scene renders on the Owner's default bundle (his transformer and text encoder overrides, as the launch selected
-them), or MSR's identity-hold bundle. The choice is made once, when the scene starts (its epoch boundary), and never
+them). The choice is made once, when the scene starts (its epoch boundary), and never
 changes inside the scene: its directions, redos and take switches all render on the scene's bundle.
 
 Post-S13 W37 (the Owner, 2026-11-29: "Remove ingredients") removed I8's switch per scene (Owner decision 2026-11-23): a
@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-DEFAULT = "default"  # the launch's default bundle (the Owner's overrides), or its MSR identity-hold bundle
+DEFAULT = "default"  # the launch's default bundle (the Owner's overrides)
 OFFICIAL = "official"  # an earlier build's: the official LTX transformer with the Ingredients IC-LoRA fused (I8)
 MODELS = (DEFAULT, OFFICIAL)
 
@@ -117,7 +117,7 @@ def note(model: SceneModel | None) -> str | None:
 
 def in_sentence(label: str) -> str:
     """A Settings > Models label inside a sentence: "Text encoder" -> "text encoder", "Video LoRA" -> "video LoRA";
-    a name kept as written ("LTX transformer", "MSR reference adapter", an earlier record's "Ingredients IC-LoRA")."""
+    a name kept as written ("LTX transformer", an earlier record's "Ingredients IC-LoRA")."""
     first, _, rest = label.partition(" ")
     if first[:1].isupper() and first[1:].islower() and first not in KEPT_CAPITALIZED:
         return f"{first.lower()} {rest}".rstrip()

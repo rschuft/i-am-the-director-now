@@ -1,13 +1,12 @@
 // The Settings window: the render size for the next new scene, the segment length (W38: the longest segment and
-// predicting the length, from the next segment), identity hold
-// , hold opening look, the models in use with their pickers and the editable
+// predicting the length, from the next segment), hold opening look, the models in use with their pickers and the editable
 // built-in prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the
 // conceptual groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Identity and look, Models,
 // Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab;
 // the Models tab has a sub-tab per model group ("#settings/models/<group>" links open one; ModelsInUse.tsx), and the
 // Storage tab one per kind of file ("#settings/storage/<tab>"; Storage.tsx), where every scene is deleted too.
 // Everything is read and written through the local API; a prompt edit applies at the next direction,
-// identity hold and hold opening look at the next segment, a size at the next new scene.
+// hold opening look at the next segment, a size at the next new scene.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -19,7 +18,6 @@ import {
   putSplitDirections,
   putToneHold,
   restorePrompt,
-  type IdentityHold,
   type Profile,
   type PromptSetting,
   type SegmentLengthSetting,
@@ -34,7 +32,6 @@ import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } 
 import { ModelsInUseSection } from "./ModelsInUse";
 import { segmentLengthNote, splitNote } from "./partRules";
 import { outdatedNote, promptState, restoreTitle } from "./promptRules";
-import { IdentityHoldSwitch } from "./IdentityHold";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 import { fetchHub, type HubStatus } from "./apiDownloads";
 import { HubSection } from "./HubSignIn";
@@ -55,7 +52,6 @@ interface SettingsDialogProps {
   snapshot: StateSnapshot | null;
   onClose: () => void;
   onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
-  onIdentityHold?: () => void; // identity hold changed (the page re-reads its state: the References panels follow)
   tab?: SettingsTab | null; // a deep link's tab (null: the tab this viewer last opened)
   place?: string | null; // a deep link's place inside its tab (the Models tab: a model group's id; Storage: a sub-tab)
   onCleaned?: (report: StorageReport) => void; // a Storage clean-up ran (the page follows a deleted history or cast)
@@ -69,7 +65,7 @@ function browserStorage(): Storage | null {
   }
 }
 
-export function SettingsDialog({ snapshot, onClose, onToneHold, onIdentityHold, tab: linked = null, place = null, onCleaned }: SettingsDialogProps) {
+export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null, place = null, onCleaned }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   // W16c: the Hugging Face sign-in (General): signed in or not, Sign in / Sign out. Never the token.
   const [hub, setHub] = useState<HubStatus | null>(null);
@@ -186,13 +182,6 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, onIdentityHold, 
           )}
           {settings && tab === "identity" && (
             <>
-              <IdentityHoldSection
-                hold={settings.identity_hold ?? null}
-                onChanged={(hold) => {
-                  setSettings({ ...settings, identity_hold: hold });
-                  onIdentityHold?.();
-                }}
-              />
               {settings.tone_hold && (
                 <ToneHoldSection
                   hold={settings.tone_hold}
@@ -303,15 +292,6 @@ function SizeSection({
   );
 }
 
-// W32: the switch itself is IdentityHold.tsx, the same control the References panels show.
-function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; onChanged: (h: IdentityHold) => void }) {
-  return (
-    <section className="settings-section" data-testid="settings-identity-hold">
-      <h3>Identity hold</h3>
-      <IdentityHoldSwitch hold={hold} onChanged={onChanged} testId="identity-hold" details />
-    </section>
-  );
-}
 
 /** W38: "Segment length": the longest segment (2-20 s) and whether each segment's length is predicted from its
  * prompt, both from the next segment. */

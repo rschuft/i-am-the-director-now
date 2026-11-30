@@ -11,7 +11,6 @@ from fastapi.responses import JSONResponse
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.server.bodies import (
-    IdentityHoldBody,
     LoraStrengthBody,
     ModelPickBody,
     PreferencesPatch,
@@ -20,9 +19,8 @@ from i_am_the_director_now.server.bodies import (
     SplitBody,
     ToneHoldBody,
 )
-from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json, gated
+from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json
 from i_am_the_director_now.server.views import (
-    identity_hold_view,
     segment_length_view,
     split_view,
     tone_hold_view,
@@ -85,35 +83,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "applies_to": "the next new scene",
             },
             "prompts_apply_to": "the next direction",
-            "identity_hold": identity_hold_view(rt),
             "tone_hold": tone_hold_view(rt),
             "split": split_view(rt),
             "segment_length": segment_length_view(rt),
         })  # fmt: skip
-
-    @app.put("/api/settings/identity-hold")
-    def put_identity_hold(body: IdentityHoldBody) -> JSONResponse:
-        """Identity hold on or off (through the MSR reference adapter). W16: turning it on without the adapter asks to
-        download it (409 ``models_needed``); a yes turns it on after the download (the models are selected again: no
-        restart), a no leaves it off."""
-        rt = runtime()
-        setter = rt.set_identity_hold
-        gates = [rt.identity_gate(body.enabled)]
-        if body.download is False and gates and rt.needed_offer(gates) is not None:
-            return _json({"identity_hold": identity_hold_view(rt), "declined": True})
-
-        def turn() -> dict[str, Any]:
-            if gates and gates[0].names:
-                return rt.set_identity_hold_with_models(body.enabled)
-            return setter(body.enabled)
-
-        try:
-            status, result = gated(lambda: rt.models_gate(gates, body.download, turn) if gates else turn(),
-                                   lambda view: (200, {"identity_hold": view}),
-                                   extra=lambda: {"identity_hold": identity_hold_view(rt)})  # fmt: skip
-        except RuntimeError:
-            raise HTTPException(503, "the scene runtime is not running") from None
-        return _json(result, status)
 
     @app.put("/api/settings/tone-hold")
     def put_tone_hold(body: ToneHoldBody) -> JSONResponse:

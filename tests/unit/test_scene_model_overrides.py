@@ -76,7 +76,7 @@ def test_a_scene_without_ingredients_renders_on_the_users_overrides_and_its_reco
         assert record.bundle_id == with_overrides.bundle_id == rig.launch.bundle_id and not record.ingredients
         # The render: the scene's bundle with the LoRAs given to no actor fused (L1b), its files the overrides.
         sent = rig.request(opening.revision).model_bundle_id
-        assert lora_bindings.cast_of(rig.launch.hold.cast_bundles, sent)[0] == record.bundle_id
+        assert lora_bindings.cast_of(rig.launch.options.cast_bundles, sent)[0] == record.bundle_id
         rendered = rig.launch.bundles[sent]
         assert any(f.source == OVERRIDE and f.path.name == TE_NAME for f in rendered.identity)
         assert LORA_NAME in [lo.id for lo in rendered.loras]

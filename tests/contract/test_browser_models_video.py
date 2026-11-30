@@ -49,7 +49,8 @@ def lora_structures(monkeypatch):  # noqa: ANN001, ANN201
 
 
 class App(models_tests.App):
-    """Settings > Models over real selections like the Owner's: two transformers of his, two plain LoRAs, MSR."""
+    """Settings > Models over real selections like the Owner's: two transformers of his, two plain LoRAs, and the MSR
+    adapter's file (refused since W49)."""
 
     def __init__(self, root: Path, clips_: list[Path]) -> None:
         from tests.unit import test_model_overrides as tmo
@@ -108,9 +109,7 @@ def test_pick_a_model_file_and_switch_its_two_loras_off(edge, clips, tmp_path, l
         expect(notes).not_to_contain_text("_quantization_metadata")
         expect(section.get_by_test_id("video-loras-heading")).to_have_text("LoRAs with this model file")
         assert _order(section) == ["video-lora-driftwood", "video-lora-sunbeam-2-base"]
-        expect(section.get_by_test_id("video-adapter-line")).to_have_text(
-            "Identity hold adapter: on or off with Identity hold (Settings > Identity and look)")
-        expect(section.get_by_test_id("video-adapter").get_by_role("switch")).to_have_count(0)
+        expect(section.get_by_test_id("video-adapter")).to_have_count(0)  # W49: no identity hold adapter line
         expect(section.get_by_test_id("video-loras-note")).to_have_count(1)
         expect(section.get_by_test_id("models-panel")).not_to_contain_text("(default)")
         expect(section.get_by_test_id("video-memory")).to_have_count(0)

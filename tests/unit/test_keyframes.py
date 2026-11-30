@@ -1,5 +1,5 @@
 """Keyframe directions (post-S13 W41): the four sources, the preview, what a render does with a keyframe, records,
-lifetimes, the interactions (split parts, redos, identity hold) and the API.
+lifetimes, the interactions (split parts, redos) and the API.
 
 The runtime tests drive the real coordinator and :class:`SceneRuntime` with the fake director/renderer/media of
 ``test_scene_runtime`` and the fake image editor of ``test_end_hold`` (a real picture per edit, no GPU, no image model).
@@ -299,7 +299,7 @@ def test_a_preview_renders_the_action_unpublished_and_goes_when_the_direction_is
     assert rt.discard_preview(pid) is True and not (krig.keyframes_root / "previews" / pid).exists()
 
 
-# --- the interactions: split parts, redos, identity hold ------------------------------------------------------------
+# --- the interactions: split parts, redos ------------------------------------------------------------------------
 
 
 def test_a_redo_keeps_its_takes_keyframe(krig: KeyframeRig) -> None:
@@ -321,26 +321,6 @@ def test_a_redo_keeps_its_takes_keyframe(krig: KeyframeRig) -> None:
     path, rec = rt._keyframe_plan(body_job)  # noqa: SLF001 - the plan is the contract under test
     assert path is None and rec["guided"] is False and rec["reason"] == PINNED and rec["bound"] is True
     assert (krig.keyframes_root / "e0001-r000099-action" / kf.FILE).is_file()
-
-
-def test_identity_hold_and_an_end_keyframe_go_together(tmp_path: Path) -> None:
-    """H1 kept its hold and MSR apart ("not combined yet", a choice no measurement backed); W41's keyframe and identity
-    hold both condition the render: the adapter's references and the last-frame guide."""
-    from .test_scene_model import HOLD_MSR, Site
-
-    site = Site(tmp_path)
-    rt = site.start()
-    rt.stills = FakeStills()
-    try:
-        site.published(rt.submit_seed(site.image, SEED))
-        rt.set_identity_hold(True)
-        view = rt.keyframe_from_upload(_picture(tmp_path / "k.png"))
-        record = site.published(rt.submit_instruction("looks up", keyframe=view["id"]))
-        request = site.request(record.revision)
-        assert request.model_bundle_id == HOLD_MSR and request.reference_adapter is not None
-        assert request.end_guide is not None and record.recipe[RECORD_KEY]["guided"] is True
-    finally:
-        rt.close()
 
 
 # --- lifetimes: drafts, the segment's keyframe, previews, the work folders --------------------------------------------

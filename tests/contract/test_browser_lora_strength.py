@@ -19,7 +19,7 @@ import pytest
 
 from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.application.models_in_use import ModelsContext
-from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, identity_hold_options
+from i_am_the_director_now.application.runtime import GpuSelection, SceneRuntime, bundle_options
 from i_am_the_director_now.application.runtime_bundles import actor_lora_pairs, identity_loras_of, video_selection_picks
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle
@@ -83,7 +83,7 @@ class App(models_tests.App):
         def reselect(picks: dict[str, str] | None = None) -> GpuSelection:  # as start_scene_runtime does
             chosen = video_selection_picks(stored(), actors()) if picks is None else picks
             again = select_bundle(models, "ltx", picks=chosen)
-            options = identity_hold_options(models, again, frozenset(), chosen)
+            options = bundle_options(again, chosen)
             return GpuSelection(again.bundle_id, identity_loras_of(again), options, None, chosen, dict(options.bundles))
 
         launch = reselect()
@@ -94,7 +94,7 @@ class App(models_tests.App):
         self.runtime = SceneRuntime(director=player.FakeDirector(), renderer=self.renderer, media=self.media,
                                     gpu_bundle_id=launch.bundle_id, store=store, reselect=reselect, prompts=prompts,
                                     cast=cast, identity_loras=launch.identity_loras,
-                                    **launch.hold.runtime_kwargs())  # fmt: skip
+                                    **launch.options.runtime_kwargs())  # fmt: skip
         self.runtime.models_context = ModelsContext(
             models, frozenset(), stored, lambda p: store.save_preferences({model_picks.PREFERENCE_KEY: p}),
             select_bundle(models, "director", picks={}), None, dict(launch.bundles), launch.bundle_id, dict(launch.picks),

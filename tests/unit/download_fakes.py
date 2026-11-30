@@ -164,13 +164,12 @@ APP_SPECS = {
     "flux2-klein-4b": _app_spec("flux2-klein-4b", "transformer/klein-fixture.safetensors", "image/flux2-klein-4b"),
     "flux2-klein-4b-outpaint": _app_spec("flux2-klein-4b-outpaint", "outpaint-fixture.safetensors",
                                          "image/flux2-klein-4b/lora/outpaint"),
-    "licon-msr-v2": _app_spec("licon-msr-v2", "msr-fixture.safetensors", "video/ltx-2.5/lora/licon-msr-v2"),
     "ltx": _app_spec("ltx", "transformer/official-fixture.safetensors", "video/ltx-2.5", gated=True),
     "director": _app_spec("director", "director-fixture.gguf", "language/gemma-4-E2B"),  # W17 (ungated)
 }  # fmt: skip
 APP_OPERATIONS = {"duration-head": ("length",), "birefnet": ("generate",),  # training: W11's fixture-bg
                   "flux2-klein-4b": ("hold", "generate", "fit"), "flux2-klein-4b-outpaint": ("fit",),
-                  "licon-msr-v2": ("identity",), "ltx": ("video",), "face-detector": ("detection",),
+                  "ltx": ("video",), "face-detector": ("detection",),
                   "director": ("director",)}  # fmt: skip
 DETECTOR_FILE = "face-fixture.onnx"
 ZOO_PATH = f"zoo/{DETECTOR_FILE}"

@@ -370,8 +370,6 @@ def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) ->
         expect(page.get_by_test_id("tone-hold-caveat")).to_have_text(tones.CAVEAT)  # the measured limitation
         assert app.runtime.tone_hold_view()["enabled"] is True
         assert app.runtime.store.load_preferences()[tones.PREFERENCE_KEY] is True
-        # Identity hold stays where it was, next to it.
-        expect(page.get_by_test_id("settings-identity-hold")).to_be_visible()
         _switch_settled(page, "tone-hold-switch", on=True)  # post-S13 R1: the knob and track show "on" once settled
         _shot(page, "t1-01-settings-hold-opening-look-on")
         page.get_by_test_id("settings-close").click()
@@ -397,55 +395,4 @@ def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) ->
         page.get_by_test_id("settings-close").click()
         expect(page.get_by_test_id("tone-hold-hint")).to_have_count(0)
         page.get_by_test_id("director-switch").click()
-        page.close()
-
-
-HOLD_MSR = "ltx25-distilled@feedfacecafe"
-
-
-class HoldApp(App):
-    """The identity hold's adapter loaded (a header-checked info), with its own bundle."""
-
-    def _factory(self, settings: Settings) -> SceneRuntime:
-        from tests.unit.test_identity_hold import INFO
-
-        prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
-        self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=player.GPU, prompts=prompts, reference_adapter=INFO,
-                                    hold_bundles={False: player.GPU, "msr": HOLD_MSR})  # fmt: skip
-        return self.runtime
-
-
-def test_identity_hold_is_one_on_off_switch(edge, clips, tmp_path) -> None:
-    """Post-S13 W37: identity hold is the MSR reference adapter only, a plain on/off switch in Settings - no choice of
-    mechanism, no reference sheet - with its measured caveat; it stays off until switched."""
-    with HoldApp(tmp_path, clips) as app:
-        page = edge.new_page()
-        page.set_viewport_size({"width": 1280, "height": 900})
-        page.goto(app.base + "/")
-        page.get_by_test_id("settings-open").click()
-        page.get_by_test_id("settings-tab-identity").click()
-        section, switch = page.get_by_test_id("settings-identity-hold"), page.get_by_test_id("identity-hold-switch")
-        expect(section).to_contain_text("Identity hold")
-        expect(page.get_by_test_id("identity-hold-mechanisms")).to_have_count(0)
-        expect(section).not_to_contain_text("Ingredients")
-        expect(section).not_to_contain_text("eference sheet")
-        expect(page.get_by_test_id("identity-hold-caveat")).to_contain_text("Experimental, off by default")
-        expect(switch).to_have_attribute("aria-checked", "false")
-        _switch_settled(page, "identity-hold-switch", on=False)
-        _shot(page, "w37-01-identity-hold-off")
-
-        switch.click()
-        expect(switch).to_have_attribute("aria-checked", "true")
-        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("through the reference adapter")
-        _switch_settled(page, "identity-hold-switch", on=True)
-        _shot(page, "w37-02-identity-hold-on")
-        view = app.runtime.identity_hold_view()
-        assert view["active"] is True and "mechanism" not in view and view["bundles"]["on"] == HOLD_MSR
-        assert "identity_hold_mechanism" not in app.runtime.store.load_preferences()
-
-        switch.click()
-        expect(switch).to_have_attribute("aria-checked", "false")
-        _switch_settled(page, "identity-hold-switch", on=False)
-        assert app.runtime.identity_hold_view()["enabled"] is False
         page.close()

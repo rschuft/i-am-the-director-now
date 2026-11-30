@@ -18,29 +18,13 @@ export function applyReferenceRules(rules: { max_references: number; max_subject
   MAX_SUBJECTS = rules.max_subjects;
   MAX_LABEL_CHARS = rules.label_chars;
 }
-export const USE_NOTE = "Used for the scene description; identity hold needs the reference adapter";
+export const USE_NOTE = "Used for the scene description";
 
-/** The panel's status line (the server's identity-hold status), ending in exactly one full stop. */
+/** The panel's status line (the server's), ending in exactly one full stop. */
 export function statusLine(status: string | null | undefined): string {
   const text = (status || USE_NOTE).trim().replace(/[.\s]+$/, "");
   return `${text}. Changes apply from the next segment.`;
 }
-
-/** What the Settings switch says about identity hold (through the reference adapter, its one mechanism since W37). */
-export function identityHoldNote(hold: { enabled: boolean; available: boolean; note?: string } | null | undefined): string {
-  if (!hold || !hold.available) {
-    const reason = (hold?.note || "No reference adapter is installed.").replace(/^Identity hold is unavailable:\s*/, "");
-    return `Unavailable: ${reason}`;
-  }
-  if (!hold.enabled) {
-    return "Off: the reference images only feed the scene's description. On, they also guide every render.";
-  }
-  return "On: from the next segment, the scene's reference images (or the starting image) guide every render through the reference adapter.";
-}
-
-/** The measured limitation shown under the switch while the adapter is available (I5 measurement). */
-export const IDENTITY_HOLD_CAVEAT =
-  "Experimental, off by default: in its test it kept the opening face closer for a few segments, but faces still drifted and darkened.";
 
 export interface LabelledRole {
   label: string;
@@ -399,15 +383,8 @@ export function draftKey(file: object): string {
   return key;
 }
 
-/** W27: what a reference card says of a reference made from a face of the starting image. */
-export const FROM_START_NOTE = "From the starting image";
-
-/** A revision's references as the History names them (W27: the faces taken from the starting image are said so). */
-export function historyReferencesText(slots: { label: string; from_start?: boolean }[], changed: boolean): string {
+/** A revision's references as the History names them. */
+export function historyReferencesText(slots: { label: string }[], changed: boolean): string {
   const start = changed ? "References changed: " : "References: ";
-  const names = slots.map((s) => s.label).join(" · ");
-  const fromStart = slots.filter((s) => s.from_start).length;
-  if (fromStart === 0) return start + names;
-  if (fromStart === slots.length) return `${start}${names} (${fromStart === 1 ? "the face" : "the faces"} from the starting image)`;
-  return start + slots.map((s) => (s.from_start ? `${s.label} (from the starting image)` : s.label)).join(" · ");
+  return start + slots.map((s) => s.label).join(" · ");
 }

@@ -6,8 +6,8 @@ Checked, over real selections of tiny synthetic files (``test_lora_slot``'s tran
 labels (short name, "your file" / "official", format words, size) and its automatic choice (non-NVFP4 first, the
 official file last, so a selection without a pick is unchanged), the notes in the chosen file (human text only), the
 LoRA switches remembered per model file with the global switch as fallback (the GPU worker selects the same), one fixed
-LoRA order whatever is on or off, the identity hold adapter's line (no switch; a stored switch-off is ignored), the
-4-bit memory line, and the API.
+LoRA order whatever is on or off, a leftover MSR reference adapter refused (W49 removed identity hold: no line, no
+switch), the 4-bit memory line, and the API.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def int8_transformer(path: Path, metadata: dict | None = None) -> Path:
 @pytest.fixture
 def owner(tmp_path, monkeypatch):  # noqa: ANN001, ANN201
     """A clone like the Owner's: two transformers of his (INT8 "REEDMix" with merge notes, NVFP4 "Sturgeon"), two
-    plain video LoRAs (driftwood, sunbeam-2-base) and the MSR adapter."""
+    plain video LoRAs (driftwood, sunbeam-2-base) and the MSR adapter's file (refused since W49)."""
     import i_am_the_director_now.models.lora as ml
 
     monkeypatch.setitem(tmo.STRUCTURES, "transformer", TRANSFORMER)
@@ -167,17 +167,18 @@ def test_the_worker_selects_the_same_loras_with_the_per_file_switches(owner) -> 
     assert {x.id for x in select_bundle(owner.settings, "ltx", picks={key: "off"}).loras} == {"driftwood", "sunbeam-2-base"}
 
 
-def test_a_stored_switch_off_of_the_identity_hold_adapter_is_ignored(owner) -> None:  # noqa: ANN001
+def test_a_leftover_msr_adapter_is_refused_and_a_stored_switch_for_it_changes_nothing(owner) -> None:  # noqa: ANN001
     plain = select_bundle(owner.settings, "ltx", picks={})
     off = select_bundle(owner.settings, "ltx", picks={"lora-on:ltx-2.5:licon-msr-v2": "off"})
-    assert off.reference_adapter is not None and off.reference_adapter.id == "licon-msr-v2"
-    assert off.bundle_id == plain.bundle_id
+    report = next(s for s in plain.slots if s.slot == "lora/licon-msr-v2")
+    assert report.status == ov.REJECTED and "non-LoRA tensor" in report.reason
+    assert off.bundle_id == plain.bundle_id and all(lo.id != "licon-msr-v2" for lo in (*plain.loras, *plain.cast_loras))
 
 
 # --- the view and the API ------------------------------------------------------------------------------------------
 
 
-def test_the_video_choices_show_the_model_file_its_notes_the_loras_and_the_adapter(owner, tmp_path) -> None:  # noqa: ANN001
+def test_the_video_choices_show_the_model_file_its_notes_and_the_loras(owner, tmp_path) -> None:  # noqa: ANN001
     rig = StrengthRig(tmp_path / "rig", owner)
     rig.start()
     choices = _choices(_view(rig))
@@ -192,7 +193,7 @@ def test_the_video_choices_show_the_model_file_its_notes_the_loras_and_the_adapt
     assert [lo["name"] for lo in choices["loras"]] == ["driftwood", "sunbeam-2-base"]
     assert all(lo["on"] and lo["whose"] == "your file" for lo in choices["loras"])
     assert choices["loras"][0]["switch"]["key"] == model_picks.file_switch_key(LTX, "REEDMix-mix.safetensors", "driftwood")
-    assert choices["adapter"]["line"] == miu.ADAPTER_LINE and choices["adapter"]["state"] == "not used"
+    assert "adapter" not in choices  # W49: identity hold's adapter line is gone
     assert choices["memory"] is None  # not a 4-bit file
     assert choices["applies"] == miu.CHOICES_APPLY
 
@@ -227,7 +228,7 @@ def test_tasks_pick_sturgeon_and_switch_its_two_loras_off_rows_stay_put(owner, t
     assert not any(lo["on"] for lo in choices["loras"])
 
 
-def test_a_switch_set_before_w39_still_counts_and_the_adapter_has_no_switch(owner, tmp_path) -> None:  # noqa: ANN001
+def test_a_switch_set_before_w39_still_counts_and_a_refused_lora_has_no_switch(owner, tmp_path) -> None:  # noqa: ANN001
     rig = StrengthRig(tmp_path / "rig", owner)
     rig.start()
     view = _pick(rig, "lora-on:ltx-2.5:driftwood", "off")  # the global switch (the API still takes it)
@@ -237,7 +238,7 @@ def test_a_switch_set_before_w39_still_counts_and_the_adapter_has_no_switch(owne
         for key in ("lora-on:ltx-2.5:licon-msr-v2",
                     model_picks.file_switch_key(LTX, "REEDMix-mix.safetensors", "licon-msr-v2")):
             r = c.put("/api/settings/model-pick", json={"key": key, "choice": "off"})
-            assert r.status_code == 409 and "Identity hold" in r.json()["detail"]
+            assert r.status_code == 409 and "there is no LoRA" in r.json()["detail"]
         key = model_picks.file_switch_key(LTX, "REEDMix-mix.safetensors", "sunbeam-2-base")
         r = c.put("/api/settings/model-pick", json={"key": key, "choice": "off"})
         assert r.status_code == 200
@@ -248,7 +249,7 @@ def test_a_switch_set_before_w39_still_counts_and_the_adapter_has_no_switch(owne
 
 
 def test_the_corrected_texts() -> None:
-    assert "Settings > Identity and look" in miu.HOLD_OFF_NOTE and "first usable one found" in miu.ORDER_NOTE
+    assert "first usable one found" in miu.ORDER_NOTE
     assert "4-bit NVFP4 files last" in miu.ORDER_NOTE
     from i_am_the_director_now.models import containment
 

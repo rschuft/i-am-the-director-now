@@ -13,10 +13,6 @@ operation's question, yes and no are:
 * **Keyframe edits** (:data:`~..models.downloads.HOLD`; post-S13 W41, before it Preserve styling's switches): an end
   keyframe edited with the image model while no FLUX.2 [klein] is installed. No: no edit is made (the other ways to set
   a keyframe still work).
-* **Identity hold** (:data:`~..models.downloads.IDENTITY`): turned on while the MSR reference adapter is not
-  installed. After the download the models are selected again (the trained-LoRA reload path,
-  :meth:`~.runtime_models.ModelsMixin.reload_models`): no restart. (Post-S13 W37 removed the choice of mechanism and
-  the scene's own model that Ingredients needed: the official LTX-2.5 transformer for a scene, I8.)
 * **Face detection** (:data:`~..models.downloads.DETECTION`): a Cast photo or a reference picture added while the face
   detector is missing, the starting image's crop proposal (``POST /api/seed/frame``) and a new scene whose crop or
   reference pictures need faces found; once per launch (one answer for all of them). Yes: the pictures waiting get their
@@ -57,7 +53,6 @@ LENGTH_DECLINED = ("the Owner declined the length model for this scene, so every
                    "again at the next scene)")  # fmt: skip
 HEAD_MODEL = "duration-head"
 HOLD_MODEL = "flux2-klein-4b"
-ADAPTER_MODEL = "licon-msr-v2"  # identity hold's reference adapter (models.manifest.LTX_LICON)
 OFFICIAL_MODEL = "ltx"
 DETECTOR_MODEL = "face-detector"  # models.face_detector.BUNDLE
 DIRECTOR_MODEL = "director"  # models.manifest.DIRECTOR
@@ -292,21 +287,6 @@ class DownloadsMixin:
             _log.warning("the image models could not be read for a keyframe edit: %s", exc)
             return Gate(dl.HOLD, ())
         return Gate(dl.HOLD, () if model is not None else (HOLD_MODEL,))
-
-    # -- identity hold ------------------------------------------------------------------------------
-
-    def identity_gate(self, enabled: bool) -> Gate:
-        """The reference adapter identity hold needs when it is turned on and none is usable in this launch."""
-        if not enabled or self._hold_usable():
-            return Gate(dl.IDENTITY, ())
-        return Gate(dl.IDENTITY, (ADAPTER_MODEL,))
-
-    def set_identity_hold_with_models(self, enabled: bool) -> dict[str, Any]:
-        """:meth:`set_identity_hold`, after the models are selected again when the adapter is not usable yet (it was
-        just downloaded: the trained-LoRA reload path, no restart)."""
-        if self.identity_gate(enabled).names and self._reselect is not None:
-            self.reload_models()
-        return self.set_identity_hold(enabled)
 
     # -- the video model ----------------------------------------------------------------------------
 

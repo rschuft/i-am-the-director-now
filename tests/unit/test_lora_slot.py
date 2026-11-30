@@ -148,45 +148,29 @@ def test_both_naming_conventions_alpha_and_no_prefix_are_accepted(site) -> None:
     assert gpu.cast_loras[1].format.descriptor == "lora_A/lora_B, no alpha, rank 4, F32, 1 target"
 
 
-def test_a_reference_adapter_may_carry_extra_tensors_an_identity_lora_may_not(site) -> None:
+def test_extra_tensors_are_refused_and_an_msr_reference_adapter_is_not_loaded(site) -> None:
+    """W49 removed the MSR reference adapter (identity hold), the one kind that carried extra tensors: a file with its
+    slot embedding is refused, with or without its manifest's ``kind = "reference-adapter"``; the bundle is the one
+    without it."""
+    empty = select_bundle(site.settings, "ltx").bundle_id
     extra = {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}
     add_lora(site, "ref", extra, kind="reference-adapter")
     add_lora(site, "who", extra)
-    gpu = select_bundle(site.settings, "ltx", reference_adapter=True)
-    assert [lora.id for lora in gpu.loras] == ["ref"]
-    assert gpu.loras[0].format.extras == ("reference_slot_embedding.weight",)
-    assert "only a reference-adapter may carry extra tensors" in lora_reports(gpu)["lora/who"].reason
+    gpu = select_bundle(site.settings, "ltx")
+    assert gpu.loras == () and gpu.cast_loras == () and gpu.bundle_id == empty
+    reports = lora_reports(gpu)
+    assert "kind 'reference-adapter' is not one of identity" in reports["lora/ref"].reason
+    assert "1 non-LoRA tensor(s)" in reports["lora/who"].reason and "reference_slot_embedding" in reports["lora/who"].reason
 
 
-def test_the_reference_adapter_is_fused_only_into_the_identity_hold_bundle(site) -> None:
-    """Post-S13 I5b: with identity hold off the bundle (id and fused LoRAs) is the bundle without the adapter folder;
-    post-S13 L1 identity LoRAs follow the segment cast in both (the hold bundle's own LoRA first)."""
-    empty = select_bundle(site.settings, "ltx").bundle_id
-    add_lora(site, "ref", {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}, kind="reference-adapter")
-    plain, hold = select_bundle(site.settings, "ltx"), select_bundle(site.settings, "ltx", reference_adapter=True)
-    assert plain.bundle_id == empty and plain.loras == () and plain.reference_adapter.id == "ref"
-    assert hold.bundle_id != empty and [lora.id for lora in hold.loras] == ["ref"] and hold.reference_adapter.id == "ref"
-    assert plain.to_json()["reference_adapter"]["fused"] is False and hold.to_json()["reference_adapter"]["fused"] is True
-    add_lora(site, "me")
-    with_identity = select_bundle(site.settings, "ltx")
-    assert with_identity.loras == () and [lora.id for lora in with_identity.cast_loras] == ["me"]
-    assert [lora.id for lora in select_bundle(site.settings, "ltx", cast_loras=["me"]).loras] == ["me"]
-    assert [lora.id for lora in select_bundle(site.settings, "ltx", reference_adapter=True).loras] == ["ref"]
-    assert [lora.id for lora in select_bundle(site.settings, "ltx", reference_adapter=True, cast_loras=["me"]).loras] \
-        == ["ref", "me"]  # fmt: skip
-
-
-def test_limits_one_reference_adapter_two_identity_three_in_all(site) -> None:
+def test_limits_two_identity_four_in_all(site) -> None:
     for name in ("a", "b", "c"):
         add_lora(site, name)
-    add_lora(site, "r1", kind="reference-adapter")
-    add_lora(site, "r2", kind="reference-adapter")
-    gpu = select_bundle(site.settings, "ltx", reference_adapter=True)
-    assert [lora.id for lora in gpu.loras] == ["r1"] and [lora.id for lora in gpu.cast_loras] == ["a", "b"]
+    gpu = select_bundle(site.settings, "ltx")
+    assert gpu.loras == () and [lora.id for lora in gpu.cast_loras] == ["a", "b"]
     reports = lora_reports(gpu)
     assert "over the limit" in reports["lora/c"].reason and "2 of kind identity" in reports["lora/c"].reason
-    assert "over the limit" in reports["lora/r2"].reason
-    assert recipe.LORA_MAX == 4 and recipe.LORA_MAX_PER_KIND == {"reference-adapter": 1, "identity": 2}
+    assert recipe.LORA_MAX == 4 and recipe.LORA_MAX_PER_KIND == {"identity": 2}
 
 
 def test_an_ic_lora_reference_sheet_is_refused_and_never_fused(site) -> None:
@@ -284,7 +268,7 @@ def test_a_file_outside_the_supported_lora_formats_is_refused_by_name(site, tens
         ('base_model = "x"\nstrength = "1"\nkind = "identity"\n', "must be a number"),
         ('base_model = "x"\nstrength = true\nkind = "identity"\n', "must be a number"),
         ('base_model = "x"\nstrength = nan\nkind = "identity"\n', "must be a number"),
-        ('base_model = "x"\nstrength = 1\nkind = "style"\n', "kind 'style' is not one of identity, reference-adapter"),
+        ('base_model = "x"\nstrength = 1\nkind = "style"\n', "kind 'style' is not one of identity"),
         ('base_model = ""\nstrength = 1\nkind = "identity"\n', "base_model must be a non-empty string"),
         ('base_model = "x"\nstrength = 1\nkind = "identity"\nrecipe_id = "y"\n', "unknown key"),
         ('base_model = "x"\nstrength = 1\nkind = "identity"\ntrigger = 3\n', "trigger must be a string"),
@@ -299,8 +283,8 @@ def test_an_invalid_manifest_is_refused(site, manifest, match) -> None:
 def test_the_strength_range_ends_and_zero_are_accepted(site) -> None:
     add_lora(site, "a", strength=-10.0)
     add_lora(site, "b", strength=0)
-    add_lora(site, "c", strength=10, kind="reference-adapter")
-    both = select_bundle(site.settings, "ltx", reference_adapter=True, cast_loras=["a", "b"])
+    add_lora(site, "c", manifest='base_model = "x"\nstrength = 10\n')  # no role declared: a plain video LoRA
+    both = select_bundle(site.settings, "ltx", cast_loras=["a", "b"])
     assert [lora.strength for lora in both.loras] == [10.0, -10.0, 0.0]
 
 
@@ -323,20 +307,18 @@ def test_a_cast_bundle_is_derived_exactly_as_the_worker_selects_it(site) -> None
     empty = select_bundle(site.settings, "ltx").bundle_id
     add_lora(site, "anna")
     add_lora(site, "wren", strength=0.6)
-    add_lora(site, "ref", {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}, kind="reference-adapter")
-    for hold in (False, True):
-        base = select_bundle(site.settings, "ltx", reference_adapter=hold)
-        assert (base.bundle_id == empty) is (not hold)
-        assert cast_subsets(base) == [("anna",), ("wren",), ("anna", "wren")]
-        ids = {base.bundle_id}
-        for key in cast_subsets(base):
-            derived = with_cast(base, key)
-            again = select_bundle(site.settings, "ltx", reference_adapter=hold, cast_loras=list(reversed(key)))
-            assert derived.bundle_id == again.bundle_id and derived.loras == again.loras
-            assert [x.id for x in derived.loras] == [*(["ref"] if hold else []), *key]
-            ids.add(derived.bundle_id)
-        assert len(ids) == 4  # each cast its own bundle
-        assert with_cast(base, ()) is base
+    base = select_bundle(site.settings, "ltx")
+    assert base.bundle_id == empty
+    assert cast_subsets(base) == [("anna",), ("wren",), ("anna", "wren")]
+    ids = {base.bundle_id}
+    for key in cast_subsets(base):
+        derived = with_cast(base, key)
+        again = select_bundle(site.settings, "ltx", cast_loras=list(reversed(key)))
+        assert derived.bundle_id == again.bundle_id and derived.loras == again.loras
+        assert [x.id for x in derived.loras] == list(key)
+        ids.add(derived.bundle_id)
+    assert len(ids) == 4  # each cast its own bundle
+    assert with_cast(base, ()) is base
 
 
 def test_a_cast_bundle_names_only_loaded_identity_loras(site) -> None:

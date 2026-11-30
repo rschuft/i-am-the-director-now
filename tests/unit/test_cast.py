@@ -8,14 +8,12 @@ a fake detector and a canned captioner.
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import io
 import json
 import sqlite3
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,8 +23,8 @@ import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import triggers
 from i_am_the_director_now.cast.library import CastLibrary, CastRejected
-from i_am_the_director_now.application.runtime import SceneRuntime, _with_verified_views, start_cast
-from i_am_the_director_now.domain.types import LEGACY_CARD_VIEW, IdentityLora, ReferenceImage, ReferenceView
+from i_am_the_director_now.application.runtime import SceneRuntime, start_cast
+from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage, ReferenceView
 from i_am_the_director_now.models.face_detector import YUNET, DetectorUnavailable, verified_model
 from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
@@ -666,7 +664,7 @@ def test_a_new_scene_starts_with_cast_actors(tmp_path) -> None:
         assert unknown.status_code == 422 and "no such actor" in unknown.json()["detail"]
 
 
-def test_views_reach_the_slot_and_are_verified_at_each_render(tmp_path) -> None:
+def test_views_reach_the_slot_and_its_record(tmp_path) -> None:
     face, full = tmp_path / "face.png", tmp_path / "full.png"
     Image.new("RGB", (768, 448), (200, 10, 10)).save(face)
     Image.new("RGB", (448, 768), (10, 200, 10)).save(full)
@@ -674,16 +672,10 @@ def test_views_reach_the_slot_and_are_verified_at_each_render(tmp_path) -> None:
     image = ReferenceImage("upload_00000000000000aa", "subject", "Anna", str(face), sha(face), 768, 448,
                            actor_id="actor_00000000000000aa",
                            views=(ReferenceView("face", str(face), sha(face)), ReferenceView("full", str(full), sha(full))))  # fmt: skip
-    slots = refs.msr_slots([(SimpleNamespace(path=str(face)), image)], None)
+    slots = refs.record_for((image,), "C:\\m\\u.png", "u" * 64, None)["slots"]
     assert [v["kind"] for v in slots[0]["views"]] == ["face", "full"]
-    assert _with_verified_views(image) == image
-    # W37: an earlier build's accepted reference card (view kind "sheet") is never used: no views.
-    card = dataclasses.replace(image, views=(ReferenceView(LEGACY_CARD_VIEW, str(face), sha(face)),))
-    assert _with_verified_views(card).views == ()
-    full.write_bytes(b"changed")  # a re-cropped or deleted view is left out; one view alone is no view set
-    assert _with_verified_views(image).views == ()
     plain = ReferenceImage("upload_00000000000000bb", "subject", "Ben", str(face), sha(face), 768, 448)
-    assert "views" not in refs.msr_slots([(SimpleNamespace(path=str(face)), plain)], None)[0]
+    assert "views" not in refs.record_for((plain,), "C:\\m\\u.png", "u" * 64, None)["slots"][0]
     assert "actor_id" not in plain.to_json() and "views" not in plain.to_json()
     with pytest.raises(refs.ReferenceRejected, match="cannot be the background"):
         refs.check_set([ReferenceImage(image.ref_id, "background", "Anna", image.path, image.sha256, 1, 1,

@@ -3,7 +3,7 @@
 import { type PreparedUpload, prepareUpload, uploadLimits, type UploadLimits, type UploadUse } from "./uploadSizing";
 import { call } from "./apiCore";
 import type { QueueView } from "./apiScene";
-import type { GpuView, IdentityHold, ToneHold } from "./apiSettings";
+import type { GpuView, ToneHold } from "./apiSettings";
 import type { ModelsOfferLike } from "./downloadRules";
 import type { KeyframesView, RevisionKeyframe } from "./apiKeyframes";
 
@@ -197,7 +197,6 @@ export interface RevisionReferences {
     sha256: string;
     description_sha256: string | null;
     lora?: LoraBinding; // the bound identity LoRA; absent: unbound
-    from_start?: boolean; // W27: a face of the starting image (its picture is that image)
   }[];
   unavailable?: { ref_id: string; role: string; label: string; sha256: string; status: string; reason: string; lora_id?: string }[];
   triggers?: { mode: "director" | "direct"; inserted: { ref_id: string; lora: string; trigger: string }[] };
@@ -236,8 +235,6 @@ export interface ReferenceSlotView {
   actor_id?: string | null; // filled from this cast actor
   views?: string[]; // the actor's view kinds (its crops' angles)
   person?: ReferencePersonView; // the person the picture is for, and Face & hair
-  from_start?: boolean; // W27: made from a face of the starting image when the scene started
-  from_start_note?: string; // "From the starting image"
 }
 
 export interface PictureBox {
@@ -257,7 +254,7 @@ export interface ReferencePersonView {
   detected: boolean; // the face detector looked at it
   hint: string | null; // what to do ("Several people: pick the one this is for")
   face_only: boolean;
-  uses: "picture" | "person" | "face"; // what the director and identity hold see
+  uses: "picture" | "person" | "face"; // what the slot uses (the face crop with Face & hair)
 }
 
 export interface ReferencesView {
@@ -265,9 +262,7 @@ export interface ReferencesView {
   implicit: boolean; // no usable reference: the starting image is reference 1
   implicit_label: string;
   editable: boolean;
-  attached: boolean; // identity hold conditions the next segment on them
-  status: string; // the plain status line (identity hold's state)
-  identity_hold?: IdentityHold;
+  status: string; // the plain status line
   applies_to: string;
   loras?: LoraOption[]; // the loaded identity LoRAs a subject can be bound to
   lora_note?: string;

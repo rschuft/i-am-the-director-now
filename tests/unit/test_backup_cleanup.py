@@ -52,9 +52,9 @@ def _settings(tmp_path: Path) -> Settings:
 
 def _launch(settings: Settings, monkeypatch) -> object:
     """The app's launch as ``test_startup_launch`` runs it: the real ``start_scene_runtime``, the models stood in."""
-    gpu = SimpleNamespace(bundle_id=GPU, loras=(), cast_loras=(), reference_adapter=None, reference_sheet=None)
+    gpu = SimpleNamespace(bundle_id=GPU, loras=(), cast_loras=(), reference_sheet=None)
     monkeypatch.setattr(runtime_startup, "launch_video_selection", lambda *a, **k: gpu)
-    monkeypatch.setattr(runtime_startup, "identity_hold_options", lambda *a, **k: runtime_startup.no_hold_options())
+    monkeypatch.setattr(runtime_startup, "bundle_options", lambda *a, **k: runtime_startup.no_bundle_options())
     monkeypatch.setattr(runtime_startup, "identity_loras_of", lambda selection: ())
     monkeypatch.setattr(runtime_startup, "record_lora_detections", lambda store, selection: None)
     monkeypatch.setattr(runtime_startup, "model_report", lambda *a, **k: {"gpu": {"bundle_id": GPU}})

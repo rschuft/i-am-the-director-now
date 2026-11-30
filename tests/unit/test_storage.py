@@ -63,8 +63,8 @@ def site(tmp_path: Path):  # noqa: ANN201
     put(p.previews / "start_0123456789abcdef" / "image.png", 80)
     put(p.keyframes / "e0001-r000002-action" / "keyframe.png", 100)  # W41: a segment's end keyframe
     put(p.keyframes / "drafts" / "k_0123456789ab" / "keyframe.png", 10)
-    put(p.sheets / "k1.png", 90)
-    put(p.sheets / "k2.png", 90)
+    put(p.remux / "k1.fmp4", 90)  # stream files being written (W49: the face sheets went with identity hold)
+    put(p.remux / "k2.fmp4", 90)
     put(p.logs / "app.log", 15)
     put(p.data / "state.sqlite3", 25)
     put(p.data / "state.sqlite3.v22-20261127T101500123456Z.bak", 40)  # a backup taken before a migration
@@ -175,15 +175,15 @@ def test_retired_versions_go_but_never_a_bound_one_or_one_this_app_did_not_make(
     assert busy["removed"] == 0 and busy["blocked"]
 
 
-def test_previews_and_caches_are_cleared_unless_in_use(site) -> None:
+def test_previews_are_cleared_unless_in_use(site) -> None:
     p, ctx, cleared = site
-    making = Context(**{**ctx.__dict__, "preview_job_running": True, "rendering": True})
+    making = Context(**{**ctx.__dict__, "preview_job_running": True})
     held = storage.plan(PREVIEWS_CACHES, p, making).to_json()
-    assert held["items"] == [] and {k["label"] for k in held["kept"]} == {"Starting-image previews", "Face-sheet cache"}
+    assert held["items"] == [] and {k["label"] for k in held["kept"]} == {"Starting-image previews"}
     report = storage.run(PREVIEWS_CACHES, p, ctx)
-    assert [i["label"] for i in report["items"]] == ["Starting-image previews (1)", "Face-sheet cache (2 sheets)"]
-    assert report["freed"] == 80 + 180 and cleared == [True]  # the runner forgets its preview
-    assert not any(p.previews.iterdir()) and not any(p.sheets.iterdir())
+    assert [i["label"] for i in report["items"]] == ["Starting-image previews (1)"]
+    assert report["freed"] == 80 and cleared == [True]  # the runner forgets its preview
+    assert not any(p.previews.iterdir()) and len(list(p.remux.iterdir())) == 2  # stream files go at a start
 
 
 def test_no_cleanup_touches_a_scene_the_cast_the_logs_or_the_database(site) -> None:

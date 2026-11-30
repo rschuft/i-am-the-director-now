@@ -34,7 +34,6 @@ import {
   type DeleteReport,
   type DeleteTarget,
   type DraftReference,
-  type IdentityHold,
   type KeyframesView,
   type KeyframeView,
   type QueueClearReason,
@@ -415,7 +414,6 @@ export function App() {
           place={settingsPlace}
           onClose={closeSettings}
           onToneHold={() => dispatch({ type: "resync" })}
-          onIdentityHold={() => dispatch({ type: "resync" })}
           onCleaned={onCleaned}
         />
       )}
@@ -506,8 +504,6 @@ export function App() {
             showDirector={seedShowsDirector(barShown)}
             onCancel={hasScene ? () => setSeedOpen(false) : null}
             onStarted={started}
-            hold={snapshot?.references?.identity_hold ?? null}
-            onHoldChanged={() => dispatch({ type: "resync" })}
             keyframes={snapshot?.keyframes ?? null}
             refreshKey={storyboardRefreshKey(snapshot)}
           />
@@ -1152,8 +1148,6 @@ interface SeedPanelProps {
   showDirector: boolean; // W6: only while the direction bar (which has the switch) is not shown
   onCancel: (() => void) | null;
   onStarted: (accepted: Started) => void;
-  hold: IdentityHold | null; // identity hold (its switch sits with the new scene's references)
-  onHoldChanged: () => void;
   keyframes: KeyframesView | null; // W41: what the end keyframe's menu can do now
   refreshKey: string; // W42: the new scene's storyboard reads again when the scene changes
 }
@@ -1166,8 +1160,6 @@ function SeedPanel({
   showDirector,
   onCancel,
   onStarted,
-  hold: identityHold,
-  onHoldChanged,
   keyframes: keyframesView,
   refreshKey,
 }: SeedPanelProps) {
@@ -1369,7 +1361,7 @@ function SeedPanel({
       />
       </>
       )}
-      <DraftReferences drafts={drafts} onChange={setDrafts} hold={identityHold} onHoldChanged={onHoldChanged} />
+      <DraftReferences drafts={drafts} onChange={setDrafts} />
       <DraftActors chosen={cast} drafts={drafts} onChange={setCast} faceOnly={castFaceOnly} onFaceOnly={setCastFaceOnly} />
       {boardOpen && (
         <StoryboardPanel

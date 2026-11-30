@@ -87,9 +87,9 @@ def test_the_launch_starts_no_gpu_worker_even_with_the_video_model_there(tmp_pat
     clone = tmp_path / "clone"
     shutil.copytree(REPO / "config", clone / "config")
     settings = Settings(repo_root=clone, port=8799, state_root=tmp_path / "state")
-    gpu = SimpleNamespace(bundle_id=GPU, loras=(), cast_loras=(), reference_adapter=None, reference_sheet=None)
+    gpu = SimpleNamespace(bundle_id=GPU, loras=(), cast_loras=(), reference_sheet=None)
     monkeypatch.setattr(runtime_startup, "launch_video_selection", lambda *a, **k: gpu)
-    monkeypatch.setattr(runtime_startup, "identity_hold_options", lambda *a, **k: runtime_startup.no_hold_options())
+    monkeypatch.setattr(runtime_startup, "bundle_options", lambda *a, **k: runtime_startup.no_bundle_options())
     monkeypatch.setattr(runtime_startup, "identity_loras_of", lambda selection: ())
     monkeypatch.setattr(runtime_startup, "record_lora_detections", lambda store, selection: None)
     monkeypatch.setattr(runtime_startup, "model_report", lambda *a, **k: {"gpu": {"bundle_id": GPU}})

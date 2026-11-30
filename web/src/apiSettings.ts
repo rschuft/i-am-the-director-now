@@ -94,21 +94,6 @@ export interface PromptSetting {
   required: string[];
 }
 
-/** Identity hold: the references condition renders through the MSR reference adapter (on or off). */
-export interface IdentityHold {
-  enabled: boolean; // the preference
-  available: boolean; // a usable reference adapter is loaded
-  active: boolean; // enabled and available
-  default?: boolean;
-  adapter?: { id: string; sha256: string; method: string } | null;
-  note?: string; // which adapter is loaded, or the plain reason there is none
-  status: string;
-  applies_to?: string;
-  bundles?: { off: string; on: string; current: string } | null;
-  reload_s?: number;
-  reload_note?: string; // switching reloads the video model before the next segment
-}
-
 /** Hold opening look: each segment's overall brightness and colour held to the scene's look. */
 export interface ToneHold {
   enabled: boolean; // the preference
@@ -123,7 +108,6 @@ export interface SettingsView {
   prompts: PromptSetting[];
   size: { next: Size; scene: Size | null; choices: Profile[]; applies_to: string };
   prompts_apply_to: string;
-  identity_hold?: IdentityHold;
   tone_hold?: ToneHold | null;
   split?: SplitSetting | null;
   segment_length?: SegmentLengthSetting | null;
@@ -173,14 +157,6 @@ export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> 
   return call<{ tone_hold: ToneHold }>("/api/settings/tone-hold", {
     method: "PUT",
     body: JSON.stringify({ enabled }),
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-export function putIdentityHold(enabled: boolean, download: boolean | null = null): Promise<{ identity_hold: IdentityHold }> {
-  return call<{ identity_hold: IdentityHold }>("/api/settings/identity-hold", {
-    method: "PUT",
-    body: JSON.stringify({ enabled, ...(download === null ? {} : { download }) }),
     headers: { "Content-Type": "application/json" },
   });
 }

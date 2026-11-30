@@ -10,8 +10,8 @@ export const FACE_HAIR = "Face & hair";
 
 /** The Face & hair switch's help (its title): what it does, in plain words. */
 export const FACE_ONLY_HELP =
-  "Face & hair: the director describes only this person's face, hair, age and build, and identity hold uses only the " +
-  "face and hair. Their clothes come from the scene or from your words. Without a face found in the picture, the " +
+  "Face & hair: the director describes only this person's face, hair, age and build. Their clothes come from the " +
+  "scene or from your words. Without a face found in the picture, the " +
   "whole picture is used.";
 
 /** Whether a subject's Face & hair switch is on with no face crop to use (no face found, no face detector, or a box

@@ -117,7 +117,6 @@ SEED_PROMPT_PROVENANCE = "user_requested"
 _TERMINAL = tuple(str(p) for p in TERMINAL_PHASES)
 # The note of a media asset the user deleted (its row is ``retiring`` until the reclaimer removed it).
 _LIVE_ASSET_STATES = ("active", "published", "orphan")
-_SHEET_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHUNK = 500  # SQL variables per statement
 # W28: the tables that hold the scenes' history (Delete history empties them) and the cast's records (Delete all
@@ -575,8 +574,6 @@ class SqliteSceneStore:
             item["person"] = self._person_json(ref.person)
         if ref.face_only:
             item["face_only"] = True
-        if ref.from_start:
-            item["from_start"] = True
         return item
 
     def _image_from(self, item: Mapping[str, Any]) -> ReferenceImage:
@@ -585,8 +582,7 @@ class SqliteSceneStore:
         return ReferenceImage(item["ref_id"], item["role"], item["label"], str(self.roots.path(item["ref"])),
                               item["sha256"], int(item["width"]), int(item["height"]), lora_id=item.get("lora_id"),
                               actor_id=item.get("actor_id"), views=views, person=self._person_from(item.get("person")),
-                              face_only=bool(item.get("face_only")),
-                              from_start=bool(item.get("from_start")))  # fmt: skip
+                              face_only=bool(item.get("face_only")))  # fmt: skip
 
     # A subject's faces, pick and crops (paths relative to the roots), as the live set, the queue and each revision's
     # reference set keep them.
@@ -599,8 +595,6 @@ class SqliteSceneStore:
         out = {"faces": [[round(v, 1) for v in f] for f in person.faces], "detector": person.detector,
                "note": person.note, "face": person.face, "origin": person.origin, "person": crop(person.person),
                "head": crop(person.head)}  # fmt: skip
-        if person.view_heads:  # W34: an actor's further head views (absent before: read as none)
-            out["view_heads"] = [crop(c) for c in person.view_heads]
         return out
 
     def _person_from(self, data: Any) -> ReferencePerson | None:
@@ -616,9 +610,8 @@ class SqliteSceneStore:
 
         faces = tuple((float(f[0]), float(f[1]), float(f[2]), float(f[3])) for f in data.get("faces") or ())
         face = data.get("face")
-        view_heads = tuple(c for c in (crop(v) for v in data.get("view_heads") or ()) if c is not None)
         return ReferencePerson(faces, data.get("detector"), data.get("note"), None if face is None else int(face),
-                               data.get("origin"), crop(data.get("person")), crop(data.get("head")), view_heads)  # fmt: skip
+                               data.get("origin"), crop(data.get("person")), crop(data.get("head")))  # fmt: skip
 
     def reference_set(self, revision: int) -> tuple[ReferenceImage, ...] | None:
         """The reference set a revision was made with (``scenes.reference_set_json``); None when none
@@ -688,12 +681,9 @@ class SqliteSceneStore:
             views = None if not ref.views else _json(
                 [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views])  # fmt: skip
             person = None
-            if ref.person is not None or ref.face_only or ref.from_start:
-                person = {"person": None if ref.person is None else self._person_json(ref.person),
-                          "face_only": ref.face_only}  # fmt: skip
-                if ref.from_start:  # W27: its picture is the scene's starting image (the epoch's own upload asset)
-                    person["from_start"] = True
-                person = _json(person)
+            if ref.person is not None or ref.face_only:
+                person = _json({"person": None if ref.person is None else self._person_json(ref.person),
+                                "face_only": ref.face_only})  # fmt: skip
             db.execute(
                 "INSERT INTO scene_references (epoch, slot, ref_id, role, label, upload_ref, sha256, width, height,"
                 " updated_at, lora_id, actor_id, views_json, person_json)"
@@ -701,7 +691,7 @@ class SqliteSceneStore:
                 (epoch, slot, ref.ref_id, ref.role, ref.label, upload_ref, ref.sha256, ref.width, ref.height, now,
                  ref.lora_id, ref.actor_id, views, person),
             )  # fmt: skip
-            uploads = [] if ref.from_start else [(ref.ref_id, upload_ref, "scene reference image")]
+            uploads = [(ref.ref_id, upload_ref, "scene reference image")]
             uploads += [(c.ref_id, self.roots.ref(c.path), "scene reference crop")
                         for c in (ref.person.crops() if ref.person is not None else ())]  # fmt: skip
             for ref_id, ref_path, note in uploads:
@@ -990,7 +980,7 @@ class SqliteSceneStore:
 
     def plan_scenes(self, epochs: Sequence[int], kind: str = DELETE_SCENE) -> Deletion:
         """Everything of the scenes ``epochs``: sessions, records, takes, contexts, reference links, media, the cached
-        descriptions and composed sheets nothing else uses. Raises KeyError for an unknown scene."""
+        descriptions nothing else uses. Raises KeyError for an unknown scene."""
         wanted = tuple(sorted({int(e) for e in epochs}))
         known = {row["epoch"] for row in self._query("SELECT epoch FROM sessions")}
         unknown = [e for e in wanted if e not in known]
@@ -1003,9 +993,9 @@ class SqliteSceneStore:
         assets = [row["id"] for row in self.assets() if row["epoch"] in scope and row["kind"] in ("bundle", "upload")
                   and row["state"] in _LIVE_ASSET_STATES]  # fmt: skip
         gone = {r.revision for r in records}
-        sheet_keys, shas = self._unshared(gone, scope)
+        shas = self._unshared_descriptions(scope)
         return self._plan(kind, None if kind == DELETE_ALL else wanted[0], records, gone, contexts, assets,
-                          epochs=wanted, sheet_keys=sheet_keys, description_shas=shas)  # fmt: skip
+                          epochs=wanted, description_shas=shas)  # fmt: skip
 
     def plan_segment(self, epoch: int, slot: int) -> Deletion:
         """Segment ``slot`` of scene ``epoch`` and everything after it in the scene: every record whose slot is that
@@ -1021,9 +1011,8 @@ class SqliteSceneStore:
         contexts = tuple(row["context_revision"] for row in self._query(
             "SELECT context_revision, anchor_revision FROM contexts WHERE epoch = ?", (epoch,))
             if row["anchor_revision"] in gone)  # fmt: skip
-        sheet_keys, _ = self._unshared(gone, set())
         return self._plan(DELETE_SEGMENT, epoch, doomed, gone, contexts, self._bundle_assets(doomed),
-                          slots=tuple(sorted({r.slot_id for r in doomed})), target=slot, sheet_keys=sheet_keys)  # fmt: skip
+                          slots=tuple(sorted({r.slot_id for r in doomed})), target=slot)  # fmt: skip
 
     def plan_revision(self, revision: int) -> Deletion:
         """One history entry (no published media: ``entry``) or one published take (``take``). The rules about what may
@@ -1037,9 +1026,8 @@ class SqliteSceneStore:
         contexts = tuple(row["context_revision"] for row in self._query(
             "SELECT context_revision FROM contexts WHERE epoch = ? AND anchor_revision = ?", (record.epoch, revision))
             if row["context_revision"] != newest)  # fmt: skip
-        sheet_keys, _ = self._unshared({revision}, set())
         return self._plan(DELETE_TAKE if published else DELETE_ENTRY, record.epoch, [record], {revision}, contexts,
-                          self._bundle_assets([record]), target=revision, sheet_keys=sheet_keys)  # fmt: skip
+                          self._bundle_assets([record]), target=revision)  # fmt: skip
 
     def segment_slots(self, epoch: int) -> list[int]:
         """The scene's slots in order whose active take is published (its starting image's included)."""
@@ -1072,30 +1060,19 @@ class SqliteSceneStore:
                         assets=tuple(sorted(set(assets))), segments=segments, takes=takes, entries=entries,
                         bundle_ids=tuple(b for _, b in sorted(bundles)), **fields)  # fmt: skip
 
-    def _unshared(self, gone: set[int], epochs: set[int]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The composed reference sheets (cache keys) only the ``gone`` revisions used, and, for whole scenes, the
-        reference images (SHA-256 with a cached description) only those scenes used."""
-        gone_keys: set[str] = set()
-        kept_keys: set[str] = set()
+    def _unshared_descriptions(self, epochs: set[int]) -> tuple[str, ...]:
+        """The reference images (SHA-256 with a cached description) only the scenes ``epochs`` used. (W49: the
+        composed reference and face sheets, and their cleanup here, went with identity hold.)"""
         gone_shas: set[str] = set()
         kept_shas: set[str] = set()
-        for row in self._query("SELECT revision, epoch, recipe_json, references_json FROM scenes"):
-            mine = row["revision"] in gone
-            for sheet in _walk(_loads(row["recipe_json"]), "sheet"):
-                key = sheet.get("key") if isinstance(sheet, dict) else None
-                if isinstance(key, str) and _SHEET_KEY_RE.match(key):
-                    (gone_keys if mine else kept_keys).add(key)
-            if epochs:
-                found = {v for v in _walk(_loads(row["references_json"]), "sha256") if isinstance(v, str)}
-                (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
-        shas: set[str] = set()
-        if epochs:
-            for row in self._query("SELECT epoch, sha256, person_json FROM scene_references"):
-                found = {row["sha256"], *(v for v in _walk(_loads(row["person_json"]), "sha256") if isinstance(v, str))}
-                (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
-            cached = {row["sha256"] for row in self._query("SELECT DISTINCT sha256 FROM reference_descriptions")}
-            shas = {s for s in gone_shas - kept_shas if _SHA_RE.match(s)} & cached
-        return tuple(sorted(gone_keys - kept_keys)), tuple(sorted(shas))
+        for row in self._query("SELECT epoch, references_json FROM scenes"):
+            found = {v for v in _walk(_loads(row["references_json"]), "sha256") if isinstance(v, str)}
+            (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
+        for row in self._query("SELECT epoch, sha256, person_json FROM scene_references"):
+            found = {row["sha256"], *(v for v in _walk(_loads(row["person_json"]), "sha256") if isinstance(v, str))}
+            (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
+        cached = {row["sha256"] for row in self._query("SELECT DISTINCT sha256 FROM reference_descriptions")}
+        return tuple(sorted({s for s in gone_shas - kept_shas if _SHA_RE.match(s)} & cached))
 
     def _apply_deletion(self, db: sqlite3.Connection, d: Deletion, now: str) -> None:
         """Remove what ``d`` names (inside :meth:`save_step`'s transaction; children before their parents)."""
@@ -1178,10 +1155,9 @@ class SqliteSceneStore:
         if not isinstance(data, Mapping):
             return {}
         try:
-            return {"person": self._person_from(data.get("person")), "face_only": bool(data.get("face_only")),
-                    "from_start": bool(data.get("from_start"))}  # fmt: skip
+            return {"person": self._person_from(data.get("person")), "face_only": bool(data.get("face_only"))}
         except (KeyError, TypeError, ValueError, IndexError):
-            return {"face_only": bool(data.get("face_only")), "from_start": bool(data.get("from_start"))}
+            return {"face_only": bool(data.get("face_only"))}
 
     def _views(self, raw: str | None) -> tuple[ReferenceView, ...]:
         """An actor reference's views as stored; a view whose cast folder is unknown here is left out."""

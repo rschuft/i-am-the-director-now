@@ -31,7 +31,6 @@ from i_am_the_director_now.server.views import (
     _segments,
     active_takes,
     gpu_view,
-    identity_hold_view,
     identity_loras,
     queue_view,
     references_view,
@@ -227,7 +226,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "mode": None if snap.mode is None else str(snap.mode),
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
-                "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
+                "references": references_view(snap, lib, identity_loras(rt)),
                 "tone_hold": tone_hold_view(rt),  # the direction hint (director off) reads it
                 "split": split_view(rt),  # whether directions are split into parts
                 "queued_revisions": list(snap.queued_revisions),  # every waiting revision behind

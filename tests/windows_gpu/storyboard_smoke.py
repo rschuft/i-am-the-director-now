@@ -19,8 +19,8 @@ prediction), the director on, 768x448.
   2. an image-model edit of beat 1's keyframe (the default source);
   3. a frame picked from a video-model preview made from beat 2's keyframe (approximate: image-to-video);
   then Render all. The beats' states are sampled while the app renders them (the cards' states).
-``hold``: identity hold on (the reference adapter, MSR) with the starting picture's Wren as the Subject reference with
-  Face & hair, one beat (the opening) with an image-model keyframe, Render all.
+``hold``: the starting picture's Wren as the Subject reference with Face & hair, one beat (the opening) with an
+  image-model keyframe, Render all (W42 ran it with identity hold on; W49 removed identity hold).
 
 Per step: wall times, the request's last item (the keyframe's guide), the device-memory peak (``nvidia-smi -lms 250``;
 less than 1.5 GiB free ends the run, exit 98). Writes ``<out>/run.json``, the published actions, the start frame and
@@ -167,7 +167,6 @@ def main() -> int:
                "width": request.width, "height": request.height,
                "conditioning": [c.to_json() for c in request.conditioning],
                "end_guide": None if guide is None else guide.to_json(),
-               "reference_adapter": None if request.reference_adapter is None else request.reference_adapter.id,
                "references": [getattr(r, "to_json", lambda r=r: str(r))() for r in (request.references or ())],
                "timings": done.timings, "peak_vram_bytes": done.peak_vram_bytes,
                "peak_vram_reserved_bytes": done.peak_vram_reserved_bytes, "host_rss_bytes": done.host_rss_bytes,
@@ -257,15 +256,10 @@ def main() -> int:
         return records
 
     try:
-        result["identity_hold"] = runtime.identity_hold_view()
         result["split"] = runtime.set_split_directions(False)
         result["segment_length"] = runtime.set_segment_length(longest_s=LONGEST_S, predict=False)
         for key in LORAS_OFF:
             runtime.set_model_pick(key, "off")
-        if args.phase == "hold":
-            result["identity_hold"] = runtime.set_identity_hold(True)
-        elif result["identity_hold"].get("enabled"):
-            runtime.set_identity_hold(False)
         result["models_in_use"] = runtime.models_in_use()
         result["model_picks"] = runtime.model_picks()
 

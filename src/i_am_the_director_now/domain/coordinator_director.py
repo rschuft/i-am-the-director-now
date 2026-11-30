@@ -30,8 +30,8 @@ from i_am_the_director_now.domain.types import (
 
 
 def _described(rec: _Revision) -> tuple:
-    """The references the director describes for ``rec`` (W17: a Face only subject as the whole person, identity hold
-    keeping its face crop: ``refs.described``); the same images as the renders use otherwise."""
+    """The references the director describes for ``rec`` (W17: a Face only subject as the whole person, not its face
+    crop alone: ``refs.described``); the same images as the renders use otherwise."""
     return refs.described(rec.ref_set) if rec.ref_set else rec.ref_images
 
 

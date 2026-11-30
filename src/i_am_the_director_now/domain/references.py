@@ -27,18 +27,11 @@ with none left, the default applies again.
 the set as a user-supplied change (:func:`record_for`). A requested appearance change never edits or
 drops a reference.
 
-**Identity hold**. With the Settings switch on and a usable MSR reference adapter loaded
-(``models/reference_adapter.py``), every new segment's render is conditioned on the revision's references
-through the adapter (:func:`msr_slots`, :func:`reference_prompt`): exactly the user's usable set, or, with
-none, the starting image as reference 1. Off, or with no adapter, references feed the scene's appearance
-description only and the worker request carries them in its optional ``references`` key, which the worker
-ignores. :func:`identity_hold_status` is the panel's plain status line.
-
-**One mechanism**. Identity hold runs through the Licon MSR adapter above (:data:`MECHANISM_MSR`);
-:func:`recipe_record` records that it ran (``reference_mode``). Post-S13 W37 removed the second mechanism, Lightricks'
-IC-LoRA Ingredients (I7: the references composed into one reference sheet): a revision that recorded
-``reference_mode: ingredients`` still reads as it was; the Owner's stored choice of mechanism is gone (migration 24),
-so a choice of Ingredients means MSR from then on.
+**What references do**. They feed the scene's appearance description (the director describes each one), and the
+worker request carries them in its optional ``references`` key, which the worker ignores. Identity hold, which
+conditioned renders on them through a reference adapter, was removed: Ingredients in post-S13 W37, the MSR reference
+adapter in W49 (the Owner: "Remove both. Let's keep the usage of this app straight forward."). A revision of an
+earlier build that recorded ``reference_mode: msr`` or ``ingredients`` reads as stored.
 
 **Identity LoRA binding**. A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
@@ -54,8 +47,7 @@ make its LoRA fused: that LoRA is fused into every render only when no actor has
 
 **Actors**. A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
 the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's
-crops by view kind (:func:`msr_slots` carries them as the slot's ``views``; W34's face sheet takes their heads). An
-actor appears at most once in a set and is always a subject. A revision's record keeps each such slot's actor and
+crops by view kind. An actor appears at most once in a set and is always a subject. A revision's record keeps each such slot's actor and
 view fingerprints (:func:`record_for`); without actors the record is exactly what it was before.
 
 **Person** (the Owner's request of 2026-11-27: "pick a face from multiple people"). When a subject's picture is added,
@@ -64,15 +56,16 @@ face: it is chosen at once; several: the Owner clicks the person the picture is 
 is used, as before, with the hint :data:`PICK_HINT` (it never blocks a direction); none (or no detector): the Owner can
 draw a box. The chosen face gives the Cast's *full body* proposal (``cast/geometry.choose_box``, the box kept clear of
 the other faces); a drawn box follows the Cast's rules for a drawn box. The **person crop** cut from it (a managed
-upload of its own) is what the director describes and identity hold uses (:func:`as_used`): they see only that person.
+upload of its own) is what the director describes (:func:`as_used`, :func:`as_described`): it sees only that person.
 A cast actor's slot is already the actor's crop: it gets no person crop, only the actor's face (for Face only). A
 pick or a new box is a reference-set change: it applies from the next segment.
 
 **Face only** (the Owner's request of 2026-11-27: "just preserving the face ... if I don't want the outfits to bleed
 into the scene"). A subject's switch, off by default. On, the director describes only the person's face, hair, age,
 build and glasses (a request of its own, ``director.FACE_ONLY_ROLE``, and the code rule ``steering/clothing.py`` that
-strips any clothing it still writes), and identity hold uses the **face crop**: the chosen face widened to hold the
-hair (``cast/geometry.face_and_hair``), without the actor's other views (they show the outfit). The switch and the
+strips any clothing it still writes), and the slot's image as used (:func:`as_used`: the set's fingerprint, the render
+request's ``references``, a keyframe preview's director call) is the **face crop**: the chosen face widened to hold
+the hair (``cast/geometry.face_and_hair``), without the actor's other views (they show the outfit). The switch and the
 pick are kept with the set, so each revision records them (:func:`record_for`: ``person``, ``face_only``,
 ``used_sha256``); without them the record is exactly what it was before.
 
@@ -81,30 +74,12 @@ the page names the switch "Face & hair" (:data:`FACE_HAIR`; the field, the API k
 ``face_only``, so old records and saved scenes read as before). A subject can be added with it on (a reference image or
 a cast actor added during a scene, and each reference and actor a new scene starts with): the same as switching it on
 right after adding, with the same set, crops and records. A picture with no face found keeps the switch on: the
-director still describes only the face and hair (its own request and the clothing rule), while identity hold, with no
-face crop to use, uses the person's box or the whole picture; the reference card and the panel's summary say so.
+director still describes only the face and hair (its own request and the clothing rule); the reference card and the
+panel's summary say so.
 
-**Faces of the starting image** (W27, the Owner's decision of 2026-11-28: "should we preserve the faces from the same
-image to keep the face stable?" - yes). When a scene starts with identity hold on (and usable) and the user supplied no
-references, each face the face detector finds in the starting image (at or above its acceptance threshold, at most
-:data:`MAX_SUBJECTS`, the most confident first: :func:`starting_faces`) becomes a subject reference of its own, Face
-only on, its face the detector's box, in left-to-right order and named like any blank label (``Person 1``, ...). Its
-picture is the starting image itself (``ReferenceImage.from_start``: no file of its own; its person and face crops are
-cut like any pick's). They are ordinary references of the scene's set from then on: removed, given another box or
-switched like any other, from the next segment; the default is applied only when a scene starts, so a set the user
-emptied stays empty. No face, no detector, or identity hold off: the starting image is reference 1, exactly as before.
-Each revision records such a slot (``from_start``), and identity hold's recipe names it (:data:`SOURCE_START_FACE`)
-with the face box and the crop it held (:func:`msr_slots`).
-
-**Face & hair under the reference adapter** (W34, the Owner: "they appear as a giant zoomed in head instead of the
-scene that started the segment"). The adapter was trained on landscape character sheets (a face panel about half the
-frame height on a light background, one sheet per slot); the tight face crop alone, fitted to the frame, filled it and
-the renders copied that framing. So for MSR every person held by Face & hair gets ONE slot whose image is a face sheet
-(:func:`msr_face_slots`, composed by ``media/reference_sheet.py``): the face crops of the person's photos (and an
-actor's further head views, ``ReferencePerson.view_heads``) side by side on white at the render's size, the head
-about half its height; the prompt names the role (``Image 1: Anna's face and hair.``, :func:`reference_prompt`).
-The director's description (:func:`as_described`) and the revision's reference record are
-unchanged; the recipe's slot records the sheet (``used_sha256``, ``face_sheet``).
+W49 removed with identity hold what only it used: the faces of the starting image made into references when a scene
+started with identity hold on (W27) and the face sheets of a Face & hair person (W34, with an actor's further head
+views).
 """
 
 from __future__ import annotations
@@ -115,7 +90,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from i_am_the_director_now.domain.types import IdentityLora, ReferenceCrop, ReferenceImage, ReferencePerson
+from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage, ReferencePerson
 from i_am_the_director_now.steering.scene_context import reference_key, reference_set_sha256
 
 MAX_REFERENCES = 5
@@ -135,18 +110,8 @@ LABEL_HELP = ("Optional: the name you'll use for this person in your directions;
               "of them.")  # fmt: skip
 SOURCE_USER = "user"
 SOURCE_IMPLICIT = "implicit"
-SOURCE_START_FACE = "starting_image_face"  # W27: an identity-hold slot made from a face of the starting image
-FROM_START_NOTE = "From the starting image"  # W27: what the reference card says of such a reference
 CHANGE_USER = "user_supplied"
-ADAPTER_NONE = "none"
-USE_NOTE = "Used for the scene description; identity hold needs the reference adapter"
-# Identity hold's default when the user never chose: ON only if the I5 measurement passed.
-# It did not (identity/ageing thresholds and the seam gate failed; docs/build-provenance.md "Identity hold
-#"), so the switch ships OFF.
-IDENTITY_HOLD_DEFAULT = False
-IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
-MECHANISM_MSR = "msr"  # identity hold's one mechanism: the identity-hold bundle's key and the record's mode
-PROMPT_CONVENTION = "msr-image-slots-v1"
+USE_NOTE = "Used for the scene description."
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
 CHANGES = ("add", "label", "replace", "remove", "reorder", "lora", "person", "face_only")
 # The person a subject's picture is for (see the module): the hints the reference card shows.
@@ -505,7 +470,8 @@ def face_only(r: ReferenceImage) -> bool:
 
 
 def as_used(r: ReferenceImage) -> ReferenceImage:
-    """``r`` as the director and identity hold use it: a subject's face crop when Face only is on and a face is known,
+    """``r`` as a revision uses it (the set's fingerprint, the request's ``references``, a preview's director): a
+    subject's face crop when Face only is on and a face is known,
     else its person crop when one was chosen, else its picture; Face only also drops an actor's other views (they show
     the outfit). The slot keeps its id, label, role, LoRA and actor. Without a pick or the switch: ``r`` itself."""
     if r.role != ROLE_SUBJECT or (r.person is None and not r.face_only):
@@ -518,7 +484,7 @@ def as_used(r: ReferenceImage) -> ReferenceImage:
 
 
 def used(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
-    """The usable references as a revision's renders use them (:func:`as_used`), in slot order."""
+    """The usable references as a revision uses them (:func:`as_used`), in slot order."""
     return tuple(as_used(r) for r in usable(references))
 
 
@@ -526,8 +492,7 @@ def as_described(r: ReferenceImage) -> ReferenceImage:
     """``r`` as the director describes it: :func:`as_used`, except a Face only subject (W17): its person crop, else its
     picture, never the face crop alone. Seeing only the face, the director misread an adult's age ("the girl", and she
     rendered younger); with the whole person it reads the apparent age and build too, while Face only's own request
-    and the clothing rule (``steering/clothing.py``) keep everything the person wears out of the description. Identity
-    hold still uses the face crop (:func:`as_used`)."""
+    and the clothing rule (``steering/clothing.py``) keep everything the person wears out of the description."""
     if not face_only(r):
         return as_used(r)
     p = r.person
@@ -539,25 +504,6 @@ def as_described(r: ReferenceImage) -> ReferenceImage:
 def described(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
     """The usable references as a revision's director describes them (:func:`as_described`), in slot order."""
     return tuple(as_described(r) for r in usable(references))
-
-
-def face_heads(r: ReferenceImage) -> tuple[ReferenceCrop, ...]:
-    """W34: the face-and-hair crops a Face & hair subject is held by: its face crop, then an actor's further head views
-    (empty: Face & hair is off, or no face is known, so the subject is held by its picture as before)."""
-    p = r.person
-    if not face_only(r) or p is None or p.head is None:
-        return ()
-    return (p.head, *p.view_heads)
-
-
-def starting_faces(faces: Sequence[Any], floor: float, limit: int = MAX_SUBJECTS) -> list[int]:
-    """W27: which faces found in the starting image become its references (see the module): the indices of the faces
-    at or above the detector's acceptance threshold ``floor``, the most confident first (at an equal score the larger),
-    at most ``limit``, returned in left-to-right order (by the centre of the face). Each face has ``x``, ``w``, ``h``
-    and ``score`` (``cast.geometry.Face``)."""
-    kept = [i for i, f in enumerate(faces) if f.score >= floor]
-    kept.sort(key=lambda i: (-faces[i].score, -(faces[i].w * faces[i].h), i))
-    return sorted(kept[: max(0, limit)], key=lambda i: (faces[i].x + faces[i].w / 2, i))
 
 
 def _key(r: ReferenceImage) -> str:
@@ -672,8 +618,6 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
                 slot["actor_id"] = r.actor_id
             if r.views:
                 slot["views"] = [{"kind": v.kind, "sha256": v.sha256} for v in r.views]
-            if r.from_start:
-                slot["from_start"] = True  # W27: its picture is the starting image (a face found in it)
             slot.update(person_record(r))
         source = SOURCE_USER
     else:
@@ -688,8 +632,6 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
         "source": source,
         "set_sha256": fingerprint,
         "change": CHANGE_USER if changed else None,
-        "attached": False,  # never attached to the render in this build (no reference adapter)
-        "adapter": ADAPTER_NONE,
         "slots": slots,
     }
     if binding_fp is not None:
@@ -714,7 +656,7 @@ def person_record(r: ReferenceImage) -> dict[str, Any]:
 
     ``person``: the chosen face (its index among ``faces`` found, None for a drawn box), how it was chosen, the box
     and its crop's SHA-256 (none while nobody is picked: the whole picture); ``face_only`` with the face crop's box and
-    SHA-256 when a face is known; ``used_sha256``: the image the director and identity hold used, when it is not the
+    SHA-256 when a face is known; ``used_sha256``: the image the revision used (:func:`as_used`), when it is not the
     picture itself."""
     out: dict[str, Any] = {}
     p = r.person if r.role == ROLE_SUBJECT else None
@@ -730,7 +672,7 @@ def person_record(r: ReferenceImage) -> dict[str, Any]:
     if used_sha != r.sha256:
         out["used_sha256"] = used_sha
     described_sha = as_described(r).sha256
-    if described_sha != used_sha:  # W17: Face only: the director described the person, identity hold used the face
+    if described_sha != used_sha:  # W17: Face only: the director described the person, not the face crop alone
         out["described_sha256"] = described_sha
     return out
 
@@ -778,174 +720,3 @@ def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str
         slot.get("described_sha256", slot.get("used_sha256", slot["sha256"])), slot.get("description_sha256"))}
              for slot in record.get("slots", ())]  # fmt: skip
     return {**record, "slots": slots}
-
-
-# --- identity hold -----------------------------------------------------------------
-
-
-def identity_hold_status(enabled: bool, available: bool, note: str) -> str:
-    """The reference panel's plain status line for the identity-hold state."""
-    if not available:
-        reason = note.removeprefix("Identity hold is unavailable: ")
-        return f"Identity hold is unavailable: {reason}".rstrip(".") + "."
-    if enabled:
-        return ("Identity hold is on: these references condition every new segment through the reference adapter "
-                "(with none, the starting image does).")
-    return "Identity hold is off: references describe the scene only; turn it on to condition renders on them."
-
-
-def reload_note(seconds: float) -> str:
-    """What switching identity hold costs, in plain words."""
-    return (f"Switching reloads the video model: the next segment takes about {round(seconds)} s longer (the scene keeps "
-            "playing).")
-
-
-def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, str] | None) -> list[dict[str, Any]]:
-    """The references identity hold sends, in MSR slot order (subjects as given, the background last).
-
-    ``user``: ``(item, image)`` per verified user-supplied reference, in the scene's slot order (``item``
-    is what the request carries, e.g. a protocol ``ReferenceInput``). ``starting``: ``(path, sha256)`` of the
-    verified starting image, sent as reference 1 only when there is no user reference. Each slot:
-    ``{"slot", "source", "role", "label", "path", "ref_id", "sha256"}``; empty: nothing to send.
-    """
-    if user:
-        # A person's photos next to each other (persons in order of their first photo); with every
-        # label different this is the subjects as given.
-        subjects = [u for u in user if u[1].role == ROLE_SUBJECT]
-        order = {id(image): n for n, group in enumerate(persons([image for _, image in subjects]))
-                 for image in group}  # fmt: skip
-        subjects = sorted(subjects, key=lambda u: order[id(u[1])])  # stable: slot order within a person
-        ordered = subjects + [u for u in user if u[1].role == ROLE_BACKGROUND]
-        slots = [{"slot": n, "source": SOURCE_USER, "role": image.role, "label": image.label, "path": str(item.path),
-                  "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
-        for slot, (_, image) in zip(slots, ordered, strict=True):
-            views = getattr(image, "views", ())
-            if views:  # an actor's views (recorded with the slot)
-                slot["views"] = [{"kind": v.kind, "path": v.path, "sha256": v.sha256} for v in views]
-            if getattr(image, "from_start", False):  # W27: a face of the starting image, and the boxes it holds
-                slot["source"] = SOURCE_START_FACE
-                slot["start_face"] = start_face_record(image)
-        return slots
-    if starting is None:
-        return []
-    path, sha = starting
-    stem = path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
-    return [{"slot": 1, "source": SOURCE_IMPLICIT, "role": ROLE_SUBJECT, "label": IMPLICIT_LABEL, "path": path,
-             "ref_id": stem, "sha256": sha}]  # fmt: skip
-
-
-def msr_face_slots(slots: Sequence[dict[str, Any]], images: Mapping[str, ReferenceImage], limit: int
-                   ) -> list[dict[str, Any]]:  # fmt: skip
-    """W34, the reference adapter only: :func:`msr_slots` with each Face & hair person held by ONE face sheet.
-
-    ``images``: the slots' reference images by ``ref_id`` (as used). A Face & hair subject's slot is marked
-    ``face_only`` (its prompt names the role, :func:`reference_prompt`). One held by its face (:func:`face_heads`)
-    carries ``faces``: ``{"path", "sha256", "ref_id"}`` per face crop of the person's every such photo, in slot order,
-    duplicates dropped, at most ``limit``; the person's further such photos are merged into that slot (``merged``: their
-    ref ids). Slots are numbered 1..N again. Without Face & hair the slots are returned unchanged.
-    """
-    out: list[dict[str, Any]] = []
-    held: dict[str, dict[str, Any]] = {}
-    for slot in slots:
-        image = images.get(slot["ref_id"]) if slot["role"] == ROLE_SUBJECT else None
-        if image is None or not face_only(image):
-            out.append(dict(slot))
-            continue
-        heads = face_heads(image)
-        key = person_key(image.label)
-        if heads and key in held:
-            first = held[key]
-            first["merged"].append(slot["ref_id"])
-        else:
-            first = {**slot, "face_only": True}
-            out.append(first)
-            if not heads:
-                continue  # held by its picture (no face known); the prompt still names the role
-            first.update(faces=[], merged=[])
-            held[key] = first
-        for crop in heads:
-            if len(first["faces"]) < limit and crop.sha256 not in {f["sha256"] for f in first["faces"]}:
-                first["faces"].append({"path": crop.path, "sha256": crop.sha256, "ref_id": crop.ref_id})
-    for n, slot in enumerate(out, 1):
-        slot["slot"] = n
-    return out
-
-
-def start_face_record(r: ReferenceImage) -> dict[str, Any]:
-    """W27: what identity hold's recipe records of a reference made from a face of the starting image: the face's box
-    (``face_box``, in the starting image's pixels; None: a box the user drew), the box of the crop it held
-    (``crop_box``: the face and hair with Face only on, else the person; None: the whole picture) and how the box was
-    chosen (``origin``: ``proposed`` by the app, or ``user``)."""
-    p = r.person
-    if p is None:
-        return {"face_box": None, "crop_box": None, "origin": None}
-    face = list(p.faces[p.face]) if p.face is not None and 0 <= p.face < len(p.faces) else None
-    crop = p.head if face_only(r) and p.head is not None else p.person
-    return {"face_box": face, "crop_box": None if crop is None else list(crop.box), "origin": p.origin}
-
-
-def _hold_slot(slot: Mapping[str, Any]) -> dict[str, Any]:
-    """One identity-hold slot as the recipe records it: ids and SHA-256 (W27: and a starting-image face's boxes)."""
-    out = {k: slot[k] for k in ("slot", "source", "role", "ref_id", "sha256")}
-    if "start_face" in slot:
-        out["start_face"] = slot["start_face"]
-    for key in ("face_only", "used_sha256", "face_sheet", "merged"):  # W34: a Face & hair person's face sheet
-        if slot.get(key):
-            out[key] = slot[key]
-    return out
-
-
-def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str, str | None]:
-    """The LTX prompt with the MSR slot convention, and the prefix it added (``None``: unchanged).
-
-    The adapter's card asks for each reference to be named in the prompt by its slot index ("Use consistent
-    labels such as Image 1, Image 2"; the sample workflow writes "Image 1: <description>" paragraphs before
-    the shot). The scene's description already names each user reference by its label ("Anna: ...",
-    "Setting (Kitchen): ...", director.compose_reference_appearance), so the prefix maps index to label:
-    ``Image 1: Anna. Image 2: the setting, Kitchen.``. A Face & hair subject (W34, :func:`msr_face_slots`) is named
-    with its role: ``Image 1: Anna's face and hair.`` (the card and the plugin's sample prompts say what each image
-    provides). With the implicit reference (the starting image) the prompt's own appearance description is that
-    image's description: ``Image 1: <prompt>``. A composition longer than the prompt bound is not made (the prompt goes
-    unchanged).
-    """
-    if not slots:
-        return prompt, None
-    if len(slots) == 1 and slots[0]["source"] == SOURCE_IMPLICIT:
-        prefix = "Image 1:"
-    else:
-        prefix = " ".join(
-            f"Image {s['slot']}: the setting, {s['label']}." if s["role"] == ROLE_BACKGROUND
-            else f"Image {s['slot']}: {s['label']}'s face and hair." if s.get("face_only")
-            else f"Image {s['slot']}: {s['label']}." for s in slots
-        )  # fmt: skip
-    composed = f"{prefix} {prompt}"
-    if len(composed) > MAX_PROMPT_CHARS:
-        return prompt, None
-    return composed, prefix
-
-
-def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: dict[str, Any] | None = None,
-                  slots: Sequence[dict[str, Any]] = (), prefix: str | None = None, frames: int | None = None,
-                  strength: float | None = None, stage_2_sigmas: Sequence[float] | None = None,
-                  reason: str | None = None, placement: str | None = None) -> dict[str, Any]:  # fmt: skip
-    """A revision's render recipe record (``scenes.recipe_json``): which reference mode ran and with what.
-
-    ``mode``: ``msr`` (identity hold through the adapter), ``guide`` (the scene reference guide) or ``none``. (A
-    record of an earlier build may say ``ingredients``, the IC-LoRA reference sheet removed in W37, with its ``sheet``;
-    it is read as stored.)
-    Slots carry ids and SHA-256 only (labels are the user's words, kept in ``references_json``).
-    ``stage_2_sigmas``: only when they differ from upstream's (``None``: unchanged).
-    """
-    record: dict[str, Any] = {"reference_mode": mode, "identity_hold": bool(identity_hold),
-                              "adapter_available": bool(available)}  # fmt: skip
-    if mode == "msr":
-        record.update({
-            "adapter": adapter,
-            "slots": [_hold_slot(s) for s in slots],
-            "reference_frames": frames, "strength": strength, "placement": placement,
-            "prompt_convention": PROMPT_CONVENTION,
-            "prompt_prefix": prefix, "stage_2_sigmas": None if stage_2_sigmas is None else list(stage_2_sigmas),
-        })  # fmt: skip
-    if reason:
-        record["reason"] = reason
-    return record

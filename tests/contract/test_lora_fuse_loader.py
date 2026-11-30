@@ -183,21 +183,23 @@ def test_the_header_check_binds_exactly_what_upstream_binds(checkpoints, tmp_pat
     base = retained(default)
     kohya = write_lora(tmp_path / "kohya.safetensors", base, 0.03, style="kohya",
                        extras={"reference_slot_embedding.weight": torch.ones(2, 8)})  # fmt: skip
+    plain = write_lora(tmp_path / "plain.safetensors", base, 0.03, style="kohya")
     model = lora_slot.transformer_model_keys(read_safetensors_header(default))
-    fmt = lora_slot.inspect_file(read_safetensors_header(kohya), model, lora_slot.REFERENCE_ADAPTER)
+    # W49: the header check refuses extra tensors (the MSR adapter's are gone); the key stage still drops them.
+    with pytest.raises(lora_slot.LoraRejected, match="non-LoRA tensor"):
+        lora_slot.inspect_file(read_safetensors_header(kohya), model, lora_slot.IDENTITY)
+    fmt = lora_slot.inspect_file(read_safetensors_header(plain), model, lora_slot.IDENTITY)
     registry = ModelRegistry()
     model_metadata = registry.mapping((default,), (wd.RENAME,)).tensor_mapping.destination_metadata
     assert set(model) == set(model_metadata)
     mapping = registry.mapping((kohya,), (lora_fuse.key_stage(),))
     assert set(bind_lora_factors(mapping, model_metadata)) == set(fmt.targets) == set(TARGETS)
-    assert fmt.extras == ("reference_slot_embedding.weight",) and fmt.alpha and fmt.convention == "lora_down/lora_up"
+    assert fmt.alpha and fmt.convention == "lora_down/lora_up"
     assert not any("reference_slot" in k for k in mapping.tensor_mapping.destination_metadata)  # never a factor
     stage = lora_fuse.key_stage()
     for raw in read_safetensors_header(kohya).tensors:
         if raw.endswith(lora_slot.FACTOR_SUFFIXES):
             assert stage.apply_to_key(raw) == lora_slot.normalize_key(raw), raw
-    extras = lora_fuse.load_extras(kohya, fmt.extras)
-    assert torch.equal(extras["reference_slot_embedding.weight"], torch.ones(2, 8))
 
 
 def test_the_policy_changes_only_with_a_fusing_lora() -> None:

@@ -13,7 +13,7 @@ from typing import Any
 from i_am_the_director_now.application.runtime_bundles import (
     GpuSelection,
     actor_lora_pairs,
-    identity_hold_options,
+    bundle_options,
     identity_loras_of,
     picks_subset,
     video_selection_picks,
@@ -51,8 +51,8 @@ def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
     folders, so detected kinds, base models and triggers live in app-owned state."""
     from i_am_the_director_now.persistence.cast import CastRows
 
-    found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), *getattr(gpu, "cast_loras", ()),
-                                            getattr(gpu, "reference_adapter", None)) if lora is not None}  # fmt: skip
+    found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), *getattr(gpu, "cast_loras", ()))
+             if lora is not None}  # fmt: skip
     CastRows(store).save_lora_detections(lora.detection_row() for lora in found.values()
                                          if hasattr(lora, "detection_row"))  # fmt: skip
 
@@ -78,12 +78,11 @@ def launch_video_selection(settings: Any, disabled: frozenset[str], picks: dict[
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
 
 
-def no_hold_options() -> Any:
-    """Identity hold's options for a launch without the video model (none: they come with the model)."""
-    from i_am_the_director_now.application.runtime_bundles import HoldOptions
-    from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
+def no_bundle_options() -> Any:
+    """The bundle options of a launch without the video model (none: they come with the model)."""
+    from i_am_the_director_now.application.runtime_bundles import BundleOptions
 
-    return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
+    return BundleOptions(None)
 
 
 def launch_director_missing(settings: Any) -> bool:
@@ -256,7 +255,7 @@ def start_scene_runtime(
         launch_picks = stored_picks()
         video_picks = video_selection_picks(launch_picks, actor_loras())
         gpu = launch_video_selection(settings, disabled, video_picks)
-        hold = identity_hold_options(settings, gpu, disabled, video_picks) if gpu is not None else no_hold_options()
+        options = bundle_options(gpu, video_picks) if gpu is not None else no_bundle_options()
     except BaseException:
         if opened:
             store.close()
@@ -272,7 +271,7 @@ def start_scene_runtime(
         worker_config = dataclasses.replace(worker_config, extra_env=(
             *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
         probe = pinned_bundle_probe(gpu.bundle_id) if gpu is not None else no_video_probe
-        client = GpuWorkerClient(worker_config, bundle_probe=probe, variants=hold.variants)
+        client = GpuWorkerClient(worker_config, bundle_probe=probe, variants=options.variants)
 
         def start_director() -> Any:  # at launch, or after its model was downloaded (W17): the same start
             return start_director_service(settings, disabled=disabled, catalog=prompts,
@@ -294,14 +293,15 @@ def start_scene_runtime(
         if picks is None:
             picks = video_selection_picks(stored_picks(), actor_loras())
         again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
-        options = identity_hold_options(settings, again, disabled, picks)
+        again_options = bundle_options(again, picks)
         record_lora_detections(store, again)
         report = model_report(director.service, again, settings)
-        return GpuSelection(again.bundle_id, identity_loras_of(again), options, report, picks, dict(options.bundles))
+        return GpuSelection(again.bundle_id, identity_loras_of(again), again_options, report, picks,
+                            dict(again_options.bundles))  # fmt: skip
 
     models = ModelsContext(settings, disabled, stored_picks, save_picks, None if service is None else service.selection,
                            None if service is None else service.fallback_reason,
-                           dict(hold.bundles), gpu_bundle_id, dict(video_picks), reselect,
+                           dict(options.bundles), gpu_bundle_id, dict(video_picks), reselect,
                            actor_loras=actor_loras)  # fmt: skip
     cast = None
     try:
@@ -314,7 +314,7 @@ def start_scene_runtime(
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
             store=store, owned=(director.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, reselect=reselect, stills=stills, **hold.runtime_kwargs(),
+            cast=cast, reselect=reselect, stills=stills, **options.runtime_kwargs(),
         )  # fmt: skip
         media.model_notes = runtime.render_model_notes  # recorded with each render
         from i_am_the_director_now.models.downloads import ModelDownloads

@@ -13,9 +13,8 @@ LoRA (``flux2-klein-4b``, ``flux2-klein-4b-outpaint``) go into ``.local/models/d
 its ``lora/<name>/``) and are fetched only when named with ``--bundle``. The video model goes into
 ``.local/models/downloaded/video/ltx-2.5/<part>/`` (one folder per loader slot), the director into
 ``.local/models/downloaded/language/gemma-4-E2B/``; files verified in the old folders (``ltx/``, ``director/``) are kept
-where they are; the video model's system LoRA (``licon-msr-v2``) is fetched only when named, as is the
-42 GB dev transformer actor LoRA training needs (``ltx-dev-transformer``, gated, into
-``.local/models/downloaded/video/ltx-2.5/training/``).
+where they are; the 42 GB dev transformer actor LoRA training needs (``ltx-dev-transformer``, gated, into
+``.local/models/downloaded/video/ltx-2.5/training/``) is fetched only when named.
 Exit codes: 0 all verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
 """
 

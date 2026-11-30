@@ -209,7 +209,7 @@ class GpuWorkerClient:
         variants: dict[str, tuple[tuple[str, str], ...]] | None = None,
     ) -> None:
         """``variants``: bundle id -> the extra environment of a worker serving that bundle (e.g.
-        identity hold's bundle with the reference adapter fused). A request for another known variant than the
+        the bundle with a segment cast's identity LoRAs fused). A request for another known variant than the
         running worker's makes the client shut that worker down cleanly between jobs and start one for the
         requested bundle; such a switch is not a crash restart (no restart budget is spent)."""
         self.cfg = cfg
@@ -525,7 +525,7 @@ class GpuWorkerClient:
                 running = self._ready.model_bundle_id if self._alive() and self._ready is not None else None
                 self._target = bundle_id
             if running is not None and running != bundle_id:
-                # Another variant (identity hold switched): the running worker finished its last
+                # Another variant (another cast's LoRAs, a strength or pick applied): the running worker finished its last
                 # job (the job lock), so it is shut down cleanly and a worker for the requested bundle starts.
                 log.info("GPU worker switching bundle %s -> %s before %s", running, bundle_id, job_id)
                 self.stop()
