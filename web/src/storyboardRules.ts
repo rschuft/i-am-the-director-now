@@ -16,6 +16,8 @@ export const UPLOAD_PICTURE = "Upload a picture"; // the keyframe menu's own wor
 export const REDO_SEGMENT = "Redo segment"; // the History's own words for the same control
 /** How long the first end picture takes while the image model loads (measured: about 19 s cold, W41 / AM). */
 export const LOADING_NOTE = "Loading the image model: the first end picture takes about 20 s.";
+/** W48b2: the edit's code when the graphics card is too small for the image model even with nothing else on it. */
+export const CARD_TOO_SMALL = "card_too_small";
 
 const SENT = new Set(["queued", "rendering"]);
 const PENDING = new Set(["waiting", "describing", "making"]);
@@ -56,7 +58,7 @@ export function picturePending(beat: BeatView): boolean {
 export interface CardLine {
   text: string;
   tone: "note" | "busy" | "error";
-  action?: "make" | "retry" | "remake";
+  action?: "make" | "retry" | "remake" | "upload"; // upload: the card's Upload link is the fix (no Try again)
 }
 
 export interface VideoProgress {
@@ -96,6 +98,9 @@ export function beatLine(beat: BeatView, view: Pick<StoryboardView, "pictures_av
     return { text: picture.loading ? LOADING_NOTE : "Making the end picture…", tone: "busy" };
   }
   if (!beat.text.trim()) return { text: "No words yet: write what happens in this beat.", tone: "note" };
+  if (picture && picture.state === "failed" && picture.error_code === CARD_TOO_SMALL && picture.error) {
+    return { text: `${picture.error.charAt(0).toUpperCase()}${picture.error.slice(1)}.`, tone: "error", action: "upload" };
+  }
   if (picture && picture.state === "failed") return { text: `The end picture failed: ${picture.error ?? "no reason given"}.`, tone: "error", action: "retry" };
   if (beat.note) return { text: `${beat.note} Make the video again when the story is ready.`, tone: "note" };
   if (beat.stale) return { text: `${staleText(beat.stale)}: remake it, or keep it.`, tone: "note", action: "remake" };

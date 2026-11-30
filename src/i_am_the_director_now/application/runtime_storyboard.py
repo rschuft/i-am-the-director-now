@@ -65,6 +65,7 @@ class _BeatPicture:
     after: int | None = None  # the earlier beat (1-based) whose picture it waits for
     loading: bool = False  # the image model was not loaded when it started
     error: str | None = None
+    error_code: str | None = None  # W48b2: the edit's own (``still.CARD_TOO_SMALL``: the card is too small for it)
     job_id: str | None = None
 
     @property
@@ -73,7 +74,8 @@ class _BeatPicture:
         return f"picture:{self.token}"
 
     def view(self) -> dict[str, Any]:
-        return {"state": self.state, "after": self.after, "loading": self.loading, "error": self.error}
+        return {"state": self.state, "after": self.after, "loading": self.loading, "error": self.error,
+                "error_code": self.error_code}
 
 
 class _Superseded(Exception):
@@ -808,6 +810,7 @@ class StoryboardMixin:
             task.job_id = job["id"]
             done = self._wait_edit(job["id"])
             if done["state"] != "done" or not done.get("result"):
+                task.error_code = done.get("error_code")
                 raise RuntimeError(done.get("error") or "the image model made no picture")
             self._attach_picture(task, done["result"]["id"], made_from)
         except _Superseded:

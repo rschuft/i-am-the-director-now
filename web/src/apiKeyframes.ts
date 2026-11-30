@@ -62,6 +62,7 @@ export interface KeyframeJob {
   kind: "edit" | "preview";
   state: "waiting" | "directing" | "editing" | "rendering" | "done" | "failed";
   error: string | null;
+  error_code?: string | null; // W48b2: "card_too_small" (the graphics card is too small for the image model)
   result: (KeyframeView & Partial<PreviewResult>) | null;
   seed: number | null;
 }

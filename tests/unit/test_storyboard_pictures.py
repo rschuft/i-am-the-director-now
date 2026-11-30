@@ -140,7 +140,8 @@ def test_a_later_beat_waits_for_the_earlier_picture_and_is_made_from_it(prig) ->
             break
         with rt._changed:  # noqa: SLF001 - the runtime's own signal
             rt._changed.wait(0.05)  # noqa: SLF001
-    assert _beat(deadline_view, 1)["picture"] == {"state": "waiting", "after": 1, "loading": False, "error": None}
+    assert _beat(deadline_view, 1)["picture"] == {"state": "waiting", "after": 1, "loading": False, "error": None,
+                                                       "error_code": None}
     with pytest.raises(SubmissionRejected, match="beat 1's end picture is being made"):
         _start_new_scene(rt)  # no video while a picture is being made
     prig.stills.hold.set()
@@ -150,6 +151,28 @@ def test_a_later_beat_waits_for_the_earlier_picture_and_is_made_from_it(prig) ->
     assert prig.stills.jobs[-1][0].reference.endswith("keyframe.png") and first["id"] in prig.stills.jobs[-1][0].reference
     assert prig.director.described[-1][0].parent.name == first["id"] and second["id"] != first["id"]
     assert _beat(view, 1)["starts_from"]["beat"] == 1
+
+
+def test_a_card_too_small_for_the_image_model_says_so_on_the_beat_and_keeps_the_worker(prig) -> None:  # noqa: ANN001
+    """W48b2: the edit's refusal reaches the beat's card with its code (the page then offers the upload, not Try
+    again), and the video worker is not stopped for it."""
+    from i_am_the_director_now.imagegen import still as stills
+
+    rt = prig.runtime
+    _, (a,) = _new_board(prig, "she stands up")
+    stopped: list[bool] = []
+    prig.renderer.serving = lambda: "ltx@x"
+    prig.renderer.stop = lambda: stopped.append(True)
+
+    def small(job, *, keep_resident):  # noqa: ANN001, ANN202
+        raise stills.StillUnavailable(stills.CARD_TOO_SMALL, stills.card_too_small_text(16.0), {"total_gib": 16.0})
+
+    prig.stills.make = small
+    rt.make_beat_picture("new", a, size=SIZE)
+    state = rt.wait_beat_picture(a, TIMEOUT)
+    assert state == {"state": "failed", "after": None, "loading": False, "error": stills.card_too_small_text(16.0),
+                     "error_code": stills.CARD_TOO_SMALL}  # fmt: skip
+    assert stopped == []
 
 
 def test_director_off_the_words_describe_the_end_picture(prig) -> None:  # noqa: ANN001

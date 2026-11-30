@@ -130,11 +130,46 @@ ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX 
 # Why no edit can be made now (:class:`StillUnavailable` ``code``).
 NO_IMAGE_MODEL = "no_image_model"  # no image model that can make the edit beside the LTX worker is installed
 MEMORY = "memory"  # it does not fit in memory beside the render right now
+# W48b2: the card's whole memory (as the measurement-only cap makes it look) is below klein's load peak plus the
+# headroom: it cannot load even with nothing else on the card, so stopping the video worker would not help.
+CARD_TOO_SMALL = "card_too_small"
+
+
+def gb(value: float) -> str:
+    """A memory figure for the page: whole GB at 10 and above, one decimal below (the app counts GiB)."""
+    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+
+
+def card_too_small(total_gib: Any) -> bool:
+    """W48b2: whether a card of ``total_gib`` (its whole memory, as the cap makes it look) is too small for klein even
+    alone: below its load peak plus the headroom. Not measured (None): False, so the caller keeps its old path."""
+    return isinstance(total_gib, int | float) and total_gib < KLEIN_LOAD_PEAK_GIB + HEADROOM_GIB
+
+
+def card_too_small_text(total_gib: float) -> str:
+    """The plain refusal for a card too small for the image model (no figure the user cannot act on)."""
+    need = math.ceil(KLEIN_LOAD_PEAK_GIB + HEADROOM_GIB)
+    return (f"this graphics card has {gb(total_gib)} GB of memory, and changing a picture with the image model needs "
+            f"about {need} GB; upload a picture instead")  # fmt: skip
+
+
+def vram_busy_text(free_gib: Any) -> str:
+    """The plain refusal when the card is large enough but too little of it is free now."""
+    need = math.ceil(KLEIN_LOAD_PEAK_GIB + HEADROOM_GIB)
+    have = f"has {gb(float(free_gib))} GB free" if isinstance(free_gib, int | float) else "has too little memory free"
+    return (f"the graphics card {have}, and changing a picture with the image model needs about {need} GB free; "
+            "close other programs that use the graphics card, then try again")  # fmt: skip
+
+
+def host_busy_text(avail_gib: float, need_gib: float) -> str:
+    """The plain refusal when the computer's memory (RAM) available is below the image model's load need."""
+    return (f"the computer has {gb(avail_gib)} GB of memory available, and loading the image model needs "
+            f"{gb(need_gib)} GB; close other programs, then try again")  # fmt: skip
 
 
 class StillUnavailable(Exception):
-    """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL` or
-    :data:`MEMORY`."""
+    """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL`, :data:`MEMORY`
+    or :data:`CARD_TOO_SMALL`. The message is user-facing (plain words); the figures go to the log and the record."""
 
     def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None) -> None:
         super().__init__(message)
@@ -443,8 +478,8 @@ class KleinStills:
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
                                    "host_need_gib": need, "was_resident": loaded}  # fmt: skip
         if avail is not None and avail < need:
-            raise StillUnavailable(MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
-                                   figures)  # fmt: skip
+            _log.info("klein not loaded: host RAM %.1f GiB available, %.1f GiB needed", avail, need)
+            raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures)
         work_dir.mkdir(parents=True, exist_ok=True)
         body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "scheduler": sample["scheduler"], "views": views,
                 "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
@@ -469,8 +504,12 @@ class KleinStills:
                         if result.get(k) is not None})  # fmt: skip
         if result.get("no_fit"):
             self._stop("it does not fit on the device")
-            raise StillUnavailable(MEMORY, f"VRAM: {result.get('free_gib_before')} GiB free, klein needs "
-                                   f"{KLEIN_LOAD_PEAK_GIB} + {HEADROOM_GIB} GiB headroom", figures)  # fmt: skip
+            total = result.get("total_gib")
+            _log.info("klein not loaded: VRAM %s GiB free of %s GiB, klein needs %s + %s GiB headroom",
+                      result.get("free_gib_before"), total, KLEIN_LOAD_PEAK_GIB, HEADROOM_GIB)  # fmt: skip
+            if card_too_small(total):  # W48b2: not even on an empty card
+                raise StillUnavailable(CARD_TOO_SMALL, card_too_small_text(float(total)), figures)
+            raise StillUnavailable(MEMORY, vram_busy_text(result.get("free_gib_before")), figures)
         if not result.get("ok"):
             self._stop("the still job failed")
             raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])

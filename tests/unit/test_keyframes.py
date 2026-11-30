@@ -206,6 +206,78 @@ def test_an_edit_that_does_not_fit_beside_the_video_worker_lets_the_worker_go_fi
     assert _edit(rt, "last")["source"] == "edit" and stopped == [True] and calls["n"] == 2
 
 
+# W48b2: the free memory the image model's child reports (as the cap makes the card look), and the card's whole memory.
+BESIDE = {"ok": True, "load_s": 19.0, "seconds": 1.7, "free_gib_before": 26.0, "total_gib": 31.84,
+          "idle": {"allocated_gib": 14.9, "reserved_gib": 15.2, "free_gib": 9.0}}  # fmt: skip
+CROWDED = {"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}  # the worker holds the rest
+SMALL = {"ok": False, "no_fit": True, "free_gib_before": 11.2, "total_gib": 16.0}  # a 16 GiB card (or the cap)
+
+
+@pytest.mark.parametrize("results, stops, state", [
+    ([BESIDE], 0, "done"),  # fits beside the worker: it keeps serving
+    ([CROWDED, BESIDE], 1, "done"),  # fits only without the worker: it goes first (W18), the edit is made
+    ([SMALL], 0, "failed"),  # the card is too small even alone: refused, the worker keeps serving
+])  # fmt: skip
+def test_the_worker_is_stopped_for_an_edit_only_when_the_edit_then_fits(tmp_path, results, stops, state) -> None:
+    """W48b2: before the video worker is stopped for an edit (the W18 rule), the image model's own fit check decides
+    from the card's whole memory (as the measurement-only cap makes it look) whether it could load even with nothing
+    else on the card; when it could not, the worker is not stopped for nothing and the edit is refused in plain
+    words. The real image-model client (:class:`~.still.KleinStills`) over a scripted child."""
+    from .test_end_hold import KleinRig
+
+    (tmp_path / "klein").mkdir()
+    klein = KleinRig(tmp_path / "klein")
+    rig = KeyframeRig(tmp_path / "rig", stills_=klein.maker)
+    rig.start()
+    try:
+        rt = rig.runtime
+        _scene(rig)
+        stopped: list[bool] = []
+        rig.renderer.serving = lambda: "ltx@x"  # a worker runs
+        rig.renderer.stop = lambda: stopped.append(True)
+        for result in results:
+            klein.results.put(result)
+        job = rt.start_keyframe_edit("last", "she stands up")
+        done = rt.wait_keyframe_job(job["id"], TIMEOUT)
+        assert done["state"] == state and len(stopped) == stops, done
+        assert sum(len(c.jobs) for c in klein.children) == len(results)  # no second try on a card too small
+        if state == "done":
+            assert done["error_code"] is None and done["result"]["source"] == "edit"
+        else:
+            assert done["error_code"] == stills.CARD_TOO_SMALL
+            assert done["error"] == ("this graphics card has 16 GB of memory, and changing a picture with the image "
+                                     "model needs about 23 GB; upload a picture instead")  # fmt: skip
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
+def test_the_memory_refusals_name_the_fact_and_the_next_action_never_a_model_code_name() -> None:
+    """W48b2: what the page shows for the image model's memory refusals (end pictures, Generate and Fit) names no
+    model code name, unit or internal figure; the technical figures go to the log."""
+    from i_am_the_director_now.imagegen import start_jobs
+
+    texts = [stills.card_too_small_text(16.0), stills.card_too_small_text(7.6), stills.vram_busy_text(14.45),
+             stills.vram_busy_text(None), stills.host_busy_text(7.25, 9.0),
+             start_jobs.out_of_memory_text(start_jobs.GENERATE, 15.99),
+             start_jobs.out_of_memory_text(start_jobs.FIT, 0.0)]  # fmt: skip
+    for text in texts:
+        lowered = text.lower()
+        for word in ("klein", "flux", "gib", "vram", "headroom", "20.7", "22.2", "1.5", "memoryerror", "cuda"):
+            assert word not in lowered, (word, text)
+        assert " instead" in text or "try again" in text, text  # the next action
+    assert stills.card_too_small_text(16.0).startswith("this graphics card has 16 GB of memory")
+    assert stills.card_too_small_text(7.6).startswith("this graphics card has 7.6 GB of memory")
+    assert stills.vram_busy_text(14.45).startswith("the graphics card has 14 GB free")
+    assert start_jobs.out_of_memory_text(start_jobs.GENERATE, 15.99) == (
+        "The graphics card (16 GB) ran out of memory while the image model made the picture. Upload a starting image "
+        "instead.")  # fmt: skip
+    assert start_jobs.out_of_memory_text(start_jobs.FIT, 0.0) == (
+        "The graphics card ran out of memory while the image model filled the sides. Choose Blurred sides instead.")
+    assert stills.card_too_small(16.0) and stills.card_too_small(22.1) and not stills.card_too_small(22.2)
+    assert not stills.card_too_small(None) and not stills.card_too_small(31.84)
+
+
 def test_an_opening_edit_starts_from_the_scene_to_be_and_a_literal_anchor_takes_no_keyframe(krig: KeyframeRig) -> None:
     rt = krig.runtime
     made = _edit(rt, "start", "she stands up", opening=True, image=krig.image)

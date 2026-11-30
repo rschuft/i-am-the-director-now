@@ -355,24 +355,35 @@ def test_klein_loads_beside_the_resident_worker_when_the_floor_survives_its_meas
     with pytest.raises(stills.StillUnavailable) as host:
         rig.maker.make(rig.job(), keep_resident=False)
     assert host.value.code == stills.MEMORY and rig.children == []
-    assert str(host.value) == f"host RAM: {avail:.1f} GiB available, 9.0 GiB needed"
+    assert str(host.value) == (f"the computer has {avail:.1f} GB of memory available, and loading the image model needs "
+                               "9.0 GB; close other programs, then try again")  # W48b2: plain words  # fmt: skip
     assert host.value.figures == {"host_avail_gib": avail, "host_need_gib": 9.0, "was_resident": False}
 
 
-def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path) -> None:
+def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path, caplog) -> None:
+    caplog.set_level("INFO", logger="i_am_the_director_now.imagegen.still")
     rig = KleinRig(tmp_path, avail=8.0)  # below 6 + KLEIN_HOST_LOAD_GIB (post-S13 W1: 9.0)
     with pytest.raises(stills.StillUnavailable) as host:
         rig.maker.make(rig.job(), keep_resident=True)
-    assert host.value.code == stills.MEMORY and "host RAM" in str(host.value) and rig.children == []
+    assert host.value.code == stills.MEMORY and "the computer has 8.0 GB" in str(host.value) and rig.children == []
     rig.avail = 25.0
     rig.results.put({"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84})
     with pytest.raises(stills.StillUnavailable) as device:
         rig.maker.make(rig.job(), keep_resident=True)
-    assert device.value.code == stills.MEMORY and "VRAM" in str(device.value) and not rig.children[0].alive
+    assert device.value.code == stills.MEMORY and not rig.children[0].alive
+    assert str(device.value).startswith("the graphics card has 15 GB free")
+    assert device.value.figures["free_gib_before"] == 15.0 and device.value.figures["total_gib"] == 31.84
+    # W48b2: a card whose whole memory is below klein's load peak plus the headroom: not a "free it" refusal
+    rig.results.put({"ok": False, "no_fit": True, "free_gib_before": 14.45, "total_gib": 16.0})
+    with pytest.raises(stills.StillUnavailable) as small:
+        rig.maker.make(rig.job(), keep_resident=True)
+    assert small.value.code == stills.CARD_TOO_SMALL and str(small.value) == stills.card_too_small_text(16.0)
+    assert small.value.figures["total_gib"] == 16.0 and not rig.children[1].alive
+    assert "VRAM 14.45 GiB free of 16.0 GiB, klein needs 20.7 + 1.5 GiB headroom" in caplog.text  # the log keeps them
     rig.results.put({"ok": False, "error": "OutOfMemoryError: CUDA out of memory"})
     with pytest.raises(stills.StillFailed, match="out of memory"):
         rig.maker.make(rig.job(), keep_resident=True)
-    assert not rig.children[1].alive
+    assert not rig.children[2].alive
     qwen = KleinRig(tmp_path, families=("qwen-image-edit",))
     with pytest.raises(stills.StillUnavailable) as only:
         qwen.maker.make(qwen.job(), keep_resident=True)

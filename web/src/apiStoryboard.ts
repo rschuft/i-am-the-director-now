@@ -40,6 +40,7 @@ export interface PictureState {
   after: number | null; // the earlier beat whose picture it waits for
   loading: boolean; // the image model was not loaded yet
   error: string | null;
+  error_code?: string | null; // W48b2: "card_too_small" (the graphics card is too small for the image model)
 }
 
 /** W44: what a beat (or the next beat) starts from in the storyboard. */

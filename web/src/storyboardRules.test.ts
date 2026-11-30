@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { BeatState, BeatView, StoryboardView } from "./apiStoryboard";
 import {
+  CARD_TOO_SMALL,
   beatActions,
   beatCount,
   beatLine,
@@ -156,6 +157,13 @@ describe("a beat card's status line", () => {
 
   it("offers the control that fixes what it reports, and says nothing when nothing needs saying", () => {
     expect(beatLine(beat(1, "draft", { picture: { ...making, state: "failed", error: "out of memory" } }), view0)).toMatchObject({ action: "retry", tone: "error" });
+    // W48b2: a card too small for the image model: the fact and the upload, never a Try again that cannot work
+    const small = "this graphics card has 16 GB of memory, and changing a picture with the image model needs about 23 GB; upload a picture instead";
+    expect(beatLine(beat(1, "draft", { keyframe: kf("k"), picture: { ...making, state: "failed", error: small, error_code: CARD_TOO_SMALL } }), view0)).toEqual({
+      text: "This graphics card has 16 GB of memory, and changing a picture with the image model needs about 23 GB; upload a picture instead.",
+      tone: "error",
+      action: "upload",
+    });
     expect(beatLine(beat(2, "draft", { keyframe: kf("k"), stale: { beat: 1, source: "beat", from_beat: 1, from_start: false } }), view0)).toMatchObject({
       text: "Made from beat 1's earlier end picture: remake it, or keep it.",
       action: "remake",

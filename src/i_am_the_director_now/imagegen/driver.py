@@ -505,7 +505,18 @@ def render(job_path: Path, events: Events) -> None:
 
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     started = time.perf_counter()
-    events.emit("phase", phase="loading", **cap_vram(float(job.get("headroom_gib", 2.0))), **memory())
+    card = cap_vram(float(job.get("headroom_gib", 2.0)))
+    events.emit("phase", phase="loading", **card, **memory())
+    try:
+        _render_job(job, events, started)
+    except torch.cuda.OutOfMemoryError:  # W48b2: named for the job's plain failure; the traceback goes to the log
+        events.emit("out_of_memory", vram_total_gib=card["vram_total_gib"], **memory())
+        raise
+
+
+def _render_job(job: dict[str, Any], events: Events, started: float) -> None:
+    import torch
+
     runner = RUNNERS[job["family"]](job, events)
     load_s = round(time.perf_counter() - started, 1)
     events.emit("phase", phase="rendering", load_s=load_s, **memory())

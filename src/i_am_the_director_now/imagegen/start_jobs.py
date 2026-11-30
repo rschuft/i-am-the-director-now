@@ -167,6 +167,18 @@ OUTPAINT_MODEL = "flux2-klein-4b-outpaint"
 CUTOUT_MODEL = "birefnet"
 
 
+def out_of_memory_text(mode: str, total_gib: float) -> str:
+    """W48b2: the plain failure when the image model ran out of the graphics card's memory, with what to do instead
+    (Fit has a mode that needs no model; Generate's picture can be uploaded)."""
+    from i_am_the_director_now.imagegen.still import gb
+
+    card = f"The graphics card ({gb(total_gib)} GB) " if total_gib > 0 else "The graphics card "
+    if mode == FIT:
+        return (f"{card}ran out of memory while the image model filled the sides. Choose "
+                f"{FIT_MODE_LABELS[BLURRED]} instead.")  # fmt: skip
+    return f"{card}ran out of memory while the image model made the picture. Upload a starting image instead."
+
+
 class StartRejected(ValueError):
     """A starting-image job cannot start, or a result cannot be used (nothing changed); the message is user-facing."""
 
@@ -210,6 +222,7 @@ class _Live:
     picked: list[tuple[sources.SourcePhoto, Path]] = field(default_factory=list)  # Generate: (photo, its picture)
     sources_plan: dict[str, Any] | None = None
     cut_model: Any = None
+    out_of_memory: float | None = None  # W48b2: the image model ran out of the card's memory (its GiB; 0.0 unknown)
 
 
 @dataclass(frozen=True)
@@ -717,6 +730,8 @@ class StartImageRunner:
                 text = str(exc) if isinstance(exc, known) else f"{type(exc).__name__}: {exc}"
                 _log.warning("start image job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
                 outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
+                if live.out_of_memory is not None:
+                    outcome = ("failed", out_of_memory_text(live.mode, live.out_of_memory))
         finally:
             if paused:
                 self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
@@ -928,6 +943,9 @@ class StartImageRunner:
             live.step, live.steps = int(event["step"]), int(event.get("total") or live.steps or 0)
         elif kind == "view_done":
             live.render_s = event.get("seconds")
+        elif kind == "out_of_memory":
+            total = event.get("vram_total_gib")
+            live.out_of_memory = float(total) if isinstance(total, int | float) else 0.0
 
     def _compose(self, live: _Live, job: dict[str, Any]) -> Path:
         started = time.perf_counter()

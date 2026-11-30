@@ -756,6 +756,55 @@ def test_a_failed_render_keeps_the_previous_result_and_says_why(tmp_path) -> Non
     assert runner.view()["result"]["job_id"] == first["job_id"]
 
 
+def _runs_out_of_memory(proc) -> None:  # noqa: ANN001
+    """The driver's ``render`` when torch runs out of the card's memory while the model loads (W48b2's event)."""
+    proc.emit("phase", phase="loading", vram_total_gib=15.99, vram_cap_gib=13.99, host_avail_gib=40.0)
+    proc.emit("out_of_memory", vram_total_gib=15.99)
+    proc.exit(1)
+
+
+@pytest.mark.parametrize("mode", [start_jobs.GENERATE, start_jobs.FIT])
+def test_running_out_of_the_cards_memory_says_so_and_what_to_do_instead(tmp_path, mode) -> None:
+    """W48b2: the image model running out of the graphics card's memory (Generate, Fit's outpaint) is said in plain
+    words with what to do instead, never the exception's text; the technical line stays in the log."""
+    runner, host = _runner(tmp_path, script=_runs_out_of_memory)
+    if mode == start_jobs.FIT:
+        runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
+    else:
+        runner.start(start_jobs.GENERATE, size=SIZE, text="A lighthouse on a cliff at dusk.")
+    _wait(runner)
+    last = runner.view()["last"]
+    assert last["state"] == "failed" and last["message"] == start_jobs.out_of_memory_text(mode, 15.99)
+    assert "OutOfMemoryError" not in last["message"] and "16 GB" in last["message"]
+    assert host.calls[-1] == "resume"  # rendering resumes as after any failure
+
+
+def test_the_drivers_render_names_an_out_of_memory_failure(tmp_path, monkeypatch) -> None:
+    """W48b2: the driver's ``render`` command reports torch's out-of-memory error as its own event (with the card's
+    memory) and still fails, so the job's message can say it in plain words."""
+    import json
+
+    import torch
+
+    from i_am_the_director_now.imagegen import driver
+    from i_am_the_director_now.training.driver import Events
+
+    class Runner:
+        def __init__(self, job, events) -> None:  # noqa: ANN001
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB")
+
+    monkeypatch.setitem(driver.RUNNERS, "flux2-klein", Runner)
+    monkeypatch.setattr(driver, "memory", lambda: {})
+    monkeypatch.setattr(driver, "cap_vram", lambda headroom: {"vram_total_gib": 15.99, "vram_cap_gib": 13.99})
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"family": "flux2-klein", "views": [], "headroom_gib": 2.0}), encoding="utf-8")
+    events = tmp_path / "events.jsonl"
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        driver.render(job, Events(events))
+    kinds = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+    assert kinds[-1]["event"] == "out_of_memory" and kinds[-1]["vram_total_gib"] == 15.99
+
+
 def test_a_new_launch_removes_old_previews(tmp_path) -> None:
     root = tmp_path / "media" / "start-images" / "start_0123456789abcdef"
     root.mkdir(parents=True)
