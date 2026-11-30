@@ -319,6 +319,7 @@ export interface StateSnapshot {
   queue?: QueueView; // the waiting directions in order, the held one, the last clear
   keyframes?: KeyframesView | null; // W41: what the end keyframe's menu can do now
   renders_paused?: string | null; // new segments wait while an actor's LoRA trains
+  storage_fault?: string | null; // a database write failed: nothing new can start until the app restarts
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;
   scene_model?: SceneModelView | null; // this scene's GPU bundle (what it is made of)

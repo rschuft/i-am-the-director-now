@@ -472,6 +472,11 @@ export function App() {
             {snapshot.renders_paused}
           </p>
         )}
+        {snapshot?.storage_fault && (
+          <p className="renders-paused" role="alert" data-testid="storage-fault">
+            {snapshot.storage_fault}
+          </p>
+        )}
         {failed && <StartAgain view={failed} onStarted={started} />}
         {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip

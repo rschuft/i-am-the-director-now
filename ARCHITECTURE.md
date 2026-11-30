@@ -213,6 +213,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
 | Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
 | A request is never recorded as an observation | `steering/scene_context.py`, `persistence/store.py` | Arch "Grounded scene record and memory budget"; [0009](docs/adr/0009-requested-and-observed-stay-apart.md) |
+| A failed database write stops new work with a plain reason until a restart; playback goes on | `domain/runtime_core.py` `_storage_failed` | Arch "Correctness fixes from the architecture pass (W45)" |
 | SQLite owns metadata, the filesystem owns media; one writer; numbered transactional migrations | `persistence/` | Arch "SQLite tables (minimal)", "Recovery"; [0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md) |
 | Media is removed by references, never by age; nothing held or leased is removed; the current scene stays whole | `media/gc.py`, `domain/runtime_media.py` | Arch "Continuous playback and bounded storage"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
 | A continuation starts on the frame after the previous action's last frame; nothing idle is rendered | `media/prefix.py`, `inference/recipe.py` | Arch "Seamless segments (post-S13 E)"; [0012](docs/adr/0012-seamless-segments-on-one-gapless-timeline.md) |
@@ -260,22 +261,31 @@ tests.
 Current gaps found by the architecture review, scheduled for fixing. Recorded so that nobody mistakes them for
 intended design.
 
-* **F1.** Keyframe edits and previews are outside the GPU exclusion and the media holds: the busy check ignores them,
-  an edit does not check paused renders, and a preview's inputs are not held against deletes. (W44's storyboard end
-  pictures are keyframe edits: the same fix covers them.)
+* **F1.** Closed by W45: keyframe edits, storyboard end pictures and previews count as GPU work for the other GPU jobs
+  (in flight, waiting on the GPU lane, or on their way to it), are refused with the current reason while another job
+  holds the GPU and do not start if one took it while they waited, and hold the media they read (a delete or Delete
+  history waits) (`domain/runtime_keyframes.py` `_keyframe_busy`, `_check_keyframe_gpu`, `_hold_keyframe`).
 * **F2.** `SceneRuntime` is one class across thirteen modules that also hosts training, image jobs and downloads; it
   reaches its collaborators through `getattr` probes wider than the Protocols in `domain/runtime_ports.py`, and the
   application layer lives in `domain/` beside the pure core.
-* **F3.** A failed store write after a coordinator step leaves the coordinator ahead of the database until a restart.
-* **F4.** Slow I/O runs inside locks every reader needs: the media reclaimer and the lease journal in the runtime lock,
-  the GPU client's stop wait in its lifecycle lock.
+* **F3.** Closed by W45: a failed store write after a coordinator step is a storage fault: new work and scene changes
+  are refused with a plain reason, shown in `GET /api/state` (`storage_fault`) and on the page; playback and Stop go
+  on, and the next start's recovery converges (`domain/runtime_core.py` `_storage_failed`).
+* **F4.** Slow I/O runs inside locks every reader needs: the media reclaimer in the runtime lock (open: W46). Closed by
+  W45: the GPU client waits for a worker's exit outside its lifecycle lock (`serving()` and `status()` answer
+  meanwhile), and a playback heartbeat whose lease set is unchanged and whose journaled deadline is more than half a
+  TTL away is not written again.
 * **F5.** Closed by W43: a page left open across an app restart now fetches the new request token.
-* **F6.** The coordinator is read without the runtime lock in about twenty places.
-* **F7.** The published-manifest cache is first in, first out at 256 entries, and a miss verifies a bundle's files
-  twice.
+* **F6.** Closed by W45: every coordinator read goes through the locked `SceneRuntime.snapshot()`; the test suite
+  asserts the lock in the coordinator's `snapshot()` and `handle()` (`runtime_core.CHECK_COORDINATOR_LOCK`).
+* **F7.** Closed by W45: the media library's caches (manifests, action timings, upload hashes) are least recently used
+  and never evict the current scene's media; a bundle's miss hashes each file once (`server/media_library.py`,
+  `media/bundle.py` `read_published_bundle`).
 * **F8.** Some tables and per-request reads grow without bound (deleted asset rows are never purged; the state view
   reads every record of the scene).
-* **F9.** Nothing can cancel a render in flight; stopping the app waits for it.
+* **F9.** Closed by W45: closing the app (or stopping the worker) with a render in flight terminates the worker tree at
+  once; the result is discarded and the next start's recovery marks the revision interrupted. A render still cannot
+  be cancelled while the app runs (when a new starting picture supersedes one is the Owner's open question).
 
 Release hardening (licence, test fixtures, attribution of format readers, public material) is tracked separately
 and is not part of this map.

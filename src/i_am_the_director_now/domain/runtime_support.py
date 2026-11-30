@@ -190,6 +190,7 @@ class _Lane:
         on_done: Callable[[Effect], None] = lambda _: None,
     ) -> None:
         self._queue: queue.Queue[Any] = queue.Queue()
+        self.running: Any = None  # W45: the item being run now (None: idle)
         self._run = run
         self._on_fault = on_fault
         self._on_done = on_done
@@ -203,6 +204,11 @@ class _Lane:
         """True while an item waits (not the one running)."""
         return not self._queue.empty()
 
+    def items(self) -> list[Any]:
+        """W45: the items waiting now (not the one running), in order."""
+        with self._queue.mutex:
+            return [item for item in self._queue.queue if item is not _STOP]
+
     def stop(self) -> None:
         self._queue.put(_STOP)
 
@@ -211,11 +217,13 @@ class _Lane:
             item = self._queue.get()
             if item is _STOP:
                 return
+            self.running = item
             try:
                 self._run(item)
             except Exception as exc:  # noqa: BLE001 - a driver defect; surfaced, the lane keeps serving
                 self._on_fault(f"{self.thread.name}: {type(exc).__name__}: {exc}"[:1000])
             finally:
+                self.running = None
                 self._on_done(item)  # the effect no longer uses its inputs (server holds)
 
 

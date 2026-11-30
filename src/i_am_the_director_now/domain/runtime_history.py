@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.runtime_keyframes import BUSY_PREVIEW
 from i_am_the_director_now.domain.types import (
     DELETE_ALL,
     DELETE_ENTRY,
@@ -41,7 +42,7 @@ class HistoryMixin:
     def scene_bundle_ids(self) -> list[str]:
         """Every bundle of the current scene, oldest first: all of them stay playable."""
         with self._lock:
-            epoch = self._coordinator.snapshot().epoch
+            epoch = self.snapshot().epoch
             return self.store.epoch_bundles(epoch) if epoch else []
 
     # -- the timeline: every scene, read-only -------------------------------------
@@ -67,13 +68,16 @@ class HistoryMixin:
             self._check_open()
             event = self._delete_event(kind, epoch=epoch, slot=slot, revision=revision)
             plan = event.deletion
-            snap = self._coordinator.snapshot()
+            snap = self.snapshot()
             live = snap.epoch if snap.epoch_status is not EpochStatus.NONE else None
             touches_live = live is not None and (live in plan.epochs or plan.epoch == live)
             ends_live = live is not None and live in plan.epochs
             blocked = None
             waiting = self._waiting(snap)
-            if ends_live and self._scene_making(snap, waiting):  # the waiting directions go with it
+            keyframe_busy = self._keyframe_scene_busy(live) if touches_live and live is not None else None
+            if keyframe_busy:  # W45 (F1): an end picture or a preview reads this scene's media
+                blocked = keyframe_busy
+            elif ends_live and self._scene_making(snap, waiting):  # the waiting directions go with it
                 blocked = "Something of this scene is being made: delete it after it is published or has failed."
             elif touches_live and plan.kind in (DELETE_SCENE, DELETE_SEGMENT, DELETE_ALL) and self._scene_busy(snap):
                 blocked = ("Something of this scene is queued or being made: delete it after it is published or has "
@@ -91,8 +95,15 @@ class HistoryMixin:
         directed, or a running job reading scene media (W26: stricter than Delete all scenes, which clears waiting
         directions with the scene)."""
         with self._lock:
-            snap = self._coordinator.snapshot()
-            if self._scene_busy(snap) or snap.queued_revisions or snap.held_revision is not None or self._effect_inputs:
+            snap = self.snapshot()
+            if self._scene_busy(snap) or snap.queued_revisions or snap.held_revision is not None:
+                return WAIT_RENDERING
+            busy = self._keyframe_busy()  # W45 (F1): an end picture or a preview reads scene media
+            if busy == BUSY_PREVIEW:
+                return "Wait until the video-model preview is done: it reads this scene. Nothing was removed."
+            if busy is not None or any(role == "keyframe" for role, _ in self._effect_inputs.values()):
+                return "Wait until the end picture is made: it reads this scene. Nothing was removed."
+            if self._effect_inputs:
                 return WAIT_RENDERING
             return None
 
@@ -185,6 +196,13 @@ class HistoryMixin:
             if idle_only and (why := self.history_busy()) is not None:
                 raise SubmissionRejected(why)
             event = self._delete_event(kind, epoch=epoch, slot=slot, revision=revision)
+            snap = self.snapshot()
+            live = snap.epoch if snap.epoch_status is not EpochStatus.NONE else None
+            plan = event.deletion
+            if live is not None and (live in plan.epochs or plan.epoch == live):
+                busy = self._keyframe_scene_busy(live)  # W45 (F1): never while a keyframe job reads the scene
+                if busy:
+                    raise SubmissionRejected(busy)
             sizes = self._asset_sizes(event.deletion)
             event = dataclasses.replace(event, deletion=dataclasses.replace(event.deletion, bytes=sum(sizes.values()),
                                                                             files=len(sizes)))  # fmt: skip
@@ -199,7 +217,7 @@ class HistoryMixin:
                 self._scene_model = None
                 self._prepare_klein = None
                 self._keyframes_scene_changed()
-            snap = self._coordinator.snapshot()
+            snap = self.snapshot()
         if deletion.ends_live:
             self._release_stills("the scene was deleted")
         freed = [a for a in deletion.assets if a not in deferred]
@@ -263,7 +281,7 @@ class HistoryMixin:
         plan = self.store.plan_segment(epoch, slot)
         records = self._slots(epoch)
         previous = next(r for r in records if r.slot_id == slots[index - 1])
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         live = snap.epoch_status is not EpochStatus.NONE and snap.epoch == epoch
         context = self.store.context_after_slot(epoch, previous.slot_id, previous.result.next_anchor_sha256)
         if live:
@@ -304,7 +322,7 @@ class HistoryMixin:
             what = "the scene" if record.slot_id == session.opening_revision else "its segment"
             raise SubmissionRejected(f"this is the take that plays: delete {what} instead (a segment goes with every "
                                      "later segment of its scene)")  # fmt: skip
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         if snap.epoch_status is not EpochStatus.NONE and snap.epoch == record.epoch:
             reference = snap.reference_anchor
             if (reference is not None and Path(reference.path).parent.name == record.result.bundle_id) or \
@@ -339,7 +357,7 @@ class HistoryMixin:
     def _remove_sheets(self, keys: Sequence[str]) -> tuple[int, int]:
         """Remove composed reference sheets only deleted revisions used (the media root's sheet cache); never while a
         render runs (it may read one). Returns (files, bytes)."""
-        if not keys or self._coordinator.snapshot().active is not None:
+        if not keys or self.snapshot().active is not None:
             return 0, 0
         root = Path(self._sheets.root)
         files = size = 0

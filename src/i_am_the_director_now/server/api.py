@@ -344,7 +344,8 @@ def create_app(
         runtime = await anyio.to_thread.run_sync(runtime_factory, settings)
         holder["runtime"] = runtime
         holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root,
-                                         getattr(runtime, "media_hidden", lambda _: False))  # fmt: skip
+                                         getattr(runtime, "media_hidden", lambda _: False),
+                                         getattr(runtime, "scene_media_ids", set))  # fmt: skip
         stored = await anyio.to_thread.run_sync(runtime.load_preferences)
         restored = {**preferences, **{k: v for k, v in stored.items() if k in preferences}}
         if restored in supported:  # a stored profile that is no longer validated is ignored

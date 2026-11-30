@@ -509,3 +509,57 @@ def test_a_length_request_is_answered_by_the_resident_worker_and_a_render_of_tha
     assert none.seconds is None and "no duration head" in none.failure
     status = harness.client.status()
     assert status.generation == 1 and status.restarts == 0  # one resident worker throughout
+
+
+def test_stop_with_a_render_in_flight_terminates_the_tree_at_once(harness) -> None:
+    """W45 (F9): the worker reads its next request only after the job, so a clean shutdown would wait the whole
+    timeout; with a job in flight the tree is terminated at once and the render ends as cut off."""
+    harness.render(harness.request())  # a ready resident worker
+    harness.track()
+    errors: list[BaseException] = []
+    hung = threading.Thread(target=lambda: _capture(lambda: harness.render(harness.request(prompt="[fake:hang] forever"),
+                                                                           timeout_s=120.0), errors))  # fmt: skip
+    hung.start()
+    deadline = time.monotonic() + 30.0
+    idle = threading.Event()
+    while harness.client.status().state != "busy" and time.monotonic() < deadline:
+        idle.wait(0.05)  # until the request is with the worker
+    status = harness.client.status()
+    assert status.state == "busy"
+    began = time.monotonic()
+    harness.client.stop()
+    stopped_in = time.monotonic() - began
+    hung.join(30)
+    assert not hung.is_alive() and stopped_in < 5.0, stopped_in  # not the 30 s shutdown timeout
+    assert len(errors) == 1 and isinstance(errors[0], WorkerCrashed)
+    assert _gone([status.pid, status.worker_pid])
+
+
+def test_closing_the_app_with_a_render_in_flight_ends_the_worker_at_once(tmp_path) -> None:
+    """W45 (F9): ``SceneRuntime.close()`` with a render in flight does not wait for it (the lane join, then the
+    worker's shutdown timeout): the worker tree goes at once and the result is discarded."""
+    from tests.unit.test_scene_runtime import GPU, FakeDirector, FakeMedia
+
+    from i_am_the_director_now.domain.runtime import SceneRuntime
+
+    h = Harness(tmp_path)
+    media = FakeMedia(h.media)
+    image = h.media / "start.png"
+    shutil.copy(IMAGES / "portrait.jpg", image)
+    h.client._probe = lambda: GPU  # noqa: SLF001 - the fake worker serves the runtime's bundle id
+    rt = SceneRuntime(director=FakeDirector(), renderer=h.client, media=media, gpu_bundle_id=GPU)
+    try:
+        rt.submit_seed(image, "[fake:hang] forever", direct=True)
+        deadline = time.monotonic() + 60.0
+        idle = threading.Event()
+        while h.client.status().state != "busy" and time.monotonic() < deadline:
+            idle.wait(0.05)  # until the opening's render is with the worker
+        status = h.client.status()
+        assert status.state == "busy", status
+    finally:
+        began = time.monotonic()
+        rt.close()
+        closed_in = time.monotonic() - began
+        h.client.stop()
+    assert closed_in < 10.0, closed_in
+    assert _gone([status.pid, status.worker_pid])

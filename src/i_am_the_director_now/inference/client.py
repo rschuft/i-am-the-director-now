@@ -98,7 +98,7 @@ class WorkerConfig:
 
 @dataclass(frozen=True)
 class WorkerStatus:
-    state: str  # not_started | bundle_missing | starting | ready | busy | crashed | failed | stopped
+    state: str  # not_started | bundle_missing | starting | ready | busy | crashed | failed | stopping | stopped
     message: str
     ready: bool
     pid: int | None  # the launched child (the venv launcher on Windows)
@@ -225,6 +225,9 @@ class GpuWorkerClient:
         self._last: Complete | None = None
         self._last_job_id: str | None = None
         self._last_error: str | None = None
+        # W45 (F9): the job whose request was sent and whose answer is awaited (None: between jobs). stop() then
+        # terminates the tree at once: the worker reads its next request only after the job.
+        self._in_flight: str | None = None
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -369,19 +372,34 @@ class GpuWorkerClient:
         """Ask a ready worker to shut down cleanly, then make sure its whole tree is gone.
 
         A worker that is still starting (initializing CUDA and its pipeline) does not read
-        its stdin yet, so it is terminated at once instead of waiting out the shutdown timeout.
+        its stdin yet, so it is terminated at once instead of waiting out the shutdown timeout. W45 (F9): so is a
+        worker with a job in flight (the app closing, or a hand-off): its result is discarded either way. W45 (F4): the
+        clean shutdown is awaited outside the lifecycle lock, so ``serving()`` and ``status()`` answer meanwhile
+        ("stopping", no worker serving); the tree is then reaped under the lock.
         """
         with self._lock:
             child = self._child
-            if child is not None and child.poll() is None and self._ready is not None:
+            graceful = (child is not None and child.poll() is None and self._ready is not None
+                        and self._in_flight is None)  # fmt: skip
+            if graceful:
                 try:
                     child.stdin.write(protocol.encode(ShutdownRequest()))
                     child.stdin.flush()
-                    child.wait(self.cfg.shutdown_timeout_s)
-                except Exception:  # noqa: BLE001 - fall through to tree termination
-                    pass
-            self._reap()
-            self._state, self._message = "stopped", "GPU worker stopped"
+                except Exception:  # noqa: BLE001 - terminated below instead
+                    graceful = False
+            if child is not None:
+                self._ready = None  # no new job goes to it; serving() says none from now on
+                self._state, self._message = "stopping", "GPU worker stopping"
+        if graceful:
+            try:
+                child.wait(self.cfg.shutdown_timeout_s)
+            except Exception:  # noqa: BLE001 - terminated below
+                pass
+        with self._lock:
+            if self._child is child:
+                self._reap()
+            if self._child is None:  # (a worker started meanwhile keeps its own state)
+                self._state, self._message = "stopped", "GPU worker stopped"
 
     def _kill(self) -> None:
         self._ready = None
@@ -416,7 +434,7 @@ class GpuWorkerClient:
         try:
             child, ready, reader = self._worker_for(request.model_bundle_id, request.job_id)
             with self._lock:
-                self._state, self._last_job_id = "busy", request.job_id
+                self._state, self._last_job_id, self._in_flight = "busy", request.job_id, request.job_id
             try:
                 child.stdin.write(protocol.encode(request))
                 child.stdin.flush()
@@ -445,6 +463,8 @@ class GpuWorkerClient:
                     self._failed(item)
                 self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
         finally:
+            with self._lock:
+                self._in_flight = None
             self._job_lock.release()
 
     def _worker_for(self, bundle_id: str, job_id: str) -> tuple[ManagedChild, Ready, _Reader]:
@@ -479,7 +499,7 @@ class GpuWorkerClient:
         try:
             child, ready, reader = self._worker_for(request.model_bundle_id, request.job_id)
             with self._lock:
-                self._state, self._last_job_id = "busy", request.job_id
+                self._state, self._last_job_id, self._in_flight = "busy", request.job_id, request.job_id
             try:
                 child.stdin.write(protocol.encode(request))
                 child.stdin.flush()
@@ -507,6 +527,8 @@ class GpuWorkerClient:
                     self._failed(item)
                 self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
         finally:
+            with self._lock:
+                self._in_flight = None
             self._job_lock.release()
 
     def _completed(self, request: RenderRequest, ready: Ready, done: Complete) -> Complete:
@@ -525,17 +547,19 @@ class GpuWorkerClient:
     def _failed(self, error: ErrorMessage) -> None:
         with self._lock:
             self._last_error = f"{error.code}: {error.message}"
-            if error.fatal:
-                child = self._child
-                if child is not None and child.poll() is None:
-                    try:
-                        child.wait(10.0)  # a fatal error is followed by the worker's own exit
-                    except Exception:  # noqa: BLE001 - terminated below either way
-                        pass
-                self._kill()
-                self._state, self._message = "crashed", f"worker stopped after fatal {error.code}"
-            else:
+            child = self._child if error.fatal else None
+            if not error.fatal:
                 self._state, self._message = "ready", f"job failed: {error.code}"
+        if error.fatal:
+            if child is not None and child.poll() is None:
+                try:
+                    child.wait(10.0)  # a fatal error is followed by the worker's own exit (W45: outside the lock)
+                except Exception:  # noqa: BLE001 - terminated below either way
+                    pass
+            with self._lock:
+                if self._child is child:
+                    self._kill()
+                self._state, self._message = "crashed", f"worker stopped after fatal {error.code}"
         raise WorkerJobError(error)
 
     def _crashed(self, request: RenderRequest | LengthRequest, why: str, *, kill: bool = False) -> None:
@@ -548,13 +572,15 @@ class GpuWorkerClient:
         """
         with self._lock:
             child = self._child
-            code = None
-            if child is not None and not kill:
-                try:
-                    code = child.wait(10.0)
-                except Exception:  # noqa: BLE001 - terminated below
-                    code = None
-            self._kill()  # terminates the tree and joins the output reader
+        code = None
+        if child is not None and not kill:
+            try:
+                code = child.wait(10.0)  # W45 (F4): outside the lock (serving() and status() answer meanwhile)
+            except Exception:  # noqa: BLE001 - terminated below
+                code = None
+        with self._lock:
+            if self._child is child:
+                self._kill()  # terminates the tree and joins the output reader
             if code is None:
                 code = self._last_exit_code
             self._last_exit_code = code

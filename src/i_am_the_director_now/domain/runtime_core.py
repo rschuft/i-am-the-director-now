@@ -13,7 +13,7 @@ import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.runtime_support as support
 import i_am_the_director_now.domain.scene_model as scene_models
 import i_am_the_director_now.domain.tone_hold as tones
-from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig
+from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection
 from i_am_the_director_now.domain.runtime_directions import DirectionsMixin
 from i_am_the_director_now.domain.runtime_downloads import DownloadsMixin
@@ -42,13 +42,18 @@ from i_am_the_director_now.domain.runtime_support import (
 )
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
+    DirectionRetried,
     DirectorPromptObserved,
     DiscardStaging,
+    HistoryDeleted,
     IdentityLora,
     InstructionSubmitted,
     Lane,
     PublishBundle,
+    QueuedDirectionEdited,
+    QueueResumed,
     RedoSubmitted,
+    ReferencesChanged,
     RenderProfile,
     SceneSnapshot,
     SeedSubmitted,
@@ -67,6 +72,41 @@ from i_am_the_director_now.persistence.recovery import RecoveryReport, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult
 from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS
+
+# W45 (F6): the coordinator is read and changed only under the runtime lock (the single writer). The test suite turns
+# this on (tests/conftest.py): every snapshot() and handle() then asserts that the calling thread holds the lock.
+CHECK_COORDINATOR_LOCK = False
+# W45 (F3): after a failed database write the app refuses what would start new work or change the scene (the stop and
+# removal controls stay); what is on screen keeps playing; a restart's recovery brings the database and media together.
+STORAGE_FAULT = ("Saving to the app's database failed ({error}), so nothing new can start: restart the app to go on. "
+                 "What is already made keeps playing.")  # fmt: skip
+REFUSED_IN_STORAGE_FAULT = (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected, ReferencesChanged,
+                            QueuedDirectionEdited, DirectionRetried, QueueResumed, HistoryDeleted)  # fmt: skip
+
+
+class _LockChecked:
+    """The coordinator, asserting on each snapshot() / handle() that the runtime lock is held (tests only)."""
+
+    def __init__(self, inner: Coordinator, lock: Any) -> None:
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_owner", lock)
+
+    def _held(self, what: str) -> None:
+        assert self._owner._is_owned(), f"Coordinator.{what}() without the runtime lock (thread {threading.current_thread().name})"
+
+    def snapshot(self) -> SceneSnapshot:
+        self._held("snapshot")
+        return self._inner.snapshot()
+
+    def handle(self, event: object) -> Step:
+        self._held("handle")
+        return self._inner.handle(event)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._inner, name, value)
 
 
 class SceneRuntime(
@@ -149,6 +189,8 @@ class SceneRuntime(
         self._plain_bundle = gpu_bundle_id
         self.models_context: Any = None
         self._renders_paused: str | None = None
+        self._storage_fault: str | None = None  # W45 (F3): set by a failed database write
+        self._scene_start_rows: dict[str, Any] | None = None  # W45: saved with the scene start's own step
         self.render_timeout_s = render_timeout_s
         self._clock = clock
         self._owned = list(owned)
@@ -213,6 +255,8 @@ class SceneRuntime(
                               actor_loras=self._actor_loras),
             recovery.restored,
         )  # fmt: skip
+        if CHECK_COORDINATOR_LOCK:
+            self._coordinator = _LockChecked(self._coordinator, self._lock)  # type: ignore[assignment]
         if self.cast_bundles:  # a worker started before the first render serves the restored scene's cast
             target = self._render_target()
             select = getattr(renderer, "select", None)
@@ -237,6 +281,8 @@ class SceneRuntime(
             raise ValueError("uploads, staging and published must share one managed media root")
         self.reclaimer = MediaReclaimer(roots.pop(), self.store, ceiling_bytes=media_ceiling_bytes)
         self.leases = LeaseBook(wall_clock)
+        # W45 (F4): what each holder's last journaled heartbeat wrote (its media ids, the earliest deadline stored).
+        self._lease_journal: dict[str, tuple[frozenset[str], float]] = {}
         self._effect_inputs: dict[int, tuple[str, tuple[str, ...]]] = {}  # effect id -> (role, input paths)
         self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
         self._gc_due: str | None = None
@@ -297,8 +343,8 @@ class SceneRuntime(
     def wait_until(self, predicate: Callable[[SceneSnapshot], bool], timeout_s: float) -> SceneSnapshot:
         """Block until ``predicate(snapshot)`` holds (re-checked on every state change)."""
         with self._changed:
-            ok = self._changed.wait_for(lambda: predicate(self._coordinator.snapshot()), timeout_s)
-            snap = self._coordinator.snapshot()
+            ok = self._changed.wait_for(lambda: predicate(self.snapshot()), timeout_s)
+            snap = self.snapshot()
         if not ok:
             raise TimeoutError(f"scene state did not reach the expected condition in {timeout_s:g}s: {snap.to_json()}")
         return snap
@@ -354,6 +400,15 @@ class SceneRuntime(
             stop_waiting()
         self._director_lane.stop()
         self._gpu_lane.stop()
+        if self._gpu_lane.running is not None:
+            # W45 (F9): a render (or a preview) in flight is cut off now: its worker tree is terminated at once and the
+            # result is discarded (nothing is delivered after close; the next start's recovery marks it interrupted).
+            stop = getattr(self.renderer, "stop", None)
+            if callable(stop):
+                try:
+                    stop()
+                except Exception as exc:  # noqa: BLE001 - best effort; the owned close stops it again
+                    support._log.warning("GPU worker not stopped at close: %s: %s", type(exc).__name__, exc)
         for lane in (self._director_lane, self._gpu_lane):
             lane.thread.join(timeout_s)
         self._release_stills("the app is stopping")
@@ -373,6 +428,20 @@ class SceneRuntime(
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    @property
+    def storage_fault(self) -> str | None:
+        """W45 (F3): why nothing new can start after a failed database write (None: the database keeps up)."""
+        return self._storage_fault
+
+    def _storage_failed(self, exc: BaseException) -> None:
+        """A step was not saved: from now on new work is refused (``REFUSED_IN_STORAGE_FAULT``) with a plain reason,
+        shown in ``GET /api/state``. The step's own work still runs (its effects are already decided), playback goes
+        on, and the next start's recovery converges the database and the media (S10)."""
+        error = " ".join(str(exc).split())[:160] or type(exc).__name__
+        if self._storage_fault is None:
+            self._storage_fault = STORAGE_FAULT.format(error=error)
+        support._log.error("a scene step was not saved: %s: %s", type(exc).__name__, error)
+
     def _fault(self, message: str) -> None:
         with self._changed:
             self.faults.append(message)
@@ -388,6 +457,8 @@ class SceneRuntime(
         with self._changed:
             if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected)):
                 return Step((), (), ())
+            if self._storage_fault is not None and isinstance(event, REFUSED_IN_STORAGE_FAULT):
+                raise SubmissionRejected(self._storage_fault)
             self._observe_prompt()
             self._observe_actor_loras()  # a LoRA given to an actor or taken away
             step = self._apply(event)
@@ -437,7 +508,14 @@ class SceneRuntime(
         # One transaction per step, inside the critical section: a published bundle's commit
         # (records + head + context) lands before any other event is handled. A crash between
         # the rename and this commit is converged by startup recovery (adopt or report).
-        self.store.save_step(step)
+        scene, self._scene_start_rows = (self._scene_start_rows, None) if step.epoch_start is not None else (None, None)
+        try:
+            if scene is not None:  # W45: a scene start's model and framing records in the step's own transaction
+                self.store.save_step(step, scene=scene)
+            else:
+                self.store.save_step(step)
+        except Exception as exc:  # noqa: BLE001 - W45 (F3): the coordinator is ahead of the database now
+            self._storage_failed(exc)
         if step.deletion is not None:  # the deleted media goes now (what a lease keeps, when it ends)
             self._gc_due = "delete"
         elif step.commit is not None or step.take_published is not None:

@@ -216,7 +216,7 @@ class ReferencesMixin:
 
     def references(self) -> tuple[ReferenceImage, ...]:
         with self._lock:
-            return self._coordinator.snapshot().references
+            return self.snapshot().references
 
     def _change_references(self, change: str, compute: Callable[[tuple[ReferenceImage, ...]], Any],
                            new: ReferenceImage | None = None,
@@ -229,7 +229,7 @@ class ReferencesMixin:
         try:
             with self._lock:
                 self._check_open()
-                current = self._coordinator.snapshot().references
+                current = self.snapshot().references
                 try:
                     updated = tuple(compute(current))
                 except refs.ReferenceRejected as exc:
@@ -446,7 +446,7 @@ class ReferencesMixin:
         used = record.references or {}
         if not used or used.get("source") != refs.SOURCE_USER:
             return ()
-        current = {(r.ref_id, r.sha256): r for r in self._coordinator.snapshot().references}
+        current = {(r.ref_id, r.sha256): r for r in self.snapshot().references}
         rebuilt = []
         for slot in used.get("slots") or ():
             found = current.get((slot.get("ref_id"), slot.get("sha256")))

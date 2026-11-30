@@ -96,7 +96,7 @@ class StoryboardMixin:
             return sb.NEW, None
         if scope != "scene":
             raise SubmissionRejected("a storyboard is the new scene's (new) or the current scene's (scene)")
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         if not snap.epoch or snap.epoch_status is EpochStatus.NONE:
             raise SubmissionRejected("no scene yet: plan the new scene's storyboard instead")
         return sb.scene_scope(snap.epoch), snap.epoch
@@ -119,13 +119,13 @@ class StoryboardMixin:
             if size is None:
                 size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
             return int(size[0]), int(size[1])
-        profile = self._coordinator.snapshot().profile
+        profile = self.snapshot().profile
         return profile.width, profile.height
 
     # -- the view ----------------------------------------------------------------------------------------------
 
     def _states(self, board: Mapping[str, Any]) -> list[tuple[str, str | None, Any]]:
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
 
         def lookup(revision: int) -> Any:
             return snap.record(revision) or self.store.load_record(revision)
@@ -191,7 +191,7 @@ class StoryboardMixin:
             })  # fmt: skip
         if start is not None:
             start = {**start, "other_size": (start["width"], start["height"]) != (width, height)}
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         scene_ready = scope != sb.NEW and snap.epoch_status in (EpochStatus.READY, EpochStatus.INITIALIZING)
         plain = [s for s, _, _ in states]
         deleted = board.get("deleted") if isinstance(board.get("deleted"), Mapping) else None
@@ -572,7 +572,7 @@ class StoryboardMixin:
     # -- rendering ---------------------------------------------------------------------------------------------------
 
     def _waiting_now(self) -> int:
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         waiting = set()
         for revision in (snap.pending_revision, *snap.queued_revisions):
             rec = None if revision is None else snap.record(revision)
@@ -618,7 +618,7 @@ class StoryboardMixin:
         self._check_renders()
         with self._boards:
             key, epoch = self._board_key("scene")
-            snap = self._coordinator.snapshot()
+            snap = self.snapshot()
             if snap.epoch_status not in (EpochStatus.READY, EpochStatus.INITIALIZING):
                 raise SubmissionRejected("the scene opening failed: start it again first")
             board = self._board(key)
@@ -695,6 +695,7 @@ class StoryboardMixin:
         picture into it through the keyframe edit path. Runs in the background: the view's ``picture`` follows it, and
         the picture joins the beat's history when it is made. Returns the view."""
         self._check_open()
+        self._check_keyframe_gpu()  # W45 (F1): not while another job holds the GPU
         note = self._pictures_note()
         if note is not None:
             raise SubmissionRejected(note)
@@ -823,7 +824,7 @@ class StoryboardMixin:
                 raise SubmissionRejected("choose the starting picture first")
             return "keyframe", start["id"], self._keyframes.path(self._keyframes.draft(start["id"])["file"]), \
                 start["id"], None  # fmt: skip
-        anchor = self._coordinator.snapshot().head_anchor
+        anchor = self.snapshot().head_anchor
         if anchor is None:
             raise SubmissionRejected("the scene has no last frame yet")
         return "last", None, Path(anchor.path), None, self._scene_text(scope)
@@ -831,7 +832,7 @@ class StoryboardMixin:
     def _scene_text(self, scope: str) -> str | None:
         if scope == sb.NEW:
             return None
-        context = self._coordinator.snapshot().context
+        context = self.snapshot().context
         return getattr(context, "appearance", None) or None
 
     def _describe_end(self, task: _BeatPicture, start: Path, scene: str | None) -> str:
@@ -957,7 +958,7 @@ class StoryboardMixin:
             if start is None:
                 raise SubmissionRejected("choose the starting picture first")
             return self._keyframes.path(self._keyframes.draft(start["id"])["file"]), "the starting picture"
-        anchor = self._coordinator.snapshot().head_anchor
+        anchor = self.snapshot().head_anchor
         if anchor is None:
             raise SubmissionRejected("the scene has no last frame yet")
         return Path(anchor.path), "the scene's last frame"

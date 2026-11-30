@@ -514,10 +514,10 @@ class CrashBeforeCommit(SqliteSceneStore):
 
     crash_bundle: str | None = None
 
-    def save_step(self, step):
+    def save_step(self, step, **kw):
         if step.commit is not None and step.commit[1] == self.crash_bundle:
             raise RuntimeError("simulated crash between the publish rename and the database commit")
-        super().save_step(step)
+        super().save_step(step, **kw)
 
 
 class Site:
@@ -670,8 +670,8 @@ def test_a_bundle_published_before_a_crash_is_adopted(tmp_path) -> None:
     try:
         _published(rt, rt.submit_seed(site.image))
         r2 = rt.submit_instruction("set the table")
-        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
-        assert "simulated crash" in rt.faults[0] and (site.media.published_root / A1).is_dir()
+        rt.wait_until(lambda _: rt.storage_fault is not None, TIMEOUT)  # W45: a failed save is a storage fault
+        assert "simulated crash" in rt.storage_fault and (site.media.published_root / A1).is_dir()
         assert rt.store.load_record(r2).status is Phase.VALIDATED  # the database never saw the publish
         rt.faults.clear()
     finally:
@@ -701,7 +701,7 @@ def test_a_published_bundle_that_does_not_verify_is_reported_not_adopted(tmp_pat
     try:
         a0 = _published(rt, rt.submit_seed(site.image))
         r2 = rt.submit_instruction("set the table")
-        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
+        rt.wait_until(lambda _: rt.storage_fault is not None, TIMEOUT)  # W45: a failed save is a storage fault
         rt.faults.clear()
     finally:
         rt.close()
@@ -809,7 +809,7 @@ def test_an_adopted_bundle_commits_the_appearance_anchor_its_direction_wrote(tmp
     try:
         _published(rt, rt.submit_seed(site.image))
         r2 = rt.submit_instruction("set the table")
-        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
+        rt.wait_until(lambda _: rt.storage_fault is not None, TIMEOUT)  # W45: a failed save is a storage fault
         written = rt.store.load_record(r2)
         assert written.appearance_origin == "observed" and written.resolved_prompt == GOOD_PROMPT
         assert written.appearance == description(("A person in a grey sweater.",), "A dim cafe with a round table.")

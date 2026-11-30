@@ -146,14 +146,20 @@ class SeedMixin:
                     raise SubmissionRejected(str(exc)) from None
             with self._lock:
                 switch = None
-                if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:
-                    switch = self._coordinator.snapshot().gpu_bundle_id
+                if chosen.bundle_id != self.snapshot().gpu_bundle_id or applied:
+                    switch = self.snapshot().gpu_bundle_id
                     # Re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
                     # same base bundle: the coordinator gets them and their per-cast bundles with the request.
                     self._deliver(GpuBundleRequested(
                         chosen.bundle_id, f"scene start ({chosen.model} model)", self._clock(),
                         tuple(self.identity_loras) if applied else None,
                         self._cast_bundles_now() if applied else None))  # fmt: skip
+                # W45: the scene's model and framing records go in the scene start's own transaction (they were two
+                # more transactions after it): where the starting image was cut and why, or how a Fit or Generate
+                # first frame was made.
+                self._scene_start_rows = {"model": chosen.to_json(),
+                                          "framing": framing.record() if framing is not None else
+                                          (dict(start) if start is not None else None)}  # fmt: skip
                 try:
                     step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
                                                        self._clock(), (width, height), direct, tuple(images),
@@ -162,17 +168,14 @@ class SeedMixin:
                     if switch is not None:  # the scene was refused: the current scene keeps its bundle
                         self._deliver(GpuBundleRequested(switch, "scene start refused", self._clock()))
                     raise
-                epoch = self._coordinator.snapshot().epoch
-                self.store.set_scene_model(epoch, chosen.to_json())
-                if framing is not None:  # where the starting image was cut, and why
-                    self.store.set_scene_framing(epoch, framing.record())
-                elif start is not None:  # how a Fit or Generate first frame was made
-                    self.store.set_scene_framing(epoch, dict(start))
+                finally:
+                    self._scene_start_rows = None
                 self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
-            # Nothing was accepted: the images normalized for this submission are not kept.
+            # Nothing was accepted: the images normalized for this submission are not kept (W45: the starting image's
+            # upload too, also without references: before, it stayed until a later start's clean-up).
             files = [path for r in images for path in self._files_of(r)]
-            self._drop_files([upload.path, *files] if references or actors or carried else files)
+            self._drop_files([upload.path, *files])
             raise
         assert step.revision is not None
         with self._lock:  # the next scene started
@@ -246,7 +249,7 @@ class SeedMixin:
         opening's revision. Raises ``SubmissionRejected`` (no failed opening, or its starting image is gone)."""
         self._check_open()
         with self._lock:
-            snap = self._coordinator.snapshot()
+            snap = self.snapshot()
         if snap.epoch_status != EpochStatus.FAILED or snap.epoch <= 0:
             raise SubmissionRejected("only a scene whose opening failed can start again")
         session = self.store.session(snap.epoch)

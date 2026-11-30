@@ -512,8 +512,9 @@ class SqliteSceneStore:
                 raise
             self._conn.execute("COMMIT")
 
-    def save_step(self, step: Step) -> None:
-        """Persist what one coordinator step changed, atomically (one transaction)."""
+    def save_step(self, step: Step, *, scene: Mapping[str, Any] | None = None) -> None:
+        """Persist what one coordinator step changed, atomically (one transaction). ``scene`` (W45): a scene start's
+        own records (``model``, ``framing``) for the epoch this step starts, written in the same transaction."""
         if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
                 or step.take_published or step.context or step.deletion or step.queue
                 or step.reference_sets):  # fmt: skip
@@ -524,6 +525,11 @@ class SqliteSceneStore:
                 self._apply_deletion(db, step.deletion, now)
             if step.epoch_start is not None:
                 self._insert_epoch(db, step.epoch_start, now)
+                if scene:
+                    db.execute("UPDATE sessions SET model_json = ?, framing_json = ?, updated_at = ? WHERE epoch = ?",
+                               (None if scene.get("model") is None else _json(dict(scene["model"])),
+                                None if scene.get("framing") is None else _json(dict(scene["framing"])), now,
+                                step.epoch_start.epoch))  # fmt: skip
             for record in step.records:
                 self._upsert_record(db, record, now)
             if step.commit is not None:

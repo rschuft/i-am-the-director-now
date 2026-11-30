@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
@@ -22,6 +23,12 @@ class MediaMixin:
         with self._lock:
             self._check_open()
             held = self.leases.heartbeat(holder, media, ttl_s)
+            # W45 (F4): an unchanged set whose stored deadlines are still more than half a TTL away is not written
+            # again (a heartbeat comes every 10 s per tab; the journal only has to outlive a crash).
+            last = self._lease_journal.get(holder)
+            ids = frozenset(lease.media_id for lease in held)
+            if last is not None and last[0] == ids and last[1] - self.leases.now() > ttl_s / 2:
+                return held
             self._journal_leases(holder, held)
             return held
 
@@ -35,9 +42,26 @@ class MediaMixin:
                 self._deleted_pending = self._still_retiring(self._deleted_pending)
             return held
 
+    def scene_media_ids(self) -> set[str]:
+        """W45 (F7): the current scene's bundle ids (every take of every segment) and upload ids (its starting image,
+        its references): what the media library's caches never evict."""
+        snap = self.snapshot()
+        if not snap.epoch:
+            return set()
+        ids = set(self.store.epoch_take_bundles(snap.epoch))
+        uploads = [snap.preview.path] if snap.preview is not None else []
+        uploads += [r.path for r in snap.references]
+        ids |= {Path(p).stem for p in uploads if p}
+        return ids
+
     def _journal_leases(self, holder: str, held: Sequence[Lease]) -> None:
         rows = [(lease.media_id, asset_for_media(lease.media_id) or "", iso_utc(lease.deadline)) for lease in held]
         self.store.save_browser_leases(holder, rows, iso_utc(self.leases.now()))
+        if held:
+            self._lease_journal[holder] = (frozenset(lease.media_id for lease in held),
+                                           min(lease.deadline for lease in held))  # fmt: skip
+        else:
+            self._lease_journal.pop(holder, None)
 
     def media_hidden(self, media_id: str) -> bool:
         """True for media the reclaimer retired (never served, even while a removal is deferred)."""
@@ -69,7 +93,7 @@ class MediaMixin:
 
     def _holds(self) -> tuple[dict[str, list[str]], set[str], list[tuple[str, str]]]:
         """Browser leases + server holds: (asset -> holders, in-flight staging, server rows)."""
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         server: list[tuple[str, str]] = []
         staging: set[str] = set()
 
@@ -131,7 +155,7 @@ class MediaMixin:
             report["scene"] = self._scene_media()
             # A segment's end still (an earlier build's) and its keyframe live as long as its media (bundle or
             # staging), or its job runs; W41's drafts, previews and work folders by their own rules.
-            active = self._coordinator.snapshot().active
+            active = self.snapshot().active
             live = {*staging, *([] if active is None else [active.job_id])}
             report["hold_stills_removed"] = len(self._hold_stills.prune(live))
             report["keyframes_removed"] = self._prune_keyframes(live)

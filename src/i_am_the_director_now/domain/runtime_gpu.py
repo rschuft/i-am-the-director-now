@@ -40,7 +40,7 @@ class GpuMixin:
             return None
         status = getattr(self.renderer, "status", None)
         state = status().state if status is not None else "ready"
-        if activity == GPU_RESTARTING or state in ("starting", "crashed", "not_started", "stopped"):
+        if activity == GPU_RESTARTING or state in ("starting", "crashed", "not_started", "stopped", "stopping"):
             phase = "restarting"
         elif state == "failed":
             phase = "failed"
@@ -71,7 +71,7 @@ class GpuMixin:
         if start is None or self._closed:
             return
         self._set_activity(GPU_RESTARTING)
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         self._make_room(None, snap.profile.width, snap.profile.height, "the worker's restart")
         try:
             start()
@@ -136,7 +136,7 @@ class GpuMixin:
         """W41: the page opened a keyframe's edit: klein loads early while the GPU is idle (beside a ready worker, or
         alone), so the first edit finds it resident. Returns :meth:`gpu_view`."""
         self._check_open()
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         if size is None:
             size = (snap.profile.width, snap.profile.height)
         width, height = recipe.check_size(*size)
@@ -164,7 +164,7 @@ class GpuMixin:
             if self._closed:
                 return "closed"
             klein, paused = self._prepare_klein, self._renders_paused
-            snap = self._coordinator.snapshot()
+            snap = self.snapshot()
         if paused:
             return "paused"
         if snap.active is not None or self._gpu_lane.pending():
@@ -300,6 +300,15 @@ class GpuMixin:
             return "a segment is being made; start this when it is published"
         if snap.queued_revisions:  # directions wait (behind a failed one): they would render meanwhile
             return "directions are waiting in the queue; start this when they are made, or clear the queue"
+        # W45 (F1): end pictures and video-model previews are GPU work too (in flight or waiting for the GPU lane), and
+        # so is anything else the lane holds besides early work (a klein preload, which a hand-off waits for).
+        busy = self._keyframe_busy()
+        if busy:
+            return busy
+        lane = [item for item in (self._gpu_lane.running, *self._gpu_lane.items())
+                if item is not None and not isinstance(item, _PrepareGpu)]  # fmt: skip
+        if lane:
+            return "the GPU is finishing other work; start this when it is done"
         return None
 
     def pause_renders(self, reason: str) -> None:

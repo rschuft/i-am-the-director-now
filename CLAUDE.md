@@ -87,6 +87,14 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - `pytest -n auto` is opt-in (pytest-xdist); tests marked `serial` are left out of it and run with `-m serial`.
 - `tests/unit/test_settings.py::test_find_repo_root_fails_outside_a_clone` fails when the basetemp has a
   `pyproject.toml` ancestor: run it with a basetemp outside the clone, or deselect it and say so.
+- Counting a full run: the default addopts deselect 30 tests. Deselecting the repo-root test above makes 31; report
+  "N passed, S skipped, 31 deselected" plus that test's own result, and compare against a baseline counted the same
+  way.
+- The test suite asserts that every coordinator `snapshot()` and `handle()` runs under the runtime lock
+  (`runtime_core.CHECK_COORDINATOR_LOCK`, set in `tests/conftest.py`); read the coordinator only through
+  `SceneRuntime.snapshot()`.
+- A harness kept outside `tests/` (a walkthrough, an evidence script loading a contract module) runs from the clone
+  with `-c pyproject.toml --rootdir .`, or pytest takes the main checkout's `pyproject.toml` as its root.
 - `tests/unit` and `tests/contract` conftests drop `IATDN_DISABLE_OVERRIDES` and `IATDN_MODEL_PICKS`; the suite is not
   hermetic against other shell variables.
 - Never run `-m windows_gpu` just to check collection: it really starts the GPU worker and the director. Use
@@ -95,8 +103,10 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   cookie). `TestClient` buffers whole responses, so an event stream needs a real uvicorn server in a thread.
   A `DELETE` without a declared body is refused with 411: send `{}` as JSON.
 - Playwright: `fill` sets a value in one input event and hides per-keystroke bugs (type with
-  `press_sequentially`); "on screen" is `to_be_in_viewport(ratio=0.99)`; wait for `getAnimations().length === 0`
-  before a screenshot; `not_to_contain_text` on an element that disappears fails, so assert on its container.
+  `press_sequentially`); "on screen" is `to_be_in_viewport(ratio=0.99)`; before a screenshot wait until every
+  finite animation is done (`document.getAnimations().every(a => a.effect?.getTiming().iterations === Infinity)`: a
+  busy indicator's endless animation never ends, so `getAnimations().length === 0` hangs while one shows);
+  `not_to_contain_text` on an element that disappears fails, so assert on its container.
 - A new test placed right after a `@pytest.mark.parametrize(...)` block steals the decorator.
 - To account for added or removed tests, diff `pytest --collect-only -q` ids before and after.
 
@@ -114,6 +124,12 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - Defects that show only on the owner's model selection (his overrides and plain LoRAs) do not reproduce on the
   official files: reproduce on his selection first, then A/B with `IATDN_DISABLE_OVERRIDES=1` and the plain LoRAs
   switched off through the app's picks.
+- "The owner's picks" live in his database (protected): a scratch root has none. There, without picks, each slot takes
+  its candidates in case-insensitive name order, so with two transformer overrides the first by name wins (not
+  necessarily his). Pick the file by name in the driver (`runtime.set_model_pick("transformer", <file name>)`), switch
+  his plain LoRAs off the same way when the dispatch says so, and record the picks in the run's evidence.
+- Image edits can change clothing on their own (the image model's known behaviour). Keep that out of evidence:
+  cut sheets to the upper body (`dev/w41_keyframes/analyze.py` `UPPER`), and never test clothing changes.
 - Same seed, prompt and inputs give bit-identical decoded video across processes; compare streams with
   `ffmpeg -map 0:v:0 -c copy -f md5 -` (the near-silent audio differs slightly run to run).
 - The identity-hold (reference adapter) bundle's load raises the worker's working set to about 40 GiB: plan memory
@@ -153,6 +169,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - A new coordinator event kind the page should react to goes into `EVENT_KINDS` in `web/src/feed.ts`, or the page
   never re-reads the state.
 - A new multipart route needs its entry in `server/forms.py` `body_limit`, or requests above 64 KiB answer 413.
+  When touching an area, check its existing multipart routes too (`PUT /api/storyboard/start` had none for a
+  slice), and test them with a body above 64 KiB: a small fixture image hides the limit.
 - A new route is listed in `docs/http-api.md` in the same commit; a new process, package, table, `.local` folder or
   rule updates `ARCHITECTURE.md` in the same commit.
 - The pure coordinator (`domain/coordinator*.py`, `types.py`, `references.py`, `lora_bindings.py`) imports only the

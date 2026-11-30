@@ -52,7 +52,7 @@ class DirectionsMixin:
         """
         self._check_open()
         self._check_renders()
-        profile = self._coordinator.snapshot().profile
+        profile = self.snapshot().profile
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         with self._lock:  # only a director that can split is asked to
             split = (self._split if split is None else split) and callable(getattr(self.director, "split_direction",
@@ -79,7 +79,7 @@ class DirectionsMixin:
         line; returns the new revision (raises SubmissionRejected: it started, it is a part, the words are empty)."""
         self._check_open()
         self._check_renders()
-        profile = self._coordinator.snapshot().profile
+        profile = self.snapshot().profile
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         step = self._deliver(QueuedDirectionEdited(int(revision), text, self._clock(), bool(direct), request))
         assert step.revision is not None
@@ -110,7 +110,7 @@ class DirectionsMixin:
         self._check_open()
         self._check_renders()
         with self._lock:
-            record = self._coordinator.snapshot().record(int(revision)) or self.store.load_record(int(revision))
+            record = self.snapshot().record(int(revision)) or self.store.load_record(int(revision))
             if record is None:
                 raise KeyError(f"no direction {revision}")
             references = self._references_of(record)
@@ -203,7 +203,7 @@ class DirectionsMixin:
         self._check_renders()
         with self._lock:
             spec = self._redo_spec(int(slot))
-            take = next((r for r in self._slots(self._coordinator.snapshot().epoch) if r.slot_id == int(slot)), None)
+            take = next((r for r in self._slots(self.snapshot().epoch) if r.slot_id == int(slot)), None)
             keyframe = self._take_keyframe(take)
             step = self._deliver(RedoSubmitted(text, spec, self._clock(), direct, keyframe))
         assert step.revision is not None
@@ -213,7 +213,7 @@ class DirectionsMixin:
         """Make take ``revision`` the active take of segment ``slot`` (raises ``KeyError`` / ``SubmissionRejected``)."""
         self._check_open()
         with self._lock:
-            epoch = self._coordinator.snapshot().epoch
+            epoch = self.snapshot().epoch
             slots = self._slots(epoch)
             index = next((i for i, r in enumerate(slots) if r.slot_id == slot), None)
             take = self.store.load_record(int(revision))
@@ -281,7 +281,7 @@ class DirectionsMixin:
 
     def _redo_spec(self, slot: int) -> RedoSpec:
         """What a redo of ``slot`` re-renders, from the stored scene (raises KeyError / SubmissionRejected)."""
-        snap = self._coordinator.snapshot()
+        snap = self.snapshot()
         if snap.epoch_status is not EpochStatus.READY:
             raise SubmissionRejected("the scene has no committed segment to redo yet")
         slots = self._slots(snap.epoch)

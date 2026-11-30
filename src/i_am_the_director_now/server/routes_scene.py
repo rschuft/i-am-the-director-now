@@ -240,6 +240,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "gpu": gpu_view(rt),  # switching early, loading the image model early, restarting after a crash
                 # Why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
+                # W45 (F3): why nothing new can start after a failed database write, or None.
+                "storage_fault": getattr(rt, "storage_fault", None),
                 "segments": _segments(rt, lib, snap),
                 # Each segment's takes (which one plays; which can be switched to) and the redo notes.
                 "takes": scene_takes(rt, snap),

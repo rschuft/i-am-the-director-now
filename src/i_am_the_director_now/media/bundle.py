@@ -165,8 +165,9 @@ def write_part_manifest(
     return manifest
 
 
-def read_part_manifest(staging_dir: Path, part: str) -> dict[str, Any] | None:
-    """The verified part manifest, or ``None`` if the part is not staged (yet)."""
+def read_part_manifest(staging_dir: Path, part: str, *, verify: bool = True) -> dict[str, Any] | None:
+    """The verified part manifest, or ``None`` if the part is not staged (yet). ``verify`` False (W45): its seal and
+    schema only; the caller verifies the files it lists (a published bundle's ready manifest lists them all)."""
     path = Path(staging_dir) / part_manifest_name(part)
     if not path.exists():
         return None
@@ -177,7 +178,8 @@ def read_part_manifest(staging_dir: Path, part: str) -> dict[str, Any] | None:
     data = _check_seal(data, path)
     if data.get("schema") != PART_SCHEMA or data.get("part") != part:
         raise BundleError(f"{path} is not a {part} part manifest")
-    verify_files(Path(staging_dir), data.get("files"), path)
+    if verify:
+        verify_files(Path(staging_dir), data.get("files"), path)
     return data
 
 
@@ -327,11 +329,20 @@ def read_published_bundle(path: Path) -> dict[str, Any]:
     data = _check_seal(data, manifest_path)
     if data.get("schema") != BUNDLE_SCHEMA or data.get("ready") is not True or data.get("bundle_id") != path.name:
         raise BundleError(f"{manifest_path} is not a ready manifest for {path.name}")
+    listed = {k: {"bytes": v["bytes"], "sha256": v["sha256"]} for k, v in data["files"].items()}
     for name, ref in data["parts"].items():
-        part = read_part_manifest(path, name)
+        part = read_part_manifest(path, name, verify=False)
         if part is None or part["manifest_sha256"] != ref["manifest_sha256"]:
             raise BundleError(f"{path.name}: {name} part does not match the ready manifest")
-    listed = {k: {"bytes": v["bytes"], "sha256": v["sha256"]} for k, v in data["files"].items()}
+        # W45 (F7): a part's files are among the ready manifest's, with the same size and hash; each file is then
+        # hashed once (below), not once for its part and again for the bundle.
+        files = part.get("files")
+        if not isinstance(files, dict) or not files:
+            raise BundleError(f"{path.name}: {name} part lists no files")
+        for file_name, record in files.items():
+            mine = listed.get(file_name) if isinstance(record, dict) else None
+            if mine is None or mine != {"bytes": record.get("bytes"), "sha256": record.get("sha256")}:
+                raise BundleError(f"{path.name}: {name} part's {file_name!r} is not the ready manifest's")
     verify_files(path, listed, manifest_path)
     return data
 

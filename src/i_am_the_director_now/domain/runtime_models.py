@@ -56,7 +56,7 @@ class ModelsMixin:
         """The bundle a scene starting now renders on (and keeps): the bundle for the identity-hold preference."""
         with self._lock:
             enabled = self._identity_hold
-            current = self._coordinator.snapshot().gpu_bundle_id
+            current = self.snapshot().gpu_bundle_id
         if self.hold_bundles is None:
             return scene_models.SceneModel(self._plain_bundle or current, scene_models.DEFAULT, False)
         return scene_models.SceneModel(self._hold_bundle(enabled), scene_models.DEFAULT, False)
@@ -76,7 +76,7 @@ class ModelsMixin:
     def scene_model_view(self) -> dict[str, Any] | None:
         """The current scene's bundle choice as the page shows it (None: no scene, or an earlier build's scene)."""
         with self._lock:
-            if not self._coordinator.snapshot().epoch:
+            if not self.snapshot().epoch:
                 return None
             return scene_models.view(self._scene_model)
 
@@ -86,7 +86,7 @@ class ModelsMixin:
         actor. ``scene`` False: a new scene's opening whose cast is not known yet (only the LoRAs of no actor)."""
         actor_loras = self._actor_loras_now()
         with self._lock:
-            snap = self._coordinator.snapshot()
+            snap = self.snapshot()
             images = refs.usable(snap.references) if snap.epoch and scene else ()
             loaded = [lora.id for lora in self.identity_loras]
             person = [lora.id for lora in self.identity_loras if lora.person]
@@ -122,7 +122,7 @@ class ModelsMixin:
             enabled = self._identity_hold
         available = self._hold_usable()
         note = self.reference_adapter_note
-        current = self._coordinator.snapshot().gpu_bundle_id
+        current = self.snapshot().gpu_bundle_id
         bundles = self.hold_bundles
         return {
             "enabled": enabled,
@@ -384,7 +384,7 @@ class ModelsMixin:
         serving = getattr(self.renderer, "serving", None)
         loaded = serving() if serving is not None else None
         with self._lock:
-            scene = self._coordinator.snapshot().gpu_bundle_id
+            scene = self.snapshot().gpu_bundle_id
             hold_bundles = None if self.hold_bundles is None else dict(self.hold_bundles)
         planned_selection = ctx.planned if ctx.dirty else None
         if planned_selection is not None:

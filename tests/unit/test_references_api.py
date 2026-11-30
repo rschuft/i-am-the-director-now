@@ -508,10 +508,10 @@ class CrashBeforeCommit(SqliteSceneStore):
 
     crash_bundle: str | None = None
 
-    def save_step(self, step):
+    def save_step(self, step, **kw):
         if step.commit is not None and step.commit[1] == self.crash_bundle:
             raise RuntimeError("simulated crash between the publish rename and the database commit")
-        super().save_step(step)
+        super().save_step(step, **kw)
 
 
 def test_an_adopted_bundle_commits_the_reference_composed_context_as_the_live_publish_would(tmp_path) -> None:
@@ -540,7 +540,7 @@ def test_an_adopted_bundle_commits_the_reference_composed_context_as_the_live_pu
         expected = set_sha256(rt.references())
         rt.store.crash_bundle = "e0001-r000002-action"
         second = rt.submit_instruction("she sits down")
-        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
+        rt.wait_until(lambda _: rt.storage_fault is not None, TIMEOUT)  # W45: a failed save is a storage fault
         record = rt.store.load_record(second)
         assert str(record.status) == "validated" and record.appearance == "Anna: a person; Ben: a person."
         assert record.references["appearance_references"] == expected

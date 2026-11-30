@@ -21,7 +21,39 @@ from i_am_the_director_now.media.bundle import BundleError, read_published_bundl
 from i_am_the_director_now.media.stream import STREAM_FILE
 
 
-MANIFEST_CACHE = 256
+MANIFEST_CACHE = 256  # entries per cache beyond the current scene's (which are never evicted)
+
+
+class _Lru:
+    """W45 (F7): a least-recently-used cache whose ``pinned()`` keys (the current scene's media) are never evicted, so
+    a long scene never re-verifies its own segments on every state read. Not thread-safe: the library's lock."""
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
+        self._items: OrderedDict[str, Any] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def get(self, key: str) -> Any:
+        value = self._items.get(key)
+        if value is not None:
+            self._items.move_to_end(key)
+        return value
+
+    def put(self, key: str, value: Any, pinned: set[str]) -> None:
+        self._items[key] = value
+        self._items.move_to_end(key)
+        if len(self._items) <= self.capacity:
+            return
+        for old in list(self._items):
+            if len(self._items) <= self.capacity:
+                break
+            if old not in pinned and old != key:
+                del self._items[old]
+
+    def pop(self, key: str, default: Any = None) -> None:
+        self._items.pop(key, None)
 
 
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # media.bundle publish rule
@@ -58,15 +90,26 @@ class MediaLibrary:
     """
 
     def __init__(
-        self, uploads_root: Path, published_root: Path, hidden: Callable[[str], bool] = lambda _: False
+        self, uploads_root: Path, published_root: Path, hidden: Callable[[str], bool] = lambda _: False,
+        pinned: Callable[[], set[str]] = set,
     ) -> None:
         self.uploads_root = Path(uploads_root)
         self.published_root = Path(published_root)
         self.hidden = hidden  # S12: media the reclaimer retired never resolve, even mid-removal
+        self.pinned = pinned  # W45: the current scene's bundle and upload ids (kept in every cache)
         self._lock = threading.Lock()
-        self._manifests: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._upload_sha: OrderedDict[str, str] = OrderedDict()
-        self._timing: OrderedDict[str, tuple[int, int]] = OrderedDict()
+        self._manifests = _Lru(MANIFEST_CACHE)
+        self._upload_sha = _Lru(MANIFEST_CACHE)
+        self._timing = _Lru(MANIFEST_CACHE)
+
+    def _pinned_if_full(self, cache: _Lru) -> set[str]:
+        """The pinned ids, read (outside the lock) only when ``cache`` is about to evict."""
+        if len(cache) < cache.capacity:
+            return set()
+        try:
+            return set(self.pinned())
+        except Exception:  # noqa: BLE001 - a cache decision only: evict as an ordinary LRU
+            return set()
 
     def manifest(self, bundle_id: str) -> dict[str, Any] | None:
         if not _BUNDLE_ID_RE.match(bundle_id) or UPLOAD_ID_RE.match(bundle_id):
@@ -82,10 +125,9 @@ class MediaLibrary:
             manifest = read_published_bundle(directory)
         except BundleError:
             return None
+        pinned = self._pinned_if_full(self._manifests)
         with self._lock:
-            self._manifests[bundle_id] = manifest
-            while len(self._manifests) > MANIFEST_CACHE:
-                self._manifests.popitem(last=False)
+            self._manifests.put(bundle_id, manifest, pinned)
         return manifest
 
     def _forget(self, bundle_id: str) -> None:
@@ -117,10 +159,9 @@ class MediaLibrary:
             sha256 = sha256 or self._upload_sha.get(upload_id)
         if sha256 is None:
             sha256 = sha256_file(path)  # normalized uploads are written once and never rewritten
+        pinned = self._pinned_if_full(self._upload_sha)
         with self._lock:
-            self._upload_sha[upload_id] = sha256
-            while len(self._upload_sha) > MANIFEST_CACHE:
-                self._upload_sha.popitem(last=False)
+            self._upload_sha.put(upload_id, sha256, pinned)
         return self._inside(self.uploads_root, path, sha256)
 
     def _inside(self, root: Path, path: Path, sha256: str) -> ResolvedMedia | None:
@@ -194,10 +235,9 @@ class MediaLibrary:
             return None
         if timing[0] <= 0 or timing[1] <= 0:
             return None
+        pinned = self._pinned_if_full(self._timing)
         with self._lock:
-            self._timing[bundle_id] = timing
-            while len(self._timing) > MANIFEST_CACHE:
-                self._timing.popitem(last=False)
+            self._timing.put(bundle_id, timing, pinned)
         return timing
 
     def upload_view(self, preview: UploadRef | None) -> dict[str, Any] | None:

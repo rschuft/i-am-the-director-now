@@ -201,7 +201,7 @@ class DownloadsMixin:
         """The Owner said No: scene ``epoch`` (None: the next scene to start) renders every segment at the longest."""
         with self._lock:
             if epoch is None:
-                self._length_next = self._coordinator.snapshot().epoch + 1
+                self._length_next = self.snapshot().epoch + 1
             else:
                 self._save_declined(epoch)
         if epoch is not None:
@@ -251,7 +251,7 @@ class DownloadsMixin:
         or None (nothing to download, or no)."""
         with self._lock:
             held = getattr(self, "_length_held", False)
-            epoch = self._coordinator.snapshot().epoch
+            epoch = self.snapshot().epoch
         if not held:
             raise SubmissionRejected("no restored direction waits for the length question")
         gates = [self.director_gate(), self.length_gate(new_scene=False)]
@@ -275,7 +275,7 @@ class DownloadsMixin:
         if not self._predicts_lengths():
             return Gate(dl.LENGTH, ())
         if not new_scene:
-            epoch = self._coordinator.snapshot().epoch
+            epoch = self.snapshot().epoch
             if not epoch or self.length_declined(epoch):
                 return Gate(dl.LENGTH, ())
         return Gate(dl.LENGTH, (HEAD_MODEL,))

@@ -335,7 +335,7 @@ def test_a_change_applies_from_the_next_segment_and_a_running_render_keeps_its_s
             "look": (1.5, "app"), "plain": (1.0, "default")}
         assert notes["picks"][key] == "1.5" and notes["bundle_id"] == after
         # A retry of an older segment renders with today's strength (the scene's bundle now), as the switches do.
-        assert rt._coordinator.snapshot().gpu_bundle_id == rig.selections[-1].bundle_id
+        assert rt.snapshot().gpu_bundle_id == rig.selections[-1].bundle_id
     finally:
         rt.close()
     assert rt.faults == []
