@@ -24,6 +24,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -59,7 +60,6 @@ BOOTSTRAP = r"pwsh -NoProfile -File scripts\bootstrap.ps1"
 LTX_LICENSE_URL = "https://huggingface.co/Lightricks/LTX-2.5"
 HF_LOGIN = r".venv\Scripts\hf.exe auth login"
 RAM_RECOMMENDED_GIB = 60  # README: ~64 GB (a "64 GB" machine reports a little under 64 GiB)
-VRAM_RECOMMENDED_MIB = 30_000
 DISK_HEADROOM_BYTES = 5 * GIB  # media ceiling (2 GiB), staging, logs and the database
 DISK_WARN_BYTES = 20 * GIB
 
@@ -298,6 +298,26 @@ def check_web(ctx: Context) -> Check:
 # --- machine ----------------------------------------------------------------------------------
 
 
+def gpu_memory_notes(total_gib: float) -> list[str]:
+    """What a card with ``total_gib`` of memory means for the app, decided by the rules the app enforces: the image
+    model's (``imagegen/still.py``: whole on a large card, in parts on a smaller one, refused below that) and training's
+    hand-off check (``training/recipe.py``). Empty: nothing the app does is limited by the card's memory. No rule
+    refuses videos on a small card, so the check stays a warning."""
+    from i_am_the_director_now.imagegen import still
+    from i_am_the_director_now.training import recipe
+
+    notes = []
+    if still.card_too_small(total_gib):
+        notes.append(f"changing a picture with the image model needs about {still.gb(math.ceil(still.offload_need_gib()))} "
+                     "GB, so it is refused on this card: upload a picture instead")  # fmt: skip
+    elif still.small_card(total_gib):
+        notes.append("the image model loads in parts on this card, so its pictures take longer")
+    if total_gib < recipe.HANDOFF_VRAM_FREE_GIB:
+        notes.append(f"training an actor needs {still.gb(recipe.HANDOFF_VRAM_FREE_GIB)} GB of free video memory, so "
+                     "it cannot run on this card")  # fmt: skip
+    return notes
+
+
 def check_gpu(ctx: Context) -> Check:
     query = ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"]
     result = ctx.run(query, 30.0, None, False)
@@ -315,9 +335,10 @@ def check_gpu(ctx: Context) -> Check:
         mib = 0
     detail = f"{name}, driver {driver}, {mib} MiB"
     expected = ctx.components().get("gpu", {}).get("name")
-    if mib < VRAM_RECOMMENDED_MIB:
-        return Check("gpu", WARN, f"{detail}; the LTX recipe was verified with 32 GB of VRAM",
-                     "see README 'What you need': what was measured with less video memory")  # fmt: skip
+    notes = gpu_memory_notes(mib / 1024)
+    if notes:
+        return Check("gpu", WARN, f"{detail}: {'; '.join(notes)}",
+                     "read README 'Smaller cards' for what was measured with less video memory")  # fmt: skip
     if expected and name != expected:
         return Check("gpu", WARN, f"{detail}; verified on {expected}", "expect different speed or memory behavior")
     return Check("gpu", OK, detail)

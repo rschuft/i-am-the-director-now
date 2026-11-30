@@ -61,14 +61,16 @@ is loaded in parts, one at a time, which is slower but makes the same picture (b
 While a picture is made this way, its status line says so ("this card is small, so it takes longer"). When the
 card's memory is too short for it, the edit is refused in plain words without stopping the video model (stopping it
 would free no video memory). A capped 5090 is not a slower card: a real card
-with less memory is also slower, which the measurement cannot show. Larger sizes, longer segments and LoRA training
-were not measured on less memory and are *untested* there.
+with less memory is also slower, which the measurement cannot show. Larger sizes and longer segments were not
+measured on less memory and are *untested* there. LoRA training checks for 28 GB of free video memory before it
+starts, so it does not run on a smaller card.
 
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
-the GPU (an NVIDIA driver, the card's name and memory; it warns below about 30 GB), the RAM (it warns below 60 GiB),
-the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
+the GPU (an NVIDIA driver, the card's name and memory; on a smaller card it warns with what the app does there: the
+image model loading in parts, or refusing to change pictures, and training that cannot run), the RAM (it warns below
+60 GiB), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
 driver's version or the card's generation: check those yourself against the table above (`nvidia-smi` shows the driver
 version).
 

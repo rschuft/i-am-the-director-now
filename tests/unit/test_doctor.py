@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import shutil
 import socket
 import sqlite3
@@ -310,6 +311,41 @@ def test_gpu_from_nvidia_smi(tmp_path) -> None:
     assert small.status == WARN
     absent = doctor.check_gpu(_ctx(root))
     assert absent.status == FAIL and "NVIDIA driver" in absent.fix
+
+
+def _card(root: Path, gib: float) -> Check:
+    mib = math.ceil(gib * 1024)  # the card's MiB, at least ``gib``
+    return doctor.check_gpu(_ctx(root, Runner({"nvidia-smi": CommandResult(0, f"NVIDIA GeForce RTX 5090, 600.1, {mib}\n")})))
+
+
+def test_gpu_memory_says_what_the_app_does_on_the_card(tmp_path) -> None:
+    """W53: each tier comes from the rule the app enforces (the image model's fit, training's hand-off check), never
+    from a figure of its own; none of them fails the check: no rule refuses videos on a small card."""
+    from i_am_the_director_now.imagegen import still
+    from i_am_the_director_now.training import recipe
+
+    root = _clone(tmp_path)
+    whole, parts, training = still.whole_need_gib(), still.offload_need_gib(), recipe.HANDOFF_VRAM_FREE_GIB
+    assert parts < whole < training  # the tiers below assume this order
+    large = _card(root, training)
+    assert large == Check("gpu", OK, f"NVIDIA GeForce RTX 5090, driver 600.1, {math.ceil(training * 1024)} MiB")
+    no_training = _card(root, training - 0.01)
+    assert no_training.status == WARN
+    assert no_training.detail.endswith(": training an actor needs 28 GB of free video memory, so it cannot run on "
+                                       "this card")  # fmt: skip
+    assert "README 'Smaller cards'" in no_training.fix
+    in_parts = _card(root, whole - 0.01)
+    assert in_parts.status == WARN
+    assert ": the image model loads in parts on this card, so its pictures take longer; training an actor" in in_parts.detail
+    assert _card(root, whole).detail.split(": ", 1)[1] == no_training.detail.split(": ", 1)[1]  # whole at its need
+    refused = _card(root, parts - 0.01)
+    assert refused.status == WARN
+    assert (": changing a picture with the image model needs about 12 GB, so it is refused on this card: upload a "
+            "picture instead; training an actor") in refused.detail  # fmt: skip
+    assert "in parts" not in refused.detail
+    assert "in parts" in _card(root, parts).detail  # at the offload need: in parts, not refused
+    # A 12 GB card as nvidia-smi counts it (12282 MiB) is above the refusal: the image model loads in parts.
+    assert doctor.gpu_memory_notes(12282 / 1024)[0].startswith("the image model loads in parts")
 
 
 def test_disk_counts_the_models_still_to_download(tmp_path) -> None:
