@@ -27,6 +27,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.worker import CAST_LORAS_ENV, REFERENCE_ADAPTER_ENV
 from i_am_the_director_now.models.resolver import select_bundle, with_cast
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.domain.runtime_ports import CastCannot
 
 from . import test_model_overrides as tmo
 from .byte_scenario import ADAPTER, HOLD_MSR
@@ -48,7 +49,7 @@ CAST_BUNDLES = {
 }
 
 
-class FakeCast:
+class FakeCast(CastCannot):
     """The cast port the runtime uses for a scene: actors with a photo and (maybe) a LoRA; names for Settings."""
 
     def __init__(self, root: Path, actors: dict[str, tuple[str, str | None]]) -> None:

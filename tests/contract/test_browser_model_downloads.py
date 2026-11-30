@@ -25,7 +25,7 @@ from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptio
 from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.domain.runtime_ports import ServiceDirector
+from i_am_the_director_now.domain.runtime_ports import ServiceDirector, StillsCannot
 from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
 from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.settings import Settings
@@ -68,7 +68,7 @@ class LengthClipRenderer(player.ClipRenderer):
         return LengthResult(request.job_id, 6.0, None, "fixture-head@0123456789ab", 1.0)
 
 
-class Stills:
+class Stills(StillsCannot):
     """The keyframe edits' image model: there once the klein fixture is on disk (an edit writes a plain picture)."""
 
     def __init__(self, installed) -> None:  # noqa: ANN001

@@ -38,7 +38,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- the cast -------------------------------------------------------------
 
     def cast_library() -> Any:
-        cast = getattr(runtime(), "cast", None)
+        cast = runtime().cast
         if cast is None:
             raise HTTPException(409, "the cast is not available in this runtime")
         return cast
@@ -48,7 +48,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     def cast_body() -> dict[str, Any]:
         rt = runtime()
-        view = rt.cast_view() if getattr(rt, "cast_view", None) is not None else None
+        view = rt.cast_view()
         return {"available": False} if view is None else {"available": True, **view}
 
     def _cast_change(change: Callable[[], Any], *, reselect: Callable[[], bool] | None = None) -> JSONResponse:
@@ -67,9 +67,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
-        follow = getattr(runtime(), "cast_loras_changed", None)  # W12: an actor's strength follows their LoRA
-        if follow is not None:
-            follow(force=True) if reselect is not None and reselect() else follow()
+        follow = runtime().cast_loras_changed  # W12: an actor's strength follows their LoRA
+        follow(force=True) if reselect is not None and reselect() else follow()
         return _json(cast_body())
 
     @app.get("/api/cast")
@@ -90,7 +89,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         return _cast_change(lambda: cast_library().update_actor(actor_id, loaded=loaded_loras(), **changes))
 
     def training_runner() -> Any:
-        runner = getattr(runtime(), "training", None)
+        runner = runtime().training
         if runner is None:
             raise HTTPException(409, "LoRA training is not available in this runtime")
         return runner
@@ -99,7 +98,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def delete_actor(actor_id: str) -> JSONResponse:
         from i_am_the_director_now.cast.deletes import delete_actor as delete_one
 
-        runner = getattr(runtime(), "training", None)
+        runner = runtime().training
         deleted: list[str] = []
 
         def change() -> None:  # W23: their trained LoRAs are deleted now (hidden at once when in use)
@@ -147,7 +146,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         "Photos for the views" was; a running job keeps its own)."""
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
-        runner = getattr(runtime(), "start_images", None)
+        runner = runtime().start_images
         if runner is None:
             raise HTTPException(409, "the starting images are not available in this runtime")
         try:
@@ -171,8 +170,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
         def added() -> JSONResponse:
             response = _cast_change(change)
-            ask = getattr(runtime(), "detection_offer", None)  # W16: no face detector: one question (Yes / No)
-            offer = ask() if response.status_code == 200 and ask is not None else None
+            # W16: no face detector: one question (Yes / No).
+            offer = runtime().detection_offer() if response.status_code == 200 else None
             if offer is None and response.status_code == 200:  # W17: its caption needs the director's model
                 offer = director_offer()
             if offer is None:
@@ -192,8 +191,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     def director_offer() -> dict[str, Any] | None:
         """W17: the question a caption asks when the launch has no director's model (once per launch)."""
-        ask = getattr(runtime(), "director_offer", None)
-        return ask() if ask is not None else None
+        return runtime().director_offer()
 
     def asking(response: JSONResponse, offer: dict[str, Any] | None) -> JSONResponse:
         if offer is None or response.status_code != 200:
@@ -216,8 +214,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         ``download``: the Owner's answer); a yes drafts it after the download, a no drafts nothing."""
         rt = runtime()
         download = None if body is None else body.download
-        gate = rt.director_gate() if hasattr(rt, "director_gate") else None
-        if gate is None or not gate.names:
+        gate = rt.director_gate()
+        if not gate.names:
             return _cast_change(lambda: cast_library().redraft(photo_id))
         from i_am_the_director_now.models import downloads as dl
 
@@ -278,7 +276,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         immutable only under the tag of the file's current hash (another tag: 404); without one, ``no-cache``."""
         from i_am_the_director_now.cast.lora_references import PHOTO_FILE
 
-        lora_refs = getattr(getattr(runtime(), "cast", None), "lora_refs", None)
+        cast = runtime().cast
+        lora_refs = None if cast is None else cast.lora_refs
         try:
             path = None if lora_refs is None else lora_refs.file(lora_id, file_name)
             ref = None if path is None else lora_refs.get(lora_id)  # the sidecar's hashes, verified against the files
@@ -322,7 +321,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.get("/training/jobs/{job_id}/prepared/{file_name}")
     def training_prepared_file(job_id: str, file_name: str) -> Response:
         """A training job's prepared image (only the files its prepared.json names)."""
-        runner = getattr(runtime(), "training", None)
+        runner = runtime().training
         if runner is None or not re.fullmatch(r"train_[0-9a-f]{16}", job_id) or \
                 not re.fullmatch(r"photo_[0-9a-f]{16}\.png", file_name):  # fmt: skip
             raise HTTPException(404, "no such prepared image")

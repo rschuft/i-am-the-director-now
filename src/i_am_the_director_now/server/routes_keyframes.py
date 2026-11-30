@@ -69,11 +69,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
     _incoming = context.incoming
 
-    def keyframes(rt: Any) -> Any:
-        if not hasattr(rt, "keyframes_view"):
-            raise HTTPException(409, "keyframes are not made in this runtime")
-        return rt
-
     def next_size() -> tuple[int, int]:
         with preferences_lock:
             return preferences["width"], preferences["height"]  # the size the next new scene renders at
@@ -93,13 +88,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.get("/api/keyframes")
     def keyframes_state() -> JSONResponse:
-        return _json(keyframes(runtime()).keyframes_view())
+        return _json(runtime().keyframes_view())
 
     # -- (c) upload -----------------------------------------------------------------------------------
 
     @app.post("/api/keyframes/upload")
     async def upload(request: Request) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         parts = dict(await read_multipart(request, files={"image": 1}, fields=("opening",),
                                           route="POST /api/keyframes/upload", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         image = parts.get("image")
@@ -122,7 +117,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/keyframes/generated")
     def generated(body: KeyframeGeneratedBody) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         status, out = refused(lambda: rt.keyframe_from_start_image(body.job_id, opening=body.opening,
                                                                    size=opening_size(body.opening)))  # fmt: skip
         return _json(out, status)
@@ -131,7 +126,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/keyframes/frame")
     def frame(body: KeyframeFrameBody) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         if (body.bundle_id is None) == (body.preview_id is None):
             raise HTTPException(422, "name a segment ('bundle_id') or a preview ('preview_id')")
         if body.bundle_id is not None:
@@ -173,7 +168,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/keyframes/edit")
     async def edit(request: Request) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         form = await scene_to_be(request, "POST /api/keyframes/edit",
                                  ("base", "description", "keyframe", "segment", "segment_frame"))  # fmt: skip
         base = (form["base"] or "").strip()
@@ -198,7 +193,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
         def run() -> tuple[int, dict[str, Any]]:
             # W16: the edit asks for the image model first when it is not installed (No: no edit is made).
-            gates = [rt.hold_gate(True)] if hasattr(rt, "hold_gate") else []
+            gates = [rt.hold_gate(True)]
             if form["download"] is False:
                 if gates and dl.HOLD in declined_ops(rt.needed_offer(gates)):
                     return 409, {"detail": dl.OPERATIONS[dl.HOLD].no}
@@ -213,7 +208,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/keyframes/preview")
     async def preview(request: Request) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         form = await scene_to_be(request, "POST /api/keyframes/preview", ("text", "direct", "from_keyframe",
                                                                            "from_label"))  # fmt: skip
         direct = (form["direct"] or "").strip().lower() in ("true", "1")
@@ -241,12 +236,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def job(job_id: str) -> JSONResponse:
         if not _JOB_RE.match(job_id):
             raise HTTPException(404, "no such keyframe job")
-        status, out = refused(lambda: keyframes(runtime()).keyframe_job(job_id))
+        status, out = refused(lambda: runtime().keyframe_job(job_id))
         return _json(out, status)
 
     @app.put("/api/keyframes/prepare")
     def prepare(body: KeyframePrepareBody) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         status, out = refused(lambda: {"gpu": rt.prepare_keyframe_edit(opening_size(body.opening))})
         return _json(out, status)
 
@@ -254,13 +249,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/keyframes/discard")
     def discard(body: KeyframeIdBody) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         status, out = refused(lambda: {"removed": rt.discard_keyframe(body.id)})
         return _json(out, status)
 
     @app.post("/api/keyframes/previews/discard")
     def discard_preview(body: PreviewIdBody) -> JSONResponse:
-        rt = keyframes(runtime())
+        rt = runtime()
         status, out = refused(lambda: {"removed": rt.discard_preview(body.id)})
         return _json(out, status)
 
@@ -270,7 +265,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def draft_file(draft_id: str) -> Response:
         if not KEYFRAME_RE.match(draft_id):
             raise HTTPException(404, "no such keyframe")
-        path = keyframes(runtime()).keyframe_file(draft_id)
+        path = runtime().keyframe_file(draft_id)
         if path is None:
             raise HTTPException(404, "no such keyframe")
         return FileResponse(path, media_type="image/png", headers=dict(_FILE_HEADERS))
@@ -279,7 +274,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def job_file(job_id: str) -> Response:
         if not _BUNDLE_RE.match(job_id):
             raise HTTPException(404, "no such keyframe")
-        path = keyframes(runtime()).keyframe_job_file(job_id)
+        path = runtime().keyframe_job_file(job_id)
         if path is None:
             raise HTTPException(404, "no such keyframe")
         return FileResponse(path, media_type="image/png", headers=dict(_FILE_HEADERS))
@@ -288,7 +283,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def preview_file(preview_id: str) -> Response:
         if not _PREVIEW_RE.match(preview_id):
             raise HTTPException(404, "no such preview")
-        path = keyframes(runtime()).preview_file(preview_id)
+        path = runtime().preview_file(preview_id)
         if path is None:
             raise HTTPException(404, "no such preview")
         return FileResponse(path, media_type="video/mp4", headers={**NO_STORE, "X-Content-Type-Options": "nosniff"})

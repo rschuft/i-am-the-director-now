@@ -1,42 +1,435 @@
-"""What the scene runtime talks to: the director, renderer and media ports, and their real implementations."""
+"""What the scene runtime talks to: one declared port per collaborator, and the real director and media adapters.
+
+Post-S13 W46a (the architecture pass's F2 (a)): every collaborator the runtime (and the server, through the runtime)
+uses is declared here as a ``typing.Protocol`` listing every method and attribute it calls, and is called directly:
+no ``getattr`` probe decides what a collaborator can do. A capability a port may lack is explicit: its method raises
+:class:`Unsupported` (the runtime then does what it did without it), and where the runtime must know before it calls,
+a declared flag says so (``RendererPort.predicts_length``, ``DirectorPort.splits_directions``, ...). The real
+implementations have every capability; the test fakes declare what they cannot. ``tests/unit/test_ports.py`` checks
+that the real implementations and the fakes define every member of their port.
+"""
 
 from __future__ import annotations
 
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.protocol import Complete, Progress, RenderRequest
+from i_am_the_director_now.inference.protocol import Complete, LengthRequest, LengthResult, Progress, RenderRequest
 from i_am_the_director_now.media.prefix import PrefixChoice
 from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
 from i_am_the_director_now.steering.scene_context import SceneContext
 from i_am_the_director_now.steering.split import SplitResult
 
+if TYPE_CHECKING:
+    from i_am_the_director_now.inference.client import WorkerStatus
+
+T = TypeVar("T")
+
+
+class Unsupported(NotImplementedError):
+    """A port's optional capability this implementation does not have (a test fake's explicit "cannot")."""
+
+
+def or_cannot(call: Callable[[], T], cannot: T) -> T:
+    """``call()``, or ``cannot`` when the port declares the capability unsupported (:class:`Unsupported`)."""
+    try:
+        return call()
+    except Unsupported:
+        return cannot
+
 
 # --- ports -------------------------------------------------------------------------------
 
 
+@runtime_checkable
 class DirectorPort(Protocol):
+    """The director (:class:`ServiceDirector` over the resident CPU director).
+
+    Optional: ``split_direction``, ``suggest_movement``, ``describe_end_frame`` (each with its flag),
+    ``set_shot_length`` (none: the director is called exactly as before W38), ``attach`` / ``stop_waiting`` (W17's
+    director started after its download), ``status`` (diagnostics); each raises :class:`Unsupported` when absent."""
+
     bundle_id: str
+    running: bool  # False: no director service runs yet (W17), so no status is asked
+    splits_directions: bool
+    suggests_movement: bool
+    describes_end_frames: bool
 
     def current_prompt_sha(self) -> str: ...
 
-    def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str) -> DirectorResult: ...
+    def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str, **references: Any) -> DirectorResult: ...
 
     def resolve_direction(
-        self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str
+        self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str, **references: Any
     ) -> DirectorResult: ...
 
+    def split_direction(self, text: str) -> SplitResult: ...
 
+    def suggest_movement(self, start: Path, end: Path) -> Any: ...
+
+    def describe_end_frame(self, start: Path, words: str, *, scene: str | None = None) -> Any: ...
+
+    def set_shot_length(self, length: Any) -> None: ...
+
+    def attach(self, service: Any) -> None: ...
+
+    def stop_waiting(self) -> None: ...
+
+    def status(self) -> Any: ...
+
+
+@runtime_checkable
 class RendererPort(Protocol):
+    """The GPU worker (``inference.client.GpuWorkerClient``).
+
+    Optional: ``predict_length`` (with ``predicts_length``); ``status``, ``serving``, ``start``, ``stop``,
+    ``switch_to``, ``select``, ``adopt`` raise :class:`Unsupported` in a renderer without a worker of its own."""
+
+    predicts_length: bool
+
     def render(
         self, request: RenderRequest, *, timeout_s: float, on_progress: Callable[[Progress], None] | None = None
     ) -> Complete: ...
+
+    def predict_length(self, request: LengthRequest, *, timeout_s: float) -> LengthResult: ...
+
+    def status(self) -> WorkerStatus: ...
+
+    def serving(self) -> str | None:
+        """The bundle the ready worker serves (None: no worker is ready)."""
+        ...
+
+    def start(self) -> Any: ...
+
+    def stop(self) -> None: ...
+
+    def switch_to(self, bundle_id: str) -> Any: ...
+
+    def select(self, bundle_id: str) -> None: ...
+
+    def adopt(self, bundle_id: str, variants: Mapping[str, Any] | None = None, *, keep: bool = False) -> None: ...
+
+
+@runtime_checkable
+class StillsPort(Protocol):
+    """The image model for keyframe edits (``imagegen.still.KleinStills``). Optional: ``resident``, ``preload``."""
+
+    def model(self) -> tuple[Any, str]: ...
+
+    def make(self, job: Any, *, keep_resident: bool) -> Any: ...
+
+    def preload(self, width: int, height: int, work_dir: Path) -> Any: ...
+
+    def resident(self) -> bool: ...
+
+    def release(self, reason: str) -> None: ...
+
+
+@runtime_checkable
+class CastPort(Protocol):
+    """The cast (``cast.library.CastLibrary``) as the runtime and the server use it."""
+
+    root: Path
+    captioner: Any
+    rows: Any  # the cast's rows (``persistence.cast.CastRows``): ``actors()``
+    lora_refs: Any  # the LoRAs' sidecars and reference images (``cast.lora_references.LoraStore``)
+
+    def detector(self) -> Any:
+        """The face detector (built on first use), or None (none installed)."""
+        ...
+
+    def rearm_detector(self) -> None: ...
+
+    def detect_waiting(self) -> int: ...
+
+    def draft_waiting(self) -> int: ...
+
+    def orphan_loras(self) -> list[Any]: ...
+
+    def scene_material(self, actor_id: str) -> Any: ...
+
+    def view(self, loaded: Sequence[str], *, plain: Iterable[str] = ()) -> dict[str, Any]: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class ExclusiveGpuJobs(Protocol):
+    """What the GPU owner reads of a runner of jobs that take the whole GPU (a starting image, a training)."""
+
+    @property
+    def running(self) -> bool: ...
+
+
+@runtime_checkable
+class TrainingPort(ExclusiveGpuJobs, Protocol):
+    """Actor LoRA training (``training.jobs.TrainingRunner``)."""
+
+    def view(self) -> dict[str, Any]: ...
+
+    def result_view(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None: ...
+
+    def finish_deletes(self) -> tuple[list[str], list[str]]: ...
+
+    def start(self, actor_id: str, *, download: bool = False) -> dict[str, Any]: ...
+
+    def delete_orphan_lora(self, lora_id: str) -> tuple[list[str], list[str]]: ...
+
+    def prepared_file(self, job_id: str, name: str) -> Path | None: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class StartImagesPort(ExclusiveGpuJobs, Protocol):
+    """The starting image's Fit and Generate jobs (``imagegen.start_jobs.StartImageRunner``)."""
+
+    def view(self) -> dict[str, Any]: ...
+
+    def photos_view(self) -> dict[str, Any]: ...
+
+    def set_photos_mode(self, mode: str) -> dict[str, Any]: ...
+
+    def models_needed(self, mode: str, fit_mode: str | None = None, actors: Sequence[str] = ()) -> tuple[str, ...]: ...
+
+    def start(self, mode: str, **job: Any) -> dict[str, Any]: ...
+
+    def take(self, job_id: str, size: tuple[int, int]) -> tuple[Path, dict[str, Any]]: ...
+
+    def discard(self, job_id: str) -> bool: ...
+
+    def cancel(self) -> dict[str, Any] | None: ...
+
+    def forget_cleared(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class DownloadsPort(Protocol):
+    """The app's one model download service (``models.downloads.ModelDownloads``)."""
+
+    requirements: Any
+
+    @property
+    def running(self) -> bool: ...
+
+    def offer(self, op: str, *, names: Iterable[str] | None = None, mode: str | None = None) -> dict[str, Any] | None: ...
+
+    def start(self, op: str, on_ready: Callable[[], None], **what: Any) -> dict[str, Any]: ...
+
+    def decline(self, op: str) -> None: ...
+
+    def declined(self, op: str) -> bool: ...
+
+    def running_for(self, op: str) -> bool: ...
+
+    def view(self) -> dict[str, Any] | None: ...
+
+    def cancel(self) -> dict[str, Any] | None: ...
+
+    def retry(self) -> dict[str, Any]: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class HubAccountPort(Protocol):
+    """The app's Hugging Face sign-in (``models.hub_account.HubAccount``)."""
+
+    def status(self) -> dict[str, Any]: ...
+
+    def check_access(self, repos: Sequence[str]) -> dict[str, Any]: ...
+
+    def sign_in(self, token: Any) -> dict[str, Any]: ...
+
+    def sign_out(self) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class ModelsContextPort(Protocol):
+    """What Settings > Models in use reads (``domain.models_in_use.ModelsContext``)."""
+
+    settings: Any
+    disabled: frozenset[str]
+    save_picks: Callable[[dict[str, str]], None]
+    director: Any
+    director_fallback: str | None
+    director_planned: Any
+    bundles: dict[str, Any]
+    plain: str
+    adopted_picks: dict[str, str]
+    reselect: Callable[..., Any] | None
+    planned: Any
+    lock: Any
+
+    def picks(self) -> dict[str, str]: ...
+
+    def strength_picks(self) -> dict[str, str]: ...
+
+    def remember(self, selection: Any) -> None: ...
+
+    @property
+    def dirty(self) -> bool: ...
+
+
+@runtime_checkable
+class PromptsPort(Protocol):
+    """The editable prompts (``steering.prompts.PromptCatalog``), for Settings."""
+
+    def view(self, prompt_id: str) -> dict[str, Any]: ...
+
+    def views(self) -> list[dict[str, Any]]: ...
+
+    def loader(self, prompt_id: str) -> Any: ...
+
+
+# --- explicit "cannot": a base for implementations without the optional capabilities ------------------------
+#
+# Test fakes and measurement harnesses implement only what they exercise. They derive from these bases, which answer
+# every optional member of the port with its explicit "cannot" (:class:`Unsupported`, or None where the port says
+# so); a capability flag is True exactly when the subclass overrides the method behind it (or sets the flag).
+
+
+def _flags(cls: type, base: type, flags: Mapping[str, str]) -> None:
+    for flag, method in flags.items():
+        if flag not in cls.__dict__:
+            setattr(cls, flag, getattr(cls, method) is not getattr(base, method))
+
+
+class RendererCannot:
+    """:class:`RendererPort`'s optional members, all "cannot" (a renderer without a worker of its own)."""
+
+    predicts_length = False
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        _flags(cls, RendererCannot, {"predicts_length": "predict_length"})
+
+    def predict_length(self, request: LengthRequest, *, timeout_s: float) -> LengthResult:
+        raise Unsupported("this renderer cannot predict a length")
+
+    def status(self) -> WorkerStatus:
+        raise Unsupported("this renderer has no worker status")
+
+    def serving(self) -> str | None:
+        raise Unsupported("this renderer cannot say what it serves")
+
+    def start(self) -> Any:
+        raise Unsupported("this renderer has no worker to start")
+
+    def stop(self) -> None:
+        raise Unsupported("this renderer has no worker to stop")
+
+    def switch_to(self, bundle_id: str) -> Any:
+        raise Unsupported("this renderer cannot switch bundles")
+
+    def select(self, bundle_id: str) -> None:
+        raise Unsupported("this renderer cannot select a bundle")
+
+    def adopt(self, bundle_id: str, variants: Mapping[str, Any] | None = None, *, keep: bool = False) -> None:
+        raise Unsupported("this renderer cannot adopt bundles")
+
+
+class DirectorCannot:
+    """:class:`DirectorPort`'s optional members, all "cannot"."""
+
+    running = True
+    splits_directions = False
+    suggests_movement = False
+    describes_end_frames = False
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        _flags(cls, DirectorCannot, {"splits_directions": "split_direction", "suggests_movement": "suggest_movement",
+                                     "describes_end_frames": "describe_end_frame"})  # fmt: skip
+
+    def split_direction(self, text: str) -> SplitResult:
+        raise Unsupported("this director cannot split directions")
+
+    def suggest_movement(self, start: Path, end: Path) -> Any:
+        raise Unsupported("this director cannot suggest the movement")
+
+    def describe_end_frame(self, start: Path, words: str, *, scene: str | None = None) -> Any:
+        raise Unsupported("this director cannot describe an end picture")
+
+    def set_shot_length(self, length: Any) -> None:
+        raise Unsupported("this director takes no length context")
+
+    def attach(self, service: Any) -> None:
+        raise Unsupported("this director cannot be started later")
+
+    def stop_waiting(self) -> None:
+        raise Unsupported("this director never waits")
+
+    def status(self) -> Any:
+        raise Unsupported("this director has no status")
+
+
+class MediaCannot:
+    """:class:`MediaPort`'s optional members, all "cannot"."""
+
+    tools: Any = None
+    extracts_frames = False
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        _flags(cls, MediaCannot, {"extracts_frames": "extract_frame"})
+
+    def extract_frame(self, video: Path, index: int, dest: Path) -> Path:
+        raise Unsupported("frames cannot be taken from videos here")
+
+    def redo_tail_problem(self, action: Path, frames: int = recipe.SEGMENT_FRAMES) -> str | None:
+        raise Unsupported("takes are not checked here")
+
+    def normalize_reference(self, source: Path, dest: Path) -> NormalizedUpload:
+        raise Unsupported("reference images are not stored here")
+
+
+class StillsCannot:
+    """:class:`StillsPort`'s optional members, all "cannot"."""
+
+    def preload(self, width: int, height: int, work_dir: Path) -> Any:
+        raise Unsupported("this image model is not loaded ahead")
+
+    def resident(self) -> bool:
+        raise Unsupported("this image model cannot say whether it is loaded")
+
+
+class CastCannot:
+    """:class:`CastPort`'s optional members: no face detection, no captions, no LoRAs, no rows."""
+
+    root: Any = None  # a cast given to a runtime built without one (the store's roots were set without it)
+    captioner: Any = None
+    rows: Any = None
+    lora_refs: Any = None
+
+    def detector(self) -> Any:
+        raise Unsupported("this cast finds no faces")
+
+    def rearm_detector(self) -> None:
+        pass  # nothing to build again
+
+    def detect_waiting(self) -> int:
+        return 0
+
+    def draft_waiting(self) -> int:
+        return 0
+
+    def orphan_loras(self) -> list[Any]:
+        return []
+
+    def scene_material(self, actor_id: str) -> Any:
+        raise Unsupported("this cast has no actors")
+
+    def view(self, loaded: Sequence[str], *, plain: Iterable[str] = ()) -> dict[str, Any]:
+        raise Unsupported("this cast has no view")
 
 
 @dataclass(frozen=True)
@@ -72,10 +465,17 @@ class Published:
     conditioning_sha256: str | None = None  # the action's frame-0 image (None without an action)
 
 
+@runtime_checkable
 class MediaPort(Protocol):
+    """The media tools (:class:`FFmpegMedia`). Optional: ``extract_frame`` (with ``extracts_frames``) and
+    ``redo_tail_problem`` (absent: every take of this build is accepted) raise :class:`Unsupported`; ``tools`` is
+    None without FFmpeg (a scene export then says so)."""
+
     uploads_root: Path
     staging_root: Path
     published_root: Path
+    tools: Any
+    extracts_frames: bool
 
     def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload:
         """Cut the starting image to ``width x height``; also takes ``framing=`` (``media/framing.py``),
@@ -104,10 +504,12 @@ class MediaPort(Protocol):
 
     def discard(self, staging_dir: Path) -> None: ...
 
-    def redo_tail_problem(self, action: Path) -> str | None:
+    def redo_tail_problem(self, action: Path, frames: int = recipe.SEGMENT_FRAMES) -> str | None:
         """Why a take's last frames cannot be kept bit for bit (None: they can). Optional: a media
         port without it accepts every take of this build."""
         ...
+
+    def extract_frame(self, video: Path, index: int, dest: Path) -> Path: ...
 
 
 # --- real adapters -----------------------------------------------------------------------
@@ -130,6 +532,10 @@ class ServiceDirector:
     caption or a status raises :class:`DirectorNotDownloaded`, and a direction the coordinator dispatched anyway (one a
     restart restored) waits on the director lane for the director, its inputs still held, until :meth:`attach` (or
     :meth:`stop_waiting`, the runtime closing: then it raises)."""
+
+    splits_directions = True
+    suggests_movement = True
+    describes_end_frames = True
 
     def __init__(self, service: Any, prompts: Any = None) -> None:
         self.service = service
@@ -155,9 +561,7 @@ class ServiceDirector:
             self._tell(self.service)
 
     def _tell(self, service: Any) -> None:
-        setter = getattr(service.director, "set_shot_length", None)
-        if setter is not None:
-            setter(self._shot_length)
+        or_cannot(lambda: service.director.set_shot_length(self._shot_length), None)
 
     def stop_waiting(self) -> None:
         """The runtime is closing: a direction waiting for the director fails now."""
@@ -221,6 +625,8 @@ class ServiceDirector:
 
 class FFmpegMedia:
     """:class:`MediaPort` over the S04 media modules, rooted at one media directory."""
+
+    extracts_frames = True
 
     def __init__(self, tools: Any, media_root: Path, *, timeout_s: float | None = None) -> None:
         from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S

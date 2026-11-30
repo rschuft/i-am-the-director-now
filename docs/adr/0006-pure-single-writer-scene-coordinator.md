@@ -34,7 +34,9 @@ the critical section; each step's changes are saved in one database transaction 
 * Good: every coordination rule is covered by in-memory tests; a new feature is a new event and handler.
 * Good: events get one strictly increasing sequence number, which the page resumes from.
 * Bad: everything that must be atomic with a decision runs under the one lock, so slow work there delays every reader.
-* Bad: any GPU work that does not go through the coordinator needs its own exclusion rule.
+* Bad: any GPU work that does not go through the coordinator needs its own exclusion rule. Amended by
+  [ADR 0023](0023-one-owner-of-gpu-work.md) (W46a, 2026-11-29): such work registers with the one owner of GPU work,
+  whose single rule decides whether it may start.
 
 ### Confirmation
 

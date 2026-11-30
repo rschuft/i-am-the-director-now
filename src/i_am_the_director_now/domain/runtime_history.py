@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_keyframes import BUSY_PREVIEW
+from i_am_the_director_now.domain.runtime_gpu import BUSY_PREVIEW
 from i_am_the_director_now.domain.types import (
     DELETE_ALL,
     DELETE_ENTRY,
@@ -98,7 +98,7 @@ class HistoryMixin:
             snap = self.snapshot()
             if self._scene_busy(snap) or snap.queued_revisions or snap.held_revision is not None:
                 return WAIT_RENDERING
-            busy = self._keyframe_busy()  # W45 (F1): an end picture or a preview reads scene media
+            busy = self._gpu.claimed()  # W45 (F1): an end picture or a preview reads scene media
             if busy == BUSY_PREVIEW:
                 return "Wait until the video-model preview is done: it reads this scene. Nothing was removed."
             if busy is not None or any(role == "keyframe" for role, _ in self._effect_inputs.values()):
@@ -215,7 +215,7 @@ class HistoryMixin:
             sheets = self._remove_sheets(deletion.sheet_keys)
             if deletion.ends_live:
                 self._scene_model = None
-                self._prepare_klein = None
+                self._gpu.drop_early_work()
                 self._keyframes_scene_changed()
             snap = self.snapshot()
         if deletion.ends_live:

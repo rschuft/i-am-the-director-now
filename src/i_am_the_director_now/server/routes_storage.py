@@ -27,9 +27,9 @@ def storage_context(rt: Any, exports: Any) -> Any:
     jobs = {row["job_id"]: row for row in TrainingRows(rt.store).jobs(limit=1_000_000)}
     actors = CastRows(rt.store).actors()
     snap = rt.snapshot()
-    training = getattr(rt, "training", None)
-    runner = getattr(rt, "start_images", None)
-    cast = getattr(rt, "cast", None)
+    training = rt.training
+    runner = rt.start_images
+    cast = rt.cast
     photos: dict[str, int] = {}
     for photo in CastRows(rt.store).photos():
         photos[photo["actor_id"]] = photos.get(photo["actor_id"], 0) + 1
@@ -45,20 +45,17 @@ def storage_context(rt: Any, exports: Any) -> Any:
         return list(removed), list(pending)
 
     def actors_deleted() -> None:
-        follow = getattr(rt, "cast_loras_changed", None)  # W23: their LoRAs left the trained folder: select again
-        if follow is not None:
-            follow(force=True)
+        rt.cast_loras_changed(force=True)  # W23: their LoRAs left the trained folder: select again
 
     history = None
-    if hasattr(rt, "delete_preview"):
-        try:
-            view = rt.delete_preview("all")
-        except (KeyError, SubmissionRejected):
-            view = None  # no scene
-        if view is not None:
-            files, size = exports.epoch_files(None)
-            history = {**view, "exports": {"files": files, "bytes": size}, "bytes": view["bytes"] + size}
-    history_busy = rt.history_busy() if hasattr(rt, "history_busy") else None
+    try:
+        view = rt.delete_preview("all")
+    except (KeyError, SubmissionRejected):
+        view = None  # no scene
+    if view is not None:
+        files, size = exports.epoch_files(None)
+        history = {**view, "exports": {"files": files, "bytes": size}, "bytes": view["bytes"] + size}
+    history_busy = rt.history_busy()
     if history_busy is None and exports.running:
         history_busy = EXPORT_RUNNING
 
@@ -72,8 +69,6 @@ def storage_context(rt: Any, exports: Any) -> Any:
 
     orphans = tuple(cast.orphan_loras()) if cast is not None and training is not None else ()
     # W28: the uploads no scene has, the database's usage and its compaction (each a delete's own plan item).
-    loose = getattr(rt, "loose_uploads", None)
-    usage = getattr(rt.store, "usage", None)
     return storage.Context(
         jobs=jobs, actors={a["actor_id"]: a["name"] for a in actors},
         bound=frozenset(a["lora_id"] for a in actors if a["lora_id"]),
@@ -85,9 +80,9 @@ def storage_context(rt: Any, exports: Any) -> Any:
         delete_orphan=delete_orphan if training is not None else None, actors_deleted=actors_deleted,
         forget_actors=CastRows(rt.store).forget_removed_actors if cast is not None else None,
         history=history, history_busy=history_busy,
-        delete_history=delete_history if hasattr(rt, "delete_history") else None,
-        loose_uploads=None if loose is None else loose(), delete_uploads=getattr(rt, "delete_loose_uploads", None),
-        database=None if usage is None else usage(), compact_database=getattr(rt, "compact_database", None))  # fmt: skip
+        delete_history=delete_history,
+        loose_uploads=rt.loose_uploads(), delete_uploads=rt.delete_loose_uploads,
+        database=rt.store.usage(), compact_database=rt.compact_database)  # fmt: skip
 
 
 def register(app: FastAPI, context: RouteContext) -> None:

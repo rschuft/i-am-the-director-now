@@ -81,12 +81,15 @@ class PreloadStills(FakeStills):
         super().__init__()
         self.log = log
         self.preloads: list[tuple[int, int]] = []
-        self.resident = False
+        self.loaded = False
+
+    def resident(self) -> bool:  # W46a: the stills port's method (was a bool attribute)
+        return self.loaded
 
     def preload(self, width: int, height: int, work_dir: Path) -> stills.StillOutcome:
         self.log.append(("preload", (width, height)))
         self.preloads.append((width, height))
-        self.resident = True
+        self.loaded = True
         return stills.StillOutcome(None, stills.RESIDENT, None, 19.5, 19.6, {"id": "klein"}, {"host_avail_gib": 16.0})
 
     def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
@@ -95,7 +98,7 @@ class PreloadStills(FakeStills):
 
     def release(self, reason: str) -> None:
         self.log.append(("release", reason))
-        self.resident = False
+        self.loaded = False
         super().release(reason)
 
 

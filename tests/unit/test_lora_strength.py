@@ -36,6 +36,7 @@ from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.models.resolver import select_bundle
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.prompts import PromptCatalog
+from i_am_the_director_now.domain.runtime_ports import CastCannot
 
 from . import imagegen_fakes as fakes
 from . import test_model_overrides as tmo
@@ -74,7 +75,7 @@ def _lora(bundle, lora_id: str):  # noqa: ANN001, ANN201
     return next(x for x in (*bundle.loras, *bundle.cast_loras) if x.id == lora_id)
 
 
-class StrengthCast:
+class StrengthCast(CastCannot):
     """The cast port: actors (id -> (name, LoRA id)) whose LoRA the test changes, as the Cast does."""
 
     def __init__(self, root: Path, actors: dict[str, tuple[str, str | None]]) -> None:

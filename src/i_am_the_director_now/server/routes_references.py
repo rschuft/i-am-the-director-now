@@ -52,7 +52,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:  # closed between the check and the call
             raise HTTPException(503, "the scene runtime is not running") from None
-        offer = rt.detection_offer() if ask and hasattr(rt, "detection_offer") else None
+        offer = rt.detection_offer() if ask else None
         return _json({**_references_body(rt), **({"models_needed": offer} if offer is not None else {})})
 
     def _with_incoming(image: bytes, use: Callable[[Path], Any]) -> Callable[[], Any]:
@@ -124,6 +124,4 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/references/actor")
     def add_actor_reference(body: ActorReferenceBody) -> JSONResponse:
         rt = runtime()
-        if getattr(rt, "add_actor_reference", None) is None:
-            return _json({"detail": "the cast is not available in this runtime"}, 409)
         return _reference_change(lambda: rt.add_actor_reference(body.actor, face_only=body.face_only))

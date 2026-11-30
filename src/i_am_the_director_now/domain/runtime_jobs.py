@@ -18,8 +18,6 @@ from i_am_the_director_now.domain.runtime_support import (
     PROMPT_PHASE,
     _JobState,
     _log,
-    _PrepareGpu,
-    _RestartGpu,
     _sha256_file,
     clip_error,
     director_references,
@@ -50,6 +48,7 @@ from i_am_the_director_now.domain.types import (
     StartOpeningDirection,
 )
 from i_am_the_director_now.domain.runtime_keyframes import RECORD_KEY, _KeyframeGpu
+from i_am_the_director_now.domain.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import WorkerCrashed
 from i_am_the_director_now.inference.protocol import (
@@ -102,6 +101,7 @@ class JobsMixin:
 
     def _effect_done(self, effect: Effect) -> None:
         with self._lock:
+            # A lane item that is not a coordinator effect (early work, a restart, a keyframe job) has no effect id.
             self._effect_inputs.pop(getattr(effect, "effect_id", -1), None)
         self._maybe_prepare()  # early work waits for the GPU to become idle
 
@@ -144,13 +144,12 @@ class JobsMixin:
 
     def _run_split(self, effect: StartDirectionSplit) -> None:
         """The direction's beats (a director without the request, or any failure: one beat)."""
-        split = getattr(self.director, "split_direction", None)
         try:
-            if split is None:
+            try:
+                result = self.director.split_direction(effect.text)
+            except Unsupported:
                 result = SplitResult((effect.text,), "this director cannot split directions", 0.0,
                                      self.director.bundle_id, None)  # fmt: skip
-            else:
-                result = split(effect.text)
         except Exception as exc:  # noqa: BLE001 - the direction stays whole
             self._deliver(DirectionFailed(effect.effect_id, f"split: {type(exc).__name__}: {exc}"[:500], self._clock()))
             return
@@ -207,8 +206,7 @@ class JobsMixin:
         fallback = longest
         if self.length_declined(job.epoch):  # W16: the Owner said No to the length model for this scene
             return capped(fallback, "fallback", predicted_s=None, reason=LENGTH_DECLINED)
-        predict = getattr(self.renderer, "predict_length", None)
-        if predict is None:
+        if not self.renderer.predicts_length:
             return capped(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
         # The prediction encodes the prompt on the worker (the text encoder, then the duration head); the
         # render reuses that encoding. It is most of the time between a render's start and the worker's first phase
@@ -217,7 +215,8 @@ class JobsMixin:
         if not quiet and not self._loading_model(effect_id, job):
             self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, PROMPT_PHASE))
         try:
-            result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
+            result = self.renderer.predict_length(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps),
+                                                  timeout_s=self.render_timeout_s)  # fmt: skip
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
             _log.warning("length prediction failed: %s: %s", type(exc).__name__, exc)
             return capped(fallback, "fallback", predicted_s=None,
@@ -233,19 +232,22 @@ class JobsMixin:
                       ms=round(result.ms, 1))  # fmt: skip
 
     def _worker_generation(self) -> int | None:
-        status = getattr(self.renderer, "status", None)
-        return getattr(status(), "generation", None) if status is not None else None
+        status = or_cannot(self.renderer.status, None)
+        return getattr(status, "generation", None)  # a status without one (a fake's): unknown
 
     def _loading_model(self, effect_id: int, job: Any) -> bool:
         """Report :data:`LOADING_MODEL_PHASE` once per job when its render will load the video model: no worker serves
         ``job``'s bundle yet (the first render of a run, or a switch inside the GPU client), or the worker serving it
         has not rendered yet (started after a crash or by an early switch: it loads nothing until a render needs it).
         Nothing loaded the model ahead of need, so the page says so. Returns whether it was reported."""
-        serving = getattr(self.renderer, "serving", None)
-        if serving is None or self._loading_job == job.job_id:
+        if self._loading_job == job.job_id:
             return False
+        try:
+            serving = self.renderer.serving()
+        except Unsupported:
+            return False  # a renderer that cannot say what it serves: nothing to report
         generation = self._worker_generation()
-        if serving() == job.gpu_bundle_id and (generation is None or generation == self._rendered_generation):
+        if serving == job.gpu_bundle_id and (generation is None or generation == self._rendered_generation):
             return False
         self._loading_job = job.job_id
         self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, LOADING_MODEL_PHASE))
@@ -265,16 +267,7 @@ class JobsMixin:
         return report
 
     def _run_gpu(self, effect: Effect) -> None:
-        if isinstance(effect, _PrepareGpu):  # early work, not a coordinator effect
-            try:
-                self._run_prepare()
-            finally:
-                with self._changed:
-                    self._changed.notify_all()  # wait_prepared
-            return
-        if isinstance(effect, _RestartGpu):  # after a crash
-            self._run_restart()
-            return
+        """One item of the GPU owner's lane that is the runtime's to run (the owner runs its early work and restarts)."""
         if isinstance(effect, _KeyframeGpu):  # W41: a keyframe edit or a preview, not a coordinator effect
             try:
                 self._run_keyframe_gpu(effect)
@@ -292,7 +285,7 @@ class JobsMixin:
             event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock(),
                               crashed)  # fmt: skip
         if crashed:
-            self._crashed(getattr(getattr(effect, "job", None), "revision", None))
+            self._crashed(effect.job.revision)
         step = self._deliver(event)
         if crashed:
             self._crash_rerun(step)

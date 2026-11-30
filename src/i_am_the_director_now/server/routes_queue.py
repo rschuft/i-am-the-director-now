@@ -43,7 +43,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         record = rt.snapshot().record(body.revision)
         directed = record is None or record.direction_mode != "direct"
-        gates = [rt.director_gate(directed)] if hasattr(rt, "director_gate") else []
+        gates = [rt.director_gate(directed)]
         if body.download is False and gates and gates[0].names:
             return _json({"detail": dl.DIRECTOR_DECLINED["direction"]}, 409)
         try:

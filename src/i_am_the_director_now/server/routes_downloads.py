@@ -24,7 +24,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
 
     def service() -> Any:
-        downloads = getattr(runtime(), "downloads", None)
+        downloads = runtime().downloads
         if downloads is None:
             raise HTTPException(409, "model downloads are not available in this runtime")
         return downloads
@@ -32,7 +32,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.get("/api/downloads")
     def get_download() -> JSONResponse:
         """The running download (the model, bytes, %, what it is for) or how the last one failed; null: neither."""
-        downloads = getattr(runtime(), "downloads", None)
+        downloads = runtime().downloads
         return _json({"download": None if downloads is None else downloads.view()})
 
     @app.post("/api/downloads/cancel")
@@ -62,7 +62,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- the Hugging Face sign-in (W16c) ----------------------------------------------------------
 
     def account() -> Any:
-        hub = getattr(runtime(), "hub_account", None)
+        hub = runtime().hub_account
         if hub is None:
             raise HTTPException(409, "the Hugging Face sign-in is not available in this runtime")
         return hub
@@ -70,7 +70,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.get("/api/settings/hub")
     def hub_status() -> JSONResponse:
         """Signed in to Hugging Face (and the account name) or not; never the token."""
-        hub = getattr(runtime(), "hub_account", None)
+        hub = runtime().hub_account
         if hub is None:
             return _json({"available": False, "signed_in": False, "name": None})
         return _json({"available": True, **hub.status()})
@@ -109,9 +109,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         service (202) and the models selected again, so its part's picker offers it (never chosen on its own). No: nothing
         happens. Already downloaded: 200 with the panel."""
         rt = runtime()
-        answer = getattr(rt, "download_optional_model", None)
-        if answer is None:
-            return _json({"detail": "model downloads are not available in this runtime"}, 409)
+        answer = rt.download_optional_model
         if body.download is False:
             return _json({"declined": True, "download": rt.download_view()})
         try:
@@ -130,11 +128,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if body.download is None:
             raise HTTPException(422, "'download' is the answer: true or false")
         rt = runtime()
-        answer = getattr(rt, "answer_length_question", None)
-        if answer is None:
-            return _json({"detail": "model downloads are not available in this runtime"}, 409)
         try:
-            view = answer(body.download)
+            view = rt.answer_length_question(body.download)
         except ModelsNeeded as exc:  # W16c: sign in or accept a license first (nothing staged)
             return _json({"detail": str(exc), "models_needed": exc.offer, "download": rt.download_view()}, 409)
         except SubmissionRejected as exc:
@@ -148,11 +143,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if body.download is None:
             raise HTTPException(422, "'download' is the answer: true or false")
         rt = runtime()
-        answer = getattr(rt, "download_director", None)
-        if answer is None:
-            return _json({"detail": "model downloads are not available in this runtime"}, 409)
         try:
-            view = answer(body.download)
+            view = rt.download_director(body.download)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)
@@ -164,11 +156,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if body.download is None:
             raise HTTPException(422, "'download' is the answer: true or false")
         rt = runtime()
-        answer = getattr(rt, "download_detector", None)
-        if answer is None:
-            return _json({"detail": "model downloads are not available in this runtime"}, 409)
         try:
-            view = answer(body.download)
+            view = rt.download_detector(body.download)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)

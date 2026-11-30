@@ -31,7 +31,9 @@ from typing import Any
 import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.coordinator_records import MAX_WAITING_DIRECTIONS
+from i_am_the_director_now.domain.runtime_gpu import GpuWork
 from i_am_the_director_now.domain.runtime_keyframes import KEYFRAME_TIMEOUT_S, MAX_DESCRIPTION_CHARS, draft_view
+from i_am_the_director_now.domain.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.domain.runtime_support import _log, clip_error
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 from i_am_the_director_now.inference import recipe
@@ -64,6 +66,11 @@ class _BeatPicture:
     loading: bool = False  # the image model was not loaded when it started
     error: str | None = None
     job_id: str | None = None
+
+    @property
+    def claim(self) -> str:
+        """Its key as GPU work of the GPU owner's."""
+        return f"picture:{self.token}"
 
     def view(self) -> dict[str, Any]:
         return {"state": self.state, "after": self.after, "loading": self.loading, "error": self.error}
@@ -200,7 +207,7 @@ class StoryboardMixin:
                 "render_all": [board["beats"][i]["id"] for i in sb.renders_all(plain)],
                 "can_render": scene_ready or (scope == sb.NEW and start is not None and bool(beats)),
                 "sent": any(sb.is_sent(s) for s in plain), "redo_note": sb.NO_REDO_CASCADE,
-                "suggest": callable(getattr(self.director, "suggest_movement", None)),
+                "suggest": self.director.suggests_movement,
                 # W44: where the next beat starts, a deleted beat to put back, the end pictures' maker, the estimate.
                 "next_starts_from": self._starts_from(scope, start, keyframes),
                 "deleted": None if deleted is None else {"id": deleted["beat"].get("id"), "index": int(deleted["at"]) + 1,
@@ -258,13 +265,13 @@ class StoryboardMixin:
 
     def _pictures_note(self) -> str | None:
         """Why end pictures cannot be made in this launch (None: they can)."""
-        if getattr(self, "stills", None) is None:
+        if self.stills is None:
             return "This launch has no image model for end pictures."
         model, note = self.stills.model()
         return None if model is not None else note
 
     def _describes(self) -> bool:
-        return callable(getattr(self.director, "describe_end_frame", None))
+        return self.director.describes_end_frames
 
     @staticmethod
     def _video_estimate(width: int, height: int) -> dict[str, Any] | None:
@@ -452,7 +459,9 @@ class StoryboardMixin:
                 kept = {**gone, "revision": None, "note": None} if state == sb.QUEUED else dict(gone)
                 board["deleted"] = {"beat": kept, "at": i}
             with self._boards:
-                self._beat_pictures.pop(beat_id, None)
+                gone_task = self._beat_pictures.pop(beat_id, None)
+                if gone_task is not None:
+                    self._gpu.release(gone_task.claim)
 
         return self._keyed(lambda: self._change(scope, size, change))
 
@@ -529,7 +538,7 @@ class StoryboardMixin:
             work.mkdir(parents=True, exist_ok=True)
             how: dict[str, Any] = {}
             if start_image is not None:
-                runner = getattr(self, "start_images", None)
+                runner = self.start_images
                 if runner is None:
                     raise SubmissionRejected("starting images are not made in this runtime")
                 from i_am_the_director_now.imagegen.start_jobs import StartRejected
@@ -695,7 +704,7 @@ class StoryboardMixin:
         picture into it through the keyframe edit path. Runs in the background: the view's ``picture`` follows it, and
         the picture joins the beat's history when it is made. Returns the view."""
         self._check_open()
-        self._check_keyframe_gpu()  # W45 (F1): not while another job holds the GPU
+        self._check_gpu(GpuWork.END_PICTURE)  # W45 (F1): not while another job holds the GPU
         note = self._pictures_note()
         if note is not None:
             raise SubmissionRejected(note)
@@ -730,7 +739,12 @@ class StoryboardMixin:
             keep = again and end is None and saved is not None and saved.get("words") == (b.get("text") or "")
             task = _BeatPicture(secrets.token_hex(6), scope, key, beat_id, words, saved["text"] if keep else end,
                                 bool(direct), size)  # fmt: skip
-            self._beat_pictures[beat_id] = task  # a newer request replaces an earlier one (its result is let go)
+            earlier = self._beat_pictures.get(beat_id)
+            if earlier is not None:  # a newer request replaces an earlier one (its result is let go)
+                self._gpu.release(earlier.claim)
+            self._beat_pictures[beat_id] = task
+            # W46a: GPU work of the GPU owner's from now until it is made or fails (or a newer request replaces it).
+            self._gpu.claim(task.claim, GpuWork.END_PICTURE)
             if end is not None:
                 b["end"] = {"text": end, "origin": sb.END_USER, "words": b.get("text") or "", "failure": None}
                 self._save_board(key, epoch, board)
@@ -765,8 +779,8 @@ class StoryboardMixin:
             if end is None:
                 end = self._describe_end(task, path, scene)
             task.state = MAKING
-            resident = getattr(self.stills, "resident", None)
-            task.loading = callable(resident) and not resident()
+            stills = self.stills
+            task.loading = stills is not None and not or_cannot(stills.resident, True)
             self._picture_changed()
             job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=task.scope == sb.NEW,
                                            size=task.size)  # fmt: skip
@@ -778,9 +792,11 @@ class StoryboardMixin:
         except _Superseded:
             pass
         except Exception as exc:  # noqa: BLE001 - the card shows why
+            self._gpu.release(task.claim)  # before its state: whoever sees it failed finds the GPU free of it
             task.state, task.error = FAILED, clip_error(str(exc) or type(exc).__name__)
             _log.warning("end picture failed: %s", task.error)
         finally:
+            self._gpu.release(task.claim)
             self._picture_changed()
 
     def _await_earlier_pictures(self, task: _BeatPicture) -> tuple[str, str | None, Path, str | None, str | None]:
@@ -833,18 +849,17 @@ class StoryboardMixin:
         if scope == sb.NEW:
             return None
         context = self.snapshot().context
-        return getattr(context, "appearance", None) or None
+        return context.appearance or None
 
     def _describe_end(self, task: _BeatPicture, start: Path, scene: str | None) -> str:
         """The end picture's description: the director's (shown on the card as "Ends on"), else the words."""
         failure = None
         origin = sb.END_WORDS
         text = None
-        describe = getattr(self.director, "describe_end_frame", None)
-        if not task.direct and callable(describe):
+        if not task.direct and self.director.describes_end_frames:
             task.state = DESCRIBING
             self._picture_changed()
-            result = describe(start, task.words, scene=scene)
+            result = self.director.describe_end_frame(start, task.words, scene=scene)
             text = getattr(result, "text", None)
             if text:
                 origin = sb.END_DIRECTOR
@@ -900,6 +915,7 @@ class StoryboardMixin:
                         self._unsent_keyframes.discard(draft)  # the storyboard holds it now
                     self._save_board(task.key, self._board_epoch(task), board)
                     attached = True
+                self._gpu.release(task.claim)  # before its state: whoever sees it made finds the GPU free of it
                 task.state = MADE
         self._let_go(set(dropped) if attached else {draft})
 
@@ -925,8 +941,7 @@ class StoryboardMixin:
         """The director's suggestion of the movement from the previous end picture (or the start) to this beat's one
         (a suggestion only: the page shows it to edit or accept)."""
         self._check_open()
-        suggest = getattr(self.director, "suggest_movement", None)
-        if not callable(suggest):
+        if not self.director.suggests_movement:
             raise SubmissionRejected("this launch's director cannot suggest the movement")
         with self._boards:
             key, _ = self._board_key(scope)
@@ -940,7 +955,10 @@ class StoryboardMixin:
                 raise SubmissionRejected("make this beat's end picture first: the suggestion reads it")
             start_path, start_label = self._beat_start(scope, board, i)
         end_path = self._keyframes.path(self._keyframes.draft(end["id"])["file"])
-        result = suggest(start_path, end_path)
+        try:
+            result = self.director.suggest_movement(start_path, end_path)
+        except Unsupported:
+            raise SubmissionRejected("this launch's director cannot suggest the movement") from None
         text = getattr(result, "text", None)
         return {"text": text, "failure": getattr(result, "failure", None), "from": start_label,
                 "ms": getattr(result, "ms", None)}  # fmt: skip

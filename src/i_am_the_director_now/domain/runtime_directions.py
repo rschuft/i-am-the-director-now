@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, reference_basis
+from i_am_the_director_now.domain.runtime_ports import or_cannot
 from i_am_the_director_now.domain.runtime_support import (
     LONGEST_PREFERENCE_KEY,
     PREDICT_PREFERENCE_KEY,
@@ -55,8 +56,7 @@ class DirectionsMixin:
         profile = self.snapshot().profile
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         with self._lock:  # only a director that can split is asked to
-            split = (self._split if split is None else split) and callable(getattr(self.director, "split_direction",
-                                                                                     None))  # fmt: skip
+            split = (self._split if split is None else split) and self.director.splits_directions
         step = self._deliver(InstructionSubmitted(text, self._clock(), direct, keyframe=request, split=split))
         assert step.revision is not None
         self._sent(request)
@@ -181,13 +181,10 @@ class DirectionsMixin:
 
     def _tell_director_length(self) -> None:
         """The director's length context (a director without one is called exactly as before)."""
-        setter = getattr(self.director, "set_shot_length", None)
-        if setter is None:
-            return
         from i_am_the_director_now.steering.director import ShotLength
 
         with self._lock:
-            setter(ShotLength(self._longest_s, self._predict_length))
+            or_cannot(lambda: self.director.set_shot_length(ShotLength(self._longest_s, self._predict_length)), None)
 
     # -- redo a segment -----------------------------------------------------------------------
 
@@ -315,9 +312,9 @@ class DirectionsMixin:
                 f"this segment is {frames / recipe.FPS:g} s long, longer than a continuing segment can be made "
                 f"({recipe.max_published(prefix=True) / recipe.FPS:g} s: {recipe.CONTINUATION_CAP_REASON}), so its "
                 "middle cannot be made again")  # fmt: skip
-        check = getattr(self.media, "redo_tail_problem", None)
-        problem = None if check is None else (check(Path(tail)) if frames == recipe.SEGMENT_FRAMES
-                                              else check(Path(tail), frames))  # fmt: skip
+        check = self.media.redo_tail_problem
+        problem = or_cannot(lambda: check(Path(tail)) if frames == recipe.SEGMENT_FRAMES else check(Path(tail), frames),
+                            None)  # fmt: skip
         if problem is not None:
             raise SubmissionRejected(problem)
         return RedoSpec(RedoMode.BODY, **common, end_anchor=end, tail_path=tail, tail_frames=recipe.REDO_TAIL_FRAMES,

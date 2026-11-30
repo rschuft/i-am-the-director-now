@@ -50,6 +50,7 @@ from i_am_the_director_now.steering.director import DirectorResult, DirectorSour
 from i_am_the_director_now.steering.prompt_loader import prompt_sha256
 from i_am_the_director_now.steering.prompts import PromptCatalog
 from i_am_the_director_now.steering.scene_context import ObservedFact, SceneBeat, SceneContext
+from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot, Unsupported
 
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
@@ -70,17 +71,18 @@ def _sha(path: Path) -> str:
 # --- fakes -------------------------------------------------------------------------------
 
 
-class FakeDirector:
+class FakeDirector(DirectorCannot):
     def __init__(self, with_status: bool = True) -> None:
         self.bundle_id = DIRECTOR
         self.calls: list[tuple] = []
-        if not with_status:
-            self.status = None  # type: ignore[assignment]
+        self.with_status = with_status
 
     def current_prompt_sha(self) -> str:
         return PROMPT_SHA
 
     def status(self) -> DirectorStatus:
+        if not self.with_status:  # W46a: the explicit "cannot" of the director port
+            raise Unsupported("this director has no status")
         return DirectorStatus(DIRECTOR, DIRECTOR, True, "image-grounded reply ok", PROMPT_SHA, True, None, True,
                               4242, 8, 8192, 0)  # fmt: skip
 
@@ -100,7 +102,7 @@ class FakeDirector:
                             prompt_sha)  # fmt: skip
 
 
-class FakeRenderer:
+class FakeRenderer(RendererCannot):
     def __init__(self) -> None:
         self.requests: list = []
         self.gates: dict[str, threading.Event] = {}
@@ -128,7 +130,7 @@ class FakeRenderer:
         )  # fmt: skip
 
 
-class BundleMedia:
+class BundleMedia(MediaCannot):
     """Fake FFmpeg work, real normalize_upload and real staged/published bundle manifests."""
 
     def __init__(self, root: Path) -> None:

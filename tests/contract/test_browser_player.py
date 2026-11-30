@@ -47,6 +47,7 @@ from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorStatus, DirectorTimings
+from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
 
 REPO = Path(__file__).resolve().parents[2]
 DIST = REPO / "web" / "dist"
@@ -112,7 +113,7 @@ def clips(tmp_path_factory) -> list[Path]:
 # --- fakes ---------------------------------------------------------------------------------
 
 
-class FakeDirector:
+class FakeDirector(DirectorCannot):
     bundle_id = DIRECTOR
 
     def current_prompt_sha(self) -> str:
@@ -135,7 +136,7 @@ class FakeDirector:
                             prompt_sha)  # fmt: skip
 
 
-class ClipRenderer:
+class ClipRenderer(RendererCannot):
     """Every render "produces" the next synthetic clip; ``gates[mode]`` holds a render."""
 
     def __init__(self, clips_: list[Path]) -> None:
@@ -161,7 +162,7 @@ class ClipRenderer:
         )  # fmt: skip
 
 
-class ClipMedia:
+class ClipMedia(MediaCannot):
     """Real normalize_upload and real staged/published manifests; the part records the clip's real length."""
 
     def __init__(self, root: Path) -> None:

@@ -291,7 +291,7 @@ RuntimeFactory = Callable[[Settings], Any]
 def _export_jobs(rt: Any, join: Callable[[Sequence[ExportClip], Path], Any] | None) -> ExportJobs:
     """The scene exports: files under the media root's ``exports/``, clips held by playback leases."""
     if join is None:
-        tools = getattr(rt.media, "tools", None)
+        tools = rt.media.tools
 
         def join(clips: Sequence[ExportClip], output: Path) -> Any:
             if tools is None:
@@ -344,15 +344,14 @@ def create_app(
         runtime = await anyio.to_thread.run_sync(runtime_factory, settings)
         holder["runtime"] = runtime
         holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root,
-                                         getattr(runtime, "media_hidden", lambda _: False),
-                                         getattr(runtime, "scene_media_ids", set))  # fmt: skip
+                                         runtime.media_hidden, runtime.scene_media_ids)  # fmt: skip
         stored = await anyio.to_thread.run_sync(runtime.load_preferences)
         restored = {**preferences, **{k: v for k, v in stored.items() if k in preferences}}
         if restored in supported:  # a stored profile that is no longer validated is ignored
             with preferences_lock:
                 preferences.update(restored)
         app.state.runtime = runtime
-        app.state.leases = getattr(runtime, "leases", None)
+        app.state.leases = runtime.leases
         holder["exports"] = app.state.exports = _export_jobs(runtime, export_join)
         try:
             yield

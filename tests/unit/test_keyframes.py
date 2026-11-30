@@ -423,7 +423,7 @@ def test_the_collector_never_removes_an_in_flight_image_jobs_work_folder(krig: K
 
     krig.stills.preload = preload
     krig.renderer.serving = lambda: "ltx@x"
-    rt._prepare_still(768, 448, "test")  # noqa: SLF001 - the lane's preload step
+    rt._gpu._prepare_still(768, 448, "test")  # noqa: SLF001 - the lane's preload step (W46a: the GPU owner's)
     assert loads == [True]
     leftover = krig.keyframes_root / "work" / "w_dead00000000"  # a crash mid-job: removed at the next run
     leftover.mkdir(parents=True)

@@ -17,14 +17,27 @@ from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorCon
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection
 from i_am_the_director_now.domain.runtime_directions import DirectionsMixin
 from i_am_the_director_now.domain.runtime_downloads import DownloadsMixin
-from i_am_the_director_now.domain.runtime_gpu import GpuMixin
+from i_am_the_director_now.domain.runtime_gpu import GpuMixin, GpuOwner
 from i_am_the_director_now.domain.runtime_history import HistoryMixin
 from i_am_the_director_now.domain.runtime_holds import HoldsMixin
 from i_am_the_director_now.domain.runtime_jobs import JobsMixin
 from i_am_the_director_now.domain.runtime_keyframes import KeyframesMixin
 from i_am_the_director_now.domain.runtime_media import MediaMixin
 from i_am_the_director_now.domain.runtime_models import ModelsMixin
-from i_am_the_director_now.domain.runtime_ports import DirectorPort, MediaPort, RendererPort
+from i_am_the_director_now.domain.runtime_ports import (
+    CastPort,
+    DirectorPort,
+    DownloadsPort,
+    HubAccountPort,
+    MediaPort,
+    ModelsContextPort,
+    PromptsPort,
+    RendererPort,
+    StartImagesPort,
+    StillsPort,
+    TrainingPort,
+    or_cannot,
+)
 from i_am_the_director_now.domain.runtime_references import ReferencesMixin
 from i_am_the_director_now.domain.runtime_seed import SeedMixin
 from i_am_the_director_now.domain.runtime_storyboard import StoryboardMixin
@@ -45,6 +58,7 @@ from i_am_the_director_now.domain.types import (
     DirectionRetried,
     DirectorPromptObserved,
     DiscardStaging,
+    GpuWorkerObserved,
     HistoryDeleted,
     IdentityLora,
     InstructionSubmitted,
@@ -138,64 +152,70 @@ class SceneRuntime(
         media_ceiling_bytes: int = CEILING_BYTES,
         wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
         gc_interval_s: float | None = GC_INTERVAL_S,
-        prompts: Any = None,
+        prompts: PromptsPort | None = None,
         reference_adapter: Any = None,
         reference_adapter_note: str | None = None,
         hold_bundles: Mapping[Any, str] | None = None,
         identity_loras: Sequence[IdentityLora] = (),
-        cast: Any = None,
+        cast: CastPort | None = None,
         reselect: Callable[[], GpuSelection] | None = None,
-        stills: Any = None,
+        stills: StillsPort | None = None,
         fixed_length: int | None = None,
         cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None,
     ) -> None:
-        self.director = director
+        self._lock = threading.RLock()
+        self._changed = threading.Condition(self._lock)
+        self.director: DirectorPort = director
         # Every new segment at this published length (tests and harnesses; None: the duration head).
         self.fixed_length = None if fixed_length is None else recipe.check_segment_frames(fixed_length)
         # The image editor (imagegen.still.KleinStills, or a test fake) the keyframe edits use (W41); None: none.
-        self.stills = stills
-        self.renderer = renderer
-        self.media = media
-        self.prompts = prompts  # the editable prompts (steering.prompts.PromptCatalog), for Settings
+        self.stills: StillsPort | None = stills
+        self.renderer: RendererPort = renderer
+        self.media: MediaPort = media
+        self.prompts: PromptsPort | None = prompts  # the editable prompts (steering.prompts.PromptCatalog), for Settings
         # The runtime owns its store (closed with it); without one, a private in-memory database.
         self.store = store if store is not None else SqliteSceneStore.in_memory(
             MediaRoots.of(media, None if cast is None else cast.root))  # fmt: skip
         # The cast (cast.library.CastLibrary built on this store, closed with the runtime) or None.
-        self.cast = cast
-        # Actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
-        # needs: the models re-selected after a LoRA was trained, and new renders refused while it trains.
-        self.training: Any = None
-        # The starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
-        # start_scene_runtime); a GPU job like a training: it pauses rendering, and the two never run together.
-        self.start_images: Any = None
-        # W16: the app's model downloads (models.downloads.ModelDownloads, set by start_scene_runtime; None in rigs:
-        # nothing is asked) and a No to the length model given for the next scene (its first epoch).
-        self.downloads: Any = None
-        self._length_next: int | None = None
+        self.cast: CastPort | None = cast
+        # The collaborators :meth:`wire` hands over (start_scene_runtime, once; None in rigs that do not use them):
+        # actor LoRA training (training.jobs.TrainingRunner) and the starting image's Fit and Generate jobs
+        # (imagegen.start_jobs.StartImageRunner), each a GPU job that takes the whole GPU (the GPU owner keeps them
+        # apart from each other and from renders); W16: the app's model downloads (models.downloads.ModelDownloads;
+        # None: nothing is asked); W16c: the app's Hugging Face sign-in (models.hub_account.HubAccount); W17: the
+        # director service's start after its model's download; Settings > Models in use (ModelsContext).
+        self.training: TrainingPort | None = None
+        self.start_images: StartImagesPort | None = None
+        self.downloads: DownloadsPort | None = None
+        self.hub_account: HubAccountPort | None = None
+        self.start_director: Callable[[], Any] | None = None
+        self.models_context: ModelsContextPort | None = None
+        self._length_next: int | None = None  # W16: a No to the length model given for the next scene (its first epoch)
         self._length_held = False  # a restored queue waits for the length question (W16b)
-        # W16c: this launch started without the LTX-2.5 video model (a scene start asks to download it) and the app's
-        # Hugging Face sign-in (models.hub_account.HubAccount; None in rigs).
+        # W16c: this launch started without the LTX-2.5 video model (a scene start asks to download it).
         self.video_model_missing = False
-        self.hub_account: Any = None
         # W17: this launch started without the director's model (the first operation that needs it asks to download
-        # it); ``start_director`` (set by start_scene_runtime) starts the director service after the download.
+        # it).
         self.director_missing = False
-        self.start_director: Any = None
         self._director_start = threading.Lock()  # one director start at a time
         self._reselect = reselect
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
-        # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
-        # start_scene_runtime; None in test rigs).
+        # start, a LoRA trained).
         self._plain_bundle = gpu_bundle_id
-        self.models_context: Any = None
-        self._renders_paused: str | None = None
         self._storage_fault: str | None = None  # W45 (F3): set by a failed database write
         self._scene_start_rows: dict[str, Any] | None = None  # W45: saved with the scene start's own step
         self.render_timeout_s = render_timeout_s
         self._clock = clock
         self._owned = list(owned)
-        self._lock = threading.RLock()
-        self._changed = threading.Condition(self._lock)
+        # The device's free VRAM (GiB) at the GPU lane's hand-over to video work (None: unreadable; klein is then
+        # released): ``runtime_support.device_free_gib``, looked up at each call.
+        self.device_free_gib: Callable[[], float | None] = lambda: support.device_free_gib()
+        # W46a (F2 (c)): the one owner of GPU work (the lane, the pause, early work, the crash restart, the room check,
+        # the end pictures and previews); its lane opens at the end of this constructor.
+        self._gpu = GpuOwner(self, lock=self._lock, changed=self._changed, run=self._run_gpu, done=self._effect_done,
+                             fault=self._fault, indicator=self._tell_gpu_indicator, clock=self._clock,
+                             work_dir=lambda job_id: self._keyframes.work_dir(job_id),
+                             discard_work=lambda job_id: self._keyframes.discard_work(job_id))  # fmt: skip
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
@@ -240,9 +260,8 @@ class SceneRuntime(
                 raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and the identity-hold "
                                  "bundle (True or 'msr')")
             gpu_bundle_id = self._scene_target()
-            select = getattr(renderer, "select", None)
-            if select is not None:
-                select(gpu_bundle_id)  # a worker started before the first render serves the preference's bundle
+            # A worker started before the first render serves the preference's bundle.
+            or_cannot(lambda: renderer.select(gpu_bundle_id), None)
         recovery = recover(self.store, media)  # before any lane runs: the only writer
         self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(
@@ -259,9 +278,8 @@ class SceneRuntime(
             self._coordinator = _LockChecked(self._coordinator, self._lock)  # type: ignore[assignment]
         if self.cast_bundles:  # a worker started before the first render serves the restored scene's cast
             target = self._render_target()
-            select = getattr(renderer, "select", None)
-            if select is not None and target != gpu_bundle_id:
-                select(target)
+            if target != gpu_bundle_id:
+                or_cannot(lambda: renderer.select(target), None)
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
         self._tell_director_length()  # W38: the director writes for the longest segment (context)
@@ -302,24 +320,12 @@ class SceneRuntime(
         self.lease_reconciliation = {**pruned, "restored_browser": live}
         self.gc_startup = self._collect("startup", startup=True)
 
-        # The GPU lane's early work: ``_prepare_klein``: (width, height, why) to load the image model for while the
-        # GPU is idle (a Hold switch turned on). It is done once, on the GPU lane, when nothing blocks it
-        # (:meth:`_prepare_blockers`), and replaced by a newer intent.
-        self._prepare_klein: tuple[int, int, str] | None = None
-        self._prepare_queued = False
-        self._gpu_activity: str | None = None  # GPU_LOADING_IMAGE / GPU_RESTARTING while the lane does it
-        self._gpu_indicator: str | None = None  # the last indicator the page was told about
-        self._crash: dict[str, Any] | None = None  # the last GPU worker crash until its re-run finished
         # The worker generation that finished the last render (its models are loaded), and the job that already said the
         # video model loads (W18: a worker that has not rendered yet loads the model in its first render).
         self._rendered_generation: int | None = None
         self._loading_job: str | None = None
-        # The device's free VRAM (GiB) at the GPU lane's hand-over to video work (None: unreadable; klein is then
-        # released): ``runtime_support.device_free_gib``, looked up at each call.
-        self.device_free_gib: Callable[[], float | None] = lambda: support.device_free_gib()
-        self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
-        self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault, self._effect_done)
+        self._gpu.open()
         self._gc_stop = threading.Event()
         self._gc_thread: threading.Thread | None = None
         if gc_interval_s:
@@ -395,20 +401,16 @@ class SceneRuntime(
         self._gc_stop.set()
         if self._gc_thread is not None:
             self._gc_thread.join(timeout_s)
-        stop_waiting = getattr(self.director, "stop_waiting", None)  # W17: a direction waiting for the director
-        if callable(stop_waiting):
-            stop_waiting()
+        or_cannot(self.director.stop_waiting, None)  # W17: a direction waiting for the director
         self._director_lane.stop()
         self._gpu_lane.stop()
         if self._gpu_lane.running is not None:
             # W45 (F9): a render (or a preview) in flight is cut off now: its worker tree is terminated at once and the
             # result is discarded (nothing is delivered after close; the next start's recovery marks it interrupted).
-            stop = getattr(self.renderer, "stop", None)
-            if callable(stop):
-                try:
-                    stop()
-                except Exception as exc:  # noqa: BLE001 - best effort; the owned close stops it again
-                    support._log.warning("GPU worker not stopped at close: %s: %s", type(exc).__name__, exc)
+            try:
+                or_cannot(self.renderer.stop, None)
+            except Exception as exc:  # noqa: BLE001 - best effort; the owned close stops it again
+                support._log.warning("GPU worker not stopped at close: %s: %s", type(exc).__name__, exc)
         for lane in (self._director_lane, self._gpu_lane):
             lane.thread.join(timeout_s)
         self._release_stills("the app is stopping")
@@ -497,7 +499,7 @@ class SceneRuntime(
                 self._director_lane.put(effect)
             elif effect.lane is Lane.GPU:
                 self._hold_inputs(effect)
-                self._gpu_lane.put(effect)
+                self._gpu.put(effect)
             elif effect.lane is Lane.COMMIT:
                 assert isinstance(effect, PublishBundle)
                 self._apply(self._publish(effect))  # atomic with the coordinator's checks
@@ -529,8 +531,31 @@ class SceneRuntime(
                 self._directions.pop(record.revision, None)
                 if record.job_id is not None:
                     self._jobs.pop(record.job_id, None)
-                crash = self._crash
-                if crash is not None and crash.get("rerun") == record.revision and not (record.queue or {}).get(
-                        "rerun_by"):  # fmt: skip
-                    self._crash = None  # the re-run finished (published, or failed and holds)
+                self._gpu.revision_ended(record.revision, (record.queue or {}).get("rerun_by"))
         self._changed.notify_all()
+
+    def _tell_gpu_indicator(self, indicator: str | None) -> None:
+        """The GPU owner's indicator changed: the page re-reads the state (``gpu.worker``)."""
+        try:
+            self._deliver(GpuWorkerObserved(indicator or "ready", self._clock()))
+        except Exception as exc:  # noqa: BLE001 - display only
+            self._fault(f"gpu indicator: {type(exc).__name__}: {exc}"[:1000])
+
+    def wire(
+        self,
+        *,
+        training: TrainingPort | None = None,
+        start_images: StartImagesPort | None = None,
+        downloads: DownloadsPort | None = None,
+        hub_account: HubAccountPort | None = None,
+        models_context: ModelsContextPort | None = None,
+        start_director: Callable[[], Any] | None = None,
+        video_model_missing: bool = False,
+        director_missing: bool = False,
+    ) -> None:
+        """W46a: hand the runtime the collaborators built around it (the training and starting-image runners take the
+        runtime as their host), once, after construction (``start_scene_runtime``)."""
+        self.training, self.start_images = training, start_images
+        self.downloads, self.hub_account, self.models_context = downloads, hub_account, models_context
+        self.start_director = start_director
+        self.video_model_missing, self.director_missing = video_model_missing, director_missing

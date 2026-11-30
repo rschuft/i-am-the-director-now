@@ -68,7 +68,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if cache_policy.not_modified(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
         if stream:
-            tools = getattr(runtime().media, "tools", None)
+            tools = runtime().media.tools
             if tools is None:
                 raise HTTPException(503, "the media tools are not available")
             try:

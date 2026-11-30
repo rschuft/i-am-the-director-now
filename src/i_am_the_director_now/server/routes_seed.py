@@ -52,25 +52,21 @@ def register(app: FastAPI, context: RouteContext) -> None:
         ``storyboard``: the new scene's storyboard starts it (its picture, beat 1's words and keyframe)."""
         rt = runtime()
         if storyboard:
-            if not hasattr(rt, "storyboard_opening"):
-                return 409, {"detail": "storyboards are not kept in this runtime"}
             try:
                 prompt = rt.storyboard_opening(next_size())["text"]
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
-        gates = []
-        if hasattr(rt, "length_gate"):
-            # The crop is placed by face (Fill without a dragged window) and reference pictures get their faces found:
-            # both need the face detector (W16b; one answer per launch with the Cast's photos). A storyboard's
-            # starting picture is cut already.
-            faces = bool(references) or (start_image is None and frame is None and not storyboard)
-            try:
-                # W17: an opening with words and the director on is directed.
-                directed = bool(prompt and prompt.strip()) and not direct
-                gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True),
-                         rt.detection_gate(faces)]  # fmt: skip
-            except SubmissionRejected as exc:
-                return 409, {"detail": str(exc)}
+        # The crop is placed by face (Fill without a dragged window) and reference pictures get their faces found:
+        # both need the face detector (W16b; one answer per launch with the Cast's photos). A storyboard's
+        # starting picture is cut already.
+        faces = bool(references) or (start_image is None and frame is None and not storyboard)
+        try:
+            # W17: an opening with words and the director on is directed.
+            directed = bool(prompt and prompt.strip()) and not direct
+            gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True),
+                     rt.detection_gate(faces)]  # fmt: skip
+        except SubmissionRejected as exc:
+            return 409, {"detail": str(exc)}
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.DIRECTOR in ops:  # W17: its opening is directed: without the director it does not start
@@ -123,7 +119,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if start_image is not None:  # a Fit or Generate result is the first frame
             from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
-            runner = getattr(rt, "start_images", None)
+            runner = rt.start_images
             if runner is None:
                 return 409, {"detail": "starting images are not made in this runtime"}
             try:
@@ -219,8 +215,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             incoming.write_bytes(image)
             proposal = rt.propose_frame(incoming, size)
             # W16b: centred because no face detector is installed: the face-detection question (once per launch).
-            ask = getattr(rt, "detection_offer", None)
-            offer = ask() if ask is not None and proposal.get("note") == NO_DETECTOR_NOTE else None
+            offer = rt.detection_offer() if proposal.get("note") == NO_DETECTOR_NOTE else None
             return 200, {**proposal, **({"models_needed": offer} if offer is not None else {})}
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
@@ -245,14 +240,14 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- Fit and Generate starts ----------------------------------------------------
 
     def start_runner() -> Any:
-        runner = getattr(runtime(), "start_images", None)
+        runner = runtime().start_images
         if runner is None:
             raise HTTPException(409, "starting images are not made in this runtime")
         return runner
 
     @app.get("/api/seed/start-image")
     def start_image_view() -> JSONResponse:
-        runner = getattr(runtime(), "start_images", None)
+        runner = runtime().start_images
         if runner is None:  # a runtime without the image jobs: Fill only (the page greys the others out)
             off = "not available in this launch"
             return _json({"modes": [{"id": "fill", "label": "Fill", "available": True, "note": None, "model": None,
@@ -292,15 +287,14 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 if incoming is not None:
                     incoming.unlink(missing_ok=True)
 
-        needs = getattr(runner, "models_needed", None)
-        names = tuple(needs(mode, fit_mode, actors)) if needs is not None else ()
+        names = tuple(runner.models_needed(mode, fit_mode, actors))
         gates = [Gate(dl.GENERATE if mode == "generate" else dl.FIT, names)] if names else []
         if download is False:
             if gates and rt.needed_offer(gates) is not None:
                 return 409, {"detail": dl.OPERATIONS[gates[0].op].no, **runner.view()}
             gates = []
         try:
-            if gates and hasattr(rt, "models_gate"):
+            if gates:
                 status, body = gated(lambda: rt.models_gate(gates, download, make), lambda _: (202, {}),
                                      extra=runner.view)  # fmt: skip
                 if status != 202 or "download" in body:

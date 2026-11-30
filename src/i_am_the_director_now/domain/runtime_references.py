@@ -306,7 +306,7 @@ class ReferencesMixin:
         """W23b: the plain video LoRAs the selection loaded (no declared role: fused into every render, no actor's)."""
         from i_am_the_director_now.models.lora import plain_lora
 
-        ctx = getattr(self, "models_context", None)
+        ctx = self.models_context
         bundle = None if ctx is None else ctx.bundles.get(ctx.plain)
         return frozenset(lora.id for lora in getattr(bundle, "loras", ()) if plain_lora(lora))
 
@@ -320,16 +320,15 @@ class ReferencesMixin:
                          for lora in self.identity_loras]  # fmt: skip
         # The actor LoRA training (the running job, each actor's last job) and the render pause.
         view["training"] = None if self.training is None else {"available": True, **self.training.view()}
-        result_view = getattr(self.training, "result_view", None)  # what each actor's LoRA learned
-        for actor in view["actors"]:
-            actor["training_result"] = None if result_view is None else result_view(actor["actor_id"], actor["lora_id"])
+        for actor in view["actors"]:  # what each actor's LoRA learned
+            actor["training_result"] = (None if self.training is None
+                                        else self.training.result_view(actor["actor_id"], actor["lora_id"]))  # fmt: skip
             actor["lora_strength"] = self._actor_strength_control(actor["actor_id"], actor["lora_id"])
         # W37: what Generate sends of the actors' photos (as they are or cut out); None without the starting images.
         view["generate_photos"] = None if self.start_images is None else self.start_images.photos_view()
         view["renders_paused"] = self.renders_paused
         # The trained LoRAs on disk no actor is bound to (Restore actor), read from the storage each time.
-        orphans = getattr(self.cast, "orphan_loras", None)
-        view["orphan_loras"] = orphans() if orphans is not None else []
+        view["orphan_loras"] = self.cast.orphan_loras()
         return view
 
     def _actor_strength_control(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None:
@@ -337,7 +336,7 @@ class ReferencesMixin:
         selects no models). Its file value is that of the LoRA the actor has now, when it is loaded."""
         from i_am_the_director_now.domain import models_in_use as miu
 
-        ctx = getattr(self, "models_context", None)
+        ctx = self.models_context
         if ctx is None or not lora_id or lora_id in self.plain_lora_ids():
             return None  # W23b: a plain video LoRA's strength is set in Settings, never by the actor given it
         bundle = ctx.bundles.get(ctx.plain)

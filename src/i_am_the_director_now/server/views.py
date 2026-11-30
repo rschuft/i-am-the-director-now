@@ -107,17 +107,13 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
 
 def scene_models_of(rt: Any) -> dict[int, dict[str, Any] | None]:
     """Every scene's GPU bundle choice by epoch (None: an earlier build's scene)."""
-    rows = getattr(rt, "scene_list", None)
-    if rows is None:
-        return {}
     return {row.epoch: scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None)))
-            for row, _ in rows()}  # fmt: skip
+            for row, _ in rt.scene_list()}  # fmt: skip
 
 
 def scene_model_view(rt: Any) -> dict[str, Any] | None:
-    """The current scene's GPU bundle choice; None without a scene or for a runtime without one."""
-    view = getattr(rt, "scene_model_view", None)
-    return None if view is None else view()
+    """The current scene's GPU bundle choice; None without a scene."""
+    return rt.scene_model_view()
 
 
 def _with_takes(views: list[dict[str, Any]], active: Mapping[int, int]) -> list[dict[str, Any]]:
@@ -157,21 +153,18 @@ _NO_HOLD = {"enabled": False, "available": False, "active": False, "status": ref
 
 
 def identity_hold_view(rt: Any) -> dict[str, Any]:
-    """The runtime's identity-hold view; a runtime without one has no adapter."""
-    view = getattr(rt, "identity_hold_view", None)
-    return dict(_NO_HOLD) if view is None else view()
+    """The runtime's identity-hold view."""
+    return rt.identity_hold_view()
 
 
 def gpu_view(rt: Any) -> dict[str, Any] | None:
-    """The GPU lane's early work as the page shows it; None for a runtime without it."""
-    view = getattr(rt, "gpu_view", None)
-    return None if view is None else view()
+    """The GPU lane's early work as the page shows it."""
+    return rt.gpu_view()
 
 
 def keyframes_view(rt: Any) -> dict[str, Any] | None:
-    """W41: what the end keyframe's menu can do now (each source, the preview's cost); None without keyframes."""
-    view = getattr(rt, "keyframes_view", None)
-    return None if view is None else view()
+    """W41: what the end keyframe's menu can do now (each source, the preview's cost)."""
+    return rt.keyframes_view()
 
 
 def keyframe_record_view(record: SessionRecord) -> dict[str, Any] | None:
@@ -186,21 +179,18 @@ def keyframe_record_view(record: SessionRecord) -> dict[str, Any] | None:
 
 
 def tone_hold_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's hold-opening-look switch; None for a runtime without one."""
-    view = getattr(rt, "tone_hold_view", None)
-    return None if view is None else view()
+    """The runtime's hold-opening-look switch."""
+    return rt.tone_hold_view()
 
 
 def split_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's "Split directions into parts" setting; None for a runtime without one."""
-    view = getattr(rt, "split_view", None)
-    return None if view is None else view()
+    """The runtime's "Split directions into parts" setting."""
+    return rt.split_view()
 
 
 def segment_length_view(rt: Any) -> dict[str, Any] | None:
-    """W38: the runtime's segment length settings (the longest segment, predicting); None for a runtime without."""
-    view = getattr(rt, "segment_length_view", None)
-    return None if view is None else view()
+    """W38: the runtime's segment length settings (the longest segment, predicting)."""
+    return rt.segment_length_view()
 
 
 def length_view(record: SessionRecord) -> dict[str, Any] | None:
@@ -215,8 +205,8 @@ def length_view(record: SessionRecord) -> dict[str, Any] | None:
 
 
 def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:
-    """The runtime's loaded identity LoRAs; a runtime without them has none."""
-    return tuple(getattr(rt, "identity_loras", ()) or ())
+    """The runtime's loaded identity LoRAs."""
+    return tuple(rt.identity_loras)
 
 
 def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, Any] | None = None,
@@ -329,7 +319,7 @@ def director_context_view(snap: SceneSnapshot) -> dict[str, Any]:
 
 def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str, Any]]:
     """Every playable segment of the current scene, oldest first (the player's whole timeline)."""
-    bundle_ids = getattr(rt, "scene_bundle_ids", lambda: [])()
+    bundle_ids = rt.scene_bundle_ids()
     records = {r.result.bundle_id: r.revision for r in snap.records if r.result.bundle_id}
     views = (lib.segment_view(bundle_id, records.get(bundle_id)) for bundle_id in bundle_ids)
     return [view for view in views if view is not None]
@@ -345,9 +335,8 @@ def _segment_records(records: Sequence[SessionRecord], active: Mapping[int, int]
 
 
 def active_takes(rt: Any, epoch: int | None = None) -> dict[int, int]:
-    """The runtime's active take per slot; a runtime without takes has only first takes."""
-    view = getattr(rt, "active_takes", None)
-    return {} if view is None else view(epoch)
+    """The runtime's active take per slot."""
+    return rt.active_takes(epoch)
 
 
 def scene_media(lib: MediaLibrary, records: Sequence[SessionRecord], active: Mapping[int, int] | None = None,
@@ -439,8 +428,7 @@ def start_summary(framing: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def _media_status(rt: Any) -> dict[str, Any] | None:
-    status = getattr(rt, "media_status", None)
-    return None if status is None else status()
+    return rt.media_status()
 
 
 def _context_limits() -> dict[str, int]:

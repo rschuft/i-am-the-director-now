@@ -191,6 +191,8 @@ class _Reader:
 
 
 class GpuWorkerClient:
+    predicts_length = True  # the scene runtime's renderer port (``domain.runtime_ports.RendererPort``)
+
     def __init__(
         self,
         cfg: WorkerConfig,

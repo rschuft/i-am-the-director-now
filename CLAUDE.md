@@ -176,6 +176,13 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - The pure coordinator (`domain/coordinator*.py`, `types.py`, `references.py`, `lora_bindings.py`) imports only the
   stdlib, `domain.*`, `steering.scene_context` and `steering.typed_words` (`test_coordinator_is_pure`); pass recipe
   facts in through `CoordinatorConfig`. The app process never imports torch.
+- Every collaborator the runtime calls is declared in `domain/runtime_ports.py` and called directly (no `getattr`
+  probe: `tests/unit/test_ports.py` fails on one). A fake derives from its port's `...Cannot` base: each optional
+  member raises `Unsupported` (`or_cannot` maps it to the old default) and a capability flag follows the fake's
+  override. A port member is a method: a fake that sets it to a plain value (`stills.resident = True`) breaks it.
+- GPU work goes through the one GPU owner (`domain/runtime_gpu.py` `GpuOwner`): ask `refusal(GpuWork.X)` at
+  submission; work outside the coordinator registers `claim` when accepted and `release`s it before it sets its
+  final state (a test that waits for the state then asks the GPU must find it free).
 - User-facing text names no slice code, bundle id or exception class: slice codes belong in comments only
   (`tests/unit/test_plain_words.py` scans web string literals).
 - What the page checks before sending comes from the code that enforces it (`GET /api/page-rules`,

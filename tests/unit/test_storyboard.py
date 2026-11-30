@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.runtime_ports import DirectorCannot
 from i_am_the_director_now.domain.runtime_keyframes import RECORD_KEY
 from i_am_the_director_now.domain.types import Phase, RevisionKind
 from i_am_the_director_now.media import keyframes as kf
@@ -354,7 +355,9 @@ def test_suggest_the_movement_reads_the_previous_keyframe_and_this_one(brig: Boa
         rt.suggest_movement("new", c, size=SIZE)
     # A suggestion never changes the beat (the Owner edits or accepts it).
     assert rt.storyboard_view("new", size=SIZE)["beats"][1]["text"] == ""
-    rt.director = SimpleNamespace(**{k: getattr(brig.director, k) for k in ("current_prompt_sha",)})
+    cannot = DirectorCannot()  # W46a: a director that declares it cannot suggest the movement
+    cannot.current_prompt_sha = brig.director.current_prompt_sha  # type: ignore[attr-defined]
+    rt.director = cannot
     with pytest.raises(SubmissionRejected, match="cannot suggest"):
         rt.suggest_movement("new", b, size=SIZE)
 

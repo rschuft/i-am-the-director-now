@@ -43,6 +43,7 @@ class RecordingClient:
     """Stands in for the GPU client the launch builds: records every way a worker could be started."""
 
     made: list["RecordingClient"] = []
+    predicts_length = True  # as the real client (W46a: the renderer port's flag)
 
     def __init__(self, cfg, *, bundle_probe, variants=None) -> None:  # noqa: ANN001
         self.cfg, self.probe, self.variants = cfg, bundle_probe, variants

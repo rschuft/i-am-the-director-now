@@ -46,6 +46,7 @@ from i_am_the_director_now.steering.director import Director, EndStateResult
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
+from i_am_the_director_now.domain.runtime_ports import StillsCannot
 
 from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
@@ -87,7 +88,7 @@ class HoldDirector(FakeDirector):
         return EndStateResult(self.sentence, None, 3.0, self.bundle_id, "f" * 64)
 
 
-class FakeStills:
+class FakeStills(StillsCannot):
     """The end-still maker's port: records each job, writes a real PNG edit."""
 
     def __init__(self, *, model: bool = True) -> None:
@@ -648,9 +649,10 @@ def test_without_a_measurement_klein_is_released(tmp_path) -> None:
     rig = HoldRig(tmp_path)
     rig.renderer = renderer
     stills_ = FakeStills()
-    stills_.resident = True
-    stills_.release = lambda reason: (stills_.resident and log.append(("klein-released", reason)),
-                                      setattr(stills_, "resident", False))  # fmt: skip
+    stills_.loaded = True
+    stills_.resident = lambda: stills_.loaded  # W46a: the stills port's method (was a bool attribute)
+    stills_.release = lambda reason: (stills_.loaded and log.append(("klein-released", reason)),
+                                      setattr(stills_, "loaded", False))  # fmt: skip
     rig.stills = stills_
     rt = rig.start()
     rt.device_free_gib = lambda: None  # nvidia-smi unreadable

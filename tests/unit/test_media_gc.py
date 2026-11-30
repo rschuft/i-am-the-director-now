@@ -25,6 +25,7 @@ from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.migrations import MIGRATIONS, migrate
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorTimings
+from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
 
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
@@ -295,7 +296,7 @@ def test_migration_3_keeps_asset_rows_and_adds_lifecycle_states_and_the_lease_jo
 # --- runtime: synthetic sized media, a simulated player, restart -------------------------------
 
 
-class Director:
+class Director(DirectorCannot):
     bundle_id = DIRECTOR
 
     def current_prompt_sha(self) -> str:
@@ -313,7 +314,7 @@ class Director:
         return self._result("continuation", instruction, anchor.path, anchor, context.epoch, context.context_revision)
 
 
-class Renderer:
+class Renderer(RendererCannot):
     def __init__(self) -> None:
         self.gates: dict[str, threading.Event] = {}
 
@@ -333,7 +334,7 @@ class Renderer:
         )  # fmt: skip
 
 
-class SizedMedia:
+class SizedMedia(MediaCannot):
     """FakeMedia whose action files have a scripted size (``sizes(revision)`` in bytes)."""
 
     def __init__(self, root: Path, sizes=lambda revision: 2000) -> None:

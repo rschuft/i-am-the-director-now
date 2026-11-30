@@ -306,12 +306,16 @@ def start_scene_runtime(
     cast = None
     try:
         cast = start_cast(settings, store, captioner=director if service is not None else None)
+        from i_am_the_director_now.imagegen.jobs import image_picks
+        from i_am_the_director_now.imagegen.still import KleinStills
+
+        # Keyframe edits (W41, on the end-frame hold's machinery), with klein's LoRAs as switched for stills.
+        stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
             store=store, owned=(director.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, reselect=reselect, **hold.runtime_kwargs(),
+            cast=cast, reselect=reselect, stills=stills, **hold.runtime_kwargs(),
         )  # fmt: skip
-        runtime.models_context = models
         media.model_notes = runtime.render_model_notes  # recorded with each render
         from i_am_the_director_now.models.downloads import ModelDownloads
 
@@ -319,14 +323,11 @@ def start_scene_runtime(
 
         # W16: one model download service for every operation that needs a model (training included); W16c: the app's
         # Hugging Face sign-in, and the access check before a gated download stages anything.
-        runtime.hub_account = HubAccount()
-        runtime.downloads = ModelDownloads(settings, access=runtime.hub_account.check_access)
-        runtime.video_model_missing = gpu is None
-        runtime.director_missing = service is None
-        runtime.start_director = start_director
+        hub_account = HubAccount()
+        downloads = ModelDownloads(settings, access=hub_account.check_access)
         from i_am_the_director_now.training.jobs import TrainingRunner
 
-        runtime.training = TrainingRunner(settings, store, cast, runtime, downloads=runtime.downloads)
+        training = TrainingRunner(settings, store, cast, runtime, downloads=downloads)
         from i_am_the_director_now.imagegen.sources import ActorPhotos
 
         orphans = cast.orphan_loras()
@@ -336,14 +337,12 @@ def start_scene_runtime(
 
         # Generate takes the actors' photos (or a LoRA's reference image without photos).
         actors = ActorPhotos(cast.root, store, cast.lora_refs)
-        runtime.start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
-                                                actors=actors, store=store)  # Fit and Generate
-        from i_am_the_director_now.imagegen.still import KleinStills
-
-        from i_am_the_director_now.imagegen.jobs import image_picks
-
-        # Keyframe edits (W41, on the end-frame hold's machinery), with klein's LoRAs as switched for stills.
-        runtime.stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
+        start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
+                                        actors=actors, store=store)  # Fit and Generate
+        # W46a: the one typed wiring step (the runners take the runtime as their host).
+        runtime.wire(training=training, start_images=start_images, downloads=downloads, hub_account=hub_account,
+                     models_context=models, start_director=start_director, video_model_missing=gpu is None,
+                     director_missing=service is None)  # fmt: skip
     except BaseException:
         if cast is not None:
             cast.close()

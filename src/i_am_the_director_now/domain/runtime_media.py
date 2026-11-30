@@ -203,11 +203,10 @@ class MediaMixin:
     def _finish_lora_deletes(self) -> None:
         """W23: the trained LoRAs deleted while their files were in use go as soon as the files are let go (a render
         or the GPU worker held them); they stay hidden meanwhile. A failure is reported, never fatal."""
-        finish = getattr(getattr(self, "training", None), "finish_deletes", None)
-        if finish is None:
+        if self.training is None:
             return
         try:
-            removed, _ = finish()
+            removed, _ = self.training.finish_deletes()
         except Exception as exc:  # noqa: BLE001 - retried at the next tick and at the next start
             self.faults.append(f"deleting trained LoRAs: {type(exc).__name__}: {exc}"[:1000])
             return

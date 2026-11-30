@@ -31,6 +31,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0020 | [Files of a retired download are removed by exact path and size, never by listing](0020-retired-downloads-removed-by-exact-path.md) | 2026-11-29 |
 | 0021 | [A direction may carry an end keyframe the user made and approved with the words](0021-keyframe-directions.md) | 2026-11-29 |
 | 0022 | [A storyboard is a draft of keyframe directions rendered through the existing queue](0022-storyboard-over-the-direction-queue.md) | 2026-11-29 |
+| 0023 | [One owner decides what may use the GPU](0023-one-owner-of-gpu-work.md) | 2026-11-29 |
 
 ## Format
 

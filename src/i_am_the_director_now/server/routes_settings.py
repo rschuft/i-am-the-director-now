@@ -59,7 +59,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     # -- settings: the editable prompts ------------------------------------
 
     def catalog() -> Any:
-        prompts = getattr(runtime(), "prompts", None)
+        prompts = runtime().prompts
         if prompts is None:
             raise HTTPException(503, "the editable prompts are not available in this runtime")
         return prompts
@@ -97,10 +97,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         download it (409 ``models_needed``); a yes turns it on after the download (the models are selected again: no
         restart), a no leaves it off."""
         rt = runtime()
-        setter = getattr(rt, "set_identity_hold", None)
-        if setter is None:
-            return _json({"detail": "identity hold is not available in this runtime"}, 409)
-        gates = [rt.identity_gate(body.enabled)] if hasattr(rt, "identity_gate") else []
+        setter = rt.set_identity_hold
+        gates = [rt.identity_gate(body.enabled)]
         if body.download is False and gates and rt.needed_offer(gates) is not None:
             return _json({"identity_hold": identity_hold_view(rt), "declined": True})
 
@@ -120,11 +118,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.put("/api/settings/tone-hold")
     def put_tone_hold(body: ToneHoldBody) -> JSONResponse:
         rt = runtime()
-        setter = getattr(rt, "set_tone_hold", None)
-        if setter is None:
-            return _json({"detail": "hold opening look is not available in this runtime"}, 409)
         try:
-            view = setter(body.enabled)
+            view = rt.set_tone_hold(body.enabled)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "tone_hold": tone_hold_view(rt)}, 409)
         except RuntimeError:
@@ -134,17 +129,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.get("/api/settings/models")
     def get_models_in_use() -> JSONResponse:
         rt = runtime()
-        view = getattr(rt, "models_in_use", None)
-        return _json({"models": None if view is None else view()})
+        return _json({"models": rt.models_in_use()})
 
     @app.put("/api/settings/model-pick")
     def put_model_pick(body: ModelPickBody) -> JSONResponse:
         rt = runtime()
-        setter = getattr(rt, "set_model_pick", None)
-        if setter is None:
-            return _json({"detail": "model picks are not available in this runtime"}, 409)
         try:
-            view = setter(body.key, body.choice)
+            view = rt.set_model_pick(body.key, body.choice)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:
@@ -155,9 +146,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def put_lora_strength(body: LoraStrengthBody) -> JSONResponse:
         """W12: a LoRA's strength set in the app (null: Reset)."""
         rt = runtime()
-        setter = getattr(rt, "set_lora_strength", None)
-        if setter is None:
-            return _json({"detail": "LoRA strengths are not available in this runtime"}, 409)
+        setter = rt.set_lora_strength
         value = body.value
         if value is not None:  # W12b: a value outside -10..10 is refused (422), never clamped; kept to 3 decimals
             try:
@@ -175,11 +164,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.put("/api/settings/split-directions")
     def put_split_directions(body: SplitBody) -> JSONResponse:
         rt = runtime()
-        setter = getattr(rt, "set_split_directions", None)
-        if setter is None:
-            return _json({"detail": "splitting directions is not available in this runtime"}, 409)
         try:
-            view = setter(body.enabled)
+            view = rt.set_split_directions(body.enabled)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "split": split_view(rt)}, 409)
         except RuntimeError:
@@ -190,9 +176,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def put_segment_length(body: SegmentLengthBody) -> JSONResponse:
         """W38: the longest segment and predicting the length, from the next segment."""
         rt = runtime()
-        setter = getattr(rt, "set_segment_length", None)
-        if setter is None:
-            return _json({"detail": "the segment length settings are not available in this runtime"}, 409)
+        setter = rt.set_segment_length
         if body.longest_s is None and body.predict is None:
             return _json({"detail": "name longest_s, predict or both"}, 422)
         try:
@@ -213,9 +197,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             change(loader)
         except PromptRejected as exc:
             return _json({"detail": str(exc)}, 422)
-        refresh = getattr(rt, "refresh_prompts", None)
-        if refresh is not None:
-            refresh()  # the runtime observes the new revision now (it applies at the next direction)
+        rt.refresh_prompts()  # the runtime observes the new revision now (it applies at the next direction)
         return _json(prompt_view(prompt_id))
 
     @app.put("/api/settings/prompts/{prompt_id}")

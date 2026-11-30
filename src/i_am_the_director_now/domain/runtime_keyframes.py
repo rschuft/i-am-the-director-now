@@ -40,6 +40,8 @@ from typing import Any
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
+from i_am_the_director_now.domain.runtime_gpu import GpuWork
+from i_am_the_director_now.domain.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.domain.runtime_support import (
     GPU_LOADING_IMAGE,
     _log,
@@ -70,10 +72,6 @@ APPROXIMATE_NOTE = ("Approximate: rendered from {source} as a starting image, no
 PINNED = "a body redo keeps the take's last frames, which already end on its end picture"
 DONE, FAILED = "done", "failed"
 KEYFRAME_TIMEOUT_S = 1800.0  # a ceiling on one preview render (load included), not an estimate
-# W45 (F1): an end picture or a preview refused, or stopped before it started, while another job holds the GPU.
-GPU_IN_USE = "The GPU is in use: {reason} Make the end picture or the preview again when it is done."
-BUSY_PREVIEW = "a video-model preview is being made; start this when it is done"
-BUSY_PICTURE = "an end picture is being made; start this when it is done"
 
 
 class _KeyframeGpu:
@@ -159,21 +157,20 @@ class KeyframesMixin:
         self._keyframe_jobs: dict[str, _KeyframeJob] = {}
 
     # -- W45 (F1): keyframe jobs under the GPU exclusion and the media holds -----------------------------
+    # W46a: each keyframe job is GPU work of the GPU owner's (``runtime_gpu.GpuOwner``) from its acceptance until it
+    # ends (:meth:`_end_keyframe_job`): an edit an end picture, a preview a preview; the owner's one rule decides.
 
-    def _keyframe_busy(self) -> str | None:
-        """Why another GPU job cannot start now because of keyframe work (an edit or a preview in flight or waiting
-        for the GPU lane, or a storyboard end picture on its way to one), or None."""
-        with self._lock:
-            jobs = [j for j in self._keyframe_jobs.values() if j.state not in (DONE, FAILED)]
-        if any(j.kind == "preview" for j in jobs):
-            return BUSY_PREVIEW
-        if jobs or self._pictures_pending():
-            return BUSY_PICTURE
-        return None
+    @staticmethod
+    def _gpu_work(job: _KeyframeJob) -> GpuWork:
+        return GpuWork.PREVIEW if job.kind == "preview" else GpuWork.END_PICTURE
 
-    def _pictures_pending(self) -> bool:
-        pending = getattr(self, "_beat_pictures", None) or {}
-        return any(t.state in ("waiting", "describing", "making") for t in list(pending.values()))
+    def _end_keyframe_job(self, job: _KeyframeJob, state: str, error: str | None = None) -> None:
+        """The job is done or failed: it no longer counts as GPU work (released first, so whoever sees it ended
+        finds the GPU free of it), then its state."""
+        self._gpu.release(f"keyframe:{job.id}")
+        if error is not None:
+            job.error = error
+        job.state = state
 
     def _keyframe_scene_busy(self, epoch: int) -> str | None:
         """Why the scene ``epoch``'s media cannot be deleted now: a keyframe job reads it (an edit of its last frame or
@@ -186,13 +183,6 @@ class KeyframesMixin:
         if jobs:
             return "An end picture is being made from this scene: delete it when the picture is done."
         return None
-
-    def _check_keyframe_gpu(self) -> None:
-        """Refuse an edit or a preview while another GPU job holds the GPU (a starting image, a LoRA training)."""
-        with self._lock:
-            paused = self._renders_paused
-        if paused:
-            raise SubmissionRejected(GPU_IN_USE.format(reason=paused))
 
     def _hold_keyframe(self, job: _KeyframeJob, *paths: str | None) -> None:
         """The media a keyframe job reads stays (the reclaimer and deletes see it) until the job ends."""
@@ -241,7 +231,7 @@ class KeyframesMixin:
         """The starting picture of a scene about to start, cut as its opening will be (an upload and its crop, or a
         Fit / Generate result), written to ``dest``."""
         if start_image is not None:
-            runner = getattr(self, "start_images", None)
+            runner = self.start_images
             if runner is None:
                 raise SubmissionRejected("starting images are not made in this runtime")
             from i_am_the_director_now.imagegen.start_jobs import StartRejected
@@ -278,7 +268,7 @@ class KeyframesMixin:
         """(b) A Generate result (the starting images' job, made at this size) as the keyframe."""
         self._check_open()
         width, height = self._keyframe_size(opening, size)
-        runner = getattr(self, "start_images", None)
+        runner = self.start_images
         if runner is None:
             raise SubmissionRejected("pictures are not generated in this runtime")
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
@@ -324,8 +314,7 @@ class KeyframesMixin:
 
     def _frame_draft(self, video: Path, frame: int, source: str, made: dict[str, Any], *, opening: bool = False,
                      size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
-        extract = getattr(self.media, "extract_frame", None)
-        if extract is None:
+        if not self.media.extracts_frames:
             raise SubmissionRejected("frames cannot be taken from videos in this runtime")
         if not isinstance(frame, int) or isinstance(frame, bool) or frame < 0:
             raise SubmissionRejected("the frame is a whole number from 0")
@@ -335,7 +324,7 @@ class KeyframesMixin:
         try:
             work.mkdir(parents=True, exist_ok=True)
             try:
-                still = extract(video, frame, work / "frame.png")
+                still = self.media.extract_frame(video, frame, work / "frame.png")
             except AnchorError as exc:
                 raise SubmissionRejected(f"that frame cannot be taken: {exc}") from None
             return self._new_draft(Path(still), width, height, source, made)
@@ -384,7 +373,7 @@ class KeyframesMixin:
     def keyframes_view(self) -> dict[str, Any]:
         """What the keyframe menu needs: whether each source can be used now, and the preview's cost note."""
         model, note = (None, "This launch has no image-edit backend.") if self.stills is None else self.stills.model()
-        runner = getattr(self, "start_images", None)
+        runner = self.start_images
         generate = None
         if runner is not None:
             try:
@@ -395,7 +384,7 @@ class KeyframesMixin:
                          "base_labels": dict(BASE_LABELS)},
                 "generate": {"available": bool(generate and generate.get("available")),
                              "note": None if generate is None else generate.get("note")},
-                "upload": {"available": True}, "frame": {"available": hasattr(self.media, "extract_frame")},
+                "upload": {"available": True}, "frame": {"available": self.media.extracts_frames},
                 "preview": {"available": True, "cost": PREVIEW_COST},
                 "max_description_chars": MAX_DESCRIPTION_CHARS}  # fmt: skip
 
@@ -412,7 +401,7 @@ class KeyframesMixin:
         For a scene about to start (``opening``) the starting image is ``image`` (with its crop ``frame``) or the
         Fit / Generate result ``start_image``. Each edit takes a new seed (Redo)."""
         self._check_open()
-        self._check_keyframe_gpu()  # W45 (F1): not while another job holds the GPU
+        self._check_gpu(GpuWork.END_PICTURE)  # W45 (F1): not while another job holds the GPU
         if base not in EDIT_BASES:
             raise SubmissionRejected(f"an edit starts from {', '.join(EDIT_BASES)}")
         text = description if isinstance(description, str) else ""
@@ -466,9 +455,10 @@ class KeyframesMixin:
             raise
         with self._lock:
             self._keyframe_jobs[job.id] = job
+            self._gpu.claim(f"keyframe:{job.id}", GpuWork.END_PICTURE)
             self._prune_keyframe_jobs()
         self._hold_keyframe(job, job.base_path)
-        self._gpu_lane.put(_KeyframeGpu(job.id))
+        self._gpu.put(_KeyframeGpu(job.id))
         return job.view()
 
     def _segment_frame_base(self, segment: str | None, index: int | None, work: Path) -> tuple[str, str]:
@@ -478,13 +468,12 @@ class KeyframesMixin:
             raise SubmissionRejected("that is not a published segment of this scene")
         if not isinstance(index, int) or isinstance(index, bool) or index < 0:
             raise SubmissionRejected("the frame is a whole number from 0")
-        extract = getattr(self.media, "extract_frame", None)
         video = Path(self.media.published_root) / segment / "action.mp4"
-        if extract is None or not video.is_file():
+        if not self.media.extracts_frames or not video.is_file():
             raise SubmissionRejected("that segment's frames cannot be taken")
         work.mkdir(parents=True, exist_ok=True)
         try:
-            still = Path(extract(video, index, work / "base.png"))
+            still = Path(self.media.extract_frame(video, index, work / "base.png"))
         except AnchorError as exc:
             raise SubmissionRejected(f"that frame cannot be taken: {exc}") from None
         return str(still), kf.sha256_file(still)
@@ -504,10 +493,12 @@ class KeyframesMixin:
             except StillUnavailable as exc:
                 # The Owner's rule (W18): when it does not fit beside the video worker, the worker goes first and
                 # the next render starts it again (run sequentially).
-                stop = getattr(self.renderer, "stop", None)
-                if exc.code != "memory" or stop is None or getattr(self.renderer, "serving", lambda: None)() is None:
+                if exc.code != "memory" or or_cannot(self.renderer.serving, None) is None:
                     raise
-                stop()
+                try:
+                    self.renderer.stop()
+                except Unsupported:
+                    raise exc from None  # a renderer that cannot stop its worker: the edit fails as it did
                 made = self.stills.make(still, keep_resident=True)
             job.timings["edit_ms"] = self._elapsed(started)
             out = made.output
@@ -518,9 +509,9 @@ class KeyframesMixin:
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
                 "load_s": made.load_s})  # fmt: skip
-            job.state = DONE
+            self._end_keyframe_job(job, DONE)
         except Exception as exc:  # noqa: BLE001 - the page shows why
-            job.state, job.error = FAILED, clip_error(str(exc) if str(exc) else type(exc).__name__)
+            self._end_keyframe_job(job, FAILED, clip_error(str(exc) if str(exc) else type(exc).__name__))
             _log.warning("keyframe edit failed: %s", job.error)
         finally:
             self._keyframes.discard_work(job.id)
@@ -538,7 +529,7 @@ class KeyframesMixin:
         (approximate; ``from_label`` names the picture), unless it is the new scene's starting picture (the opening's
         real start)."""
         self._check_open()
-        self._check_keyframe_gpu()  # W45 (F1): the same plain reason as an edit
+        self._check_gpu(GpuWork.PREVIEW)  # W45 (F1): the same plain reason as an edit
         words = text if isinstance(text, str) else ""
         if not words.strip():
             raise SubmissionRejected("type the action to preview first")
@@ -578,6 +569,7 @@ class KeyframesMixin:
             raise
         with self._lock:
             self._keyframe_jobs[job.id] = job
+            self._gpu.claim(f"keyframe:{job.id}", GpuWork.PREVIEW)
             self._live_previews.add(preview_id)
             self._prune_keyframe_jobs()
         self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
@@ -610,9 +602,9 @@ class KeyframesMixin:
                 job.state = "directing"
                 job.prompt = self._preview_prompt(job)
             job.state = "waiting"
-            self._gpu_lane.put(_KeyframeGpu(job.id))
+            self._gpu.put(_KeyframeGpu(job.id))
         except Exception as exc:  # noqa: BLE001 - the page shows why
-            job.state, job.error = FAILED, clip_error(f"the director: {type(exc).__name__}: {exc}")
+            self._end_keyframe_job(job, FAILED, clip_error(f"the director: {type(exc).__name__}: {exc}"))
             self._release_keyframe(job)
 
     def _preview_prompt(self, job: _KeyframeJob) -> str:
@@ -663,7 +655,7 @@ class KeyframesMixin:
                                           width=job.width, height=job.height, fps=spec.profile.fps)  # fmt: skip
             sent, dropped = self._verified_references(spec.references)
             # W45 (F1): what the render reads besides its start is kept until it is done too.
-            self._hold_keyframe(job, *(getattr(r, "path", None) for r in spec.references),
+            self._hold_keyframe(job, *(r.path for r in spec.references),
                                 None if spec.reference is None else spec.reference.path)  # fmt: skip
             if sent:
                 common["references"] = sent
@@ -702,9 +694,9 @@ class KeyframesMixin:
                           "director": job.director, "cost": PREVIEW_COST, "approximate": job.approximate,
                           "approximate_note": APPROXIMATE_NOTE.format(source=job.from_label or "an end picture")
                           if job.approximate else None}  # fmt: skip
-            job.state = DONE
+            self._end_keyframe_job(job, DONE)
         except Exception as exc:  # noqa: BLE001 - the page shows why
-            job.state, job.error = FAILED, clip_error(f"{type(exc).__name__}: {exc}")
+            self._end_keyframe_job(job, FAILED, clip_error(f"{type(exc).__name__}: {exc}"))
             _log.warning("keyframe preview failed: %s", job.error)
 
     def discard_preview(self, preview_id: str) -> bool:
@@ -739,14 +731,14 @@ class KeyframesMixin:
         with self._lock:
             job = self._keyframe_jobs.get(item.job_id)
         if job is None or self._closed:
+            self._gpu.release(f"keyframe:{item.job_id}")  # the app stopped before it ran
             if job is not None:
                 self._release_keyframe(job)
             return
         try:
-            with self._lock:
-                paused = self._renders_paused
-            if paused:  # W45 (F1): another job took the GPU while this one waited: it does not start
-                job.state, job.error = FAILED, GPU_IN_USE.format(reason=paused)
+            refused = self._gpu.refusal(self._gpu_work(job))
+            if refused:  # W45 (F1): another job took the GPU while this one waited: it does not start
+                self._end_keyframe_job(job, FAILED, refused)
                 if job.kind == "edit":
                     self._keyframes.discard_work(job.id)
                 return
@@ -755,6 +747,7 @@ class KeyframesMixin:
             else:
                 self._run_keyframe_preview(job)
         finally:
+            self._gpu.release(f"keyframe:{job.id}")  # ended (already released by _end_keyframe_job but for a defect)
             self._release_keyframe(job)
 
     def wait_keyframe_job(self, job_id: str, timeout_s: float) -> dict[str, Any]:

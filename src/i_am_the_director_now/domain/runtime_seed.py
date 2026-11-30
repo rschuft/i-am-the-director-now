@@ -11,7 +11,7 @@ from typing import Any
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_ports import ReferenceUpload
+from i_am_the_director_now.domain.runtime_ports import ReferenceUpload, or_cannot
 from i_am_the_director_now.domain.runtime_support import writes_uploads
 from i_am_the_director_now.domain.types import (
     DirectionMode,
@@ -178,12 +178,11 @@ class SeedMixin:
             self._drop_files([upload.path, *files])
             raise
         assert step.revision is not None
-        with self._lock:  # the next scene started
-            self._prepare_klein = None
+        self._gpu.drop_early_work()  # the next scene started
         self._keyframes_scene_changed()  # drafts made for the earlier scene and every preview go
         self._sent(request)
         # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
-        # whether it fits beside the video work (runtime_gpu._make_room).
+        # whether it fits beside the video work (runtime_gpu.GpuOwner.make_room).
         return step.revision
 
     def _holds_identity_from_start(self, chosen: Any) -> bool:
@@ -208,8 +207,7 @@ class SeedMixin:
 
     def _face_detector(self) -> Any:
         """The Cast's face detector (built on first use), or None (no cast, or no detector installed)."""
-        detector = getattr(self.cast, "detector", None)
-        return detector() if callable(detector) else None
+        return None if self.cast is None else or_cannot(self.cast.detector, None)
 
     def _framing(self, image: Path, width: int, height: int, frame: Mapping[str, Any] | None) -> Any:
         """Where the starting image is cut (``media/framing.py``); None: no cast and no dragged window (a runtime

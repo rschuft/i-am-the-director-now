@@ -242,7 +242,7 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     rt.pause_renders("Ada's LoRA trains")
     released = rt.stop_renderer()
     assert released["klein_released"] is True and released["early_work_idle"] is True
-    assert not early_site.stills.resident and early_site.renderer.running is None
+    assert not early_site.stills.resident() and early_site.renderer.running is None
     mark = len(early_site.log)
     # While it trains: the user opens a keyframe edit.
     rt.prepare_keyframe_edit((768, 448))

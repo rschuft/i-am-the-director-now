@@ -105,7 +105,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         download = None if body is None else body.download
         gates = [rt.video_model_gate(), rt.director_gate(opening_directed(rt.snapshot())),
-                 rt.length_gate(new_scene=True)] if hasattr(rt, "length_gate") else []  # fmt: skip
+                 rt.length_gate(new_scene=True)]  # fmt: skip
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.DIRECTOR in ops:
@@ -205,7 +205,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         """The current scene's segments and their takes, as the history's take lists show them."""
         if not snap.epoch:
             return []
-        records = rt.scene_records(snap.epoch) if hasattr(rt, "scene_records") else snap.records
+        records = rt.scene_records(snap.epoch)
         return takes.slot_views(records, active_takes(rt, snap.epoch), snap.head_slot,
                                 live=str(snap.epoch_status) == "ready")  # fmt: skip
 
@@ -234,14 +234,14 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "queue": queue_view(snap),  # the waiting directions near the direction bar
                 "keyframes": keyframes_view(rt),  # W41: what the end keyframe's menu can do now
                 # W16: the app's model download (running, or how the last one failed), or None.
-                "download": rt.download_view() if hasattr(rt, "download_view") else None,
+                "download": rt.download_view(),
                 # W16b: a restored queue held for the length question (the question), or None.
-                "length_question": rt.length_question() if hasattr(rt, "length_question") else None,
+                "length_question": rt.length_question(),
                 "gpu": gpu_view(rt),  # switching early, loading the image model early, restarting after a crash
                 # Why new segments are refused now (an actor's LoRA trains), or None.
-                "renders_paused": getattr(rt, "renders_paused", None),
+                "renders_paused": rt.renders_paused,
                 # W45 (F3): why nothing new can start after a failed database write, or None.
-                "storage_fault": getattr(rt, "storage_fault", None),
+                "storage_fault": rt.storage_fault,
                 "segments": _segments(rt, lib, snap),
                 # Each segment's takes (which one plays; which can be switched to) and the redo notes.
                 "takes": scene_takes(rt, snap),
@@ -273,7 +273,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "last_error": snap.last_error,
                 "recovery": rt.recovery.to_json(),
                 # Read-only (S11): this launch's model selection; there is no API to choose models.
-                "diagnostics": {"models": getattr(rt, "models", None), "media": _media_status(rt)},
+                "diagnostics": {"models": rt.models, "media": _media_status(rt)},
             }
         )
 

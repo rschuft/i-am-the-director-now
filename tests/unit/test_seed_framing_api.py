@@ -18,6 +18,7 @@ from PIL import Image
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media import framing as fr
+from i_am_the_director_now.domain.runtime_ports import CastCannot
 
 from .test_api import BASE, Rig
 
@@ -33,7 +34,7 @@ def _tall(width=800, height=2000) -> bytes:
     return buf.getvalue()
 
 
-class FaceCast:
+class FaceCast(CastCannot):
     """The part of the cast the seed uses: its face detector."""
 
     def __init__(self, faces) -> None:

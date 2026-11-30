@@ -57,11 +57,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
     _incoming = context.incoming
 
-    def boards(rt: Any) -> Any:
-        if not hasattr(rt, "storyboard_view"):
-            raise HTTPException(409, "storyboards are not kept in this runtime")
-        return rt
-
     def next_size() -> tuple[int, int]:
         with preferences_lock:
             return preferences["width"], preferences["height"]  # the size the next new scene renders at
@@ -90,18 +85,18 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def storyboard(scope: str = "scene") -> JSONResponse:
         if scope not in ("new", "scene"):
             raise HTTPException(422, "scope is new or scene")
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.storyboard_view(scope, size=size_for(scope)))
 
     @app.post("/api/storyboard/beats")
     def add_beat(body: BeatAddBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.add_beat(body.scope, text=body.text, keyframe=body.keyframe, after=body.after,
                                           size=size_for(body.scope)))  # fmt: skip
 
     @app.patch("/api/storyboard/beats/{beat}")
     def patch_beat(beat: str, body: BeatPatchBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         changes = {k: getattr(body, k) for k in ("text", "keyframe", "keep_picture") if k in body.model_fields_set}
         if not changes:
             raise HTTPException(422, "name text, keyframe or keep_picture")
@@ -109,28 +104,28 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/storyboard/beats/{beat}/duplicate")
     def duplicate_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.duplicate_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
 
     @app.post("/api/storyboard/beats/{beat}/delete")
     def delete_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.delete_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
 
     @app.post("/api/storyboard/beats/{beat}/restore")
     def restore_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.restore_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
 
     @app.post("/api/storyboard/beats/{beat}/picture")
     def make_picture(beat: str, body: BeatPictureBody) -> JSONResponse:
         """W44: the beat's end picture (the image model through the keyframe edit path; the director describes the end
         first unless ``end`` is given or ``direct``). The image model and the director's model are asked for first."""
-        rt = boards(runtime())
+        rt = runtime()
         name = beat_id(beat)
         direct = body.direct
-        gates = [rt.hold_gate(True)] if hasattr(rt, "hold_gate") else []
-        if hasattr(rt, "director_gate") and body.end is None and not body.again and not direct:
+        gates = [rt.hold_gate(True)]
+        if body.end is None and not body.again and not direct:
             gates.append(rt.director_gate(True))
         if body.download is False:
             declined = declined_ops(rt.needed_offer(gates)) if gates else set()
@@ -150,12 +145,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/storyboard/beats/{beat}/move")
     def move_beat(beat: str, body: BeatMoveBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.move_beat(body.scope, beat_id(beat), body.delta, size=size_for(body.scope)))
 
     @app.post("/api/storyboard/beats/{beat}/suggest")
     async def suggest(beat: str, body: BeatScopeBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         name = beat_id(beat)
         # The director answers in seconds (after any scene request waiting for its slot): off the event loop.
         return await run_in_threadpool(lambda: answer(lambda: rt.suggest_movement(body.scope, name,
@@ -163,12 +158,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/storyboard/clear")
     def clear(body: BeatScopeBody) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         return answer(lambda: rt.clear_storyboard(body.scope, size=size_for(body.scope)))
 
     @app.put("/api/storyboard/start")
     async def put_start(request: Request) -> JSONResponse:
-        rt = boards(runtime())
+        rt = runtime()
         parts = dict(await read_multipart(request, files={"image": 1}, fields=("frame", "start_image"),
                                           route="PUT /api/storyboard/start", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         image = parts.get("image") or None
@@ -199,7 +194,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def render(body: StoryboardRenderBody) -> JSONResponse:
         """Render all / Render from here: the beats go into the direction queue as directions, in order (W16: their
         models are asked for first; a yes sends them after the download)."""
-        rt = boards(runtime())
+        rt = runtime()
         try:
             gates = direction_gates(rt, body.download, body.direct)
         except SubmissionRejected as exc:
@@ -221,14 +216,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.get("/api/settings/tips")
     def get_tips() -> JSONResponse:
-        rt = runtime()
-        view = getattr(rt, "tips_view", None)
-        return _json(view() if view is not None else {"shown": True, "default": True})
+        return _json(runtime().tips_view())
 
     @app.put("/api/settings/tips")
     def put_tips(body: TipsBody) -> JSONResponse:
-        rt = runtime()
-        setter = getattr(rt, "set_tips", None)
-        if setter is None:
-            return _json({"detail": "tips are not kept in this runtime"}, 409)
-        return _json(setter(body.shown))
+        return _json(runtime().set_tips(body.shown))

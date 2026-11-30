@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.runtime_ports import Unsupported
 from i_am_the_director_now.domain.runtime_support import _log, writes_uploads
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
@@ -83,11 +84,11 @@ class DownloadsMixin:
     # -- the shared service ---------------------------------------------------------------------
 
     def download_view(self) -> dict[str, Any] | None:
-        downloads = getattr(self, "downloads", None)
+        downloads = self.downloads
         return None if downloads is None else downloads.view()
 
     def _offers(self, gates: Sequence[Gate]) -> list[tuple[Gate, dict[str, Any]]]:
-        downloads = getattr(self, "downloads", None)
+        downloads = self.downloads
         if downloads is None:
             return []
         found = []
@@ -116,7 +117,7 @@ class DownloadsMixin:
         """S14: an optional video model file the Owner asked for in Settings > Models (``models.downloads.VIDEO_OPTION``):
         asked, downloaded, then the models are selected again (:meth:`~.runtime_models.ModelsMixin.reload_models`) so its
         part's picker offers it; a pick chooses it, at the next scene. ``LookupError``: no such optional file."""
-        downloads = getattr(self, "downloads", None)
+        downloads = self.downloads
         reqs = [] if downloads is None else [r for r in downloads.requirements if dl.VIDEO_OPTION in r.operations]
         if name not in {r.name for r in reqs}:
             raise LookupError(f"{name!r} is not an optional video model file")
@@ -173,8 +174,7 @@ class DownloadsMixin:
 
     def _predicts_lengths(self) -> bool:
         """Whether renders ask for a predicted length (W38: not while predicting is off: nothing to download)."""
-        return (self.fixed_length is None and getattr(self, "_predict_length", True)
-                and callable(getattr(self.renderer, "predict_length", None)))
+        return self.fixed_length is None and self._predict_length and self.renderer.predicts_length
 
     def _declined_epochs(self) -> set[int]:
         stored = self.store.load_preferences().get(LENGTH_DECLINED_KEY)
@@ -186,7 +186,7 @@ class DownloadsMixin:
         with self._lock:
             if epoch in self._declined_epochs():
                 return True
-            pending = getattr(self, "_length_next", None)
+            pending = self._length_next
             if pending is not None and epoch >= pending:
                 self._length_next = None
                 self._save_declined(epoch)
@@ -213,8 +213,8 @@ class DownloadsMixin:
         """The launch's start of a restored queue (``resume_queue``), unless its scene never answered the length
         question while the length model is missing: then the queue is held until the Owner answers (the page asks,
         ``length_question``). Returns whether it was held."""
-        recovery = getattr(self, "recovery", None)
-        waiting = bool(recovery is not None and (recovery.waiting or recovery.reruns))
+        recovery = self.recovery
+        waiting = bool(recovery.waiting or recovery.reruns)
         held = self.director_gate().names or self.needed_offer([self.length_gate(new_scene=False)]) is not None
         if waiting and held:
             with self._lock:
@@ -226,15 +226,15 @@ class DownloadsMixin:
 
     def _release_length_hold(self) -> None:
         with self._lock:
-            held, self._length_held = getattr(self, "_length_held", False), False
+            held, self._length_held = self._length_held, False
         if held:
             self.resume_queue()
 
     def length_question(self) -> dict[str, Any] | None:
         """The question a held restored queue asks (None: nothing is held, or its download runs)."""
-        if not getattr(self, "_length_held", False):
+        if not self._length_held:
             return None
-        downloads = getattr(self, "downloads", None)
+        downloads = self.downloads
         if downloads is not None and downloads.running_for(dl.LENGTH):
             return None
         director = self.director_gate()
@@ -250,7 +250,7 @@ class DownloadsMixin:
         with predicted lengths; no renders it at the longest (the scene's records say so). Returns the download's view,
         or None (nothing to download, or no)."""
         with self._lock:
-            held = getattr(self, "_length_held", False)
+            held = self._length_held
             epoch = self.snapshot().epoch
         if not held:
             raise SubmissionRejected("no restored direction waits for the length question")
@@ -304,7 +304,7 @@ class DownloadsMixin:
     def set_identity_hold_with_models(self, enabled: bool) -> dict[str, Any]:
         """:meth:`set_identity_hold`, after the models are selected again when the adapter is not usable yet (it was
         just downloaded: the trained-LoRA reload path, no restart)."""
-        if self.identity_gate(enabled).names and getattr(self, "_reselect", None) is not None:
+        if self.identity_gate(enabled).names and self._reselect is not None:
             self.reload_models()
         return self.set_identity_hold(enabled)
 
@@ -313,15 +313,15 @@ class DownloadsMixin:
     def video_model_gate(self) -> Gate:
         """W16c: the LTX-2.5 video model a scene needs, when this launch started without it (not downloaded at setup:
         it is gated, so the download asks for the sign-in and the license)."""
-        return Gate(dl.VIDEO, (OFFICIAL_MODEL,) if getattr(self, "video_model_missing", False) else ())
+        return Gate(dl.VIDEO, (OFFICIAL_MODEL,) if self.video_model_missing else ())
 
     def adopt_video_model(self) -> None:
         """After the video model was downloaded: the models are selected again (the reload path: the new bundle and its
         variants adopted; the scene's first render starts the worker on them); no restart. Raises ``SubmissionRejected`` when it still
         cannot be selected."""
-        if not getattr(self, "video_model_missing", False):
+        if not self.video_model_missing:
             return
-        if getattr(self, "_reselect", None) is None:
+        if self._reselect is None:
             raise SubmissionRejected("the video model cannot be selected in this runtime")
         try:
             self.reload_models()
@@ -336,7 +336,7 @@ class DownloadsMixin:
     def director_gate(self, needed: bool = True) -> Gate:
         """The director's model an operation needs (``needed``: it is directed or described), when this launch has no
         director."""
-        return Gate(dl.DIRECTOR, (DIRECTOR_MODEL,) if needed and getattr(self, "director_missing", False) else ())
+        return Gate(dl.DIRECTOR, (DIRECTOR_MODEL,) if needed and self.director_missing else ())
 
     def adopt_director(self) -> None:
         """After the director's model was downloaded: the director service starts on it as at launch (no restart), the
@@ -344,13 +344,13 @@ class DownloadsMixin:
         only for it goes on. Raises ``SubmissionRejected`` when it does not start (the next operation asks again)."""
         from i_am_the_director_now.domain.types import DirectorAdopted
 
-        if not getattr(self, "director_missing", False):
+        if not self.director_missing:
             return
         with self._director_start:
             if not self.director_missing:
                 return
-            starter = getattr(self, "start_director", None)
-            if starter is None or not callable(getattr(self.director, "attach", None)):
+            starter = self.start_director
+            if starter is None:
                 raise SubmissionRejected("the director cannot be started in this runtime")
             try:
                 service = starter()
@@ -360,10 +360,10 @@ class DownloadsMixin:
             # The coordinator first: a direction waiting on the director lane resolves as soon as the port has it.
             self._deliver(DirectorAdopted(service.director.bundle_id, self._clock()))
             self.director.attach(service)
-            context = getattr(self, "models_context", None)
+            context = self.models_context
             if context is not None:
                 context.director, context.director_fallback = service.selection, service.fallback_reason
-            models = getattr(self, "models", None)
+            models = self.models
             if isinstance(models, dict):
                 self.models = {**models, "director": {**service.selection.to_json(),
                                                       "fallback_reason": service.fallback_reason}}  # fmt: skip
@@ -373,17 +373,17 @@ class DownloadsMixin:
         _log.info("the director started after its model was downloaded (%s)", service.director.bundle_id)
         if self.cast is not None:
             self.cast.captioner = self.director
-            drafted = self.cast.draft_waiting() if callable(getattr(self.cast, "draft_waiting", None)) else 0
+            drafted = self.cast.draft_waiting()
             if drafted:
                 _log.info("%d Cast photo caption(s) are drafted now", drafted)
-        if getattr(self, "_length_held", False) and self.needed_offer([self.length_gate(new_scene=False)]) is None:
+        if self._length_held and self.needed_offer([self.length_gate(new_scene=False)]) is None:
             self._release_length_hold()
 
     def director_offer(self) -> dict[str, Any] | None:
         """The question a Cast photo's caption asks (None: the director is there, the Owner said No in this launch, or
         a download runs)."""
-        downloads = getattr(self, "downloads", None)
-        if downloads is None or not getattr(self, "director_missing", False):
+        downloads = self.downloads
+        if downloads is None or not self.director_missing:
             return None
         if downloads.declined(dl.DIRECTOR) or downloads.running_for(dl.DIRECTOR):
             return None
@@ -393,7 +393,7 @@ class DownloadsMixin:
         """The Owner's answer to the caption's director question: yes downloads the model, starts the director and
         drafts the waiting captions; no is remembered for this launch (no caption is drafted). Returns the download's
         view (None for a no, or when nothing is missing)."""
-        downloads = getattr(self, "downloads", None)
+        downloads = self.downloads
         if downloads is None:
             raise SubmissionRejected("model downloads are not available in this runtime")
         if not download:
@@ -408,29 +408,38 @@ class DownloadsMixin:
         """The face detector a new scene needs when ``wanted`` (its crop placed by face, or reference pictures whose
         faces are found): asked unless a detector is there or the Owner said No in this launch. While its download
         runs the start is refused (it would cut without it)."""
-        downloads = getattr(self, "downloads", None)
-        detector = getattr(self.cast, "detector", None)
-        if not wanted or downloads is None or not callable(detector) or downloads.declined(dl.DETECTION):
+        downloads = self.downloads
+        finds, detector = self._cast_detector()
+        if not wanted or downloads is None or not finds or downloads.declined(dl.DETECTION):
             return Gate(dl.DETECTION, ())
-        if detector() is not None:
+        if detector is not None:
             return Gate(dl.DETECTION, ())
         if downloads.running_for(dl.DETECTION):
             raise SubmissionRejected("The face detector is downloading: start the scene when it is ready (the bar at "
                                      "the top shows it).")  # fmt: skip
         return Gate(dl.DETECTION, (DETECTOR_MODEL,))
 
+    def _cast_detector(self) -> tuple[bool, Any]:
+        """Whether the cast finds faces at all (no cast, or a cast that cannot: False), and its detector now (None:
+        none installed)."""
+        if self.cast is None:
+            return False, None
+        try:
+            return True, self.cast.detector()
+        except Unsupported:
+            return False, None
+
     def rearm_detector(self) -> None:
         """After the face detector was downloaded: the cast builds it again at its next use."""
-        rearm = getattr(self.cast, "rearm_detector", None)
-        if callable(rearm):
-            rearm()
+        if self.cast is not None:
+            self.cast.rearm_detector()
 
     def detection_offer(self) -> dict[str, Any] | None:
         """The question a picture added without a face detector asks (None: a detector is there, the Owner said No
         in this launch, or its download runs)."""
-        downloads = getattr(self, "downloads", None)
-        detector = getattr(self.cast, "detector", None)
-        if downloads is None or not callable(detector) or detector() is not None:
+        downloads = self.downloads
+        finds, detector = self._cast_detector()
+        if downloads is None or not finds or detector is not None:
             return None
         if downloads.declined(dl.DETECTION) or downloads.running_for(dl.DETECTION):
             return None
@@ -440,7 +449,7 @@ class DownloadsMixin:
         """The Owner's answer to the face-detection question: yes downloads the detector, then the waiting pictures
         get their faces found; no is remembered for this launch (boxes are drawn by hand). Returns the download's
         view (None for a no, or when nothing is missing)."""
-        downloads = getattr(self, "downloads", None)
+        downloads = self.downloads
         if downloads is None:
             raise SubmissionRejected("model downloads are not available in this runtime")
         if not download:
@@ -453,7 +462,7 @@ class DownloadsMixin:
         """After the detector arrived: the Cast photos and the scene's reference pictures that no detector looked at
         get their faces found now (the only face chosen at once, as when they were added)."""
         self.rearm_detector()
-        photos = self.cast.detect_waiting() if callable(getattr(self.cast, "detect_waiting", None)) else 0
+        photos = 0 if self.cast is None else self.cast.detect_waiting()
         pictures = self.detect_waiting_references()
         _log.info("face detection after the detector download: %d photo(s), %d reference picture(s)", photos, pictures)
         return {"photos": photos, "references": pictures}
@@ -462,7 +471,7 @@ class DownloadsMixin:
     def detect_waiting_references(self) -> int:
         """The current scene's reference pictures whose faces no detector looked at (and that the Owner did not pick or
         draw a box in): found now."""
-        if self.cast is None or getattr(self.cast, "detector", lambda: None)() is None:
+        if self._cast_detector()[1] is None:
             return 0
         waiting = [r for r in self.references() if r.person is not None and r.person.detector is None
                    and r.person.origin is None]  # fmt: skip

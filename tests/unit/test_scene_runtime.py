@@ -30,6 +30,7 @@ from i_am_the_director_now.steering.director import Director, DirectorResult, Di
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.scene_context import SceneBeat
+from i_am_the_director_now.domain.runtime_ports import DirectorCannot, MediaCannot, RendererCannot
 from tests.unit.director_replies import description, reply
 
 GPU = "ltx25-distilled@0123456789ab"
@@ -46,7 +47,7 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-class FakeDirector:
+class FakeDirector(DirectorCannot):
     def __init__(self) -> None:
         self.bundle_id = DIRECTOR
         self.prompt_sha = PROMPT_1
@@ -74,7 +75,7 @@ class FakeDirector:
                             prompt_sha)  # fmt: skip
 
 
-class FakeRenderer:
+class FakeRenderer(RendererCannot):
     """Records requests; at most one render may run at a time (asserted)."""
 
     def __init__(self) -> None:
@@ -112,7 +113,7 @@ class FakeRenderer:
             self._running.release()
 
 
-class FakeMedia:
+class FakeMedia(MediaCannot):
     def __init__(self, root: Path) -> None:
         self.uploads_root, self.staging_root = root / "uploads", root / "staging"
         self.published_root = root / "published"
@@ -483,7 +484,7 @@ GOOD_REPLY = reply(GOOD_PROMPT, persons=("A person in a grey sweater.",), place=
 A1 = "e0001-r000002-action"
 
 
-class ComposingDirector:
+class ComposingDirector(DirectorCannot):
     """The real :class:`Director` over a capturing transport: each request's exact chat payload."""
 
     def __init__(self, root: Path) -> None:

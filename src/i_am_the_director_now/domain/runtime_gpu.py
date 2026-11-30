@@ -1,33 +1,278 @@
-"""The GPU worker's state: crash recovery, early work for the next scene, pausing renders and switching."""
+"""The one owner of GPU work (post-S13 W46a, the architecture pass's F2 (c)), and the runtime's GPU face.
+
+The GPU does one thing at a time. :class:`GpuOwner` is the only place that decides what may use it, and it holds
+everything that decision reads or changes:
+
+* the GPU lane (its thread, its backlog, the item it runs): every GPU step runs there, in order;
+* the pause an exclusive job holds (a starting image or a LoRA training takes the whole GPU: the video worker is
+  stopped for it) and its plain reason;
+* the GPU work outside the coordinator (keyframe edits, storyboard end pictures and video-model previews), each
+  registered from the moment it is accepted until it ends;
+* early work (the image model loaded ahead of a keyframe edit while the GPU is idle);
+* the restart after a worker crash, queued ahead of the re-run's render;
+* the room check at each hand-over to video work (klein released unless the render fits beside it) and the hand-over
+  of the whole GPU to an exclusive job.
+
+It answers one question for every kind of GPU work (:class:`GpuWork`): may it start now, and if not, why
+(:meth:`GpuOwner.refusal`). Renders, end pictures and previews take their turn on the lane, so only an exclusive job's
+hold refuses them, at their submission and again when an end picture or a preview reaches the lane; an exclusive job
+needs the GPU free of everything else. :meth:`GpuOwner.take` is the same rule's check and hold in one step.
+
+:class:`GpuMixin` is the runtime's face of it (the methods the server, the jobs and the tests call).
+"""
 
 from __future__ import annotations
 
+import enum
+import threading
 import time
 import uuid
-from typing import Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
 
 import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.domain.scene_model as scene_models
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.runtime_ports import (
+    ExclusiveGpuJobs,
+    RendererPort,
+    StillsPort,
+    Unsupported,
+    or_cannot,
+)
 from i_am_the_director_now.domain.runtime_support import (
     GPU_HANDOFF_WAIT_S,
     GPU_LABELS,
     GPU_LOADING_IMAGE,
     GPU_RESTARTING,
+    _Lane,
     _PrepareGpu,
     _RestartGpu,
     _startup_log,
     clip_error,
 )
-from i_am_the_director_now.domain.types import GpuWorkerObserved, Step
+from i_am_the_director_now.domain.types import SceneSnapshot, Step
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Progress
 
 
-class GpuMixin:
-    """Runs the GPU worker's own work for :class:`~.runtime_core.SceneRuntime`."""
+class GpuWork(enum.Enum):
+    """What may ask for the GPU."""
 
-    # -- a GPU worker crash ------------------------------------------------------------------
+    RENDER = "render"  # a segment's render: a scene start, a direction, a redo, a retry (the coordinator's)
+    END_PICTURE = "end picture"  # an image-model edit: a keyframe edit or a storyboard beat's end picture
+    PREVIEW = "preview"  # a video-model preview render (never published)
+    START_IMAGE = "starting image"  # Fit or Generate: the whole GPU, the video worker stopped
+    TRAINING = "training"  # an actor's LoRA training: the whole GPU, the video worker stopped
+
+
+# Work that takes its turn on the GPU lane (only an exclusive job's hold refuses it), and work that needs the whole GPU.
+SHARED = frozenset({GpuWork.RENDER, GpuWork.END_PICTURE, GpuWork.PREVIEW})
+EXCLUSIVE = frozenset({GpuWork.START_IMAGE, GpuWork.TRAINING})
+
+# The plain reasons (user-facing).
+GPU_IN_USE = "The GPU is in use: {reason} Make the end picture or the preview again when it is done."
+HELD = "another GPU job holds the GPU: {reason}"
+STOPPING = "the app is stopping"
+BUSY_SEGMENT = "a segment is being made; start this when it is published"
+BUSY_QUEUE = "directions are waiting in the queue; start this when they are made, or clear the queue"
+BUSY_PREVIEW = "a video-model preview is being made; start this when it is done"
+BUSY_PICTURE = "an end picture is being made; start this when it is done"
+BUSY_LANE = "the GPU is finishing other work; start this when it is done"
+TRAINING_RUNS = "an actor's LoRA is training; wait for it to finish"
+START_IMAGE_RUNS = "a starting image is being made; wait for it to finish"
+
+
+class GpuHost(Protocol):
+    """What the GPU owner reads of the runtime: the GPU's collaborators as they are now, and the scene."""
+
+    renderer: RendererPort
+    stills: StillsPort | None
+    training: ExclusiveGpuJobs | None
+    start_images: ExclusiveGpuJobs | None
+    device_free_gib: Callable[[], float | None]  # the device's free VRAM (GiB) now; None: unreadable
+
+    @property
+    def closed(self) -> bool: ...
+
+    def snapshot(self) -> SceneSnapshot: ...
+
+
+class GpuOwner:
+    """The one owner of GPU work (see the module). Shares the runtime's lock: its state changes with the scene's."""
+
+    def __init__(
+        self,
+        host: GpuHost,
+        *,
+        lock: Any,
+        changed: threading.Condition,
+        run: Callable[[Any], None],
+        done: Callable[[Any], None],
+        fault: Callable[[str], None],
+        indicator: Callable[[str | None], None],
+        clock: Callable[[], float],
+        work_dir: Callable[[str], Path],
+        discard_work: Callable[[str], None],
+    ) -> None:
+        self._host = host
+        self._lock = lock
+        self._changed = changed
+        self._run_effect = run
+        self._done = done
+        self._fault = fault
+        self._tell_indicator = indicator
+        self._clock = clock
+        self._work_dir = work_dir
+        self._discard_work = discard_work
+        self.lane: _Lane | None = None  # opened by :meth:`open`, once the runtime is ready to run effects
+        self._paused: str | None = None  # an exclusive job holds the GPU (its plain reason)
+        self._claims: dict[str, GpuWork] = {}  # GPU work outside the coordinator, accepted and not ended
+        # Early work: ``(width, height, why)`` to load the image model for while the GPU is idle (a keyframe edit was
+        # opened); done once, on the lane, when nothing blocks it (:meth:`blockers`), replaced by a newer intent.
+        self._prepare_klein: tuple[int, int, str] | None = None
+        self._prepare_queued = False
+        self._activity: str | None = None  # GPU_LOADING_IMAGE / GPU_RESTARTING while the lane does it
+        self._indicator: str | None = None  # the last indicator the page was told about
+        self._crash: dict[str, Any] | None = None  # the last GPU worker crash until its re-run finished
+        self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
+
+    # -- the lane ------------------------------------------------------------------------------------
+
+    def open(self) -> None:
+        self.lane = _Lane("gpu", self._run, self._fault, self._done)
+
+    def put(self, item: Any) -> None:
+        assert self.lane is not None, "the GPU lane is not open yet"
+        self.lane.put(item)
+
+    def _run(self, item: Any) -> None:
+        if isinstance(item, _PrepareGpu):  # early work
+            try:
+                self._run_prepare()
+            finally:
+                with self._changed:
+                    self._changed.notify_all()  # wait_prepared
+            return
+        if isinstance(item, _RestartGpu):  # after a crash
+            self._run_restart()
+            return
+        self._run_effect(item)  # a coordinator effect, or a keyframe edit or preview
+
+    # -- the one question: may this GPU work start now? --------------------------------------------------
+
+    def refusal(self, work: GpuWork, *, taking: bool = False) -> str | None:
+        """None when ``work`` may start now, else the plain reason why not.
+
+        Renders, end pictures and previews (:data:`SHARED`) wait their turn on the lane: only an exclusive job's hold
+        refuses them (asked at their submission, and again when an end picture or a preview reaches the lane). An
+        exclusive job (a starting image, a training) needs the whole GPU: no other exclusive job may run, and nothing
+        may render, wait to render, be directed for a render, or run or wait on the lane. ``taking``: the exclusive
+        job asking is the one running (:meth:`take`): then another's hold refuses it instead."""
+        if work in SHARED:
+            with self._lock:
+                paused = self._paused
+            if not paused:
+                return None
+            return paused if work is GpuWork.RENDER else GPU_IN_USE.format(reason=paused)
+        if not taking:  # read outside the runtime lock: a runner asks under its own lock
+            for runner, running in ((self._host.training, TRAINING_RUNS), (self._host.start_images, START_IMAGE_RUNS)):
+                if runner is not None and runner.running:
+                    return running
+        with self._lock:
+            if taking and self._paused:
+                return HELD.format(reason=self._paused)
+            return self.busy()
+
+    def busy(self) -> str | None:
+        """Why the GPU is not free for an exclusive job now (None: it is)."""
+        if self._host.closed:
+            return STOPPING
+        snap = self._host.snapshot()
+        if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
+            return BUSY_SEGMENT
+        if snap.queued_revisions:  # directions wait (behind a failed one): they would render meanwhile
+            return BUSY_QUEUE
+        claimed = self.claimed()
+        if claimed:
+            return claimed
+        # Anything else the lane runs or holds besides early work (a klein preload, which a hand-off waits for).
+        lane = self.lane
+        items = [] if lane is None else [lane.running, *lane.items()]
+        if any(item is not None and not isinstance(item, _PrepareGpu) for item in items):
+            return BUSY_LANE
+        return None
+
+    def take(self, reason: str) -> None:
+        """An exclusive job takes the GPU (the same rule, checked and held in one step): renders, end pictures and
+        previews are refused with ``reason`` until :meth:`give_back`."""
+        with self._lock:
+            refused = self.refusal(GpuWork.TRAINING, taking=True)
+            if refused:
+                raise SubmissionRejected(refused)
+            self._paused = reason
+
+    def give_back(self) -> None:
+        with self._lock:
+            self._paused = None
+        self.maybe_prepare()  # early work recorded while paused runs now (if nothing blocks it)
+
+    @property
+    def paused(self) -> str | None:
+        """Why renders are refused now (an exclusive job holds the GPU), or None."""
+        with self._lock:
+            return self._paused
+
+    @paused.setter
+    def paused(self, reason: str | None) -> None:
+        with self._lock:
+            self._paused = reason
+
+    # -- GPU work outside the coordinator -----------------------------------------------------------------
+
+    def claim(self, key: str, work: GpuWork) -> None:
+        """``work`` (an end picture or a preview) was accepted: it counts as GPU work until :meth:`release`."""
+        assert work in (GpuWork.END_PICTURE, GpuWork.PREVIEW), work
+        with self._lock:
+            self._claims[key] = work
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            self._claims.pop(key, None)
+
+    def claimed(self) -> str | None:
+        """Why the GPU is not free because of end pictures or previews (in flight, waiting for the lane, or on their
+        way to it), or None."""
+        with self._lock:
+            kinds = set(self._claims.values())
+        if GpuWork.PREVIEW in kinds:
+            return BUSY_PREVIEW
+        if kinds:
+            return BUSY_PICTURE
+        return None
+
+    # -- a GPU worker crash ------------------------------------------------------------------------------
+
+    def crashed(self, revision: int | None) -> None:
+        """A render was cut off by a worker crash: remember it for the page and restart the worker at once (queued on
+        the lane BEFORE the crash is reported, so it runs ahead of the re-run's render)."""
+        with self._lock:
+            self._crash = {"at": time.time(), "revision": revision, "rerun": None, "ready_at": None}
+        self.put(_RestartGpu())
+
+    def crash_rerun(self, rerun: int | None) -> None:
+        with self._lock:
+            if self._crash is not None:
+                self._crash["rerun"] = rerun
+        self.indicator_changed()
+
+    def revision_ended(self, revision: int, rerun_by: Any) -> None:
+        """A revision reached a terminal phase: the crash is over once its re-run did (published, or failed and
+        holds)."""
+        crash = self._crash
+        if crash is not None and crash.get("rerun") == revision and not rerun_by:
+            self._crash = None
 
     def recovery_view(self) -> dict[str, Any] | None:
         """After a GPU worker crash: ``phase`` restarting | ready | failed, since when (wall clock), the crashed revision
@@ -35,11 +280,11 @@ class GpuMixin:
         the re-run's own render loads the video model (its progress says so)."""
         with self._lock:
             crash = None if self._crash is None else dict(self._crash)
-            activity = self._gpu_activity
+            activity = self._activity
         if crash is None:
             return None
-        status = getattr(self.renderer, "status", None)
-        state = status().state if status is not None else "ready"
+        status = or_cannot(self._host.renderer.status, None)
+        state = status.state if status is not None else "ready"
         if activity == GPU_RESTARTING or state in ("starting", "crashed", "not_started", "stopped", "stopping"):
             phase = "restarting"
         elif state == "failed":
@@ -50,62 +295,42 @@ class GpuMixin:
             return None
         return {"phase": phase, **crash}
 
-    def _crashed(self, revision: int | None) -> None:
-        """A render was cut off by a worker crash: remember it for the page and restart the worker at once (queued on
-        the GPU lane BEFORE the crash is reported, so it runs ahead of the re-run's render)."""
-        with self._lock:
-            self._crash = {"at": time.time(), "revision": revision, "rerun": None, "ready_at": None}
-        self._gpu_lane.put(_RestartGpu())
-
-    def _crash_rerun(self, step: Step) -> None:
-        rerun = next((e.revision for e in step.events if e.kind == "queue.changed" and e.data.get("change") == "rerun"),
-                     None)  # fmt: skip
-        with self._lock:
-            if self._crash is not None:
-                self._crash["rerun"] = rerun
-        self._gpu_changed()
-
     def _run_restart(self) -> None:
-        """On the GPU lane: start the worker now, before the re-run's render (which loads the video model)."""
-        start = getattr(self.renderer, "start", None)
-        if start is None or self._closed:
+        """On the lane: start the worker now, before the re-run's render (which loads the video model)."""
+        if self._host.closed:
             return
-        self._set_activity(GPU_RESTARTING)
-        snap = self.snapshot()
-        self._make_room(None, snap.profile.width, snap.profile.height, "the worker's restart")
+        self.set_activity(GPU_RESTARTING)
+        snap = self._host.snapshot()
+        self.make_room(None, snap.profile.width, snap.profile.height, "the worker's restart")
         try:
-            start()
+            self._host.renderer.start()
+        except Unsupported:
+            pass  # a renderer without a worker of its own: its next render is the restart
         except Exception as exc:  # noqa: BLE001 - the re-run's render starts (or reports) it again
             _startup_log.warning("GPU worker restart after a crash failed: %s", clip_error(f"{type(exc).__name__}: {exc}"))
         finally:
             with self._lock:
                 if self._crash is not None:
                     self._crash["ready_at"] = time.time()
-            self._set_activity(None)
+            self.set_activity(None)
 
-    def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
-        """Before a render on another bundle than the running worker's, when the two fuse different identity LoRAs (the
-        segment's cast changed): report ``switching_model``, release the image model and switch the worker (stop it,
-        start one on the job's bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold
-        on or off) stays the GPU client's own, inside its render."""
-        serving = getattr(self.renderer, "serving", None)
-        switch = getattr(self.renderer, "switch_to", None)
-        if serving is None or switch is None or not self.cast_bundles:
-            return None
-        running = serving()
-        if running is None or running == job.gpu_bundle_id:
-            return None  # no worker up (the render starts the right one), or already the render's bundle
-        (_, running_cast), (_, job_cast) = (bindings.cast_of(self.cast_bundles, b) for b in (running, job.gpu_bundle_id))
-        if running_cast == job_cast:
-            return None  # the same cast LoRAs: MSR's own switch
-        self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
-        started = self._clock()
-        self._release_stills("the video model is switching")  # klein out before the worker restarts
-        switch(job.gpu_bundle_id)
-        return {"from": running, "to": job.gpu_bundle_id, "ms": self._elapsed(started)}
+    # -- the room check and the hand-overs ---------------------------------------------------------------
 
-    def _make_room(self, bundle_id: str | None, width: int, height: int, what: str) -> dict[str, Any] | None:
-        """The GPU lane's hand-over to video work (a render, a worker's start), the Owner's rule (2026-11-27): "just wait
+    def resident(self) -> bool:
+        """Whether the image model is loaded now."""
+        stills = self._host.stills
+        return stills is not None and or_cannot(stills.resident, False)
+
+    def release_stills(self, reason: str) -> None:
+        stills = self._host.stills
+        if stills is not None:
+            try:
+                stills.release(reason)
+            except Exception as exc:  # noqa: BLE001 - a defect is surfaced, never fatal
+                self._fault(f"image model release: {type(exc).__name__}: {exc}"[:1000])
+
+    def make_room(self, bundle_id: str | None, width: int, height: int, what: str) -> dict[str, Any] | None:
+        """The lane's hand-over to video work (a render, a worker's start), the Owner's rule (2026-11-27): "just wait
         if it doesn't have room and run sequentially". When klein is resident, the device's free VRAM is measured now
         and compared with what the video work needs: an LTX render at this size (``still.ltx_render_gib``), the
         worker's own memory when no worker serves ``bundle_id`` yet (``still.LTX_WORKER_GIB``; ``bundle_id`` None: only
@@ -114,21 +339,210 @@ class GpuMixin:
         not resident, nothing to decide)."""
         from i_am_the_director_now.imagegen import still as stills
 
-        resident = getattr(self.stills, "resident", False)
-        if not (resident() if callable(resident) else resident):
+        if not self.resident():
             return None
-        serving = getattr(self.renderer, "serving", lambda: None)()
+        serving = or_cannot(self._host.renderer.serving, None)
         render = 0.0 if bundle_id is None else stills.ltx_render_gib(width, height)
         worker = stills.LTX_WORKER_GIB if bundle_id is None or serving != bundle_id else 0.0
         need = round(render + worker + stills.HEADROOM_GIB, 2)
-        free = self.device_free_gib()
+        free = self._host.device_free_gib()
         released = free is None or free < need
         if released:
-            self._release_stills(f"no room for the video model beside it ({what})")
+            self.release_stills(f"no room for the video model beside it ({what})")
         row = {"what": what, "free_gib": free, "need_gib": need, "worker_running": worker == 0.0,
                "klein": "released" if released else "kept"}  # fmt: skip
         _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed: klein %s", what, free, need, row["klein"])
         return row
+
+    def hand_over(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
+        """Hand the whole GPU to the exclusive job holding it (the Owner's rule): let early work in flight (a klein
+        preload) end - none starts while it is held - then release klein and stop the GPU worker (its VRAM and host RAM
+        go to the trainer or the image job); nothing starts it again until the next video job needs it (W18). Returns
+        what was released."""
+        with self._changed:
+            idle = self._changed.wait_for(lambda: self._host.closed or (not self._prepare_queued and self._activity is None),
+                                          timeout_s)  # fmt: skip
+        klein = self.resident()
+        self.release_stills("rendering is paused for a starting image or a training")
+        renderer = self._host.renderer
+        serving = or_cannot(renderer.serving, None)
+        or_cannot(renderer.stop, None)
+        status = or_cannot(renderer.status, None)
+        state = status.state if status is not None else None
+        return {"early_work_idle": idle, "klein_released": klein, "worker_bundle": serving, "worker_state": state}
+
+    # -- early work ---------------------------------------------------------------------------------------
+
+    def intend_klein(self, width: int, height: int, why: str) -> None:
+        """Record early work (a newer intent replaces an older one) and start it when nothing blocks it."""
+        with self._lock:
+            if self._host.closed:
+                return
+            self._prepare_klein = (width, height, why)
+        self.maybe_prepare()
+
+    def drop_early_work(self) -> None:
+        """The scene changed: early work intended for the earlier one is forgotten."""
+        with self._lock:
+            self._prepare_klein = None
+
+    def blockers(self) -> str | None:
+        """Why the outstanding klein preload cannot run now (None: it can, or there is none).
+
+        Never while a GPU transaction runs or other GPU work waits, nor while an exclusive job holds the GPU. klein
+        loads only beside a ready worker (so its memory checks see the worker; W41: without one, a keyframe edit loads
+        it itself). Nothing here starts a worker that is not running: the video model is never loaded ahead of need.
+        (Post-S13 W37 removed the early bundle switch, which only I8's per-scene official transformer used.)"""
+        with self._lock:
+            if self._host.closed:
+                return "closed"
+            klein, paused = self._prepare_klein, self._paused
+            snap = self._host.snapshot()
+        if paused:
+            return "paused"
+        if snap.active is not None or (self.lane is not None and self.lane.pending()):
+            return "busy"
+        if klein is None:
+            return "none"
+        renderer = self._host.renderer
+        status = or_cannot(renderer.status, None)
+        state = status.state if status is not None else None
+        serving = or_cannot(renderer.serving, None)
+        if serving is None or state == "starting":
+            return "no ready worker"
+        return None
+
+    def maybe_prepare(self) -> None:
+        if self.blockers() is not None:
+            return
+        with self._lock:
+            if self._prepare_queued or self._host.closed:
+                return
+            self._prepare_queued = True
+        self.put(_PrepareGpu())
+
+    def _run_prepare(self) -> None:
+        """On the lane: the klein preload, if nothing blocks it (else it waits for a trigger)."""
+        with self._lock:
+            self._prepare_queued = False
+        if self.blockers() is None:
+            with self._lock:
+                width, height, reason = self._prepare_klein  # type: ignore[misc]
+                self._prepare_klein = None
+            self._prepare_still(width, height, reason)
+
+    def _prepare_still(self, width: int, height: int, reason: str) -> None:
+        from i_am_the_director_now.imagegen.still import StillUnavailable
+
+        stills = self._host.stills
+        if stills is None:
+            return
+        model, _ = stills.model()
+        if model is None:
+            return
+        row: dict[str, Any] = {"kind": "klein", "reason": reason, "size": [width, height], "at": time.time()}
+        job_id = f"preload_{uuid.uuid4().hex[:12]}"
+        started = self._clock()
+        self.set_activity(GPU_LOADING_IMAGE)
+        try:
+            # W41: the load's work folder lives under keyframes\work, registered in flight: the collector never
+            # removes it mid-load (before, it sat under media\holds, where HoldStills.prune took it for a dead job).
+            made = stills.preload(width, height, self._work_dir(job_id))
+            row.update(residency=made.residency, load_s=made.load_s, figures=made.figures,
+                       ms=round((self._clock() - started) * 1000.0, 1))  # fmt: skip
+        except StillUnavailable as exc:
+            row.update(released=exc.code, detail=str(exc), figures=exc.figures)
+        except Exception as exc:  # noqa: BLE001 - the held direction loads it itself (or releases the hold)
+            row["error"] = clip_error(f"{type(exc).__name__}: {exc}")
+        finally:
+            self._discard_work(job_id)
+            self.set_activity(None)
+        with self._lock:
+            self.prepared.append(row)
+        _startup_log.info("early image-model load (%s): %s", reason,
+                          row.get("error") or row.get("released") or row.get("residency"))  # fmt: skip
+
+    def wait_prepared(self, timeout_s: float) -> bool:
+        """Block until no early GPU work is queued or running; whether it ended in time."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._host.closed or (not self._prepare_queued and self._activity is None),
+                                          timeout_s)  # fmt: skip
+
+    # -- what the page shows ------------------------------------------------------------------------------
+
+    def set_activity(self, activity: str | None) -> None:
+        with self._lock:
+            self._activity = activity
+        self.indicator_changed()
+
+    def activity(self) -> str | None:
+        with self._lock:
+            return self._activity
+
+    def indicator_changed(self) -> None:
+        """Tell the page when the indicator changes (``gpu.worker``: it re-reads the state)."""
+        indicator = self.activity()
+        with self._lock:
+            if indicator == self._indicator or self._host.closed:
+                return
+            self._indicator = indicator
+        self._tell_indicator(indicator)
+
+    def view(self) -> dict[str, Any]:
+        """What the page shows of the lane's early work: ``indicator`` (loading_image_model | restarting | None) and its
+        words, the running worker's bundle, the last early action, and a crash's recovery."""
+        indicator = self.activity()
+        with self._lock:
+            last = self.prepared[-1] if self.prepared else None
+            outstanding = {"klein": self._prepare_klein is not None}
+        return {"indicator": indicator, "label": GPU_LABELS.get(indicator) if indicator else None,
+                "serving": or_cannot(self._host.renderer.serving, None),
+                "outstanding": outstanding, "last": last,
+                "recovery": self.recovery_view()}  # fmt: skip
+
+
+class GpuMixin:
+    """The runtime's face of its :class:`GpuOwner` (``self._gpu``) for :class:`~.runtime_core.SceneRuntime`."""
+
+    _gpu: GpuOwner
+
+    # -- a GPU worker crash ------------------------------------------------------------------
+
+    def recovery_view(self) -> dict[str, Any] | None:
+        return self._gpu.recovery_view()
+
+    def _crashed(self, revision: int | None) -> None:
+        self._gpu.crashed(revision)
+
+    def _crash_rerun(self, step: Step) -> None:
+        rerun = next((e.revision for e in step.events if e.kind == "queue.changed" and e.data.get("change") == "rerun"),
+                     None)  # fmt: skip
+        self._gpu.crash_rerun(rerun)
+
+    def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
+        """Before a render on another bundle than the running worker's, when the two fuse different identity LoRAs (the
+        segment's cast changed): report ``switching_model``, release the image model and switch the worker (stop it,
+        start one on the job's bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold
+        on or off) stays the GPU client's own, inside its render."""
+        if not self.cast_bundles:
+            return None
+        running = or_cannot(self.renderer.serving, None)
+        if running is None or running == job.gpu_bundle_id:
+            return None  # no worker up (the render starts the right one), or already the render's bundle
+        (_, running_cast), (_, job_cast) = (bindings.cast_of(self.cast_bundles, b) for b in (running, job.gpu_bundle_id))
+        if running_cast == job_cast:
+            return None  # the same cast LoRAs: MSR's own switch
+        self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
+        started = self._clock()
+        self._gpu.release_stills("the video model is switching")  # klein out before the worker restarts
+        self.renderer.switch_to(job.gpu_bundle_id)
+        return {"from": running, "to": job.gpu_bundle_id, "ms": self._elapsed(started)}
+
+    def _make_room(self, bundle_id: str | None, width: int, height: int, what: str) -> dict[str, Any] | None:
+        return self._gpu.make_room(bundle_id, width, height, what)
+
+    def _release_stills(self, reason: str) -> None:
+        self._gpu.release_stills(reason)
 
     # -- early GPU work ------------------------------------------------------------------------------
 
@@ -140,210 +554,77 @@ class GpuMixin:
         if size is None:
             size = (snap.profile.width, snap.profile.height)
         width, height = recipe.check_size(*size)
-        self._intend(klein=(width, height, "a keyframe edit was opened"))
+        self._gpu.intend_klein(width, height, "a keyframe edit was opened")
         return self.gpu_view()
 
-    def _intend(self, *, klein: tuple[int, int, str] | None = None) -> None:
-        """Record early work (a newer intent replaces an older one) and start it when nothing blocks it."""
-        with self._lock:
-            if self._closed:
-                return
-            if klein is not None:
-                self._prepare_klein = klein
-        self._maybe_prepare()
-
     def _prepare_blockers(self) -> str | None:
-        """Why the outstanding klein preload cannot run now (None: it can, or there is none).
-
-        Never while a GPU transaction runs or other GPU work waits, nor while renders are paused. klein loads only
-        beside a ready worker (so its memory checks see the worker; W41: without one, a keyframe edit loads it
-        itself). Nothing here starts a worker that is not running:
-        the video model is never loaded ahead of need. (Post-S13 W37 removed the early bundle switch, which only I8's
-        per-scene official transformer used.)"""
-        with self._lock:
-            if self._closed:
-                return "closed"
-            klein, paused = self._prepare_klein, self._renders_paused
-            snap = self.snapshot()
-        if paused:
-            return "paused"
-        if snap.active is not None or self._gpu_lane.pending():
-            return "busy"
-        if klein is None:
-            return "none"
-        status = getattr(self.renderer, "status", None)
-        state = status().state if status is not None else None
-        serving = getattr(self.renderer, "serving", lambda: None)()
-        if serving is None or state == "starting":
-            return "no ready worker"
-        return None
+        return self._gpu.blockers()
 
     def _maybe_prepare(self) -> None:
-        if self._prepare_blockers() is not None:
-            return
-        with self._lock:
-            if self._prepare_queued or self._closed:
-                return
-            self._prepare_queued = True
-        self._gpu_lane.put(_PrepareGpu())
-
-    def _run_prepare(self) -> None:
-        """On the GPU lane: the klein preload, if nothing blocks it (else it waits for a trigger)."""
-        with self._lock:
-            self._prepare_queued = False
-        if self._prepare_blockers() is None:
-            with self._lock:
-                width, height, reason = self._prepare_klein  # type: ignore[misc]
-                self._prepare_klein = None
-            self._prepare_still(width, height, reason)
-
-    def _prepare_still(self, width: int, height: int, reason: str) -> None:
-        from i_am_the_director_now.imagegen.still import StillUnavailable
-
-        if self.stills is None:
-            return
-        model, _ = self.stills.model()
-        if model is None:
-            return
-        row: dict[str, Any] = {"kind": "klein", "reason": reason, "size": [width, height], "at": time.time()}
-        job_id = f"preload_{uuid.uuid4().hex[:12]}"
-        started = self._clock()
-        self._set_activity(GPU_LOADING_IMAGE)
-        try:
-            # W41: the load's work folder lives under keyframes\work, registered in flight: the collector never
-            # removes it mid-load (before, it sat under media\holds, where HoldStills.prune took it for a dead job).
-            made = self.stills.preload(width, height, self._keyframes.work_dir(job_id))
-            row.update(residency=made.residency, load_s=made.load_s, figures=made.figures, ms=self._elapsed(started))
-        except StillUnavailable as exc:
-            row.update(released=exc.code, detail=str(exc), figures=exc.figures)
-        except Exception as exc:  # noqa: BLE001 - the held direction loads it itself (or releases the hold)
-            row["error"] = clip_error(f"{type(exc).__name__}: {exc}")
-        finally:
-            self._keyframes.discard_work(job_id)
-            self._set_activity(None)
-        with self._lock:
-            self.prepared.append(row)
-        _startup_log.info("early image-model load (%s): %s", reason,
-                          row.get("error") or row.get("released") or row.get("residency"))  # fmt: skip
+        self._gpu.maybe_prepare()
 
     def _set_activity(self, activity: str | None) -> None:
-        with self._lock:
-            self._gpu_activity = activity
-        self._gpu_changed()
+        self._gpu.set_activity(activity)
 
-    def _gpu_indicator_now(self) -> str | None:
-        with self._lock:
-            return self._gpu_activity
-
-    def _gpu_changed(self) -> None:
-        """Tell the page when the indicator changes (``gpu.worker``: it re-reads the state)."""
-        indicator = self._gpu_indicator_now()
-        with self._lock:
-            if indicator == self._gpu_indicator or self._closed:
-                return
-            self._gpu_indicator = indicator
-        try:
-            self._deliver(GpuWorkerObserved(indicator or "ready", self._clock()))
-        except Exception as exc:  # noqa: BLE001 - display only
-            self._fault(f"gpu indicator: {type(exc).__name__}: {exc}"[:1000])
+    @property
+    def prepared(self) -> list[dict[str, Any]]:
+        """The early actions of this launch and their outcome (diagnostics)."""
+        return self._gpu.prepared
 
     def wait_prepared(self, timeout_s: float) -> None:
         """Block until no early GPU work is queued or running (tests, harnesses)."""
-        with self._changed:
-            ok = self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None),
-                                        timeout_s)  # fmt: skip
-        if not ok:
+        if not self._gpu.wait_prepared(timeout_s):
             raise TimeoutError(f"early GPU work still outstanding after {timeout_s:g}s: {self.gpu_view()}")
 
     def gpu_view(self) -> dict[str, Any]:
-        """What the page shows of the GPU lane's early work: ``indicator`` (loading_image_model | restarting | None)
-        and its words, the running worker's bundle, and the last early action."""
-        indicator = self._gpu_indicator_now()
-        with self._lock:
-            last = self.prepared[-1] if self.prepared else None
-            outstanding = {"klein": self._prepare_klein is not None}
-        return {"indicator": indicator, "label": GPU_LABELS.get(indicator) if indicator else None,
-                "serving": getattr(self.renderer, "serving", lambda: None)(),
-                "outstanding": outstanding, "last": last,
-                "recovery": self.recovery_view()}  # fmt: skip
+        return self._gpu.view()
 
-    # -- lifecycle ------------------------------------------------------------------
+    # -- the one rule: may this GPU work start now? -----------------------------------------------------------
 
-    # -- actor LoRA training: the training job's host -----------------------------------------------
+    @property
+    def _gpu_lane(self) -> _Lane:
+        assert self._gpu.lane is not None
+        return self._gpu.lane
+
+    @property
+    def _renders_paused(self) -> str | None:
+        return self._gpu.paused
+
+    @_renders_paused.setter
+    def _renders_paused(self, reason: str | None) -> None:
+        self._gpu.paused = reason
+
+    def gpu_refusal(self, work: GpuWork) -> str | None:
+        """May ``work`` start now? None: it may; else the plain reason (:meth:`GpuOwner.refusal`)."""
+        return self._gpu.refusal(work)
+
+    def _check_gpu(self, work: GpuWork) -> None:
+        refused = self._gpu.refusal(work)
+        if refused:
+            raise SubmissionRejected(refused)
 
     def _check_renders(self) -> None:
-        with self._lock:
-            paused = self._renders_paused
-        if paused:
-            raise SubmissionRejected(paused)
+        self._check_gpu(GpuWork.RENDER)
 
     @property
     def renders_paused(self) -> str | None:
-        """Why new renders are refused now (a LoRA trains), or None."""
-        with self._lock:
-            return self._renders_paused
+        """Why new renders are refused now (an exclusive job holds the GPU), or None."""
+        return self._gpu.paused
 
     def training_busy_reason(self) -> str | None:
-        """None when a GPU job - a LoRA training or a starting image - can start now, else why not
-        (user-facing). The jobs exclude each other: each needs the GPU the worker gives up."""
-        if self.training is not None and self.training.running:
-            return "an actor's LoRA is training; wait for it to finish"
-        if self.start_images is not None and self.start_images.running:
-            return "a starting image is being made; wait for it to finish"
-        return self._renders_busy_reason()
-
-    def _renders_busy_reason(self) -> str | None:
-        if self._closed:
-            return "the app is stopping"
-        snap = self.snapshot()
-        if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
-            return "a segment is being made; start this when it is published"
-        if snap.queued_revisions:  # directions wait (behind a failed one): they would render meanwhile
-            return "directions are waiting in the queue; start this when they are made, or clear the queue"
-        # W45 (F1): end pictures and video-model previews are GPU work too (in flight or waiting for the GPU lane), and
-        # so is anything else the lane holds besides early work (a klein preload, which a hand-off waits for).
-        busy = self._keyframe_busy()
-        if busy:
-            return busy
-        lane = [item for item in (self._gpu_lane.running, *self._gpu_lane.items())
-                if item is not None and not isinstance(item, _PrepareGpu)]  # fmt: skip
-        if lane:
-            return "the GPU is finishing other work; start this when it is done"
-        return None
+        """None when a GPU job that takes the whole GPU - a LoRA training or a starting image - can start now, else why
+        not (user-facing). The same rule answers both (:data:`EXCLUSIVE`): each needs the GPU the worker gives up."""
+        return self._gpu.refusal(GpuWork.TRAINING)
 
     def pause_renders(self, reason: str) -> None:
         """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` (nothing in flight; one GPU
         job at a time holds the pause)."""
-        with self._lock:
-            self._check_open()
-            if self._renders_paused:
-                raise SubmissionRejected(f"another GPU job holds the GPU: {self._renders_paused}")
-            busy = self._renders_busy_reason()
-            if busy:
-                raise SubmissionRejected(busy)
-            self._renders_paused = reason
+        self._check_open()
+        self._gpu.take(reason)
 
     def resume_renders(self) -> None:
-        with self._lock:
-            self._renders_paused = None
-        self._maybe_prepare()  # early work recorded while paused runs now (if nothing blocks it)
+        self._gpu.give_back()
 
     def stop_renderer(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
-        """Hand the GPU over (the Owner's rule): with renders paused, let early GPU work in flight (a klein preload)
-        end - none starts while paused - then release klein and stop the GPU worker (its VRAM and host RAM go to the
-        trainer or the image job); nothing starts it again until the next video job needs it (W18). Returns what was
-        released."""
-        with self._changed:
-            idle = self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None),
-                                          timeout_s)  # fmt: skip
-        resident = getattr(self.stills, "resident", False)
-        klein = bool(resident() if callable(resident) else resident)
-        self._release_stills("rendering is paused for a starting image or a training")
-        serving = getattr(self.renderer, "serving", lambda: None)()
-        status = getattr(self.renderer, "status", None)
-        stop = getattr(self.renderer, "stop", None)
-        if stop is not None:
-            stop()
-        state = status().state if status is not None else None
-        return {"early_work_idle": idle, "klein_released": klein, "worker_bundle": serving, "worker_state": state}
-
+        """Hand the GPU over to the exclusive job holding it (:meth:`GpuOwner.hand_over`); returns what was released."""
+        return self._gpu.hand_over(timeout_s)

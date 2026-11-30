@@ -13,6 +13,7 @@ import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.scene_model as scene_models
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection, picks_subset
+from i_am_the_director_now.domain.runtime_ports import or_cannot
 from i_am_the_director_now.domain.runtime_support import _log, _sha256_file, _startup_log, _with_verified_views
 from i_am_the_director_now.domain.types import ActorLorasObserved, GpuBundleRequested
 from i_am_the_director_now.inference import recipe
@@ -94,10 +95,14 @@ class ModelsMixin:
         fused = bindings.fused_lora_ids(images, loaded, actor_loras, person)
         return bindings.cast_bundle(cast_bundles, base or snap.gpu_bundle_id, fused)
 
+    def _actor_rows(self) -> Any:
+        """The cast's actor rows (``rows.actors``: a callable), or None: no cast, or a cast without rows."""
+        return None if self.cast is None or self.cast.rows is None else self.cast.rows.actors
+
     def _actor_loras_now(self) -> frozenset[tuple[str, str]]:
         """The cast's ``(actor_id, lora_id)`` pairs now (read from the cast, the last ones seen when
         it cannot be read; none without a cast)."""
-        rows = getattr(getattr(self.cast, "rows", None), "actors", None)
+        rows = self._actor_rows()
         if rows is None:
             return frozenset()
         try:
@@ -157,7 +162,7 @@ class ModelsMixin:
         if self.hold_bundles is not None:
             reason = "identity hold " + ("on" if enabled else "off")
             self._deliver(GpuBundleRequested(self._scene_target(), reason, self._clock()))
-            self._intend()  # early work waiting for a trigger (a klein preload) runs now if nothing blocks it
+            self._maybe_prepare()  # early work waiting for a trigger (a klein preload) runs now if nothing blocks it
         return self.identity_hold_view()
 
     def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> dict:
@@ -190,9 +195,9 @@ class ModelsMixin:
             target = self._scene_target() if self.hold_bundles is not None else selection.bundle_id
             self._deliver(GpuBundleRequested(target, "models re-selected (trained LoRA)", self._clock(),
                                              tuple(self.identity_loras), self._cast_bundles_now()))  # fmt: skip
-            select = getattr(self.renderer, "select", None)
-            if select is not None and (self.hold_bundles is not None or self.cast_bundles):
-                select(self._render_target(target))  # with the current scene's cast LoRAs
+            if self.hold_bundles is not None or self.cast_bundles:
+                bundle = self._render_target(target)  # with the current scene's cast LoRAs
+                or_cannot(lambda: self.renderer.select(bundle), None)
         return {"loaded": [lora.id for lora in self.identity_loras]}
 
     def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
@@ -202,7 +207,7 @@ class ModelsMixin:
         hold = selection.hold
         with self._lock:
             self.identity_loras = tuple(selection.identity_loras)
-            cast = None if hold is None else getattr(hold, "cast_bundles", None)
+            cast = None if hold is None else hold.cast_bundles
             if cast is not None or self.cast_bundles is not None:  # the new selection's per-cast bundles
                 fresh = {b: dict(m) for b, m in (cast or {}).items()}
                 self.cast_bundles = {**(self.cast_bundles or {}), **fresh} if keep else fresh
@@ -221,12 +226,10 @@ class ModelsMixin:
             from i_am_the_director_now.models import picks as model_picks
 
             variants[selection.bundle_id] = ((model_picks.PICKS_ENV, model_picks.to_env(selection.picks)),)
-        adopt = getattr(self.renderer, "adopt", None)
-        if adopt is not None:
-            if keep:
-                adopt(selection.bundle_id, {**(previous or {}), **variants}, keep=True)
-            else:
-                adopt(selection.bundle_id, None if hold is None else hold.variants)
+        if keep:
+            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, {**(previous or {}), **variants}, keep=True), None)
+        else:
+            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, None if hold is None else hold.variants), None)
 
     def _apply_model_picks(self) -> bool:
         """At a scene start, the video-model picks made since the last selection are adopted: the GPU
@@ -296,7 +299,7 @@ class ModelsMixin:
         trained LoRA was deleted): the models are selected again even with the same picks, so the deleted LoRA is no
         longer loaded or offered. Returns whether it applied."""
         ctx = self.models_context
-        rows = getattr(getattr(self.cast, "rows", None), "actors", None)
+        rows = self._actor_rows()
         if ctx is None or rows is None:
             return False
         from i_am_the_director_now.models import picks as model_picks
@@ -381,8 +384,7 @@ class ModelsMixin:
         ctx = self.models_context
         if ctx is None:
             return None
-        serving = getattr(self.renderer, "serving", None)
-        loaded = serving() if serving is not None else None
+        loaded = or_cannot(self.renderer.serving, None)
         with self._lock:
             scene = self.snapshot().gpu_bundle_id
             hold_bundles = None if self.hold_bundles is None else dict(self.hold_bundles)
@@ -394,8 +396,8 @@ class ModelsMixin:
         else:
             planned_id = self._scene_bundle_with(hold_bundles, self._plain_bundle)
         # The planned files with the LoRAs given to no actor fused (every render carries them).
-        mapping = (getattr(planned_selection.hold, "cast_bundles", None) if planned_selection is not None
-                   else self.cast_bundles) or {}  # fmt: skip
+        mapping = ((None if planned_selection.hold is None else planned_selection.hold.cast_bundles)
+                   if planned_selection is not None else self.cast_bundles) or {}  # fmt: skip
         loaded_ids = [lora.id for lora in (planned_selection.identity_loras if planned_selection is not None
                                            else self.identity_loras)]  # fmt: skip
         person = [lora.id for lora in (planned_selection.identity_loras if planned_selection is not None
@@ -404,7 +406,7 @@ class ModelsMixin:
         planned_id = mapping.get(planned_id, {}).get(unbound, planned_id) if unbound else planned_id
         planned = ctx.bundles.get(planned_id) or ctx.bundles.get(ctx.plain)
         bound = {}
-        rows = getattr(getattr(self.cast, "rows", None), "actors", None)
+        rows = self._actor_rows()
         if rows is not None:
             try:
                 bound = {a["lora_id"]: a["name"] for a in rows() if a["lora_id"]}
@@ -438,8 +440,7 @@ class ModelsMixin:
         from i_am_the_director_now.imagegen import detect
 
         found = detect.installed(ctx.settings)
-        stills = getattr(self, "stills", None)
-        klein = next((m for m in found.models if m.family == "flux2-klein"), None) if stills is not None else None
+        klein = next((m for m in found.models if m.family == "flux2-klein"), None) if self.stills is not None else None
         groups.append(miu.image_group(ctx, found, miu.picks_module.subset(picks, miu.is_image_key), klein))
         groups.append(miu.helper_group(ctx))
         from i_am_the_director_now.models.overrides import unknown_entries

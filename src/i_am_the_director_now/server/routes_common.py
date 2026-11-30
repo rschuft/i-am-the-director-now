@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import JSONResponse
 
@@ -13,6 +13,9 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.server.idempotency import Idempotency
 from i_am_the_director_now.server.media_library import MediaLibrary
 from i_am_the_director_now.settings import Settings
+
+if TYPE_CHECKING:
+    from i_am_the_director_now.domain.runtime_core import SceneRuntime
 
 
 NO_STORE = {"Cache-Control": "no-store"}
@@ -80,8 +83,6 @@ def direction_gates(rt: Any, download: bool | None, direct: bool = False) -> lis
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
     from i_am_the_director_now.models import downloads as dl
 
-    if not hasattr(rt, "length_gate"):
-        return []
     gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False)]
     if download is False:
         ops = declined_ops(rt.needed_offer(gates))
@@ -115,6 +116,6 @@ class RouteContext:
     preferences: dict[str, int]
     supported: list[dict[str, int]]
     holder: dict[str, Any]
-    runtime: Callable[[], Any]
+    runtime: Callable[[], SceneRuntime]  # W46a: every route calls the runtime's declared methods directly
     library: Callable[[], MediaLibrary]
     incoming: Callable[[Any], Path]

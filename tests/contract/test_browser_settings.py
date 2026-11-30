@@ -30,6 +30,7 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, RenderReq
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
+from i_am_the_director_now.domain.runtime_ports import RendererCannot
 
 _spec = importlib.util.spec_from_file_location("browser_player", Path(__file__).with_name("test_browser_player.py"))
 player = importlib.util.module_from_spec(_spec)
@@ -63,7 +64,7 @@ class GatedDirector(player.FakeDirector):
         return super().resolve_opening(image, seed_prompt, prompt_sha)
 
 
-class FakeWorkerRenderer:
+class FakeWorkerRenderer(RendererCannot):
     """Renders through the real GPU worker process (fake pipeline), then supplies a playable clip.
 
     ``holds[(mode, phase, step)] = (reached, release)`` pauses the relay of that progress message to

@@ -8,7 +8,7 @@ This file is the **structural map and the index of rules**. It says where things
 * [`docs/architecture.html`](docs/architecture.html) stays the canonical text of requirements and contracts. This
   file states no requirement of its own. Where the two disagree, `docs/architecture.html` governs and this file is the
   one to repair.
-* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (22 records, linked below).
+* [`docs/adr/`](docs/adr/README.md) records each settled decision once, with its reasons (23 records, linked below).
 * `docs/work-packages.json` and `docs/build-provenance.md` are the history of how it was built and measured.
 
 Keeping them from drifting: this file replaces the layout tree in `docs/architecture.html` ("Repository layout and
@@ -50,9 +50,16 @@ Children start windowless in a kill-on-close job object with bounded output (`ch
 app ([ADR 0005](docs/adr/0005-inference-in-child-processes.md)).
 
 Threads in the app process: the event loop; worker threads for routes and for each open event stream; two lane
-threads, `scene-director` and `scene-gpu` (`domain/runtime_support.py` `_Lane`), one effect at a time each; the media
+threads, `scene-director` and `scene-gpu` (`domain/runtime_support.py` `_Lane`), one item at a time each; the media
 timer `scene-gc` (every 60 s, `GC_INTERVAL_S`); one reader per child; job threads for training, starting images,
-downloads and exports.
+downloads and exports; a thread per preview's director call (`keyframe-preview`) and per storyboard end picture
+(`storyboard-picture`), each of which then waits for its turn on the GPU lane.
+
+The GPU lane belongs to the **one owner of GPU work** (`domain/runtime_gpu.py` `GpuOwner`,
+[ADR 0023](docs/adr/0023-one-owner-of-gpu-work.md)): it holds the lane, the hold a starting image or a training takes
+on the whole GPU, the end pictures and previews in flight or on their way, early work (klein loaded ahead of a keyframe
+edit), the restart after a worker crash and the room check at each hand-over to video work, and answers one question
+for every kind of GPU work (`GpuWork`): may it start now, and if not, why (`GpuOwner.refusal`).
 
 Locks, in the order they may be taken: the storyboard lock (`_boards`), then the runtime lock (one `RLock` with its
 condition, `domain/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
@@ -67,7 +74,7 @@ outside the runtime lock.
 |---|---|---|
 | `domain/` pure core: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings` | The scene's state machine: events in, effects and records out. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only (tested: `tests/unit/test_scene_runtime.py::test_coordinator_is_pure`) |
 | `domain/` pure by their imports, not covered by that test: `storyboard`, `takes`, `scene_model`, `end_hold` | Pure rules beside the core | stdlib and `domain.types` |
-| `domain/` application layer: `runtime*`, `models_in_use`, `storage`, `tone_hold` | `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media, hosts GPU hand-offs; `runtime_startup` composes the launch | every package; never torch (tested: `::test_domain_never_imports_torch`) |
+| `domain/` application layer: `runtime*`, `models_in_use`, `storage`, `tone_hold` | `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `::test_domain_never_imports_torch`) |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
 | `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4, the reference adapter (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
 | `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
@@ -210,6 +217,8 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | The director runs on the CPU; the GPU is for video; the image model shares it only when the room check passes | `steering/llama_server.py`, `imagegen/still.py`, `domain/runtime_gpu.py` | Arch "CPU isolation, model context, and performance", "Resident inference services and GPU memory custody"; [0004](docs/adr/0004-cpu-only-director-gpu-reserved-for-video.md) |
 | The app process never imports torch; requests carry paths, never bytes | the tests named in ADR 0005; `inference/protocol.py` | Arch "Worker protocol (newline-delimited JSON, one persistent child)"; [0005](docs/adr/0005-inference-in-child-processes.md) |
 | One coordinator, pure, handled under one lock, in arrival order; one GPU transaction and one director call at a time | `domain/coordinator.py`, `domain/runtime_core.py` | Arch "Render transactions and concurrency"; [0006](docs/adr/0006-pure-single-writer-scene-coordinator.md) |
+| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU; those need the GPU free of everything else | `domain/runtime_gpu.py` `GpuOwner.refusal` | Arch "Declared ports and one owner of GPU work (W46a)"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
+| Every collaborator the runtime calls is a declared port, called directly; an optional capability answers "cannot" explicitly (`Unsupported`, or a declared flag); nothing probes a collaborator or the runtime with `getattr` | `domain/runtime_ports.py`; `tests/unit/test_ports.py` | Arch "Declared ports and one owner of GPU work (W46a)" |
 | Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
 | Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
 | A request is never recorded as an observation | `steering/scene_context.py`, `persistence/store.py` | Arch "Grounded scene record and memory budget"; [0009](docs/adr/0009-requested-and-observed-stay-apart.md) |
@@ -235,7 +244,11 @@ transport"), and words on the page ("Plain words, the director’s slot and Mode
 
 Working rules for a change:
 
-* A new kind of GPU work must be excluded against renders, image jobs and trainings, and must hold the media it reads.
+* A new kind of GPU work is a new `GpuWork` kind under the GPU owner's one rule (it registers with the owner while it
+  is in flight or on its way, and asks `refusal` at its submission and when it reaches the lane), and holds the media
+  it reads.
+* A new collaborator, or a new member the runtime calls on one, is declared in its port (`domain/runtime_ports.py`);
+  a fake answers what it cannot do explicitly (the port's `...Cannot` base), never by leaving the member out.
 * A new revision field is a nullable column; a missing value means the behaviour before it existed.
 * A request the worker accepts must be byte for byte the earlier request when the new option is off.
 * What the page checks before sending comes from the code that enforces it (`GET /api/page-rules`).
@@ -264,10 +277,16 @@ intended design.
 * **F1.** Closed by W45: keyframe edits, storyboard end pictures and previews count as GPU work for the other GPU jobs
   (in flight, waiting on the GPU lane, or on their way to it), are refused with the current reason while another job
   holds the GPU and do not start if one took it while they waited, and hold the media they read (a delete or Delete
-  history waits) (`domain/runtime_keyframes.py` `_keyframe_busy`, `_check_keyframe_gpu`, `_hold_keyframe`).
-* **F2.** `SceneRuntime` is one class across thirteen modules that also hosts training, image jobs and downloads; it
-  reaches its collaborators through `getattr` probes wider than the Protocols in `domain/runtime_ports.py`, and the
-  application layer lives in `domain/` beside the pure core.
+  history waits) (`domain/runtime_keyframes.py` `_hold_keyframe`; since W46a the GPU owner's one rule,
+  `domain/runtime_gpu.py` `GpuOwner.refusal` and `GpuOwner.claimed`).
+* **F2.** `SceneRuntime` is one class across thirteen modules that also hosts training, image jobs and downloads, and
+  the application layer lives in `domain/` beside the pure core (open: W46b moves it). Closed by W46a: (a) every
+  collaborator is a declared port listing every member the runtime and the server call, called directly; optional
+  capabilities answer "cannot" explicitly; the `getattr` probes are gone (domain: 87 on collaborators or the runtime
+  itself before, 0 after; server: 88 on the runtime before, 0 after); the collaborators built around the runtime are
+  wired in one typed step; `tests/unit/test_ports.py` fails when a real implementation, a fake or the runtime misses
+  a member. (c) one owner of GPU work (`domain/runtime_gpu.py` `GpuOwner`, ADR 0023) answers "may this start" for
+  every kind of GPU work; W45's F1 checks are that one rule.
 * **F3.** Closed by W45: a failed store write after a coordinator step is a storage fault: new work and scene changes
   are refused with a plain reason, shown in `GET /api/state` (`storage_fault`) and on the page; playback and Stop go
   on, and the next start's recovery converges (`domain/runtime_core.py` `_storage_failed`).
