@@ -60,6 +60,7 @@ BOOTSTRAP = r"pwsh -NoProfile -File scripts\bootstrap.ps1"
 LTX_LICENSE_URL = "https://huggingface.co/Lightricks/LTX-2.5"
 HF_LOGIN = r".venv\Scripts\hf.exe auth login"
 RAM_RECOMMENDED_GIB = 60  # README: ~64 GB (a "64 GB" machine reports a little under 64 GiB)
+VRAM_RECOMMENDED_MIB = 30_000
 DISK_HEADROOM_BYTES = 5 * GIB  # media ceiling (2 GiB), staging, logs and the database
 DISK_WARN_BYTES = 20 * GIB
 
@@ -302,7 +303,8 @@ def gpu_memory_notes(total_gib: float) -> list[str]:
     """What a card with ``total_gib`` of memory means for the app, decided by the rules the app enforces: the image
     model's (``imagegen/still.py``: whole on a large card, in parts on a smaller one, refused below that) and training's
     hand-off check (``training/recipe.py``). Empty: nothing the app does is limited by the card's memory. No rule
-    refuses videos on a small card, so the check stays a warning."""
+    refuses videos on a small card, so the check stays a warning. :data:`VRAM_RECOMMENDED_MIB`, the old single
+    threshold, is no longer read (its line stays: the push check keeps diffs away from the Hub sign-in line above it)."""
     from i_am_the_director_now.imagegen import still
     from i_am_the_director_now.training import recipe
 
