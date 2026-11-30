@@ -27,7 +27,7 @@ packages require, or what a measurement showed; where nothing was measured it sa
 | GPU | An NVIDIA card with CUDA. The app's PyTorch build (2.13.0 with CUDA 13.2) carries code for compute capability 7.5 to 12.0 (Turing, RTX 20 series, and newer); CUDA 13 no longer supports older cards. Only the RTX 5090 (12.0) is verified; other generations are *untested* |
 | GPU driver | An NVIDIA driver of the R580 branch or newer: the minimum NVIDIA lists for CUDA 13.x applications (CUDA 13.2 release notes, "minor version compatibility"). No CUDA toolkit is needed: the CUDA runtime comes with PyTorch |
 | Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 12 GiB; the image model works with 12 GiB, more slowly |
-| RAM | About 64 GB (the video worker keeps about 27 GiB of model weights in RAM; the doctor warns below 60 GiB) |
+| RAM | 64 GB recommended (measured on 61.6 GiB). The video model keeps 26.6 GiB of weights locked in RAM once loaded and takes up to 31.7 GiB while it works (23.5 GiB with the optional 4-bit model file); the director 3.6 GiB. At its peak the app used 33.8 GiB beside Windows, so the doctor warns below 52 GiB. The app loads the video model only when that much is available at the moment (38.5 GiB with the 6 GiB it keeps free; 30.3 GiB with the 4-bit file) and otherwise says so: on a 32 GB PC the default video model does not load. Windows also counts the models' video memory against RAM plus the page file (the commit limit): the app commits up to 60.3 GiB at its peak, so the doctor warns when RAM plus the page file is below 82.9 GiB and Windows does not manage the page file's size |
 | Disk | About 80 GB for the default download: the models 75.7 GB (the director 4.2 GB, LTX-2.5 71.1 GB, the segment-length model, BiRefNet 0.4 GB, the face detector) and `.venv` 3.6 GB. The optional models add up to 76.8 GB more (the image model 16 GB with its outpaint LoRA, the LoRA training transformer 42 GB, the NVFP4 transformer 18.7 GB). Scenes are kept under 2 GiB. The doctor and *Settings* → *Storage* show the real numbers |
 | PowerShell | PowerShell 7 (`pwsh`); the scripts require it |
 | Git | On `PATH` (setup checks out the pinned LTX-2 source) |
@@ -71,7 +71,7 @@ is missing, or Node.js when the page is not built yet, verifies every download a
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
 the GPU (an NVIDIA driver, the card's name and memory; on a smaller card it warns with what the app does there: the
 image model loading in parts, or refusing to change pictures, and training that cannot run), the RAM (it warns below
-60 GiB), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
+52 GiB), RAM plus the page file (it warns below 82.9 GiB unless Windows manages the page file), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
 driver's version or the card's generation: check those yourself against the table above (`nvidia-smi` shows the driver
 version).
 
@@ -416,6 +416,9 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `WARN  models.duration-head`, `models.face-detector`, `models.image` | Nothing to do: the app downloads each, after asking, the first time something needs it (or fetch it now with the command shown) |
 | The first segment takes longer than the next ones; its progress says *loading the video model…* | Expected: the video model loads when the first segment needs it (and after a model switch), not at launch, so *Fit* and *Generate* get the GPU first. The segments after it reuse the loaded model |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |
+| *The computer has N GB of memory available; loading the video model needs N GB* | Close other programs and try again; the 4-bit model file (*Settings* > *Models* > *Video*) needs less, and the text names it when it would load now |
+| *Windows can give the app N GB more memory (RAM plus page file)* | Close other programs, or let Windows manage the page file size (*Advanced system settings* > *Performance* > *Virtual memory*) |
+| `WARN  commit` | RAM plus the page file is below what the app can commit at its peak: let Windows manage the page file size, or set it to the size the doctor names |
 | `FAIL  database: The scene database ... is from an earlier build of the app` | The database was made before this build's schema: stop the app and move `state.sqlite3` out of `.local\data` (or delete it); the next start makes a new, empty one. The app never removes it for you |
 | `FAIL  database: schema version N is newer` | You went back to an older version after the new one had started: update again (`scripts\update.ps1`). No backup is kept once an update started cleanly; the doctor names one only when a failed start kept it |
 | Bootstrap fails with `Filename too long` | Enable Windows long paths, or clone into a shorter folder such as `C:\src` |
@@ -429,7 +432,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - A join is continuous but not always invisible: fine detail can change slightly across it.
 - A segment's length is predicted from its action; slow or travelling actions can be cut short.
 - Redoing an earlier segment can show a small step where the kept last second begins.
-- Each new prompt re-reads the text encoder (about 23 GiB) from disk: 12-15 s of each render.
+- Each new prompt re-reads the text encoder (22.2 GiB) from disk or the file cache: 14.7-17.4 s of each render.
 - The small director can misdescribe what it sees or miss part of a direction; its scene description carries
   on until a direction changes it.
 - Asking someone to leave does not always take them out: in the two GPU checks of "one of them leaves" the
