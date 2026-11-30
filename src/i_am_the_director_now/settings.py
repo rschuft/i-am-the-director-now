@@ -161,7 +161,7 @@ class Settings:
     def trained_models_root(self) -> Path:
         """The models root the trained LoRAs are written to and read from: ``.local\\models``, or with
         ``IATDN_STATE_ROOT`` (the test seam) ``<state root>\\models``, so a test run never adds a LoRA to the user's
-        models (and never reads his trained LoRAs)."""
+        models (and never reads their trained LoRAs)."""
         return self.state_root / "models" if self.state_root is not None else self.models_overrides_dir.parent
 
     @property

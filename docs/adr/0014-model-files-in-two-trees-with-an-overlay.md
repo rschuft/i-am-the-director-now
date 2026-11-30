@@ -13,7 +13,7 @@ file go, which one is used when several fit, and when does a change take effect?
 
 ## Decision Drivers
 
-* The owner's words: what the system loads does not go in the overrides folder; "Overrides should act like an
+* The project owner's words: what the system loads does not go in the overrides folder; "Overrides should act like an
   overlay/replacement when available"; everything for a model is contained in its folder.
 * A file that disappears or fails must fall back, never silently.
 * A running scene must not change its model.

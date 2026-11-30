@@ -252,7 +252,7 @@ def default_fit_mode(green: bool) -> str:
 
 
 def effective_fit_mode(stored: Any, green: bool) -> str:
-    """The Fit mode in use: the user's stored choice (the preference :data:`FIT_MODE_PREFERENCE_KEY`, his last choice)
+    """The Fit mode in use: the user's stored choice (the preference :data:`FIT_MODE_PREFERENCE_KEY`, their last choice)
     when it is one of :data:`FIT_MODES`, else :func:`default_fit_mode` (nothing stored is migrated)."""
     return stored if stored in FIT_MODES else default_fit_mode(green)
 

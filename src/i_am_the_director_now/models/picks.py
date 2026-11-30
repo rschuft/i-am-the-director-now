@@ -109,7 +109,7 @@ def lora_switch_key(base: str, name: str) -> str:
 # default) applies, so a switch set before W39 is kept. Neither a model folder, a file name nor a LoRA name can hold
 # ":" on Windows, so the key splits unambiguously.
 FILE_SWITCH_PREFIX = "lora-with:"
-# W43 (the user could not switch a LoRA off: a W39 key with his real file names was longer than the request allowed):
+# W43 (the user could not switch a LoRA off: a W39 key with their real file names was longer than the request allowed):
 # a choice is one candidate's name and every part of a key is one, and each is a Windows file or folder name: at most
 # 255 characters (NTFS counts UTF-16 units, so the Python text of a valid name is never longer). The longest key is a
 # per-file LoRA switch: its prefix and three names (video model folder, transformer file, LoRA) joined by ":"; every

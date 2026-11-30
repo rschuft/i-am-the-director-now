@@ -35,7 +35,7 @@ committed head and context are restored, and staging and leases are reconciled.
 Amended by W28b (2026-11-28): a backup is the safety net of the start that wrote it and is deleted once the migrated
 database passed that start's checks.
 
-Amended by W48a (2026-11-30, the Owner: "I am the sole user currently and the app is stopped. You don't need to migrate
+Amended by W48a (2026-11-30, the project owner: "I am the sole user currently and the app is stopped. You don't need to migrate
 or support prior states if we want to clean up."): the chain of 26 migrations is replaced by one baseline schema,
 schema 27, holding exactly the columns the current code reads and writes. Its number continues the old chain, so no
 earlier build's database carries it and an earlier build refuses a baseline database as newer. A database from an

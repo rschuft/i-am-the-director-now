@@ -13,7 +13,7 @@
 // chosen (the new scene's references and actors, and both add rows), so a subject can start with it on.
 // The Owner (2026-11-27): "unchecking a cast resource might be enough to remove the user, likewise the inverse": an
 // actor the user adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
-// he removes "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with his next direction.
+// they remove "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with their next direction.
 // The add row shows the picture chosen (its thumbnail and file name, with Choose another and Cancel) before Add.
 
 import { useEffect, useRef, useState } from "react";

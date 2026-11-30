@@ -198,8 +198,8 @@ LTX_DEV_TRANSFORMER = BundleSpec(
 )  # fmt: skip
 TRAINING_SPECS = (LTX_DEV_TRANSFORMER,)
 
-# S14 (the Owner, 2026-11-28: "supporting nvfp4 seems wise if we want efficient memory usage to be an option"; he
-# approved downloading it through the app): the official distilled transformer in NVFP4, 18.7 GB, from the LTX bundle's
+# S14 (the project owner, 2026-11-28: "supporting nvfp4 seems wise if we want efficient memory usage to be an option";
+# they approved downloading it through the app): the official distilled transformer in NVFP4, 18.7 GB, from the LTX bundle's
 # own revision. Optional and fetched only when the user asks for it in Settings > Models; it lands in the system
 # model's transformer folder beside the BF16 file, so the transformer's picker offers it. Never the default: the BF16
 # file stays first among the system files, and nothing downloads it on its own. Kept 4-bit in memory and dequantized

@@ -5,8 +5,8 @@ decision-makers: the project owner
 ---
 
 Deprecated by W49 (2026-11-29): the start-up deletion of the retired downloads was removed (`models/retired.py`, its
-callers, its note in Settings > Storage, and the retired reference sheets' removal at start), the Owner: "Remove
-both. Let's keep the usage of this app straight forward." The Owner is the only user and his machine's leftovers are
+callers, its note in Settings > Storage, and the retired reference sheets' removal at start), the project owner: "Remove
+both. Let's keep the usage of this app straight forward." The project owner was the only user, and that machine's leftovers are
 deleted directly; any retirement path for other installs is release-hardening work. The record stays as written.
 
 # Files of a retired download are removed by exact path and size, never by listing
@@ -19,7 +19,7 @@ the user's files?
 
 ## Decision Drivers
 
-* The owner asked for the removed features' downloads to go.
+* The project owner asked for the removed features' downloads to go.
 * The models folder holds the user's own files, which the app must never measure, offer or delete.
 * A removal must be explainable file by file.
 

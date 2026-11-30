@@ -127,7 +127,7 @@ model's row. An image model that makes both the starting images and the keyframe
 rules for choosing and the old-layout / not-used lists are collapsed under **How models are chosen** (a short line
 above says when there is something in them).
 
-**The Video tab** (W39, 2026-11-29; the Owner: "It was confusing to pick the version of the video model that I wanted
+**The Video tab** (the project owner: "It was confusing to pick the version of the video model that I wanted
 and to turn off the two LoRA that fight with it."). Top to bottom: one line saying when changes apply (model files and
 LoRA switches from the next scene, strengths from the next segment); **Video model** (with a picker only when there are
 two or more video model folders); one **Model file** dropdown, the transformer: every usable file of the slot, each as

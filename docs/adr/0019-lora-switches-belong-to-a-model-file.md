@@ -9,7 +9,7 @@ decision-makers: the project owner
 ## Context and Problem Statement
 
 A user keeps several transformer files and several LoRAs. A LoRA that helps one transformer fights another. The
-owner reported that it was confusing to pick the model version he wanted and to turn off the two LoRAs that fight
+project owner reported that it was confusing to pick the model version they wanted and to turn off the two LoRAs that fight
 with it. What does a LoRA switch apply to?
 
 ## Decision Drivers
@@ -31,7 +31,7 @@ that file. A switch is stored as `lora-with:<video model>:<transformer file>:<Lo
 switches of the transformer file it uses in place of the LoRA's global value, and the same picks are handed to the
 GPU worker. The official file is offered beside the user's files.
 
-Amended by W49 (2026-11-29, the Owner: "Remove both. Let's keep the usage of this app straight forward."): identity
+Amended by W49 (2026-11-29, the project owner: "Remove both. Let's keep the usage of this app straight forward."): identity
 hold and the MSR reference adapter were removed, and with them the clause "the reference adapter has no switch:
 identity hold is its control, a stored value for it is ignored and the API refuses a new one" and the picks among the
 reference adapters (`lora:<kind>`). An MSR file left in a LoRA folder is refused as a LoRA with non-LoRA tensors, so

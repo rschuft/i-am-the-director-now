@@ -96,7 +96,7 @@ def lora_pick_key(family: str, role: str) -> str:
 
 
 # The Owner's decisions of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on
-# or off as needed"; his LoRA of no known role "can go on every request unless performing outpaint"; "Maybe Fit
+# or off as needed"; a user's LoRA of no known role "can go on every request unless performing outpaint"; "Maybe Fit
 # defaults to loras off but allows the user to toggle it on". An image LoRA is switched per use (USES), each switch a
 # preference ``lora-use:<model>:<name>:<use>`` (:func:`use_key`); with none stored, the LoRA's old single switch
 # ``lora-on:<model>:<name>`` (U5/L6) stands for every use but Fit (NOT_CARRIED, Fit starts with its
@@ -291,7 +291,7 @@ class ImageModels:
     def switched(picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> tuple[bool | None, str | None]:
         """The user's switch of ``lora`` for ``use`` and where it comes from: ``(on, "set")`` from its
         ``lora-use:`` key, ``(on, "carried")`` from the old single ``lora-on:`` key (read for every use that has no
-        ``lora-use:`` key, except :data:`NOT_CARRIED`: Fit), ``(None, None)`` when he never switched it."""
+        ``lora-use:`` key, except :data:`NOT_CARRIED`: Fit), ``(None, None)`` when the user never switched it."""
         picks = picks or {}
         value = picks.get(use_key(lora, use))
         if value in ("on", "off"):

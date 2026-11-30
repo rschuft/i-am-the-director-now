@@ -1,7 +1,7 @@
 """Video and language models contained in their folders (stdlib only, header reads only, no hashing).
 
-The Owner's decisions of 2026-11-25: what the system installed lives in ``.local\\models\\downloaded\\``, what he loads by
-hand in ``.local\\models\\overrides\\``, the same shape; "Overrides should act like an overlay/replacement when
+The project owner's decisions of 2026-11-25: what the system installed lives in ``.local\\models\\downloaded\\``, what the
+user loads by hand in ``.local\\models\\overrides\\``, the same shape; "Overrides should act like an overlay/replacement when
 available"; "Everything for a model is contained in its folder"; video "should be handled the same way so we could offer
 more than one contained video model"; the director is a role, not a model name. The layout: :mod:`.layout`.
 

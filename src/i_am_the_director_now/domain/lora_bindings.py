@@ -119,7 +119,7 @@ def direct_record(slots: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 # --- which identity LoRAs a render fuses ----------------------------------------------------------
 #
-# The Owner's decision R1 ("a LoRA enters a scene only with its cast actor") and his agreement that "the video model and
+# The project owner's decision R1 ("a LoRA enters a scene only with its cast actor") and the agreement that "the video model and
 # lora being segment based": a LoRA given to a cast actor is fused only into the renders whose revision's reference set
 # holds that actor (an actor's slot whose LoRA this launch loaded). L1b (the coordinator's fix-forward of L1): a loaded
 # LoRA given to NO actor is fused into every render, as before L1 (its Settings switch decides whether it loads at all);

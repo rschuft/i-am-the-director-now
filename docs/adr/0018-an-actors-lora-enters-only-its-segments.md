@@ -13,7 +13,7 @@ segments. Which LoRAs does a render use?
 
 ## Decision Drivers
 
-* The owner's decision: "a LoRA enters a scene only with its cast actor", and his agreement that the video model and
+* The project owner's decision: "a LoRA enters a scene only with its cast actor", and the agreement that the video model and
   LoRA are segment based.
 * A LoRA for someone who is not in the shot changes the picture for no reason.
 * A render, its validation and its publication must use one model bundle.

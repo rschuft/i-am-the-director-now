@@ -1,6 +1,6 @@
 """Which GPU bundle a scene renders on, recorded when it starts.
 
-Every scene renders on the user's default bundle (his transformer and text encoder overrides, as the launch selected
+Every scene renders on the user's default bundle (their transformer and text encoder overrides, as the launch selected
 them). The choice is made once, when the scene starts (its epoch boundary), and never
 changes inside the scene: its directions, redos and take switches all render on the scene's bundle.
 

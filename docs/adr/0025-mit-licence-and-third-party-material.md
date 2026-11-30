@@ -10,25 +10,25 @@ decision-makers: the project owner
 
 Before a public release the repository had no licence, its two test photographs showed real people (CC0 photos, which
 do not cover likeness), two test files transcribed Apache-2.0 code without attribution, two modules described
-themselves as "ComfyUI's own reader" while citing GPL-3.0 code, and tracked files named the owner's privately
+themselves as "ComfyUI's own reader" while citing GPL-3.0 code, and tracked files named the project owner's privately
 installed model files. Under which licence is the app published, and what may the repository contain of other
 people's code, models, pictures and file names?
 
 ## Decision Drivers
 
-* The owner's choice of licence (2026-11-29: MIT).
-* The owner's working rule: GPL projects give ideas only, never code.
+* The project owner's choice of licence (2026-11-29: MIT).
+* The project owner's working rule: GPL projects give ideas only, never code.
 * The models the app downloads are not the app's to license: LTX-2.5 (LTX-2.x Community License Agreement, gated),
   Gemma (Apache-2.0), FLUX.2 [klein] 4B (Apache-2.0) and the others listed in `THIRD_PARTY.md`.
-* No picture of a real person in the repository (the owner, 2026-11-29: replace the test photos with generated or
+* No picture of a real person in the repository (the project owner, 2026-11-29: replace the test photos with generated or
   anonymized ones; the history may keep the old ones).
-* Names of the owner's own override files stay off the repository (the owner, 2026-11-29); names of the models the app
+* Names of the project owner's own override files stay off the repository (the project owner, 2026-11-29); names of the models the app
   chooses and downloads may appear.
 
 ## Considered Options
 
 * MIT for the app's code, with every third-party item named and attributed where it is used (chosen).
-* No licence (all rights reserved): the owner chose otherwise.
+* No licence (all rights reserved): the project owner chose otherwise.
 
 ## Decision Outcome
 
@@ -46,20 +46,20 @@ written into the wheel by uv_build) and `web/package.json`. Third-party material
   comfy-kitchen transcriptions in two tests, Apache-2.0).
 * **Test pictures** show fictional people generated locally by the app's own image model; their model, prompt and seed
   are in `tests/fixtures/images/PROVENANCE.md`.
-* **The owner's own files** are named in no tracked file; tests and docs use made-up names, and the GPU smokes take the
+* **The project owner's own files** are named in no tracked file; tests and docs use made-up names, and the GPU smokes take the
   names at run time (`tests/windows_gpu/smoke_picks.py`).
 
 ### Consequences
 
 * Good: the code can be reused under MIT, and every item that is not the app's says whose it is and under which terms.
-* Good: a reader of the repository sees no real person and no file name from the owner's PC.
-* Bad: the older history still holds the earlier photos and names (the owner accepted that); only new commits follow
+* Good: a reader of the repository sees no real person and no file name from the project owner's PC.
+* Bad: the older history still holds the earlier photos and names (the project owner accepted that); only new commits follow
   these rules.
 
 ### Confirmation
 
 `tests/unit/test_steering_boundary.py::test_fixture_hashes_match_provenance` checks the fixture pictures against
-`PROVENANCE.md`. Before a push, the outgoing-diff sweep and a case-insensitive `git grep` for the owner's file names
+`PROVENANCE.md`. Before a push, the outgoing-diff sweep and a case-insensitive `git grep` for the project owner's file names
 (W48b: empty) are run; the names are not written here.
 
 ## More Information

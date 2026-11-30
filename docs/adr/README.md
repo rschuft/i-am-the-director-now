@@ -50,7 +50,7 @@ gets `status: deprecated` with a line naming the change and its reason (0020, W4
 
 ## Adding a record
 
-1. Only for a decision that is already settled (by the owner, or in `docs/architecture.html`); a record never
+1. Only for a decision that is already settled (by the project owner, or in `docs/architecture.html`); a record never
    decides anything itself.
 2. Copy the shape of an existing record into `NNNN-short-title.md` with the next free number.
 3. Cite paths relative to the repository (code under `src/i_am_the_director_now/` may drop that prefix), symbols by

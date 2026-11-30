@@ -13,7 +13,7 @@ memory, but upstream's NVFP4 kernels require a Linux-only compiled extension. Sh
 
 ## Decision Drivers
 
-* The owner: "We don't want to convert anything, but supporting nvfp4 seems wise if we want efficient memory usage to
+* The project owner: "We don't want to convert anything, but supporting nvfp4 seems wise if we want efficient memory usage to
   be an option"; "I'm ok with sacrificing speed for smaller memory footprint."
 * The working FP8 path must not change or depend on this.
 * No compiled extension and no new dependency.

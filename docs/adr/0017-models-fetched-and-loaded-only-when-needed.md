@@ -13,8 +13,8 @@ model that is not needed yet takes memory another model may need first. When are
 
 ## Decision Drivers
 
-* The owner: "We don't need it in the setup instructions ... if the app just supports the condition."
-* The owner: "The warmups aren't efficient": the first step is often Fit or Generate, which needs the image model.
+* The project owner: "We don't need it in the setup instructions ... if the app just supports the condition."
+* The project owner: "The warmups aren't efficient": the first step is often Fit or Generate, which needs the image model.
 * A download must be asked for, verified, and must not leave a half-installed model.
 
 ## Considered Options

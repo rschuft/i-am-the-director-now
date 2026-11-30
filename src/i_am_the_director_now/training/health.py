@@ -1,6 +1,6 @@
 """The training's health hint: one of three plain states instead of the raw loss on the progress line.
 
-The Owner's decision (2026-11-25): the loss, which bounces 0.5-0.8 from step to step, means nothing to him on the
+The project owner's decision (2026-11-25): the loss, which bounces 0.5-0.8 from step to step, means nothing to the user on the
 progress line; it shows one short hint instead - :data:`EARLY` "Early stage training" (too early for a fair average),
 :data:`NORMAL` "Learning normally" (the smoothed loss is steady or drifting down) or :data:`WRONG` "Something's wrong,
 consider stopping" (the smoothed loss climbs and stays up, or a loss is NaN/inf or huge). The texts are the web's

@@ -14,7 +14,7 @@ pose. How does the user control the last frame of a segment?
 
 ## Decision Drivers
 
-* The owner: offer start and end images each time; "I would make any required keyframes, approve them along with the
+* The project owner: offer start and end images each time; "I would make any required keyframes, approve them along with the
   text for what should happen between them, as a single action."
 * Measured: pinning the whole last frame to a picture of the intended end pose lands that pose.
 * Nothing should be made automatically that the user did not approve.

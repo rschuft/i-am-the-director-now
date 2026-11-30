@@ -11,7 +11,7 @@ decision-makers: the project owner
 A new starting picture opens a new scene and supersedes everything of the one it replaces (ADR 0006, ADR 0007): the
 waiting directions are cleared and the result of the render in flight is discarded when it arrives. Until W47 that
 render ran to its end first, because the worker protocol had no cancel message (ADR 0005): up to 20 s of video and
-minutes of GPU time that nobody would see, while the new scene's opening waited for the GPU. The Owner was asked
+minutes of GPU time that nobody would see, while the new scene's opening waited for the GPU. The project owner was asked
 whether such a render should stop right away, and answered (2026-11-29): "I would let queued renders finish their work
 unless the task is for the current item, then interrupt it to let the replacement start." How is a render for a
 replaced scene stopped, and what else stops with it?
@@ -94,7 +94,7 @@ the real check `tests/windows_gpu/supersede_smoke.py` (`--mode cancel` and `--mo
 
 ## More Information
 
-* Authority: the Owner's decision of 2026-11-29 (above); `docs/architecture.html` "A new starting picture stops the
+* Authority: the project owner's decision of 2026-11-29 (above); `docs/architecture.html` "A new starting picture stops the
   replaced scene's render (W47)", "Worker protocol (newline-delimited JSON, one persistent child)"; ADR 0005 and ADR
   0013 are amended by it.
 * Code: `domain/types.py` (`StopRender`), `domain/coordinator_directions.py` (`_supersede_epoch`),

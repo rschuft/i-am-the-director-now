@@ -56,7 +56,7 @@ ORDER_NOTE = ("With no pick, a model file is chosen automatically: your files fi
               "back to the first usable one found, then to the shipped default.")  # fmt: skip
 # A group's ``attention`` lines are what in it needs the user's attention besides its rows' own (shown red;
 # they mark its tab). A pending bundle switch is not one: it resolves itself at the next scene start (or launch). The
-# user's video picks that could not be selected are: the files shown are not his picks, and stay so until a selection
+# user's video picks that could not be selected are: the files shown are not their picks, and stay so until a selection
 # succeeds (the selection's error is in the app log).
 PICKS_NOT_SELECTED = "The new picks could not be selected yet; the next scene start tries again."
 # An actor LoRA row's notes (the Owner's decision: "a LoRA enters a scene only with its cast actor").

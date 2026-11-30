@@ -39,7 +39,7 @@ Identity LoRA bindings: ``identity_loras`` are the identity LoRAs the launch loa
 coordinator inserts the bound triggers into director prompts (``domain/lora_bindings.py``); the worker request has no
 new key, and without a binding it is exactly what it was.
 
-Cast LoRAs per segment (the Owner's decision "a LoRA enters a scene only with its cast actor" and his
+Cast LoRAs per segment (the project owner's decision "a LoRA enters a scene only with its cast actor" and the
 agreement that "the video model and lora being segment based"): an identity LoRA given to a cast actor is fused only
 into the renders whose revision's reference set holds that actor (``lora_bindings.cast_lora_ids``); a
 loaded one given to no actor is fused into every render, as before L1, except a trained (person) LoRA, which only its

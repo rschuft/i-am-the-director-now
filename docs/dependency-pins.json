@@ -67,9 +67,9 @@
     "frames_note": "The 12 s recipe values: a published segment of 288 frames; a continuation renders 313 frames (24 prefix + anchor + 288 new), a segment without a prefix 289; there is no idle loop. Each part's length varies (docs/architecture.html 'Segment length and parts').",
     "fps": 24,
     "video_vae": "conv",
-    "nvfp4_windows_status": "S14 (2026-11-28, the Owner's request): no native wheel; NVFP4 files are read as stored, kept 4-bit and dequantized at use by the app (inference/nvfp4.py) with the torch already pinned; FP8 stays the default",
+    "nvfp4_windows_status": "S14 (2026-11-28, the project owner's request): no native wheel; NVFP4 files are read as stored, kept 4-bit and dequantized at use by the app (inference/nvfp4.py) with the torch already pinned; FP8 stays the default",
     "nvfp4_port": {
-      "status": "superseded by S14: not built and not needed. The Owner: \"We don't want to convert anything, but supporting nvfp4 seems wise if we want efficient memory usage to be an option.\" and \"I'm ok with sacrificing speed for smaller memory footprint.\" A compiled nvfp4_cpp port would add a native build and a pinned wheel for faster FP4 matmuls; the Owner asked for the memory footprint, which dequantizing each layer at use gives without either",
+      "status": "superseded by S14: not built and not needed. The project owner: \"We don't want to convert anything, but supporting nvfp4 seems wise if we want efficient memory usage to be an option.\" and \"I'm ok with sacrificing speed for smaller memory footprint.\" A compiled nvfp4_cpp port would add a native build and a pinned wheel for faster FP4 matmuls; the project owner asked for the memory footprint, which dequantizing each layer at use gives without either",
       "earlier_plan": {
         "scope": "upstream nvfp4_cpp extension only; defer unrelated all2all, ops and blockwise kernels",
         "cuda_arch": "sm_120a",
@@ -173,7 +173,7 @@
       "gated": false,
       "optional": true,
       "target": "downloaded/image/flux2-klein-4b/lora/outpaint",
-      "note": "post-S13 F3: fal's green-border outpainting LoRA for FLUX.2 [klein] 4B (Owner-approved 2026-11-25), Apache-2.0; Fit's outpaint path (role outpaint, applied by that path only, never switched); a system LoRA folder in .local/models/downloaded/image/flux2-klein-4b/lora/outpaint/; fetched only on request; the repository's README is a plain Git file and is not fetched",
+      "note": "post-S13 F3: fal's green-border outpainting LoRA for FLUX.2 [klein] 4B (approved by the project owner 2026-11-25), Apache-2.0; Fit's outpaint path (role outpaint, applied by that path only, never switched); a system LoRA folder in .local/models/downloaded/image/flux2-klein-4b/lora/outpaint/; fetched only on request; the repository's README is a plain Git file and is not fetched",
       "files": [
         "flux-outpaint-lora.safetensors"
       ]
@@ -195,7 +195,7 @@
       "gated": true,
       "optional": true,
       "target": "downloaded/video/ltx-2.5/transformer",
-      "note": "S14: the official distilled transformer in NVFP4, 18,721,548,408 bytes, sha256 4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30 (the Hub's LFS metadata; the bytes verified on the target machine by the app's own download, S14). Optional, fetched only when the Owner asks in Settings > Models; a candidate of the transformer's picker beside the BF16 file, never the default. Read as stored: kept 4-bit, dequantized at use (inference/nvfp4.py)",
+      "note": "S14: the official distilled transformer in NVFP4, 18,721,548,408 bytes, sha256 4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30 (the Hub's LFS metadata; the bytes verified on the target machine by the app's own download, S14). Optional, fetched only when the project owner asks in Settings > Models; a candidate of the transformer's picker beside the BF16 file, never the default. Read as stored: kept 4-bit, dequantized at use (inference/nvfp4.py)",
       "files": [
         "diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors"
       ]

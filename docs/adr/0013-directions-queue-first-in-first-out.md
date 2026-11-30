@@ -13,7 +13,7 @@ what happens to the ones behind a direction that fails or is cut off?
 
 ## Decision Drivers
 
-* The owner's decision: "Several entered directions should queue."
+* The project owner's decision: "Several entered directions should queue."
 * No direction is dropped silently.
 * Each direction must be resolved against the scene as the ones before it actually left it.
 

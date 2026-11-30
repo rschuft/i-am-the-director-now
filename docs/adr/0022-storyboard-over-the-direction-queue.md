@@ -8,12 +8,12 @@ decision-makers: the project owner
 
 ## Context and Problem Statement
 
-The owner wanted to make the keyframes first, with the image model, until there is a storyboard, and then let the
+The project owner wanted to make the keyframes first, with the image model, until there is a storyboard, and then let the
 video model build. How are several planned shots kept, and what renders them?
 
 ## Decision Drivers
 
-* The owner: "Build the storyboard", after "we should be making keyframes using the image model until we have a
+* The project owner: "Build the storyboard", after "we should be making keyframes using the image model until we have a
   storyboard and then letting LTX start building."
 * Each shot must still start from the previous segment's real last frame.
 * No second scheduler, and no new kind of segment.
@@ -44,7 +44,7 @@ collector keeps.
 
 ### Amendment: pictures first, video once (W44, 2026-11-29)
 
-The Owner tried the storyboard: adding a beat did not make its picture, a second text box asked for more words, and
+The project owner tried the storyboard: adding a beat did not make its picture, a second text box asked for more words, and
 "Render" was the wrong choice. The storyboard's purpose is to plan and check the story cheaply in pictures, then spend
 video time once. Amended decision:
 

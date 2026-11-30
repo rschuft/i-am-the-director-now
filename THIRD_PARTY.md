@@ -19,7 +19,7 @@ sources. Licenses were read from each component's own package metadata or reposi
 
 The LTX-2 repository also carries the LTX-2 and LTX-2.x Community License Agreements
 (`LICENSE-2`, `LICENSE-2_x`), which govern the model weights. Model weights are gated,
-downloaded separately after the owner accepts the terms, and never committed.
+downloaded separately after the user accepts the terms, and never committed.
 
 ## Model weights (downloaded by `bootstrap.ps1 -Models`, never committed)
 
@@ -56,7 +56,7 @@ before every use. Licence read 2026-11-22 from the zoo repository at that commit
 |---|---|---|---|---|
 | YuNet face detector | `opencv/opencv_zoo` @ f12e12798e8314f7c074a6656816c048dcc95b7a, `models/face_detection_yunet/face_detection_yunet_2023mar.onnx` | MIT, Copyright (c) 2020 Shiqi Yu | 232,589 | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
 
-### LoRA training base (placed by the owner, never committed; post-S13 L1b)
+### LoRA training base (downloaded on request, never committed)
 
 Actor LoRA training starts from the LTX-2.5 **dev** transformer, `diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors`
 of `Lightricks/LTX-2.5` (gated) at 49b093a39c19169a8a81721dcc541e07e945232f (the LTX bundle's revision),
@@ -77,9 +77,9 @@ them.
 
 ### Image-edit models (never committed; post-S13 L1c, L6)
 
-The app ships no image model. The two below were fetched by the maintainers (Owner-approved) and, since post-S13 L6,
+The app ships no image model. The two below were fetched by the maintainers (approved by the project owner) and, since post-S13 L6,
 are recorded in `models.lock.json` as the app's own optional bundles, fetched only on request into
-`.local\models\downloaded\image\<model>\` (a LoRA inside its model, in `lora\<name>\`); one the owner installs by hand
+`.local\models\downloaded\image\<model>\` (a LoRA inside its model, in `lora\<name>\`); one the user installs by hand
 goes into `.local\models\overrides\image\<model>\`. The app detects them (`imagegen/detect.py`) and runs them through
 diffusers' own pipelines; a FLUX.2 [klein] LoRA in the original FLUX.2 naming is mapped by diffusers' own converter
 (`diffusers.loaders.lora_conversion_utils`, Apache-2.0, called, not copied). Installed on the target machine (Hub records
@@ -88,12 +88,12 @@ read from each folder's `.cache\huggingface`, licenses from the model cards, rea
 | Model | Repository @ revision | Size | License |
 |---|---|---|---|
 | FLUX.2 [klein] 4B (`Flux2KleinPipeline`) | `black-forest-labs/FLUX.2-klein-4B` @ e7b7dc27f91deacad38e78976d1f2b499d76a294 | 14.88 GiB | Apache-2.0 |
-| FLUX.2 [klein] 4B outpaint LoRA (fal; post-S13 F3, Owner-approved 2026-11-25) | `fal/flux-2-klein-4B-outpaint-lora` @ b11770ac6a3cf9325dcf81742c12b1c4e257880f, `flux-outpaint-lora.safetensors` (76,039,072 bytes, SHA-256 `9623927f2471613e0c9d7810da3c39f0b277a448193b223ea3cee67d5750974a`, Hub LFS record, verified before it was placed) | 0.071 GiB | Apache-2.0 |
+| FLUX.2 [klein] 4B outpaint LoRA (fal; approved by the project owner) | `fal/flux-2-klein-4B-outpaint-lora` @ b11770ac6a3cf9325dcf81742c12b1c4e257880f, `flux-outpaint-lora.safetensors` (76,039,072 bytes, SHA-256 `9623927f2471613e0c9d7810da3c39f0b277a448193b223ea3cee67d5750974a`, Hub LFS record, verified before it was placed) | 0.071 GiB | Apache-2.0 |
 
 Post-S13 W37 (2026-11-29) removed the three Qwen-Image-Edit-2511 downloads (the model, fal's Multiple-Angles LoRA and
 lightx2v's Lightning LoRAs), used by the Cast's reference sheets, which W37 removed too; the app no longer fetches
 them (W49 removed the start-up deletion of the files it had fetched). A Qwen-Image-Edit model and its
-Lightning LoRAs the owner installs himself under `.local\models\overrides\image\` still serve Fit; their sampling
+Lightning LoRAs the user installs under `.local\models\overrides\image\` still serve Fit; their sampling
 settings are the authors' (ModelTC/Qwen-Image-Lightning `generate_with_diffusers.py`, Apache-2.0, read 2026-11-23):
 the scheduler config values are restated in `imagegen/recipe.py`; no code is copied.
 

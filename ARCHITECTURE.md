@@ -325,7 +325,7 @@ intended design.
   (`persistence/store.py` `published_takes`), never whole records. The scene list and the history still read the
   records they show.
 * **F9.** Closed by W45: closing the app (or stopping the worker) with a render in flight terminates the worker tree at
-  once; the result is discarded and the next start's recovery marks the revision interrupted. The Owner's open
+  once; the result is discarded and the next start's recovery marks the revision interrupted. The project owner's open
   question, a render superseded by a new starting picture, is settled by W47 (ADR 0024): it is stopped at once, the
   worker keeping its models; within a scene a render is still never interrupted.
 
