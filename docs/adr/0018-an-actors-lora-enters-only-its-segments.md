@@ -48,6 +48,6 @@ direction renders with the reference set the scene had when it was typed.
 
 * Authority: `docs/architecture.html` "Cast LoRAs per segment (L1)", "Resident inference services and GPU memory
   custody" (the L1 amendment), "Identity LoRA binding (I6)".
-* Code: `domain/lora_bindings.py`, `domain/coordinator.py` (`_job`, `_render_bundle`), `domain/runtime_gpu.py`
+* Code: `domain/lora_bindings.py`, `domain/coordinator.py` (`_job`, `_render_bundle`), `application/runtime_gpu.py`
   (`_switch_renderer`), `inference/client.py` (`switch_to`, worker variants).
 * Commits: `e3dc6ce` (binding, 2026-11-19), `45cca3b` (L1, 2026-11-26), `2c2a907` (L1b, 2026-11-26).

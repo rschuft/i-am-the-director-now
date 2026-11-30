@@ -38,7 +38,7 @@ contracts are in [the architecture](architecture.html).
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `PUT /api/settings/identity-hold` | JSON `{"enabled": true}`: switch Identity hold, through the MSR reference adapter (applies from the next segment; saved; W37 removed the Ingredients mechanism). `409` with the reason when no usable reference adapter is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
-| `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
+| `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). A heartbeat takes no new lease on media the reclaimer retired; it renews the ones the holder has (W46b). A release waits for the reclaimer run it starts. |
 | `GET /api/deletion` | `?kind=scene&epoch=N`, `kind=segment&epoch=N&slot=S` (the segment's first revision), `kind=entry&revision=R` (a history entry or take) or `kind=all`: what that delete would remove, without changing anything (counts, `files`, `bytes`, `in_use`, `exports`, `ends_scene`, and `blocked` with the reason when it cannot be done now). `404` for no such scene, segment or entry; `409` when it cannot be deleted. |
 | `DELETE /api/scenes/{epoch}`, `/api/scenes/{epoch}/segments/{slot}`, `/api/history/{revision}`, `/api/scenes` | JSON `{"confirm": true}` (required): delete a scene; a segment and every later one of its scene; a history entry without video or a take that does not play; every scene (keeps the cast, LoRAs, settings and models). Returns what went (`freed`, and `deferred`: files in use, removed when let go; `ended_scene` when the current scene ended). `404` / `409` with the reason, as above; `422` without the confirmation. |
 | `GET /media/{id}/{file}`, `GET /media/{id}/{content}/{file}` | Published media and the normalized upload, with HTTP range requests (the second form, with the file's content tag, is the URL the views hand out); `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
@@ -50,7 +50,8 @@ per-launch token cookie that loading `/` sets (HttpOnly, SameSite=Strict); a
 script or another tool first loads `/` with a cookie jar. A request refused for a missing
 or old token (the app restarted) answers `403` with `"code": "launch_token"`; the page then loads `/`
 again. Submissions accept an
-`Idempotency-Key` header, so a retried request does not create a second revision.
+`Idempotency-Key` header, so a retried request does not create a second revision; requests with the same key run one
+at a time, requests with different keys side by side (W46b).
 
 ## Every registered route
 

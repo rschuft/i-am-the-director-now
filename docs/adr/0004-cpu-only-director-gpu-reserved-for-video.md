@@ -48,5 +48,5 @@ the same lane. Fit, Generate and training take the GPU with the video worker sto
 * Authority: `docs/architecture.html` "Component responsibilities and boundaries", "CPU isolation, model context, and
   performance", "Resident inference services and GPU memory custody" (GPU sharing); `AGENTS.md` "Execution rules".
 * Code: `steering/llama_server.py` (`build_server_args`: `--device none`, `--n-gpu-layers 0`, `--parallel 1`;
-  `CUDA_VISIBLE_DEVICES=-1`; `SlotGate`), `imagegen/still.py` (memory custody), `domain/runtime_gpu.py` (`_make_room`).
+  `CUDA_VISIBLE_DEVICES=-1`; `SlotGate`), `imagegen/still.py` (memory custody), `application/runtime_gpu.py` (`_make_room`).
 * Commits: `6dd09f9` (S02, 2026-11-17); `910a200` (the image model beside the idle worker, first for the end-frame hold, 2026-11-23).

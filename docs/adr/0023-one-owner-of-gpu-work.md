@@ -34,7 +34,7 @@ work may start?
 
 ## Decision Outcome
 
-Chosen: `GpuOwner` (`domain/runtime_gpu.py`) owns the GPU lane (its thread, backlog and running item), the hold an
+Chosen: `GpuOwner` (`application/runtime_gpu.py`) owns the GPU lane (its thread, backlog and running item), the hold an
 exclusive job takes, the GPU work outside the coordinator (end pictures and previews, registered from their acceptance
 until they end), early work (the image model loaded ahead of a keyframe edit), the worker's restart after a crash and
 the room check at each hand-over to video work. `GpuOwner.refusal(work)` is the one rule, for every `GpuWork` kind:
@@ -62,6 +62,7 @@ while it renders).
 
 * Authority: `docs/architecture.html` "Declared ports and one owner of GPU work (W46a)", "Correctness fixes from the
   architecture pass (W45)"; ADR 0004, ADR 0006.
-* Code: `domain/runtime_gpu.py` (`GpuOwner`, `GpuWork`, `GpuMixin`), `domain/runtime_keyframes.py`
-  (`_end_keyframe_job`), `domain/runtime_storyboard.py` (`make_beat_picture`).
-* W46a (2026-11-29).
+* Code: `application/runtime_gpu.py` (`GpuOwner`, `GpuWork`, `GpuMixin`), `application/runtime_keyframes.py`
+  (`_end_keyframe_job`), `application/runtime_storyboard.py` (`make_beat_picture`).
+* W46a (2026-11-29). Since W46b the code lives in `application/` (it was `domain/runtime_gpu.py`); the rule is
+  unchanged.

@@ -50,5 +50,5 @@ removed and what was kept. A later start finishes what an earlier one left.
 * Authority: `docs/architecture.html` "Ingredients, the reference sheet maker and the Qwen image-edit downloads
   removed (W37)" (with W37b and W37c).
 * Code: `models/retired.py` (`remove_retired`), `__main__.py` (runs it once the port is held),
-  `domain/runtime_startup.py` (`remove_retired_sheets`).
+  `application/runtime_startup.py` (`remove_retired_sheets`).
 * Commits: `883ca26` (W37, 2026-11-29), `ed3eec0` (W37b), `6b9a104` (W37c).

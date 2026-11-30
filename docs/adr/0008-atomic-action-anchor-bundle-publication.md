@@ -50,5 +50,5 @@ Amended on 2026-11-18: a bundle no longer holds an idle loop; earlier bundles st
 * Authority: `docs/architecture.html` "Durable commit policy", "Bounded file lifecycle", "Non-negotiable contracts"
   (Media), "Takes and redo (R1)"; `AGENTS.md` ("Only validated, atomic action+anchor bundles are published").
 * Code: `media/bundle.py` (`publish_bundle`), `media/package.py`, `domain/coordinator_gpu.py`
-  (`_render_problems`, `_commit_problems`, `_on_published`), `domain/runtime_jobs.py` (`_publish`).
+  (`_render_problems`, `_commit_problems`, `_on_published`), `application/runtime_jobs.py` (`_publish`).
 * Commits: `9df3461` (S04, 2026-11-17), `95f380e` (S06, 2026-11-17), `f6d2633` (no idle, 2026-11-18).

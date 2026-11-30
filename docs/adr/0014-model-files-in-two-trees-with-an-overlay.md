@@ -53,6 +53,6 @@ measurements. The scan reads a model folder's own sub-paths and never lists the 
   (post-S13 U5)", "Image-edit models: two trees and an overlay (post-S13 L6)", "Video and language models contained,
   overlaid part by part (post-S13 L7)"; `docs/models.md`.
 * Code: `models/layout.py`, `models/containment.py`, `models/picks.py`, `models/resolver.py` (`select_bundle`),
-  `models/overrides.py`, `domain/runtime_seed.py` (picks applied at the scene start).
+  `models/overrides.py`, `application/runtime_seed.py` (picks applied at the scene start).
 * Commits: `fe9523a` (S11, 2026-11-18), `a59db27` (U5, 2026-11-24), `7cf6504` (L6, 2026-11-25), `9610999` (L7,
   2026-11-25).

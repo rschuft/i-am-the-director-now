@@ -50,21 +50,23 @@ Children start windowless in a kill-on-close job object with bounded output (`ch
 app ([ADR 0005](docs/adr/0005-inference-in-child-processes.md)).
 
 Threads in the app process: the event loop; worker threads for routes and for each open event stream; two lane
-threads, `scene-director` and `scene-gpu` (`domain/runtime_support.py` `_Lane`), one item at a time each; the media
-timer `scene-gc` (every 60 s, `GC_INTERVAL_S`); one reader per child; job threads for training, starting images,
+threads, `scene-director` and `scene-gpu` (`application/runtime_support.py` `_Lane`), one item at a time each; the media
+timer `scene-gc` (every 60 s, `GC_INTERVAL_S`), which also carries out each planned reclaimer run's renames and
+deletes with the runtime lock released (W46b); one reader per child; job threads for training, starting images,
 downloads and exports; a thread per preview's director call (`keyframe-preview`) and per storyboard end picture
 (`storyboard-picture`), each of which then waits for its turn on the GPU lane.
 
-The GPU lane belongs to the **one owner of GPU work** (`domain/runtime_gpu.py` `GpuOwner`,
+The GPU lane belongs to the **one owner of GPU work** (`application/runtime_gpu.py` `GpuOwner`,
 [ADR 0023](docs/adr/0023-one-owner-of-gpu-work.md)): it holds the lane, the hold a starting image or a training takes
 on the whole GPU, the end pictures and previews in flight or on their way, early work (klein loaded ahead of a keyframe
 edit), the restart after a worker crash and the room check at each hand-over to video work, and answers one question
 for every kind of GPU work (`GpuWork`): may it start now, and if not, why (`GpuOwner.refusal`).
 
 Locks, in the order they may be taken: the storyboard lock (`_boards`), then the runtime lock (one `RLock` with its
-condition, `domain/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
+condition, `application/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
 (`inference/client.py`) has its own lifecycle, start and job locks; the lanes call the renderer and the director
-outside the runtime lock.
+outside the runtime lock. The media reclaimer plans inside the runtime lock (holds, choice, the `retiring` mark) and
+removes outside it, one run at a time; the bundle publish (verify, ready manifest, rename) stays inside it.
 
 ## 3. Module map
 
@@ -72,9 +74,8 @@ outside the runtime lock.
 
 | Package | Responsibility | Imports today (other packages) |
 |---|---|---|
-| `domain/` pure core: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings` | The scene's state machine: events in, effects and records out. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only (tested: `tests/unit/test_scene_runtime.py::test_coordinator_is_pure`) |
-| `domain/` pure by their imports, not covered by that test: `storyboard`, `takes`, `scene_model`, `end_hold` | Pure rules beside the core | stdlib and `domain.types` |
-| `domain/` application layer: `runtime*`, `models_in_use`, `storage`, `tone_hold` | `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `::test_domain_never_imports_torch`) |
+| `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes`, `end_hold` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
+| `application/`: `runtime` (the public entry), `runtime_*`, `models_in_use`, `storage`, `scene_model`, `tone_hold` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
 | `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4, the reference adapter (torch, child only) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
 | `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
@@ -87,11 +88,11 @@ outside the runtime lock.
 | `vendored/` | A reviewed copy of BiRefNet's inference code (MIT) | nothing of the app |
 | `settings.py`, `childproc.py`, `doctor.py`, `ops.py`, `__main__.py` | Paths and ports; child processes; diagnosis; the web stamp; the entry point | `settings.py` reads `models.layout` |
 
-The two tested import rules are the hard ones: the app process never imports torch, and the pure core imports nothing
-outside itself. Today packages also import each other in both directions in places (`domain` and `persistence`,
-`media` and `inference`, `models` and `training`, `imagegen` and `domain`), and two constants are copied into `media`
-from `domain` and `persistence` to avoid a cycle (`media/leases.py` `_UPLOAD_RE`, `media/gc.py` `USER_DELETED_NOTE`).
-New code should not add to that.
+The two tested import rules are the hard ones: the app process never imports torch, and `domain/` imports nothing
+outside itself but the two steering modules. Since W46b `domain` imports no other package, so `persistence`,
+`imagegen`, `cast`, `inference` and `server` import it one way; packages still import each other in both directions in
+places (`media` and `inference`, `models` and `training`). A constant two layers share is defined once in the lower one
+(`media/leases.py` `UPLOAD_ID_RE`, `media/gc.py` `USER_DELETED_NOTE`). New code should not add a two-way import.
 
 `web/src/` (React, TypeScript, Vite, about 16,000 lines without tests; only the compiled `web/dist` is served):
 
@@ -138,7 +139,7 @@ copied to `media\keyframes\<job id>\` and sent as the last conditioning item, a 
 transactions.
 
 **A storyboard.** Beats (movement words, an end picture and its history) are kept in the `storyboards` table.
-Confirming a beat's words makes its end picture (`domain/runtime_storyboard.py` `make_beat_picture`): the director
+Confirming a beat's words makes its end picture (`application/runtime_storyboard.py` `make_beat_picture`): the director
 writes how the beat ends from the picture the beat starts from and the words (`steering/endframe.py`,
 `config/director.endframe.default.md`; with the director off, the words), then the image model edits that picture
 through the keyframe edit path on the GPU lane; a later beat's picture waits for the earlier one. A picture made from
@@ -171,7 +172,7 @@ paths relative to the managed roots.
 | `sessions`, `scenes`, `takes` | One row per scene (epoch) with its committed head, queue, model and framing records; one row per revision; the active take per slot |
 | `contexts`, `facts` | Each scene-context revision: summary, description with its origin, user constraints, observed facts |
 | `scene_references`, `reference_descriptions` | The current reference set; cached descriptions |
-| `assets`, `leases`, `deletions` | The media journal and its lifecycle states; browser leases and server holds; each confirmed delete with its id floors |
+| `assets`, `leases`, `deletions` | The media journal and its lifecycle states (a `deleted` row is purged once the id floors cover it); browser leases and server holds; each confirmed delete with its id floors |
 | `storyboards` | The next scene's storyboard and each scene's |
 | `actors`, `actor_photos`, `crop_captions`, `lora_detections`, `training_jobs` | The cast and its trainings |
 | `preferences`, `model_launches`, `schema_version` | Settings and picks; each launch's model selection; applied migrations |
@@ -214,17 +215,19 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | The server binds loopback only; requests are checked for Host, Origin, fetch site and a per-launch token; no CORS | `settings.py`, `server/security.py` | Arch "Browser transport"; [0001](docs/adr/0001-local-only-loopback-single-user.md) |
 | All state under `.venv\` and `.local\`; the repository commits no binary or weight | `settings.py`, `.gitignore` | Arch "Repository layout and module ownership"; [0002](docs/adr/0002-clone-local-installation-and-state.md) |
 | Every fetched file is pinned and verified by size and SHA-256 before use | `models/downloader.py`, `models/resolver.py`, `media/ffmpeg_setup.py` | Arch "Resolved Windows dependency set"; [0003](docs/adr/0003-pinned-hash-verified-dependencies-and-models.md) |
-| The director runs on the CPU; the GPU is for video; the image model shares it only when the room check passes | `steering/llama_server.py`, `imagegen/still.py`, `domain/runtime_gpu.py` | Arch "CPU isolation, model context, and performance", "Resident inference services and GPU memory custody"; [0004](docs/adr/0004-cpu-only-director-gpu-reserved-for-video.md) |
+| The director runs on the CPU; the GPU is for video; the image model shares it only when the room check passes | `steering/llama_server.py`, `imagegen/still.py`, `application/runtime_gpu.py` | Arch "CPU isolation, model context, and performance", "Resident inference services and GPU memory custody"; [0004](docs/adr/0004-cpu-only-director-gpu-reserved-for-video.md) |
 | The app process never imports torch; requests carry paths, never bytes | the tests named in ADR 0005; `inference/protocol.py` | Arch "Worker protocol (newline-delimited JSON, one persistent child)"; [0005](docs/adr/0005-inference-in-child-processes.md) |
-| One coordinator, pure, handled under one lock, in arrival order; one GPU transaction and one director call at a time | `domain/coordinator.py`, `domain/runtime_core.py` | Arch "Render transactions and concurrency"; [0006](docs/adr/0006-pure-single-writer-scene-coordinator.md) |
-| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU; those need the GPU free of everything else | `domain/runtime_gpu.py` `GpuOwner.refusal` | Arch "Declared ports and one owner of GPU work (W46a)"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
-| Every collaborator the runtime calls is a declared port, called directly; an optional capability answers "cannot" explicitly (`Unsupported`, or a declared flag); nothing probes a collaborator or the runtime with `getattr` | `domain/runtime_ports.py`; `tests/unit/test_ports.py` | Arch "Declared ports and one owner of GPU work (W46a)" |
+| One coordinator, pure, handled under one lock, in arrival order; one GPU transaction and one director call at a time | `domain/coordinator.py`, `application/runtime_core.py` | Arch "Render transactions and concurrency"; [0006](docs/adr/0006-pure-single-writer-scene-coordinator.md) |
+| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU; those need the GPU free of everything else | `application/runtime_gpu.py` `GpuOwner.refusal` | Arch "Declared ports and one owner of GPU work (W46a)"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
+| Every collaborator the runtime calls is a declared port, called directly; an optional capability answers "cannot" explicitly (`Unsupported`, or a declared flag); nothing probes a collaborator or the runtime with `getattr` | `application/runtime_ports.py`; `tests/unit/test_ports.py` | Arch "Declared ports and one owner of GPU work (W46a)" |
 | Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
 | Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
 | A request is never recorded as an observation | `steering/scene_context.py`, `persistence/store.py` | Arch "Grounded scene record and memory budget"; [0009](docs/adr/0009-requested-and-observed-stay-apart.md) |
-| A failed database write stops new work with a plain reason until a restart; playback goes on | `domain/runtime_core.py` `_storage_failed` | Arch "Correctness fixes from the architecture pass (W45)" |
+| A failed database write stops new work with a plain reason until a restart; playback goes on | `application/runtime_core.py` `_storage_failed` | Arch "Correctness fixes from the architecture pass (W45)" |
 | SQLite owns metadata, the filesystem owns media; one writer; numbered transactional migrations | `persistence/` | Arch "SQLite tables (minimal)", "Recovery"; [0010](docs/adr/0010-sqlite-metadata-with-numbered-migrations.md) |
-| Media is removed by references, never by age; nothing held or leased is removed; the current scene stays whole | `media/gc.py`, `domain/runtime_media.py` | Arch "Continuous playback and bounded storage"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
+| Media is removed by references, never by age; nothing held or leased is removed; the current scene stays whole | `media/gc.py`, `application/runtime_media.py` | Arch "Continuous playback and bounded storage"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
+| A reclaimer run is planned and journaled inside the runtime lock and carried out after it; a crash between the two converges on the next run; no new lease is taken on media a plan marked | `media/gc.py` (`MediaReclaimer.plan`, `act`), `application/runtime_media.py` | Arch "The application package and the reclaimer outside the lock (W46b)"; [0011](docs/adr/0011-media-kept-by-references-and-leases.md) |
+| A folder tree the app wrote is removed inside its root and never through a link | `media/trees.py` `remove_tree` | Arch "The application package and the reclaimer outside the lock (W46b)" |
 | A continuation starts on the frame after the previous action's last frame; nothing idle is rendered | `media/prefix.py`, `inference/recipe.py` | Arch "Seamless segments (post-S13 E)"; [0012](docs/adr/0012-seamless-segments-on-one-gapless-timeline.md) |
 | Directions queue first in, first out, at most eight; a failed one holds the queue; playback never clears it | `domain/coordinator.py`, `domain/coordinator_records.py` | Arch "Direction queue (W2)"; [0013](docs/adr/0013-directions-queue-first-in-first-out.md) |
 | Model files: two trees, overlay part by part, picks with a fallback chain; a scene never changes its model | `models/` | Arch "Video and language models contained, overlaid part by part (post-S13 L7)"; [0014](docs/adr/0014-model-files-in-two-trees-with-an-overlay.md) |
@@ -234,8 +237,8 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | An actor's LoRA is fused only into that actor's segments | `domain/lora_bindings.py` | Arch "Cast LoRAs per segment (L1)"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
 | A video LoRA's switch belongs to one model file; the reference adapter has no switch; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Settings > Models > Video simplified (post-S13 W39)"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
 | A retired download's files go by exact path and size; nothing is listed or walked | `models/retired.py` | Arch "Ingredients, the reference sheet maker and the Qwen image-edit downloads removed (W37)"; [0020](docs/adr/0020-retired-downloads-removed-by-exact-path.md) |
-| A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `domain/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
-| A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `domain/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
+| A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `application/runtime_keyframes.py` | Arch "Keyframe directions (W41)"; [0021](docs/adr/0021-keyframe-directions.md) |
+| A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `application/runtime_storyboard.py` | Arch "Storyboard (W42)"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
 
 Rules that have a section in `docs/architecture.html` and no decision record yet: segment length and parts ("Segment
 length and parts (D6)"), takes and redo ("Takes and redo (R1)"), the director's two requests ("Two director requests
@@ -247,7 +250,7 @@ Working rules for a change:
 * A new kind of GPU work is a new `GpuWork` kind under the GPU owner's one rule (it registers with the owner while it
   is in flight or on its way, and asks `refusal` at its submission and when it reaches the lane), and holds the media
   it reads.
-* A new collaborator, or a new member the runtime calls on one, is declared in its port (`domain/runtime_ports.py`);
+* A new collaborator, or a new member the runtime calls on one, is declared in its port (`application/runtime_ports.py`);
   a fake answers what it cannot do explicitly (the port's `...Cannot` base), never by leaving the member out.
 * A new revision field is a nullable column; a missing value means the behaviour before it existed.
 * A request the worker accepts must be byte for byte the earlier request when the new option is off.
@@ -277,31 +280,36 @@ intended design.
 * **F1.** Closed by W45: keyframe edits, storyboard end pictures and previews count as GPU work for the other GPU jobs
   (in flight, waiting on the GPU lane, or on their way to it), are refused with the current reason while another job
   holds the GPU and do not start if one took it while they waited, and hold the media they read (a delete or Delete
-  history waits) (`domain/runtime_keyframes.py` `_hold_keyframe`; since W46a the GPU owner's one rule,
-  `domain/runtime_gpu.py` `GpuOwner.refusal` and `GpuOwner.claimed`).
-* **F2.** `SceneRuntime` is one class across thirteen modules that also hosts training, image jobs and downloads, and
-  the application layer lives in `domain/` beside the pure core (open: W46b moves it). Closed by W46a: (a) every
+  history waits) (`application/runtime_keyframes.py` `_hold_keyframe`; since W46a the GPU owner's one rule,
+  `application/runtime_gpu.py` `GpuOwner.refusal` and `GpuOwner.claimed`).
+* **F2.** Closed by W46a and W46b. `SceneRuntime` is still one class across thirteen modules that also hosts
+  training, image jobs and downloads. W46b (b): the application layer moved out of `domain/` into `application/`;
+  every module of `domain/` is pure and tested so (`test_domain_is_pure`). W46a: (a) every
   collaborator is a declared port listing every member the runtime and the server call, called directly; optional
   capabilities answer "cannot" explicitly; the `getattr` probes are gone (domain: 87 on collaborators or the runtime
   itself before, 0 after; server: 88 on the runtime before, 0 after); the collaborators built around the runtime are
   wired in one typed step; `tests/unit/test_ports.py` fails when a real implementation, a fake or the runtime misses
-  a member. (c) one owner of GPU work (`domain/runtime_gpu.py` `GpuOwner`, ADR 0023) answers "may this start" for
+  a member. (c) one owner of GPU work (`application/runtime_gpu.py` `GpuOwner`, ADR 0023) answers "may this start" for
   every kind of GPU work; W45's F1 checks are that one rule.
 * **F3.** Closed by W45: a failed store write after a coordinator step is a storage fault: new work and scene changes
   are refused with a plain reason, shown in `GET /api/state` (`storage_fault`) and on the page; playback and Stop go
-  on, and the next start's recovery converges (`domain/runtime_core.py` `_storage_failed`).
-* **F4.** Slow I/O runs inside locks every reader needs: the media reclaimer in the runtime lock (open: W46). Closed by
-  W45: the GPU client waits for a worker's exit outside its lifecycle lock (`serving()` and `status()` answer
-  meanwhile), and a playback heartbeat whose lease set is unchanged and whose journaled deadline is more than half a
-  TTL away is not written again.
+  on, and the next start's recovery converges (`application/runtime_core.py` `_storage_failed`).
+* **F4.** Closed by W45 and W46b. W46b: the media reclaimer plans and journals a run inside the runtime lock and
+  renames and deletes on `scene-gc` after it, so `snapshot()` and `GET /api/state` never wait on the disk
+  (`media/gc.py` `MediaReclaimer.plan` and `act`, `application/runtime_media.py`); the publish stays inside the lock;
+  the keyframe and end-still collectors still prune inside it after each run. W45: the GPU client waits for a worker's
+  exit outside its lifecycle lock (`serving()` and `status()` answer meanwhile), and a playback heartbeat whose lease
+  set is unchanged and whose journaled deadline is more than half a TTL away is not written again.
 * **F5.** Closed by W43: a page left open across an app restart now fetches the new request token.
 * **F6.** Closed by W45: every coordinator read goes through the locked `SceneRuntime.snapshot()`; the test suite
   asserts the lock in the coordinator's `snapshot()` and `handle()` (`runtime_core.CHECK_COORDINATOR_LOCK`).
 * **F7.** Closed by W45: the media library's caches (manifests, action timings, upload hashes) are least recently used
   and never evict the current scene's media; a bundle's miss hashes each file once (`server/media_library.py`,
   `media/bundle.py` `read_published_bundle`).
-* **F8.** Some tables and per-request reads grow without bound (deleted asset rows are never purged; the state view
-  reads every record of the scene).
+* **F8.** Closed by W46b: a `deleted` asset row whose entry is gone and whose ids the id floors cover is purged by the
+  next reclaimer run, which reads the journal once; `GET /api/state` lists the takes from their shown columns
+  (`persistence/store.py` `published_takes`), never whole records. The scene list and the history still read the
+  records they show.
 * **F9.** Closed by W45: closing the app (or stopping the worker) with a render in flight terminates the worker tree at
   once; the result is discarded and the next start's recovery marks the revision interrupted. A render still cannot
   be cancelled while the app runs (when a new starting picture supersedes one is the Owner's open question).

@@ -49,7 +49,7 @@ long as its segment's media; a draft is kept while the page or a waiting, render
 ## More Information
 
 * Authority: `docs/architecture.html` "Keyframe directions (W41)", "End-frame hold (H1)" (superseded).
-* Code: `domain/runtime_keyframes.py`, `media/keyframes.py`, `server/routes_keyframes.py`,
+* Code: `application/runtime_keyframes.py`, `media/keyframes.py`, `server/routes_keyframes.py`,
   `inference/protocol.py` (the end guide), `imagegen/still.py` (`KEYFRAME_PROMPT`), migration 25
   (`scenes.keyframe_json`), `web/src/KeyframeSlot.tsx`.
 * Commits: `694372e` (W41, 2026-11-29), `61682a1` (W41b, 2026-11-29).

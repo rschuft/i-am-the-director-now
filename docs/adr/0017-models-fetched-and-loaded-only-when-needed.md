@@ -48,6 +48,6 @@ worker and the page says the model is loading. The image model is released when 
 
 * Authority: `docs/architecture.html` "Every operation downloads the models it needs, after asking (W16)", "The Hugging Face sign-in and the licenses in the app; a launch without the video model (W16c)", "The app handles its own preconditions: the director, the training environment, FFmpeg (W17)", "No video
   model ahead of need (W18)", "Resident inference services and GPU memory custody".
-* Code: `models/downloads.py`, `models/hub_account.py`, `domain/runtime_downloads.py`, `inference/client.py`
-  (`_worker_for`), `domain/runtime_startup.py`, `domain/runtime_gpu.py` (`_make_room`).
+* Code: `models/downloads.py`, `models/hub_account.py`, `application/runtime_downloads.py`, `inference/client.py`
+  (`_worker_for`), `application/runtime_startup.py`, `application/runtime_gpu.py` (`_make_room`).
 * Commits: `fa01b69` (W16, 2026-11-27), `d8b5d76` (W16c), `7d647ff` (W17), `b8eddee` (W18).

@@ -50,5 +50,5 @@ The coordinator refuses to publish a seeded opening whose anchor is the upload (
 
 * Authority: `docs/architecture.html` "Starter image modes", "Context lifecycle", "Render transactions and
   concurrency"; `AGENTS.md` "Execution rules"; `docs/implementation-readiness.md` item 2.
-* Code: `domain/coordinator.py` (seed mode), `domain/coordinator_gpu.py` (`_dispatch_gpu`), `domain/runtime_seed.py`.
+* Code: `domain/coordinator.py` (seed mode), `domain/coordinator_gpu.py` (`_dispatch_gpu`), `application/runtime_seed.py`.
 * Commits: `9df3461` (S04, anchors, 2026-11-17), `95f380e` (S06, 2026-11-17).

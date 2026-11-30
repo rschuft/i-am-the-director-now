@@ -173,14 +173,22 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   slice), and test them with a body above 64 KiB: a small fixture image hides the limit.
 - A new route is listed in `docs/http-api.md` in the same commit; a new process, package, table, `.local` folder or
   rule updates `ARCHITECTURE.md` in the same commit.
-- The pure coordinator (`domain/coordinator*.py`, `types.py`, `references.py`, `lora_bindings.py`) imports only the
-  stdlib, `domain.*`, `steering.scene_context` and `steering.typed_words` (`test_coordinator_is_pure`); pass recipe
-  facts in through `CoordinatorConfig`. The app process never imports torch.
-- Every collaborator the runtime calls is declared in `domain/runtime_ports.py` and called directly (no `getattr`
+- `domain/` is the pure core (the coordinator, `types.py`, `references.py`, `lora_bindings.py`, `storyboard.py`,
+  `takes.py`, `end_hold.py`): every module there imports only the stdlib, `domain.*`, `steering.scene_context` and
+  `steering.typed_words`, imports inside functions included (`tests/unit/test_scene_runtime.py::test_domain_is_pure`);
+  pass recipe facts in through `CoordinatorConfig`. The runtime and every module that needs another package live in
+  `application/` (`runtime*.py`, `models_in_use.py`, `storage.py`, `scene_model.py`, `tone_hold.py`); other packages
+  import the runtime from `application/runtime.py`. The app process never imports torch.
+- The media reclaimer plans inside the runtime lock and removes on the `scene-gc` thread after it: a test that
+  checks the disk, the asset rows or `media_status()` after a publish, an epoch change or a discard first calls
+  `rt.wait_reclaimed()` (`collect_media`, `delete` and `playback_release` wait themselves). A `deleted` asset row is
+  purged by a later run, so assert that it is gone, not that it stays. Folder trees the app writes are removed with
+  `media/trees.py` `remove_tree(path, root=...)`, never `shutil.rmtree` in the media and storage modules.
+- Every collaborator the runtime calls is declared in `application/runtime_ports.py` and called directly (no `getattr`
   probe: `tests/unit/test_ports.py` fails on one). A fake derives from its port's `...Cannot` base: each optional
   member raises `Unsupported` (`or_cannot` maps it to the old default) and a capability flag follows the fake's
   override. A port member is a method: a fake that sets it to a plain value (`stills.resident = True`) breaks it.
-- GPU work goes through the one GPU owner (`domain/runtime_gpu.py` `GpuOwner`): ask `refusal(GpuWork.X)` at
+- GPU work goes through the one GPU owner (`application/runtime_gpu.py` `GpuOwner`): ask `refusal(GpuWork.X)` at
   submission; work outside the coordinator registers `claim` when accepted and `release`s it before it sets its
   final state (a test that waits for the state then asks the GPU must find it free).
 - User-facing text names no slice code, bundle id or exception class: slice codes belong in comments only
@@ -214,7 +222,7 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   `git pull --ff-only` -> `uv sync` if `uv.lock` changed -> if web changed, `npm ci --prefer-offline --no-audit
   --no-fund` (never `--offline`: it fails after wiping `node_modules`) with `npm_config_cache=.local/cache/npm`,
   `npm run build`, then the web stamp (`ops web-stamp write|check --node <bare version>`) -> an import smoke of every
-  `i_am_the_director_now.server` submodule plus `domain.runtime_startup` and `__main__`.
+  `i_am_the_director_now.server` and `i_am_the_director_now.application` submodule plus `__main__`.
 - After adding packages to the venv, re-run the training import probe: the trainer's venv borrows the app's
   packages, and a new package once broke training. Never edit `training/requirements.txt` casually: its SHA-256 is
   in the training environment's stamp (a rebuild, with downloads).
