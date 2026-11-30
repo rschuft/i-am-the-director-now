@@ -55,7 +55,7 @@ that needs another package (`runtime*`, `models_in_use`, `storage`, `scene_model
 ## More Information
 
 * Authority: `docs/architecture.html` requirements table (Scene authority), "Component responsibilities and
-  boundaries" (dependency direction), "Render transactions and concurrency", slice S06.
+  boundaries" (dependency direction), "Render transactions and concurrency".
 * Code: `domain/coordinator.py` and its `coordinator_*` parts, `domain/types.py`, `application/runtime.py`,
   `application/runtime_core.py` (`_deliver`, `_apply`, `_absorb`), `application/runtime_support.py` (`_Lane`).
 * Commits: `95f380e` (S06, 2026-11-17); `c570e00` (split into parts with no behaviour change, W9b, 2026-11-27);

@@ -38,17 +38,17 @@ transformer slot reads the format.
 * Good: a smaller memory footprint is available without changing the default or its output.
 * Good: no build toolchain is needed to run the app.
 * Bad: NVFP4 renders are slower, and run-time LoRAs cost extra memory for their factors.
-* Bad: `docs/architecture.html` keeps the earlier plan's four passages, each marked superseded by S14 as built.
+* Neutral: `docs/architecture.html` states only the current path; the earlier plan is recorded here, under the considered options.
 
 ### Confirmation
 
 `tests/unit/test_nvfp4.py`, `tests/contract/test_nvfp4_loader.py`; the measured acceptance in
-`docs/build-provenance.md` (S14): the FP8 default renders the same frames as before.
+the S14 commit message (`0d11d30`): the FP8 default renders the same frames as before.
 
 ## More Information
 
 * Authority: `docs/architecture.html` "Compute", "Installed default: BF16 weights + FP8 cast"; `AGENTS.md`
-  "Build-first policy"; `docs/work-packages.json` S14 (its `replaces` field: "the earlier S14 plan (port upstream's nvfp4_cpp extension to a native Windows wheel)").
+  "Policy"; `docs/architecture.html` "NVFP4 optimization boundary".
 * Code: `inference/nvfp4.py`, `inference/weight_decode.py`, `models/weight_formats.py`, `models/overrides.py`,
   `inference/ltx_adapter.py`.
 * Commits: `3dc4ab1` (FP8 worker, 2026-11-17), `0d11d30` (S14, 2026-11-29).

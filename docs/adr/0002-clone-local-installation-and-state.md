@@ -20,8 +20,8 @@ do they live, and what does the repository itself contain?
 ## Considered Options
 
 * A clone-local `.venv\` and an ignored `.local\` tree for everything else (chosen).
-* Machine-wide installation, a container, or a runtime package manager: excluded by slice S13 ("Do not add Docker,
-  Redis, Celery ... or a separate package manager at runtime").
+* Machine-wide installation, a container, or a runtime package manager: excluded (`docs/architecture.html` "Contracts, scope and standing
+  exclusions": "No Docker, Redis, Celery ... or a separate package manager at runtime").
 
 ## Decision Outcome
 
@@ -46,7 +46,7 @@ per-user place, never in the clone, the database or the logs.
 ## More Information
 
 * Authority: `docs/architecture.html` "Purpose, requirements, and architectural decisions", "Repository layout and
-  module ownership", slice S00; `AGENTS.md` "Execution rules"; `docs/implementation-readiness.md` (first paragraph).
+  module ownership", "Contracts, scope and standing exclusions" (Installation); `AGENTS.md` "Product rules".
 * Code: `src/i_am_the_director_now/settings.py` (`venv_dir`, `local_dir`, `_state_dir`, `STATE_ROOT_ENV`);
   `models/downloader.py` (cache under `.local`, token location left to the library).
 * Commits: `9dc939a` (S00, 2026-11-17); `d8b5d76` (W16c, 2026-11-27).

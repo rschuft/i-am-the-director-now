@@ -62,7 +62,7 @@ it, a lease asked after the plan, a reader during a blocked removal, the purge a
 ## More Information
 
 * Authority: `docs/architecture.html` "Non-negotiable contracts" (Storage), "Continuous playback and bounded storage",
-  "Deleting scenes, segments and history (X1)", slice S12; `AGENTS.md` ("Never discard active or leased media").
+  "Deleting scenes, segments and history"; `AGENTS.md` ("Never discard active or leased media").
 * Code: `media/gc.py` (`MediaReclaimer.plan`, `act`), `media/leases.py`, `media/trees.py` (`remove_tree`),
   `application/runtime_media.py` (`_holds`, `_collect`, `_reclaim_pending`, `wait_reclaimed`),
   `web/src/playback/leases.ts`.

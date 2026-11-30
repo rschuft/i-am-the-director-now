@@ -44,7 +44,7 @@ With the director off, the typed text is only ever a requested beat.
 ## More Information
 
 * Authority: `docs/architecture.html` "Grounded scene record and memory budget", "Director output contract and safe
-  behavior", "Non-negotiable contracts" (Direction), "The director leads the prompt (W22)"; `AGENTS.md` ("Always
+  behavior", "Non-negotiable contracts" (Direction), "The director leads the prompt"; `AGENTS.md` ("Always
   separate requested action from observed scene changes").
 * Code: `steering/scene_context.py`, `domain/coordinator_gpu.py` (`_on_published`), `persistence/store.py`
   (`scene_context`, the `observed` column), `server/views.py` (`scene_context_view`, `director_context_view`).

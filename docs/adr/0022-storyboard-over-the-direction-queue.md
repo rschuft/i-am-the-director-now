@@ -77,7 +77,7 @@ W47s: `tests/contract/test_browser_storyboard.py::test_an_upload_from_the_card_f
 
 ## More Information
 
-* Authority: `docs/architecture.html` "Storyboard (W42)", "Tips (W42)".
+* Authority: `docs/architecture.html` "Storyboard", "Tips".
 * Code: `domain/storyboard.py`, `application/runtime_storyboard.py` (`render_storyboard`, `_send_beats`,
   `storyboard_started`), `server/routes_storyboard.py`, migration 26 (`storyboards`), `web/src/Storyboard.tsx`.
 * Commits: `5c1df9d` (W42, 2026-11-29); W44 (2026-11-29): `steering/endframe.py`,

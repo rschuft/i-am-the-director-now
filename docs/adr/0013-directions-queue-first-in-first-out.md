@@ -49,7 +49,7 @@ restored at startup. A redo of the latest segment runs before the waiting direct
 
 ## More Information
 
-* Authority: `docs/architecture.html` "Direction queue policy (W2)", "Direction queue (W2)", "Retry, interrupted
+* Authority: `docs/architecture.html` "Direction queue policy", "Direction queue", "Retry, interrupted
   renders and a GPU worker crash (W3)".
 * Code: `domain/coordinator.py` (queue, `_held`, `_fail`), `domain/coordinator_directions.py`,
   `domain/coordinator_records.py` (`MAX_WAITING_DIRECTIONS`), `persistence/store.py` (`sessions.queue_json`,

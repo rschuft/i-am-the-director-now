@@ -61,7 +61,7 @@ and left byte for byte), `tests/unit/test_backup_cleanup.py`, `tests/unit/test_d
 
 ## More Information
 
-* Authority: `docs/architecture.html` "SQLite tables (minimal)", "Recovery", "Compatibility contract", slice S10,
-  "Settings > Storage" (W28b), "One baseline schema; the readers of removed features removed (W48a)".
+* Authority: `docs/architecture.html` "SQLite tables (minimal)", "Recovery", "Compatibility contract",
+  "Settings > Storage: personal work and its byproducts, and the clean-ups", "One baseline schema".
 * Code: `persistence/store.py`, `persistence/migrations.py`, `persistence/recovery.py`.
-* Commits: `3604467` (S10, 2026-11-18); `d031dd2` (W28, 2026-11-28); W48a (2026-11-30, `docs/work-packages.json`).
+* Commits: `3604467` (S10, 2026-11-18); `d031dd2` (W28, 2026-11-28); W48a (2026-11-30).

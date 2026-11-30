@@ -53,7 +53,7 @@ denoising step or phase start, answers `CANCELLED` and keeps its models (ADR 002
 ## More Information
 
 * Authority: `docs/architecture.html` "Component responsibilities and boundaries", "Worker protocol
-  (newline-delimited JSON, one persistent child)", "Non-negotiable contracts" (Render), slices S03 and S07.
+  (newline-delimited JSON, one persistent child)", "Non-negotiable contracts" (Render), "Contracts, scope and standing exclusions" (Rendering).
 * Code: `inference/protocol.py`, `inference/client.py`, `inference/worker.py`, `childproc.py`, `imagegen/driver.py`,
   `training/driver.py`.
 * Commits: `6dd09f9` (child processes, 2026-11-17), `3dc4ab1` (S03a, 2026-11-17), `b8eddee` (W18, 2026-11-27).

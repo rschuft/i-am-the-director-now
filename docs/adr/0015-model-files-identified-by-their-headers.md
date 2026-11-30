@@ -50,7 +50,7 @@ Extended by S14 (2026-11-29): NVFP4 files are recognized by format and kept 4-bi
 ## More Information
 
 * Authority: `docs/architecture.html` "Drop-in replacement rules", "Supported slots", "Replaceable Gemma 4 E2B
-  director model", "LoRA auto-detection (L1a)", "Compute" (S14); `docs/work-packages.json` S14 ("detected by format").
+  director model", "LoRAs", "Compute", "Supported slots".
 * Code: `models/weight_formats.py`, `models/comfy_int8.py`, `inference/weight_decode.py`, `models/containment.py`
   (GGUF headers), `models/lora.py`, `models/overrides.py`.
 * Commits: `fe9523a` (S11, 2026-11-18), `76f522d` (decode stage, 2026-11-18), `b6fcab2` (LoRA headers, 2026-11-19),

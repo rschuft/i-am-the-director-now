@@ -435,7 +435,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
   adapter) and *Hold opening look* were removed (2026-11-29) to keep the app straightforward. A Licon MSR file left
   in a LoRA folder is refused there, never loaded.
 
-Measurements: [docs/build-provenance.md](docs/build-provenance.md).
+Measurements are recorded in the commit messages of the changes they accepted.
 
 ## For developers
 
@@ -456,14 +456,12 @@ Measurements: [docs/build-provenance.md](docs/build-provenance.md).
   recipe), `models.lock.json` (model files and SHA-256), `web/package-lock.json`. Do not re-pin by hand;
   `bootstrap.ps1 -Lock` re-resolves `uv.lock` for maintainers.
 - **Documents**: [architecture](docs/architecture.html) (requirements and contracts),
-  [work packages](docs/work-packages.json) (slices and acceptance),
-  [dependency pins](docs/dependency-pins.json), [implementation readiness](docs/implementation-readiness.md),
-  [build provenance](docs/build-provenance.md) (what was measured, slice by slice, and the build history),
+  [decision records](docs/adr/README.md) (settled decisions and their reasons),
+  [structural map](ARCHITECTURE.md), [dependency pins](docs/dependency-pins.json),
   [models and LoRAs](docs/models.md), [HTTP API](docs/http-api.md), [third-party licenses](THIRD_PARTY.md),
   [rules for coding agents](AGENTS.md).
-- **Status**: version 0.1.0; S00-S13 complete, with the post-release slices listed in the work
-  packages. S14 (NVFP4 transformer files, kept 4-bit; see [models](docs/models.md)) is done; S15 (further
-  tuning) is deferred.
+- **Status**: version 0.1.0. NVFP4 transformer files are supported, kept 4-bit (see [models](docs/models.md));
+  further performance tuning is not planned.
 
 ## License
 

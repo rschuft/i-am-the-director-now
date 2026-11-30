@@ -60,7 +60,7 @@ while it renders).
 
 ## More Information
 
-* Authority: `docs/architecture.html` "Declared ports and one owner of GPU work (W46a)", "Correctness fixes from the
+* Authority: `docs/architecture.html` "Declared ports and one owner of GPU work", "Correctness fixes from the
   architecture pass (W45)"; ADR 0004, ADR 0006.
 * Code: `application/runtime_gpu.py` (`GpuOwner`, `GpuWork`, `GpuMixin`), `application/runtime_keyframes.py`
   (`_end_keyframe_job`), `application/runtime_storyboard.py` (`make_beat_picture`).

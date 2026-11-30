@@ -42,6 +42,6 @@ automatically. An archive is treated as untrusted data: only named members are t
 ## More Information
 
 * Authority: `docs/architecture.html` "Resolved Windows dependency set", "Exact primary pins", "Bootstrap contract",
-  slice S01; `AGENTS.md` "Execution rules"; `docs/dependency-pins.json`.
+  `AGENTS.md` "Policy"; `docs/dependency-pins.json`.
 * Code: `models/manifest.py`, `models/downloader.py`, `models/resolver.py`, `media/ffmpeg_setup.py`.
 * Commits: `0426ad6` (S01b, 2026-11-17); `7d647ff` (W17, FFmpeg setup, 2026-11-27).

@@ -22,7 +22,7 @@ rendered segments join?
 * Continue each segment from the frames that played before it; append segments to one media timeline; repeat the
   scene or the segment while waiting (chosen).
 * The baseline: an idle loop rendered for each segment and played between actions (superseded).
-* HLS, WebRTC or a second media element: excluded in slice S09.
+* HLS, WebRTC or a second media element: excluded (`docs/architecture.html` "Contracts, scope and standing exclusions").
 
 ## Decision Outcome
 
@@ -50,8 +50,8 @@ model's 20 s position range.
 
 ## More Information
 
-* Authority: `docs/architecture.html` "Seamless segments (post-S13 E)", "Continuous playback and bounded storage",
-  "Browser transport", "Segment length and parts (D6)", slice S09; `docs/implementation-readiness.md` item 4.
+* Authority: `docs/architecture.html` "Seamless segments", "Continuous playback and bounded storage",
+  "Browser transport", "Segment length and parts".
 * Code: `media/prefix.py`, `inference/protocol.py` (the `prefix` object), `media/stream.py`,
   `server/routes_media.py`, `web/src/playback/`.
 * Commits: `d0c4294` (motion prefix, 2026-11-18), `f6d2633` (seamless segments, 2026-11-18), `be2a8ee` (D6,

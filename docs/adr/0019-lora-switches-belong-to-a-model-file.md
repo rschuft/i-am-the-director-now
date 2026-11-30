@@ -50,7 +50,7 @@ it has no switch either.
 
 ## More Information
 
-* Authority: `docs/architecture.html` "Settings > Models > Video simplified (post-S13 W39)".
+* Authority: `docs/architecture.html` "Model folders: two trees and an overlay".
 * Code: `models/picks.py` (`with_file_switches`), `models/resolver.py` (`select_bundle`),
   `application/models_in_use.py` (`video_choices`), `server/routes_settings.py`, `web/src/VideoChoices.tsx`.
 * Commits: `e0631c4` (W39, 2026-11-29).

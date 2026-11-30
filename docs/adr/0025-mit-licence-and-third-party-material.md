@@ -64,5 +64,5 @@ written into the wheel by uv_build) and `web/package.json`. Third-party material
 
 ## More Information
 
-`docs/architecture.html` "Release items: licence, fixtures and smaller cards (W48b)"; `THIRD_PARTY.md`; README
+`docs/architecture.html` "Licence, fixtures and smaller cards"; `THIRD_PARTY.md`; README
 "License".

@@ -21,7 +21,7 @@ and large model files. Where does rendering happen, and who can reach the app's 
 
 * Local rendering, HTTP bound to the IPv4 loopback address, guarded requests (chosen).
 * Cloud rendering, or a LAN-reachable server: named as out of scope in the requirements ("No cloud rendering").
-* A second transport (WebSocket video, HTTP/2, a second HTTP server): excluded by slices S07 and S09.
+* A second transport (WebSocket video, HTTP/2, a second HTTP server): excluded (`docs/architecture.html` "Contracts, scope and standing exclusions").
 
 ## Decision Outcome
 
@@ -45,6 +45,6 @@ is ever sent and WebSockets are refused. Realized in S00 (bind) and S07 (guard, 
 ## More Information
 
 * Authority: `docs/architecture.html` "Purpose, requirements, and architectural decisions" (scope boundary; "binds HTTP
-  only to 127.0.0.1"), "Browser transport" ("Validate Host/Origin and authorize state-changing requests"), slice S07.
+  only to 127.0.0.1"), "Browser transport" ("Validate Host/Origin and authorize state-changing requests").
 * Code: `src/i_am_the_director_now/settings.py` (`host`), `server/security.py`, `server/api.py` (`uvicorn_config`).
 * Commits: `9dc939a` (S00, 2026-11-17), `4eaa201` (S07, 2026-11-18).

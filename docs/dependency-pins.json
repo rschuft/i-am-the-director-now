@@ -64,7 +64,7 @@
     "action_frames": 288,
     "continuation_render_frames": 313,
     "opening_render_frames": 289,
-    "frames_note": "Owner decision post-S13 E: published segments of 12 s (288 frames); a continuation renders 313 frames (24 prefix + anchor + 288 new) and the idle loop is gone; docs/build-provenance.md 'Seamless segments (post-S13 E)'",
+    "frames_note": "The 12 s recipe values: a published segment of 288 frames; a continuation renders 313 frames (24 prefix + anchor + 288 new), a segment without a prefix 289; there is no idle loop. Each part's length varies (docs/architecture.html 'Segment length and parts').",
     "fps": 24,
     "video_vae": "conv",
     "nvfp4_windows_status": "S14 (2026-11-28, the Owner's request): no native wheel; NVFP4 files are read as stored, kept 4-bit and dequantized at use by the app (inference/nvfp4.py) with the torch already pinned; FP8 stays the default",
