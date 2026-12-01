@@ -17,6 +17,7 @@ of the previous runs are kept (bounded) instead of truncated.
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import subprocess
 import sys
@@ -25,7 +26,10 @@ import time
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
+
+_log = logging.getLogger("i_am_the_director_now.childproc")
+_JOB_POLL_S = 0.01  # how often a killed tree's job is asked whether its processes are gone (bounded by its timeout)
 
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
@@ -204,9 +208,11 @@ class _Job:
     _PROCESS_TERMINATE = 0x0001
     _SYNCHRONIZE = 0x00100000
     _WAIT_OBJECT_0 = 0
+    _BASIC_ACCOUNTING_INFORMATION = 1
 
     def __init__(self) -> None:
         self._handle = None
+        self._lock = threading.Lock()  # a cancel may end the tree while its job's thread does
         if sys.platform != "win32":
             return
         from ctypes import wintypes
@@ -258,6 +264,8 @@ class _Job:
         k32.CloseHandle.argtypes = (wintypes.HANDLE,)
         k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
         k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                  ctypes.c_void_p)  # fmt: skip
         self._k32 = k32
 
         handle = k32.CreateJobObjectW(None, None)
@@ -289,13 +297,33 @@ class _Job:
             self._k32.CloseHandle(proc)
 
     def terminate(self) -> None:
-        if self._handle is not None:
-            self._k32.TerminateJobObject(self._handle, 1)
+        with self._lock:
+            if self._handle is not None:
+                self._k32.TerminateJobObject(self._handle, 1)
+
+    def active(self) -> int:
+        """How many of the job's processes have not exited (0: none, or the job is closed; 1 when it cannot be read:
+        an exit nobody saw is not confirmed). The kill is asynchronous, and the process started is only the venv's
+        launcher: the interpreter it runs, which holds the card, is the job's other process."""
+
+        class Accounting(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = [(name, ctypes.c_int64) for name in ("user", "kernel", "period_user", "period_kernel")] + [
+                (name, ctypes.c_uint32) for name in ("faults", "total", "active", "terminated")]  # fmt: skip
+
+        with self._lock:
+            if self._handle is None:
+                return 0
+            info = Accounting()
+            if not self._k32.QueryInformationJobObject(self._handle, self._BASIC_ACCOUNTING_INFORMATION,
+                                                       ctypes.byref(info), ctypes.sizeof(info), None):  # fmt: skip
+                return 1
+            return int(info.active)
 
     def close(self) -> None:
-        if self._handle is not None:
-            self._k32.CloseHandle(self._handle)
-            self._handle = None
+        with self._lock:
+            if self._handle is not None:
+                self._k32.CloseHandle(self._handle)
+                self._handle = None
 
 
 class OutputTail:
@@ -421,7 +449,8 @@ class ManagedChild:
         return self._proc.wait(timeout)
 
     def terminate_tree(self, timeout: float = 10.0) -> int | None:
-        """Kill the child and every process in its job; wait for the child to exit."""
+        """Kill the child and every process in its job; wait (bounded) for the child to exit, then for the job's other
+        processes. The job stays open until none is left, so that :meth:`gone` can tell and a later call tries again."""
         if self._proc.poll() is None:
             self._job.terminate()
             if sys.platform != "win32":
@@ -442,8 +471,32 @@ class ManagedChild:
                     pipe.close()
                 except OSError:
                     pass
-        self._job.close()
+        self._job.terminate()  # what a child that ended by itself may have left
+        deadline = time.monotonic() + timeout
+        while self._job.active() and time.monotonic() < deadline:
+            threading.Event().wait(_JOB_POLL_S)  # a job object signals no exit to wait on
+        if not self._job.active():
+            self._job.close()
         return code
+
+    def gone(self) -> bool:
+        """Whether the exit of the whole tree is confirmed: the child's, and that of every process in its job."""
+        return self._proc.poll() is not None and not self._job.active()
+
+
+class ProcessStuckError(RuntimeError):
+    """A model's process may still be there (its end could not be confirmed), so nothing was loaded beside it. The
+    message is user-facing (plain words)."""
+
+
+def end_confirmed(child: Any) -> bool:
+    """End ``child``'s tree (one bounded attempt) and say whether its exit is confirmed. Never raises, so that it never
+    replaces the error that made the caller end it. Whoever is told False keeps the child and tries again later."""
+    try:
+        child.terminate_tree()
+    except Exception as exc:  # noqa: BLE001 - whether it has gone is what counts
+        _log.warning("process %s could not be ended: %s: %s", getattr(child, "pid", "?"), type(exc).__name__, exc)
+    return bool(child.gone())
 
 
 def child_environment(

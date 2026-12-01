@@ -519,6 +519,9 @@ def test_the_worker_gets_exactly_its_variants_cast_and_never_an_inherited_one(tm
 
         def terminate(self) -> None: ...
 
+        def active(self) -> int:
+            return 0
+
         def close(self) -> None: ...
 
     monkeypatch.setattr(subprocess, "Popen", FakePopen)

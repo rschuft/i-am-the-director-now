@@ -200,7 +200,12 @@ class FakeDriver:
     def drain(self, timeout):
         return True
 
+    def gone(self):
+        return self.code is not None
+
     def terminate_tree(self):
+        if self.code is not None:  # ended by itself: nothing to kill
+            return self.code
         self.killed = True
         if self.gate is not None:
             self.gate.set()

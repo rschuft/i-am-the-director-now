@@ -111,6 +111,11 @@ class RendererPort(Protocol):
 
     def stop(self) -> None: ...
 
+    def process_left(self) -> bool:
+        """ADR 0031: whether a worker process may be there, ready or not (``stop`` tries to end it; ``serving`` only
+        says whether one is ready)."""
+        ...
+
     def switch_to(self, bundle_id: str) -> Any: ...
 
     def select(self, bundle_id: str) -> None: ...
@@ -136,8 +141,8 @@ class RendererPort(Protocol):
 @runtime_checkable
 class StillsPort(Protocol):
     """The image model for keyframe edits (``imagegen.still.KleinStills``). Optional: ``resident``, ``preload``,
-    ``offloaded``, ``small_card`` (ADR 0031: one model at a time on this card), ``loads_in_parts`` (W51) and
-    ``shortfall`` (none, False)."""
+    ``offloaded``, ``small_card`` (ADR 0031: one model at a time on this card), ``loads_in_parts`` (W51),
+    ``shortfall`` and ``process_left`` (none, False)."""
 
     def model(self) -> tuple[Any, str]: ...
 
@@ -157,6 +162,10 @@ class StillsPort(Protocol):
 
     def shortfall(self, free_gib: float | None, avail_gib: float | None) -> Any:
         """Why the image model could not load by itself with that much free (card, RAM; None: unreadable), or None."""
+        ...
+
+    def process_left(self) -> bool:
+        """ADR 0031: whether its process may be there, usable or not (``release`` tries to end it)."""
         ...
 
 
@@ -218,6 +227,8 @@ class TrainingPort(ExclusiveGpuJobs, Protocol):
 @runtime_checkable
 class StartImagesPort(ExclusiveGpuJobs, Protocol):
     """The starting image's Fit and Generate jobs (``imagegen.start_jobs.StartImageRunner``)."""
+
+    def end_process(self) -> bool: ...  # ADR 0031: none of its image processes is left (one more attempt to end one)
 
     def view(self) -> dict[str, Any]: ...
 
@@ -356,6 +367,9 @@ class RendererCannot:
     def stop(self) -> None:
         raise Unsupported("this renderer has no worker to stop")
 
+    def process_left(self) -> bool:
+        raise Unsupported("this renderer has no worker of its own")
+
     def switch_to(self, bundle_id: str) -> Any:
         raise Unsupported("this renderer cannot switch bundles")
 
@@ -450,6 +464,9 @@ class StillsCannot:
 
     def shortfall(self, free_gib: float | None, avail_gib: float | None) -> Any:
         raise Unsupported("this image model does not know what it needs")
+
+    def process_left(self) -> bool:
+        raise Unsupported("this image model has no process of its own")
 
 
 class CastCannot:

@@ -34,7 +34,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.childproc import (
+    ManagedChild,
+    ProcessStuckError,
+    child_environment,
+    crash_excerpt,
+    describe_exit_code,
+    end_confirmed,
+)
 from i_am_the_director_now.host_memory import FILL_FAILED, FULL, LEAN, RETENTIONS
 from i_am_the_director_now.inference import protocol, recipe
 from i_am_the_director_now.inference.protocol import (
@@ -58,6 +65,9 @@ _QUEUE_LIMIT = 256
 _CANCELS_KEPT = 16  # W47: cancelled job ids kept (a render of one is refused)
 _DRAIN_S = 10.0  # bound on reading a dead worker's remaining stderr
 RELEASE_TIMEOUT_S = 120.0  # W57: a ceiling on the worker's answer to ``release_parts`` (not an estimate)
+# User-facing: a worker process of before may still be there (ADR 0031).
+NOT_STARTED = "the video model could not be unloaded, so it was not started again; restart the app"
+NOT_STOPPED = "the video model could not be unloaded; restart the app"
 
 log = logging.getLogger("i_am_the_director_now.gpu_worker_client")
 _EOF = object()
@@ -242,6 +252,8 @@ class GpuWorkerClient:
         self._start_lock = threading.Lock()  # one start at a time
         self._job_lock = threading.Lock()  # one job at a time
         self._child: ManagedChild | None = None
+        # ADR 0031: the child being ended, or whose exit is not confirmed. Never ready again, and never sent a request.
+        self._ending: ManagedChild | None = None
         self._reader: _Reader | None = None
         self._ready: Ready | None = None
         self._state = "not_started"
@@ -273,7 +285,8 @@ class GpuWorkerClient:
         return self._generation
 
     def _alive(self) -> bool:
-        return self._child is not None and self._child.poll() is None and self._ready is not None
+        child = self._child
+        return child is not None and child is not self._ending and child.poll() is None and self._ready is not None
 
     def select(self, bundle_id: str) -> None:
         """Make ``bundle_id`` (a known variant) the bundle the next worker start serves."""
@@ -328,7 +341,12 @@ class GpuWorkerClient:
                 if self._alive():
                     assert self._ready is not None
                     return self._ready
-                self._reap()
+                left = self._child
+            if not self._end(left):  # an earlier worker (ADR 0031): never two processes
+                with self._lock:
+                    self._state, self._message = "failed", NOT_STARTED
+                raise ProcessStuckError(NOT_STARTED)
+            with self._lock:
                 try:
                     bundle_id = self._target or self._probe()
                 except WorkerUnavailable as exc:
@@ -369,7 +387,7 @@ class GpuWorkerClient:
                         self._state, self._message = "failed", str(exc)
                 raise
             with self._lock:
-                if self._child is not child:  # stop() reaped it between ready and here
+                if self._child is not child or self._ending is child:  # stop() took it between ready and here
                     raise WorkerUnavailable("GPU worker stopped during startup")
                 self._generation, self._ready = generation, ready
                 self._retention_now = retention
@@ -416,7 +434,8 @@ class GpuWorkerClient:
         its stdin yet, so it is terminated at once instead of waiting out the shutdown timeout. W45 (F9): so is a
         worker with a job in flight (the app closing, or a hand-off): its result is discarded either way. W45 (F4): the
         clean shutdown is awaited outside the lifecycle lock, so ``serving()`` and ``status()`` answer meanwhile
-        ("stopping", no worker serving); the tree is then reaped under the lock.
+        ("stopping", no worker serving), and so is the tree's end. Raises :class:`ProcessStuckError` when its exit is
+        not confirmed (ADR 0031): the process is kept, never ready again, and the next stop or start tries again.
         """
         with self._lock:
             child = self._child
@@ -429,29 +448,47 @@ class GpuWorkerClient:
                 except Exception:  # noqa: BLE001 - terminated below instead
                     graceful = False
             if child is not None:
-                self._ready = None  # no new job goes to it; serving() says none from now on
+                self._ready, self._ending = None, child  # no new job goes to it; serving() says none from now on
                 self._state, self._message = "stopping", "GPU worker stopping"
         if graceful:
             try:
                 child.wait(self.cfg.shutdown_timeout_s)
             except Exception:  # noqa: BLE001 - terminated below
                 pass
+        gone = self._end(child)
         with self._lock:
-            if self._child is child:
-                self._reap()
             if self._child is None:  # (a worker started meanwhile keeps its own state)
                 self._state, self._message = "stopped", "GPU worker stopped"
+            elif self._child is child:
+                self._state, self._message = "failed", NOT_STOPPED
+        if not gone:
+            raise ProcessStuckError(NOT_STOPPED)
+
+    def process_left(self) -> bool:
+        """Whether a worker process may be there, ready or not: ``serving()`` only says whether one is ready."""
+        with self._lock:
+            child = self._child
+        return child is not None and not child.gone()
 
     def _kill(self) -> None:
-        self._ready = None
-        self._reap()
+        self._end(self._child)  # kept when it does not go: the caller reports its own error
 
-    def _reap(self) -> None:
-        child, self._child = self._child, None
-        self._ready = None
-        if child is not None:
-            self._last_exit_code = child.terminate_tree()
-        self._reader = None
+    def _end(self, child: ManagedChild | None) -> bool:
+        """End ``child``'s tree (bounded; outside the lifecycle lock unless the caller holds it) and forget it only once
+        its exit is confirmed. From now on it is never ready. False: it may still be there."""
+        if child is None:
+            return True
+        with self._lock:
+            if self._child is not child:
+                return bool(child.gone())  # another thread ended it, or is at it
+            self._ready = self._reader = None
+            self._ending = child
+        gone = end_confirmed(child)
+        with self._lock:
+            self._last_exit_code = child.poll()
+            if gone and self._child is child:
+                self._child = self._ending = None
+        return gone
 
     def _tail(self, lines: int = 20) -> str:
         child = self._child
@@ -507,8 +544,12 @@ class GpuWorkerClient:
                     why = ("no answer" if item is None else "it exited" if item is _EOF else
                            f"{item.code}: {item.message}" if isinstance(item, ErrorMessage) else str(item))  # fmt: skip
                     log.error("GPU worker release failed (%s); stopping it", why)
-                    self.stop()
-                    raise WorkerError(f"the GPU worker could not release its optional parts ({why}); it was stopped")
+                    end = "it was stopped"
+                    try:
+                        self.stop()
+                    except ProcessStuckError:
+                        end = "it could not be stopped either"
+                    raise WorkerError(f"the GPU worker could not release its optional parts ({why}); {end}")
         finally:
             self._job_lock.release()
 
@@ -551,6 +592,8 @@ class GpuWorkerClient:
                 # render is refused here) or follows it on the pipe.
                 if request.job_id in self._cancels:
                     raise RenderCancelled(f"job {request.job_id} was cancelled before it was sent")
+                if self._ending is child:
+                    raise WorkerUnavailable("GPU worker stopped before the job was sent")
                 self._state, self._last_job_id, self._in_flight = "busy", request.job_id, request.job_id
                 self._rendering = request.job_id
                 try:
@@ -627,6 +670,8 @@ class GpuWorkerClient:
         try:
             child, ready, reader = self._worker_for(request.model_bundle_id, request.job_id)
             with self._lock:
+                if self._ending is child:
+                    raise WorkerUnavailable("GPU worker stopped before the job was sent")
                 self._state, self._last_job_id, self._in_flight = "busy", request.job_id, request.job_id
             try:
                 child.stdin.write(protocol.encode(request))

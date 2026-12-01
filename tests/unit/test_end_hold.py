@@ -262,6 +262,9 @@ class FakeChild:
     def wait(self, timeout=None):  # noqa: ANN001, ANN201
         return 0
 
+    def gone(self) -> bool:
+        return self.poll() is not None
+
     def terminate_tree(self, timeout: float = 10.0):  # noqa: ANN201
         self._exit()
         return 0

@@ -87,8 +87,9 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now import device_memory, host_memory
-from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
+from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code, end_confirmed
 from i_am_the_director_now.imagegen import detect, recipe
+from i_am_the_director_now.imagegen.jobs import NOT_LOADED_AGAIN
 from i_am_the_director_now.inference import vram_cap
 
 _log = logging.getLogger("i_am_the_director_now.imagegen.still")
@@ -479,6 +480,7 @@ class KleinStills:
         self.timeout_s = timeout_s
         self._lock = threading.RLock()
         self._child: Any = None
+        self._ending = False  # ADR 0031: the child is to go (its exit not confirmed yet): never used again
         self._lines: queue.Queue[str | None] | None = None
         self.last: dict[str, Any] | None = None  # the last still's mode and figures (diagnostics)
         self.released: str | None = None  # why klein was last released
@@ -509,7 +511,12 @@ class KleinStills:
     # -- the child --------------------------------------------------------------------------------
 
     def _alive(self) -> bool:
-        return self._child is not None and self._child.poll() is None
+        return self._child is not None and not self._ending and self._child.poll() is None
+
+    def process_left(self) -> bool:
+        """Whether a process of the image model may be there, loaded or not (``resident`` says whether it is usable)."""
+        child = self._child
+        return child is not None and not child.gone()
 
     def _start(self) -> None:
         python = self._python or default_python(self.settings)
@@ -534,26 +541,23 @@ class KleinStills:
         self._child, self._lines = child, lines
 
     def _stop(self, reason: str) -> None:
-        child, self._child, self._lines = self._child, None, None
-        self._fused = None
-        self._mode = None
-        self._retention = None
+        """Unload klein. Its process is forgotten only once its exit is confirmed (ADR 0031): until then it is never
+        used again (:meth:`process_left`), and the next stop tries again, without asking it first. Never raises."""
+        child, again = self._child, self._ending
+        self._lines = self._fused = self._mode = self._retention = None
         if child is None:
             return
+        self._ending = True
         try:
-            if child.poll() is None:
+            if not again and child.poll() is None:
                 child.stdin.write(b"EXIT\n")
                 child.stdin.flush()
                 child.wait(30.0)  # its own exit (a ceiling, not an estimate)
         except Exception:  # noqa: BLE001 - killed below either way
             pass
-        try:
-            child.terminate_tree()  # and waits for its exit
-        except Exception as exc:  # noqa: BLE001 - whether it has exited is read below
-            _log.warning("the image model's process could not be ended: %s", exc)
-        if child.poll() is None:  # ADR 0031: not gone, so still loaded (``resident``): nothing may load in its place
-            self._child = child
+        if not end_confirmed(child):
             return
+        self._child, self._ending = None, False
         self.released = reason
         _log.info("end-still model released: %s", reason)
 
@@ -682,7 +686,7 @@ class KleinStills:
             self._stop("the LoRAs on for keyframe edits changed: klein is loaded again with them")
             loaded = False
         if not loaded and self._child is not None:
-            raise StillFailed("the image model could not be unloaded, so it was not loaded again; restart the app")
+            raise StillFailed(NOT_LOADED_AGAIN)
         avail = self._host_available()
         need = round(HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB + lora_host_gib(loras)), 1)
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),

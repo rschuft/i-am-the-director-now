@@ -52,6 +52,7 @@ from i_am_the_director_now.application.runtime_support import (
 )
 from i_am_the_director_now.domain.types import EpochStatus, GpuBundleRequested, JobSpec, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.childproc import ProcessStuckError
 from i_am_the_director_now.host_memory import HostMemoryError
 from i_am_the_director_now.inference.client import RenderCancelled, WorkerMemoryError
 from i_am_the_director_now.inference.protocol import RenderRequest
@@ -810,7 +811,7 @@ class KeyframesMixin:
                 _log.info("keyframe preview %s stopped: its scene was replaced", job.preview_id)
                 return
             # W56: the computer's memory short is said in plain words (the page shows a preview's error as it is).
-            plain = isinstance(exc, (HostMemoryError, WorkerMemoryError))
+            plain = isinstance(exc, (HostMemoryError, WorkerMemoryError, ProcessStuckError))
             self._end_keyframe_job(job, FAILED, clip_error(str(exc) if plain else f"{type(exc).__name__}: {exc}"))
             _log.warning("keyframe preview failed: %s", job.error)
 

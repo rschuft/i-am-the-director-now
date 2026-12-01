@@ -310,7 +310,10 @@ def start_scene_runtime(
         if cast is not None:
             cast.close()
         director.close()
-        client.stop()
+        try:
+            client.stop()
+        except Exception as exc:  # noqa: BLE001 - never in place of the failure reported
+            _startup_log.warning("GPU worker not stopped after the failed start: %s", exc)
         store.close()
         raise
     try:

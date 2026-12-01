@@ -65,7 +65,7 @@ from typing import Any
 
 from PIL import Image
 
-from i_am_the_director_now.childproc import ManagedChild
+from i_am_the_director_now.childproc import ManagedChild, ProcessStuckError, end_confirmed
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
 from i_am_the_director_now.imagegen.still import edit_size, host_busy_text, loads_in_parts, vram_busy_text
@@ -334,6 +334,8 @@ class StartImageRunner:
         self._result: Result | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
+        self._left: Any = None  # an image child whose exit is not confirmed (ADR 0031): never used again
+        self._left_lock = threading.Lock()  # one attempt at it at a time (held while it is made)
         remove_tree(self.root, root=self.root.parent)  # a previous launch's previews (never a scene's media)
 
     # -- lifecycle -------------------------------------------------------------------------------
@@ -371,6 +373,22 @@ class StartImageRunner:
                 child.terminate_tree()
             except Exception:  # noqa: BLE001 - the run loop notices the exit either way
                 pass
+
+    def end_child(self, child: Any) -> None:
+        """A step's child is over: end it, and keep it when its exit is not confirmed. Never raises."""
+        with self._left_lock:
+            if not end_confirmed(child):
+                self._left = child
+                _log.warning("the image model's process %s may still be there; nothing loads beside it",
+                             getattr(child, "pid", "?"))  # fmt: skip
+
+    def end_process(self) -> bool:
+        """Whether no image child of an ended step is left, after one more bounded attempt to end one that is (the
+        running step's is not meant). Until then no model loads (``GpuOwner``, and :func:`jobs.run_driver`)."""
+        with self._left_lock:
+            if self._left is not None and (self._left.gone() or end_confirmed(self._left)):
+                self._left = None
+            return self._left is None
 
     # -- what is installed ---------------------------------------------------------------------------
 
@@ -712,7 +730,8 @@ class StartImageRunner:
             if live.cancel.is_set():
                 outcome = ("cancelled", live.message or "Cancelled.")
             else:
-                known = (jobs.JobFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected)
+                known = (jobs.JobFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected,
+                         ProcessStuckError)  # fmt: skip
                 text = str(exc) if isinstance(exc, known) else f"{type(exc).__name__}: {exc}"
                 _log.warning("start image job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
                 outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
@@ -904,7 +923,8 @@ class StartImageRunner:
         except Exception as exc:  # noqa: BLE001 - the cut-outs are optional: the original photos, with the reason
             if live.cancel.is_set():
                 raise jobs.JobCancelled() from None
-            text = str(exc) if isinstance(exc, jobs.JobFailed) else f"{type(exc).__name__}: {exc}"
+            plain = isinstance(exc, (jobs.JobFailed, ProcessStuckError))
+            text = str(exc) if plain else f"{type(exc).__name__}: {exc}"
             _log.warning("start image job %s: the cut-out step failed: %s", live.job_id, text.splitlines()[0][:300])
             for photo, dest in live.picked:
                 sources.prepare(photo, sources.CLOSE, dest)

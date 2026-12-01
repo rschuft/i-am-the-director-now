@@ -18,10 +18,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from i_am_the_director_now.childproc import child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.childproc import ProcessStuckError, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.imagegen import recipe
 
 LOG_NAME = "imagegen.log"
+# User-facing: an image model process of before may still be there, so none is started beside it (ADR 0031).
+NOT_LOADED_AGAIN = "the image model could not be unloaded, so it was not loaded again; restart the app"
 # A LoRA of no known role that is on (an override one by default, a system one when
 # switched on) is fused at full strength (its image-model.toml strength when it gives one); the FLUX.2 [klein] driver
 # fuses it into its BF16 transformer.
@@ -88,7 +90,9 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
     :class:`JobFailed` (``what`` stopped) unless it exits 0, :class:`JobCancelled` when ``live.cancel`` is set.
 
     ``runner``: its ``settings``, ``_spawn``, ``_python`` and ``poll_s``; ``live``: the job's ``cancel`` event and its
-    ``child`` slot (a starting image's job)."""
+    ``child`` slot (a starting image's job). However the command ends (an exit, a cancel, an error here), its process is
+    ended and forgotten only once its exit is confirmed (``runner.end_child``, which keeps it otherwise); no child
+    starts while an earlier one may still be there (``runner.end_process``; ADR 0031)."""
     python = runner._python or default_python(runner.settings)
     env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                             extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
@@ -96,6 +100,8 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
     Path(runner.settings.logs_dir).mkdir(parents=True, exist_ok=True)
     if live.cancel.is_set():
         raise JobCancelled()
+    if not runner.end_process():
+        raise ProcessStuckError(NOT_LOADED_AGAIN)
     child = runner._spawn(args, env=env, cwd=request.parent, log_file=Path(runner.settings.logs_dir) / LOG_NAME)
     live.child = child
     offset = 0
@@ -109,12 +115,12 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
             if code is not None:
                 break
             if live.cancel.is_set():
-                child.terminate_tree()
                 raise JobCancelled()
         child.drain(5.0)
         follow_events(events, offset, handle)
     finally:
         live.child = None
+        runner.end_child(child)
     if live.cancel.is_set():
         raise JobCancelled()
     if code != 0:

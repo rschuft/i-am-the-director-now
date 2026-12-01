@@ -44,6 +44,9 @@ def test_managed_child_spawns_with_no_window_and_job(tmp_path, monkeypatch) -> N
 
         def terminate(self) -> None: ...
 
+        def active(self) -> int:
+            return 0
+
         def close(self) -> None: ...
 
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
@@ -156,6 +159,9 @@ def test_terminate_tree_never_closes_a_pipe_under_a_blocked_reader(tmp_path, mon
         def assign(self, pid: int) -> None: ...
 
         def terminate(self) -> None: ...
+
+        def active(self) -> int:
+            return 0
 
         def close(self) -> None: ...
 

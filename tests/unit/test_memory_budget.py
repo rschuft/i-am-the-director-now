@@ -197,6 +197,7 @@ class KeepingRenderer(Renderer):
 
     def stop(self) -> None:
         self.stops += 1
+        self.running = None  # as the real client: a stopped worker serves nothing
 
 
 class Host:
@@ -204,6 +205,7 @@ class Host:
                  modes: dict[str, tuple[str, float]] | None = None) -> None:  # fmt: skip
         self.renderer = Renderer(serving)
         self.stills = None
+        self.start_images = None
         self.closed = False
         self.device_free_gib = lambda: 30.0
         self.reads = 0

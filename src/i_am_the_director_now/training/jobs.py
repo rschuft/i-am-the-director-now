@@ -53,7 +53,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.childproc import (
+    ManagedChild,
+    ProcessStuckError,
+    child_environment,
+    crash_excerpt,
+    describe_exit_code,
+)
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
@@ -937,7 +943,10 @@ class TrainingRunner:
         from i_am_the_director_now.training import handoff
 
         before = self._measure()
-        released = self.host.stop_renderer()
+        try:
+            released = self.host.stop_renderer()
+        except ProcessStuckError as exc:  # ADR 0031: the video or the image model may still be there
+            raise TrainingFailed(str(exc)) from None
         after = self._measure()
         live.handoff = {"before": before, "after": after, "freed": handoff.freed(before, after),
                         "released": released, "need": {"vram_free_gib": recipe.HANDOFF_VRAM_FREE_GIB,

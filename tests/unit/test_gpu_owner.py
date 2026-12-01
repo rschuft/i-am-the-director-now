@@ -33,7 +33,7 @@ class Host:
         self.renderer = RendererCannot()
         self.stills = None
         self.training = SimpleNamespace(running=False)
-        self.start_images = SimpleNamespace(running=False)
+        self.start_images = SimpleNamespace(running=False, end_process=lambda: True)
         self.device_free_gib = lambda: 30.0
         self.closed = False
         self.snap = SimpleNamespace(active=None, pending_revision=None, director_busy=False, queued_revisions=())

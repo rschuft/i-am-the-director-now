@@ -45,6 +45,9 @@ class SlowChild:
             raise TimeoutError("still running")
         return 0
 
+    def gone(self) -> bool:
+        return self.exited.is_set()
+
     def terminate_tree(self, timeout: float = 10.0) -> int | None:
         self.terminated += 1
         self.exited.set()

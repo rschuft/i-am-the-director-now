@@ -661,14 +661,15 @@ def test_on_a_larger_card_the_room_check_is_as_before(free, kept) -> None:
     assert set(row) == {"what", "free_gib", "need_gib", "worker_running", "klein"}
 
 
-def test_a_klein_whose_process_has_not_exited_still_counts_as_loaded(tmp_path) -> None:
+def test_a_klein_whose_process_has_not_exited_is_not_usable_and_is_not_joined_by_another(tmp_path) -> None:
+    """(Before, it counted as resident, so a later edit could have been sent to it: see test_stuck_processes.)"""
     rig = KleinRig(tmp_path)
     rig.results.put({"ok": True, "load_s": 1.0, "seconds": 1.0, "free_gib_before": 30.0, "total_gib": 31.84,
                      "idle": {"free_gib": 15.0}})  # fmt: skip
     rig.maker.make(rig.job(), keep_resident=True)
     rig.children[0].poll = lambda: None  # the process does not go
     rig.maker.release("the test")
-    assert rig.maker.resident() and rig.maker.released is None
+    assert rig.maker.process_left() and not rig.maker.resident() and rig.maker.released is None
     with pytest.raises(still.StillFailed, match="could not be unloaded"):
         rig.maker.make(rig.job(2), keep_resident=True)  # no second klein beside it
     assert len(rig.children) == 1

@@ -85,6 +85,9 @@ def test_worker_spawn_policy(tmp_path, monkeypatch) -> None:
 
         def terminate(self) -> None: ...
 
+        def active(self) -> int:
+            return 0
+
         def close(self) -> None: ...
 
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
