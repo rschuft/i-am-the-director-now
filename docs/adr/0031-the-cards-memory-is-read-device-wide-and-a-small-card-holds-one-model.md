@@ -94,7 +94,8 @@ model.
 
 **The reading** (`device_memory.read`): nvidia-smi `memory.free` and `memory.total`, windowless, a 15 s ceiling. With
 one GPU that is the card. With several, CUDA's device 0 is found by its UUID (the driver's `nvcuda.dll`, no context
-made); when it cannot be matched, the card is unreadable. Figures that decide are not rounded. It is used by the image
+made); when it cannot be matched, the card is unreadable. The doctor describes the same card by the same match
+(`device_0`, since 2026-12-01; before, nvidia-smi's first one), or says that it could not be told apart. Figures that decide are not rounded. It is used by the image
 child (`imagegen/driver.py`, read before its own CUDA context exists, so nothing of its own is counted), the GPU owner's
 checks, the worker's test-only cap (`inference/vram_cap.py`, before its context), the training hand-off and the trainer's
 check, and background removal. The worker's log line with torch's view is labelled as that and decides nothing.
@@ -134,6 +135,12 @@ smallest measurement rounded down. Not measured: an idle worker after larger ren
   4 GiB process (five clean, five forced), one of the real worker and one of the real klein, the card's memory was back
   when the stop returned, so there is no wait. That is what was shown: one PC, at 768x448; other PCs may differ, and the
   fresh reading then decides.
+* **A training is refused when Train is pressed** (since 2026-12-01; before, only at the hand-off, after the question
+  about 42 GB of downloads and after both models were unloaded) on a card whose whole memory is below the trainer's
+  28.0 GiB, or that cannot be read. What is free then is not asked: the hand-off frees more and keeps its own check,
+  which on such a card no longer says to close other programs. The card is read with no lock held, after the cheaper
+  checks, which are made again after it, and all of it again when the download that Train started has ended
+  (`training/handoff.py` `card_refusal`, `card_too_small`, the doctor's sentence too).
 * **An unreadable card** counts as small. A new picture stops the worker, when the offload's host RAM would fit, and
   loads offloaded with torch limited to 3.28 GiB (what the offload was measured to reserve: 3.9 minus the context). That
   needs no free reading and bounds klein, not the rest of the card. klein goes before video work. A training and
@@ -148,8 +155,12 @@ while a stop ends it. `serving()` and `resident()` say whether a model can be us
 may be there. Whatever would load or use a model (edits, storyboard pictures, preloads, renders, previews, a worker's
 start, restart and switch, Generate, Fit, each step of a training, and the take-over of the whole GPU), also one that is
 loaded already, makes one more bounded attempt to end the process and then either goes on or refuses in plain words; no
-restart of the app is needed once it has gone (`GpuOwner._jobs_gone` asks for both kinds of jobs). Ending a process never replaces the error being reported, the app's close stays bounded, and a stop's and a
-start's end of the tree is outside the client's lifecycle lock.
+restart of the app is needed once it has gone (`GpuOwner._jobs_gone` asks for both kinds of jobs). Ending a process
+never replaces the error being reported, the app's close stays bounded, and the worker's client ends a tree outside its
+lifecycle lock, one attempt at a time. A worker that crashed, timed out, reported a fatal error or failed to start is
+marked under that lock first: it is never ready or sent anything again, and a start waits for its end. (Until 2026-12-01
+those four were ended inside the lock, which can take about 30 s, and a scene start's cancel waits for that lock under
+the runtime's.)
 
 **The first version of this decision (W61) left three gaps**, closed on 2026-12-01 (W63):
 
@@ -212,8 +223,8 @@ starting figure held none of it). Against it: the figure's own comment says that
 and earlier notes put that worker at about 1.8 GiB, or 0.45 right after a cold start. The two sets of figures come from
 different builds, the records disagree, and H1's samples are not in them. What the video model took alone here, 8.62 GiB
 (its first render) and 9.16 (a warm worker), was measured without klein in a later build, so it does not replace 11.3.
-Both figures stay as they are. 15.3 was never measured beside klein, and larger sizes, long segments and other LoRAs
-were not measured.
+Both figures stay as they are. 15.3 was never measured beside klein, nor were larger sizes, long segments and other
+LoRAs (longer and larger renders without klein: below).
 
 **The video renders' memory.** They have no 1.5 GiB headroom, so their check is that the new code leaves at most
 0.1 GiB less free than the old (f5e695f) at each phase's peak. The first comparison missed at every cap, by
@@ -228,6 +239,34 @@ The video model's own use, above what other programs held, was at most **9.16 Gi
 for its first render). At 12 GiB other programs' use comes out of the same 12 GiB: a warm continuation left about
 1.37 GiB beside 1.47 of other use and 1.18 beside 1.66 (both without the test's own reader), so a 12 GB card has less
 room than the cap suggests as soon as more programs use it.
+
+**Longer and larger renders (W64, 2026-12-01).** Measured on the same capped 5090, never on a real smaller card: official
+FP8 files, no LoRA, neither klein nor the director loaded, the worker keeping all its parts, one run each with one pair of
+prompts. Other programs used 1.657 GiB (NVML's use, the driver's 0.41 reserve included). The samples came about every
+31 ms (the plan said 20), so shorter peaks can have been missed, and Windows' shared GPU memory was not sampled. Every
+render kept the app's 1800 s limit and completed. Nothing ran out of memory, so what the app does when a render does was
+read from its code, not seen.
+
+| Measured (device-wide peaks in GiB; the time is the render call's, information only) | Peak | Left under the cap | Above other use | Time |
+|---|---|---|---|---|
+| 12 GiB cap, 768x448, an opening: 481 frames rendered, 480 published (20 s) | 10.278 | 1.722 | 8.62 | 96.9 s with the load |
+| the same run, a warm continuation: 481 rendered, 456 published (19 s) | 10.817 | 1.183 | 9.16 | 46.8 s |
+| 30.3 GiB cap, 1536x896, an opening: 481 rendered, 480 published (20 s) | 17.434 | 12.866 | 15.777 | 232.2 s with the load |
+
+* *At 768x448* both peaks came in the embeddings processor, at the end of the prompt's encoding, not in the denoising or
+  the decoding. What they took above other use is what the 5 s renders took, so 20 s did not raise the overall peak.
+  The 5 s runs have no figures per phase to compare with.
+* *At 1536x896* the peak came in the second denoising stage. Torch's own peak was 12.07 GiB allocated and 15.15 reserved.
+  That run was not short of memory, so 17.434 is what it took, not a minimum.
+* *Derived, not run:* with the same other use that size and length needs more than 12.07 + 0.62 (the context) + 1.66 =
+  **14.35 GiB**. That is necessary, not sufficient: a 12 GB card is below it, and a 16 GB card was not shown to work.
+  Neither was run at that size, nor was a continuation there or any size between the two.
+* *RAM and commit at 1536x896* are in ADR 0027 (note of 2026-12-01, W64). No threshold or constant changed.
+
+**Open: a render that does not fit a real card.** Only the test cap limits the video worker's allocator. Without it
+nobody tested what happens when a render does not fit: a clean out-of-memory error, or the driver going on in shared GPU
+memory, with more host RAM in use. The limit stays for tests only for now: the owner prefers a slow result to none on
+small cards.
 
 ### Consequences
 
@@ -251,8 +290,10 @@ memory, the unreadable card, the preload, the training and background checks; it
 the first version of this decision); `tests/unit/test_stuck_training.py` (a training's process, however its step ends,
 before every load) and `tests/unit/test_gpu_hold.py` (the two races, for a training, Generate and Fit): the 25 cases
 written first, for the three gaps and the runners' deadlock (ADR 0023), failed on f35a9e8;
+`tests/unit/test_training_card.py` (Train's card check, its place and its locks; what it refuses was not refused on
+3d03ad1);
 `tests/unit/test_small_cards.py`, `tests/unit/test_end_hold.py`,
-`tests/unit/test_gpu_client_locks.py`, `tests/unit/test_memory_budget.py`, `tests/unit/test_doctor.py`,
+`tests/unit/test_gpu_client_locks.py` (its cases of a slow end failed on 3d03ad1), `tests/unit/test_memory_budget.py`, `tests/unit/test_doctor.py`,
 `tests/contract/test_childproc_tree.py`, `tests/contract/test_browser_model_swap.py` (the real page and the real
 worker process in fake mode: the video model unloading, the picture, the next segment). The GPU runs above (evidence
 kept outside the repository; the figures are cited in the code).

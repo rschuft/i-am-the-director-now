@@ -83,16 +83,25 @@ beside the video model. The two together are calculated to need more than 24 GiB
 **The video model on a small card.** At 768x448 (5 s) it used at most 9.2 GiB more than other programs did (8.6 GiB for
 the first segment after it loads). Everything else that uses the card takes its share of the same memory: at 12 GiB, the
 video model alone left 1.2-1.4 GiB free, beside 1.5-1.7 GiB of other use. That is a capped card, not a real one, and the
-app keeps no reserve beside the video model. Larger sizes and longer segments were not measured on less memory and are
-*untested* there.
+app keeps no reserve beside the video model.
+
+Longer and larger segments were measured once each, on the same capped 5090 (no LoRA, no image model, beside 1.7 GiB of
+other use). At 768x448 under 12 GiB, a 20 s opening left 1.7 GiB and the 19 s segment after it 1.2. That is what the
+5 s segments used: the most memory is needed while the model reads the words, so a shorter segment would not have used
+less there. At 1536x896 a 20 s opening used 17.4 GiB of the card at its peak, other programs included, with memory to
+spare, so it may manage with less. It needs more than 14.4 GiB (calculated, not run): too much for a 12 GB card, and
+nothing shows that a 16 GB card is enough. The sizes between these two, longer segments at them and a 1536x896
+continuation are *untested*. So is what a real card does when a segment does not fit. It may stop with *The GPU ran out
+of memory* (see *Troubleshooting*), or the NVIDIA driver may go on in the computer's memory.
 
 While a picture is made, its status line says when the video model is unloaded for it and when the card is small ("this
 card is small, so it takes longer"). If the image model could not load even without the video model (other programs use
 the card, or the computer's memory is short), the picture is refused in plain words and the video model stays loaded; a
 card with less than about 6 GB of memory is refused outright. When the card's free memory cannot be read, the app treats
 the card as small and makes pictures in parts. If a model cannot be unloaded, nothing else loads beside it and the app
-says so; it tries again at the next attempt. LoRA training checks for 28 GB of free video memory before it starts, so it
-does not run on a smaller card, or when the free memory cannot be read.
+says so; it tries again at the next attempt. LoRA training needs 28 GB of free video memory. On a card with less memory
+than that, or when the card's memory cannot be read, *Train* says so at once, before it asks to download anything or
+unloads a model. On a larger card it checks what is free once the other models are unloaded.
 
 **Smaller PCs (less RAM).** The video model's transformer is used at every step of a render; its other parts (the one
 that turns the words into what the model reads, the video encoder, the upscaler and the decoders) only briefly. On a PC
@@ -131,7 +140,7 @@ next starts; only when that is not enough is it unloaded.
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
-the GPU (an NVIDIA driver, the card's name and memory; on a smaller card it warns with what the app does there: the
+the GPU (an NVIDIA driver, the name and memory of the card the app uses; on a smaller card it warns with what the app does there: the
 image model loading in parts, the two models taking turns, or refusing to change pictures, and training that cannot run), the RAM (below 52 GiB it
 says the video model runs the slower lean way, below 46 GiB that even that may not fit, with the 4-bit model as a way
 out, and below 39.4 GiB that the director starts off), RAM plus the page file (it warns below 82.9 GiB unless Windows manages the page file), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
@@ -480,6 +489,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `WARN  models.duration-head`, `models.face-detector`, `models.image` | Nothing to do: the app downloads each, after asking, the first time something needs it (or fetch it now with the command shown) |
 | The first segment takes longer than the next ones; its progress says *loading the video model…* | Expected: the video model loads when the first segment needs it (and after a model switch), not at launch, so *Fit* and *Generate* get the GPU first. The segments after it reuse the loaded model |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |
+| *The GPU ran out of memory* | That is the graphics card's memory. Close other programs that use the GPU and try again. A lower *Longest segment*, or a smaller *Render size* for a new scene (both in *Settings* > *General*), may also help, but neither is certain (*Smaller cards* above says what was measured). *Start again* on a failed opening keeps its size: choose the image again for another one. The next two entries are about the computer's memory instead |
 | *The computer has N GB of memory available; loading the video model needs N GB* | Close other programs and try again; the 4-bit model file (*Settings* > *Models* > *Video*) needs less, and the text names it when it would load now |
 | *Windows can give the app N GB more memory (RAM plus page file)* | Close other programs, or let Windows manage the page file size (*Advanced system settings* > *Performance* > *Virtual memory*); when the 4-bit model file would load now, the text (*Windows can give N GB more…*) names it too |
 | `WARN  commit` | RAM plus the page file is below what the app can commit at its peak: let Windows manage the page file size, or set it to the size the doctor names |

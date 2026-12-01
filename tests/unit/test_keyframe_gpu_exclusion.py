@@ -1,10 +1,11 @@
 """Keyframe GPU work under the GPU exclusion and the media holds (post-S13 W45, the architecture pass's F1).
 
 End pictures (image-model edits, the storyboard's included) and video-model previews run on the GPU lane beside the
-coordinator's transactions. They now count as GPU work for the other GPU jobs (a starting image, a LoRA training),
-are refused plainly while such a job holds the GPU, do not start if one took it while they waited, and keep the media
-they read until they are done (a delete waits). One test per scenario of the finding, on the W41 keyframe rig (real
-coordinator and runtime, fake renderer held at its gate, fake image editor held at its own).
+coordinator's transactions. They count as GPU work for the other GPU jobs (a starting image, a LoRA training): while
+they are accepted and not ended, no such job takes the GPU. They are refused plainly while one holds it (what still
+reaches the lane behind it waits its turn, ``test_gpu_hold_rules.py``), and keep the media they read until they are done
+(a delete waits). One test per scenario of the finding, on the W41 keyframe rig (real coordinator and runtime, fake
+renderer held at its gate, fake image editor held at its own).
 """
 
 from __future__ import annotations

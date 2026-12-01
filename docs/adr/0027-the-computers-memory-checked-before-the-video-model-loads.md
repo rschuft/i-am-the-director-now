@@ -98,8 +98,9 @@ it, it is not locked.
   worker in the W56 runs).
 * Good: the worker's start no longer maps two checkpoints copy-on-write (below), so it needs no commit beyond its fill.
 * Good: one table holds the budget; the doctor's thresholds and the checks read it.
-* Bad: the figures were measured at 768x448 and 5 s segments; a larger or longer render reserves more card memory,
-  which is commit too and not in the table (the margin and the floor are what is left for it).
+* Bad: the figures were measured at 768x448 and 5 s segments; a larger or longer render can reserve more card memory,
+  which is commit too and not in the table (the margin and the floor are what is left for it; one such render: the note
+  of 2026-12-01, W64).
 * Bad: the NVFP4 figure is one run.
 * Neutral: the check is conservative after a crash restart (the started worker's own ~1 GiB is counted twice).
 
@@ -134,6 +135,28 @@ Next steps the project owner approved as later work (context, not decided here):
 low-RAM PCs (decided in ADR 0028: the lean worker, and the release of its parts before a stop; its runs also raised
 the FP8 figures to 31.92 GiB of RAM and 41.94 of commit, a checked need of 38.7 and 48.7); unloading the image model's text encoder; recommending the 4-bit file on low-RAM PCs and the director off
 by default on very small machines (both decided in ADR 0030). Each reads its figures from `host_memory.py`.
+
+Note (2026-12-01, W64): one larger and longer render, measured once (1536x896, a 20 s opening; official FP8 files, no
+LoRA, neither the director nor klein loaded, the worker keeping all its parts, a test cap of 30.3 GiB). Available RAM
+fell by 29.96 GiB, within the table's 32.7. Commit rose by 46.69, above the table's 42.7 but under the 48.7 that the
+check requires, so it would use 4.0 of the 6 GiB floor in that check. One run; the table and every threshold are
+deliberately unchanged. The whole app's peak with klein and the director was not measured at that size.
+
+Note (2026-12-01): **klein's own checks read the card and the RAM available, not the commit left** (`imagegen/still.py`
+`KleinStills._run` before its child starts or takes a job; in the child, `imagegen/driver.py` `host_choice` before an
+offloaded load). Only the video worker's check reads commit.
+
+* The app's commit peak (60.3 GiB) is klein whole beside the worker. On a PC with a small, fixed page file that load can
+  fail with the allocator's own error instead of plain words. That is suspected from the code and was never run.
+* klein gets no such check. On a PC where Windows manages the page file, the commit left now is not what there can be,
+  as Windows can grow the file. A check on it would unload the video model, or refuse the picture, for nothing. That is
+  the reason, not a measurement.
+* So the doctor's `commit` check is the only guard, and only when the user runs it (a launch's own checks leave it out).
+  It does not look at what is left either: it compares the limit as it is now (RAM plus the page file) with 82.9 GiB. At
+  or above that it is OK. Below, it is still OK, saying so, when the registry's `PagingFiles` names a page file whose
+  size Windows manages. Otherwise (fixed sizes, no page file, or an entry that cannot be read) it warns, and never fails,
+  with the fix: let Windows manage the size, or set at least the size it names. It also warns when the computer's memory
+  cannot be read.
 
 Note (2026-11-30, ADR 0031): the same table's retained weights say what stopping the worker would give back in host RAM
 before a picture stops it. No offloaded image model is beside a worker any more, so the host RAM that a warm render takes
