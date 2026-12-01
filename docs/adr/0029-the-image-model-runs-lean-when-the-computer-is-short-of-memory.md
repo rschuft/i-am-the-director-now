@@ -6,6 +6,14 @@ decision-makers: the project owner
 
 # The image model runs lean when the computer is short of memory, its text encoder read from its files
 
+Corrected by ADR 0031 (2026-11-30; the text below is kept as it was decided). An offloaded klein, full or lean, now only
+runs with no video worker, so the order of making room beside the worker (below, "Making room for an edit beside the
+video worker"), the check on the render's host RAM and the whole-app runs beside the worker are history; the lean way
+and its figures (measured with klein alone) stand. The estimate "Klein whole on a 16 GiB card (not built)" is refuted:
+its 14.45 GiB free beside the idle worker came from `torch.cuda.mem_get_info`, which here leaves the worker out. W60 ran
+that way under a 16 GiB cap: the usual 768x448 edit with one LoRA beside the worker left 0.46 GiB of the card, where
+1.5 must stay free.
+
 ## Context and Problem Statement
 
 On a card too small for it whole, FLUX.2 [klein] runs with sequential CPU offload (ADR 0026): all its weights stay in
@@ -183,8 +191,8 @@ follow-up question for the project owner, not part of this decision.
 `test_the_driver_s_render_loads_whole_when_it_fits_else_offloaded` (Generate and Fit),
 `test_the_way_klein_was_loaded_offloaded_is_recorded_until_it_is_released` (and the job's keys unchanged),
 `test_too_little_ram_to_start_the_child_states_what_this_card_s_load_needs`,
-`test_an_edit_makes_room_the_cheapest_way_that_keeps_the_worker`,
-`test_an_offloaded_klein_goes_when_the_render_would_take_the_host_ram_below_the_floor`,
+`test_an_edit_makes_room_the_cheapest_way_that_keeps_the_worker` (removed by ADR 0031),
+`test_an_offloaded_klein_goes_when_the_render_would_take_the_host_ram_below_the_floor` (removed by ADR 0031),
 `test_an_offloaded_klein_runs_layer_by_layer` (the lean pipeline and its kept prompt),
 `test_a_streamed_model_reads_each_weight_when_it_runs_and_gives_the_same_output` (nothing held between uses, the tied
 weight, the chunks) and `test_a_streamed_model_refuses_files_that_do_not_match_it`; the rows of

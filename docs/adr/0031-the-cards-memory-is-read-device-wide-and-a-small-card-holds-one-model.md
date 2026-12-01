@@ -1,0 +1,200 @@
+---
+status: accepted
+date: 2026-11-30
+decision-makers: the project owner
+---
+
+# The card's memory is read device-wide, and a small card holds one model at a time
+
+## Context and Problem Statement
+
+The image model's child decided how FLUX.2 [klein] loads (whole, offloaded or not at all) and limited its allocator by
+`torch.cuda.mem_get_info`. W60 found that beside the idle video worker this reading did not include the worker. W61
+confirmed it on the reference PC (RTX 5090, driver 616.64 in WDDM mode, torch 2.13.0+cu132; a process's context made
+before or after the other's allocation, three times each, no cap):
+
+| | `mem_get_info` free in process B | NVML and nvidia-smi `memory.free` |
+|---|---|---|
+| B alone | 30.14 GiB | 29.83 GiB |
+| another process holds 4 GiB it wrote to | 30.14 | 25.28 (4.0 and its 0.55 context) |
+| B holds 2 GiB of its own too | 28.14 | 23.28 |
+
+The idle video worker, after an opening and after a continuation, with no cap and under caps of 12 and 16 GiB, changed
+it by nothing; the worker's stop gave **2.527-2.533 GiB** back on the card (2.530-2.532 in later references at 20 and 24).
+So `mem_get_info` sees the process's own memory and misses other processes' CUDA memory here. That WDDM is the reason is
+likely, not shown (no other driver mode was tested); whether it counts the desktop is not known. The app's own device
+reading (nvidia-smi total minus used) was device-wide but counted the driver's reserve (0.41 GiB) as free.
+
+What rested on it was wrong: ADR 0026's "the idle worker holds about 0 VRAM" (and so its refusals without a stop), ADR
+0029's estimate for a whole klein on 16 GB cards, and the 24 GiB case: klein was loaded whole beside the worker, where
+the two together are derived to need more than the card (the worker and the desktop held 4.0 GiB, klein's usual edit adds
+20.27 and its largest 20.74: 24.27 and 24.74 GiB; derived, never run). W60 also found klein's two peak figures too low
+for sizes the app allows. With a correct reading and ADR 0026's rules, a 24 GB card would be refused an edit whenever
+other programs use more than about 1.06 GiB, though a 20 GB card gets it offloaded.
+
+The project owner (2026-11-30): "I don't see why on lower memory systems we don't just unload the video while the image
+model runs and then unload the image model while the video runs", and on the reload time: "With low memory cards, who
+cares how long it takes if it works at all?" How is the card read, and what does each card size get?
+
+## Decision Drivers
+
+* At least 1.5 GiB of the card stays free during image work, by a reading that includes every process.
+* On a low-memory card one model at a time; render time is no reason against it.
+* No refusal of a picture that could load; no stop of the worker that cannot help.
+* The same pictures and videos, bit for bit; no new dependency.
+* A model never loads while another model's process may still be there.
+
+## Considered Options
+
+For the reading: **nvidia-smi's `memory.free`** (chosen: every process, without the driver's reserve, no CUDA context,
+so the app reads the same figure as its children); total minus `memory.used` (counts the reserve as free);
+`mem_get_info` in the child (misses other processes); NVML through its DLL (the same figure as nvidia-smi, and a second
+mechanism to maintain); a reading passed from the app to the child (old by the time the child loads).
+
+For a card that cannot hold klein whole beside the worker:
+
+* **One model at a time below a fixed card size, by the one rule of Generate and Fit, and the same rule after a stop on
+  a larger card** (chosen).
+* Keep ADR 0026's rules ("a larger card never offloads an edit"): a 24 GB card is refused as soon as other programs
+  take a little more; a few MiB decided it in the measurements.
+* Offload beside the worker whenever that fits: no stop, but the host RAM for both is seldom there, and the owner
+  asked for one model at a time.
+* A smaller whole-load peak for edits only: moves the limit by 0.2 GiB and leaves the refusals.
+* A wait for the memory to come back after a process's exit: not needed (below).
+
+## Decision Outcome
+
+**The reading** (`device_memory.read`): nvidia-smi `memory.free` and `memory.total`, windowless, a 15 s ceiling. With
+one GPU that is the card. With several, CUDA's device 0 is found by its UUID (the driver's `nvcuda.dll`, no context
+made); when it cannot be matched, the card is unreadable. Figures that decide are not rounded. It is used by the image
+child (`imagegen/driver.py`, read before its own CUDA context exists, so nothing of its own is counted), the GPU owner's
+checks, the worker's test-only cap (`inference/vram_cap.py`, before its context), the training hand-off and the trainer's
+check, and background removal. The worker's log line with torch's view is labelled as that and decides nothing.
+
+**Allocator limits.** Torch's limit does not count the process's CUDA context (0.62 GiB, measured). klein's limit is
+what was free before its context, minus 1.5 GiB, minus 0.62, also in Generate and Fit without a cap. The worker's limit
+(test cap only, no real card gets it) is what was free before its context minus 0.62, with no headroom, as before.
+
+**The figures.** klein whole: 21.0 GiB (20.97 measured, device-wide, the largest of every size the app allows);
+offloaded 3.9 (3.85). So klein needs 22.5 GiB free whole and 5.4 offloaded ("about 6 GB"). Both were measured with and
+without one synthetic LoRA (rank 128 on every linear weight of the blocks): it changed what torch reserved by -0.51 to
++0.46 GiB though fusing adds no weights, so it stands for that one LoRA, not for others; no margin was added. The
+worker's needed memory stays 2.6 GiB (measured at most 2.533); what its stop gives back, a promise, is 2.5 GiB, the
+smallest measurement rounded down. Not measured: an idle worker after larger renders, or a lean one.
+
+**The rules** (`imagegen/still.py`, `GpuOwner.make_picture` and `make_room`):
+
+* **One rule for klein alone on the card** (`still.exclusive_mode`: an edit with no worker running, Generate, Fit):
+  whole when 22.5 GiB is free, else offloaded (full or lean, ADR 0029) when 5.4 is, else refused in plain words; the
+  offloaded load also needs its host RAM.
+* **A small card** has less whole memory than klein whole, the worker and the headroom together:
+  21.0 + 2.6 + 1.5 = **25.1 GiB** (`still.small_card`; every 24 GB card is small). The card's whole memory decides, so
+  other programs cannot change it. There a picture first stops the worker, then follows the one rule; klein never loads
+  beside a worker, even where it would fit, and is never preloaded. It stays loaded between pictures (one swap for
+  several), and is gone, its process too, before a worker starts, renders or fills.
+  "Can never load whole" (below 22.5 GiB, `still.loads_in_parts`) is another question; the status lines say it.
+* **A larger card** keeps klein whole beside the worker when 22.5 GiB is free. Short of host RAM only, the worker
+  releases its optional parts first (ADR 0028). Otherwise it stops, and the one rule decides (before, an edit that did
+  not fit whole then was refused).
+* **No pointless stop.** The worker stops only when klein could load then: what is free on the card now plus 2.5 GiB,
+  and the RAM available plus what the memory table says this worker holds (nothing before its first render). The way that the
+  card's estimate gives is checked against that way's own RAM need (whole 9.0 GiB, offloaded lean 16.6, plus the LoRAs'
+  term). Else the picture is refused in plain words and the worker keeps serving. Because only 2.5 GiB is counted of the
+  2.53 a stop gives back, a card about 0.03 GiB short of whole by that estimate counts as offloaded: when only the
+  offload's RAM is missing there, a picture that would just have fitted whole is refused.
+* **After a stop, the child reads again and decides from that**; nothing counts on the expected memory. In ten exits of a
+  4 GiB process (five clean, five forced), one of the real worker and one of the real klein, the card's memory was back
+  when the stop returned, so there is no wait. That is what was shown: one PC, at 768x448; other PCs may differ, and the
+  fresh reading then decides.
+* **An unreadable card** counts as small. A new picture stops the worker, when the offload's host RAM would fit, and
+  loads offloaded with torch limited to 3.28 GiB (what the offload was measured to reserve: 3.9 minus the context). That
+  needs no free reading and bounds klein, not the rest of the card. klein goes before video work. A training and
+  background removal are refused in plain words (Generate with cut-out actors then uses the original photos, as after
+  any failed cut-out). A klein that is already loaded is not loaded again because a later reading fails.
+
+**No model loads while another model's process may still be there.** A child is the venv's launcher and the interpreter
+that holds the card, so a launcher's exit is not the end: a process has gone when its job object has no process left
+(`childproc.ManagedChild.gone`). The worker's client, the edits' image client and the starting image's jobs forget a
+process only then; until then it is never ready, never used and never sent a request, also when it says it is ready
+while a stop ends it. `serving()` and `resident()` say whether a model can be used; `process_left()` whether a process
+may be there. Whatever would load a model (edits, storyboard pictures, preloads, renders, previews, a worker's start,
+restart and switch, Generate, Fit, and the take-over of the whole GPU, which a training uses too) makes one more bounded
+attempt to end the process and then either goes on or refuses in plain words; no restart of the app is needed once it
+has gone. Ending a process never replaces the error being reported, the app's close stays bounded, and a stop's and a
+start's end of the tree is outside the client's lifecycle lock. **Not covered yet:** a training's own children
+(`training/jobs.py` `TrainingRunner._phase`) have the same gap.
+
+### Measured (RTX 5090, 61.6 GiB RAM, under the measurement-only cap; official files, `IATDN_DISABLE_OVERRIDES=1`)
+
+Every small-card result here is from a capped 5090; no real smaller card was tested. The cap changes what the app sees
+and torch may reserve, not the card's speed. "Left" is the cap minus NVML's use, every 20 ms. In every run on a small
+card, no worker and no image process were ever alive at once (their creation and exit times; on the uncapped 5090 the
+same check finds them together, as it should).
+
+| Run (768x448 unless said) | klein, and the free memory it read | Image work left at least | Times |
+|---|---|---|---|
+| 12 GiB (twice: before and after the process rule) | offloaded, 10.34 | 6.715 and 6.714 | edit with the swap 25.7 and 26.3 s, the same words again 5.1 and 4.4, the next segment 77.2 and 76.1, Generate 26.8 and 26.6, Fit 18.6 |
+| 16 GiB | offloaded, 14.50 | 10.889 | 26.6, 4.5, 76.9, 28.1, 19.3 s |
+| 20 GiB | offloaded, 18.53 | 14.900 | 26.4, 4.4, 76.7, 28.6, 19.2 s |
+| 24 GiB | whole, 22.54 | 2.266 | 25.2, 1.8, 72.8, 24.2, 14.4 s |
+| 12 GiB, the largest edit (a 1536x896 scene) and Generate (1280x704, four actors), one LoRA | offloaded, 10.34 | 6.611 | edit 32.1, Generate 28.1 s |
+| the same, 24 GiB | offloaded, 22.34 (other programs had taken more) | 18.611 | 30.3, 28.3 s |
+| the same, 24.19 GiB (the cap set so that klein just fits whole) | whole, 22.53 | 1.789 (edit), 1.567 (Generate) | 26.4, 20.0 s |
+| 12 GiB, the card made unreadable to the app and klein | offloaded, limit 3.28 | 6.775 | edit 27.5, next segment 75.0 s |
+| not capped (32 GB) | whole beside the worker, 27.66 | 7.385 | edit 23.2, next segment 29.6 s |
+
+Every picture and video was the same bit for bit as the earlier code's with the same inputs (W60's records): the opening
+`40f16aaf...`, the continuation after the edit `1b2d7fcc...`, the edits `a7d8f13e...` and `9817e607...`, Generate
+`74c8827f...` and Fit `1cc1d091...`, at every cap and offloaded or whole. The largest edit and Generate were the same
+three times (`10554d56...`, `dff2a6bc...`). The references recorded in ADRs 0026 to 0029 could not be rebuilt, their
+inputs being unavailable.
+
+**The video renders' memory.** They have no 1.5 GiB headroom, so their check is that the new code leaves at most
+0.1 GiB less free than the old (f5e695f) at each phase's peak. The first comparison missed at every cap, by
+0.177-0.193 GiB: the other programs on the PC used 0.176-0.192 GiB more when the new runs started. Paired runs then
+replaced those references (old, then new, back to back, each from its own clone; a pair counts only when the two
+starting points differ by at most 0.05 GiB; the first valid pair decides). All five first pairs (no cap, 12, 16, 20 and
+24 GiB) were valid and passed: equal starting points (1.660 GiB) and the same free memory in both phases to 0.001 GiB,
+and every run's two videos were the same. At 12 GiB the corrected worker limit was 9.17 GiB there (10.45 before), and 9.88 in
+the app's runs, where nothing else of the test ran; this limit exists only under the test cap.
+
+The video model's own use, above what other programs held, was at most **9.16 GiB** (768x448, 5 s, a warm worker; 8.62
+for its first render). At 12 GiB other programs' use comes out of the same 12 GiB: a warm continuation left about
+1.37 GiB beside 1.47 of other use and 1.18 beside 1.66 (both without the test's own reader), so a 12 GB card has less
+room than the cap suggests as soon as more programs use it.
+
+### Consequences
+
+* Good: the decisions and limits count every process, and the 24 GiB case no longer needs more than the card.
+* Good: a 24 GB card gets a picture whatever other programs use, whole or offloaded, as a 20 GB card did.
+* Good: one rule for klein alone (edits, Generate, Fit), in one place, for a further way to be added to.
+* Good: a process that cannot be ended can no longer get another model beside it, and needs no app restart once gone.
+* Bad: on a card below 25.1 GiB each swap costs a reload of the video model: the next segment took 73-77 s instead of
+  about 30. The owner accepts that cost.
+* Bad: a picture of a size larger than measured, or with other LoRAs, may need more than 21.0 or 3.9 GiB.
+* Bad: each decision runs nvidia-smi (a short child process).
+* Neutral: several GPUs and an unreadable card are covered by tests and the one unreadable run above; no PC with
+  several GPUs was tested. The larger-card fallback and the parts' release beside a larger card are unit-tested only.
+* Neutral: a training's own stuck children remain to be covered.
+
+### Confirmation
+
+`tests/unit/test_card_memory.py` (the reading, the several-GPU match, the boundaries just below, at and above each
+limit, the context counted once, the allocator limits, the swaps in both directions, no pointless stop, late or missing
+memory, the unreadable card, the preload, the training and background checks; its first four cases failed on f5e695f);
+`tests/unit/test_stuck_processes.py` (a process that cannot be ended, before every load; its first ten cases failed on
+the first version of this decision); `tests/unit/test_small_cards.py`, `tests/unit/test_end_hold.py`,
+`tests/unit/test_gpu_client_locks.py`, `tests/unit/test_memory_budget.py`, `tests/unit/test_doctor.py`,
+`tests/contract/test_childproc_tree.py`, `tests/contract/test_browser_model_swap.py` (the real page and the real
+worker process in fake mode: the video model unloading, the picture, the next segment). The GPU runs above (evidence
+kept outside the repository; the figures are cited in the code).
+
+## More Information
+
+This record replaces ADR 0026's residency and refusal rules and ADR 0029's order of making room for an edit, and
+corrects their measurements (both have dated notes). ADR 0028's release of the worker's parts now applies to larger
+cards only. ADR 0027's memory table and ADR 0023's one owner are unchanged; the owner now also decides how a picture
+finds room (`GpuOwner.make_picture`) and checks for processes left behind. ADR 0030's step that released klein before a
+fill is gone: no offloaded klein can be beside a worker. ADR 0004 (the image model's exception on the GPU).
+`docs/architecture.html` "Resident inference services and GPU memory custody", "Keyframe directions" and "Licence,
+fixtures and smaller cards"; README "Smaller cards" and "Smaller PCs".

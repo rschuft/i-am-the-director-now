@@ -26,7 +26,7 @@ packages require, or what a measurement showed; where nothing was measured it sa
 | OS | Windows x64 (verified: Windows 11). Setup uses the Windows Python launcher `py`, and `uv.lock` is resolved for Windows x64 only |
 | GPU | An NVIDIA card with CUDA. The app's PyTorch build (2.13.0 with CUDA 13.2) carries code for compute capability 7.5 to 12.0 (Turing, RTX 20 series, and newer); CUDA 13 no longer supports older cards. Only the RTX 5090 (12.0) is verified; other generations are *untested* |
 | GPU driver | An NVIDIA driver of the R580 branch or newer: the minimum NVIDIA lists for CUDA 13.x applications (CUDA 13.2 release notes, "minor version compatibility"). No CUDA toolkit is needed: the CUDA runtime comes with PyTorch |
-| Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below): video at 768x448 rendered with 12 GiB; the image model works with 12 GiB, more slowly |
+| Video memory | 32 GB verified. A measurement capped the 32 GB card's memory for the app (*Smaller cards* below; no real smaller card was tested): video at 768x448 rendered with 12 GiB, and pictures were made with 12 GiB, more slowly. A card with less than 25.1 GiB of memory, so every 24 GB card too, holds one of the two models at a time |
 | RAM | 64 GB recommended (measured on 61.6 GiB); 48 GB works, more slowly (*Smaller PCs* below). The video model keeps 26.6 GiB of weights locked in RAM once loaded and takes up to 31.9 GiB while it works (23.5 GiB with the optional 4-bit model file); the director 3.6 GiB. At its peak the app used 33.8 GiB beside Windows, so below 52 GiB of RAM, or with less than 38.7 GiB available at the moment (the 6 GiB it keeps free included), the app runs the video model the lean way: it keeps 18.1 GiB locked and needs 30.1 GiB available (23.5 GiB with the 4-bit file). Below that it says so and does not load the video model: on a 32 GB PC the default video model does not load; below 46 GiB of RAM the app recommends the 4-bit file, and below 39.4 GiB (both derived, not tested on such PCs) the director starts off. Windows also counts the models' video memory against RAM plus the page file (the commit limit): the app commits up to 60.3 GiB at its peak, so the doctor warns when RAM plus the page file is below 82.9 GiB and Windows does not manage the page file's size |
 | Disk | About 80 GB for the default download: the models 75.7 GB (the director 4.2 GB, LTX-2.5 71.1 GB, the segment-length model, BiRefNet 0.4 GB, the face detector) and `.venv` 3.6 GB. The optional models add up to 76.8 GB more (the image model 16 GB with its outpaint LoRA, the LoRA training transformer 42 GB, the NVFP4 transformer 18.7 GB). Scenes are kept under 2 GiB. The doctor and *Settings* → *Storage* show the real numbers |
 | PowerShell | PowerShell 7 (`pwsh`); the scripts require it |
@@ -46,27 +46,49 @@ packages require, or what a measurement showed; where nothing was measured it sa
   NVIDIA driver (`nvidia-smi not found`), and the video worker refuses to start without CUDA ("CUDA is not available to
   the GPU worker").
 
-**Smaller cards.** A measurement on the RTX 5090 capped the memory the app may use (a test setting) and ran an
-opening and one continuation (768x448, 5 s each), one end-picture edit with the image model, and one *Generate* and one
-*Fit* (outpaint) with it. The image model (FLUX.2 [klein]) needs about 22 GB free to load whole; on a card with less it
-is loaded in parts: its weights stay in the computer's memory and each layer goes to the card while it runs, which is
-slower but makes the same picture (bit for bit, measured) and needs about 6 GB free on the card. When the computer is
-short of memory, the part that reads the words stays on disk too (*Smaller PCs* below):
+**Smaller cards.** A card with less than 25.1 GiB of memory (what the image model whole, the video model and the 1.5 GiB
+kept free need together), so every 24 GB card too, holds one model at a time: for a new picture the video model is
+unloaded, and for the next segment the image model is unloaded and the video model loads again. Several pictures in a
+row need that only once. The page says when it happens. On a larger card the image model loads whole beside the video
+model when 22.5 GiB is free; otherwise the video model makes room for it. Alone on the card, the image model (FLUX.2
+[klein]) needs the same 22.5 GiB to load whole. Otherwise it is loaded in parts: its weights stay in the computer's memory
+and each layer goes to the card while it runs, which is slower but makes the same picture (bit for bit, measured) and
+needs 5.4 GiB free (the app says about 6 GB). When the computer is short of memory, the part that reads the words stays
+on disk too (*Smaller PCs* below).
+
+Every result for a smaller card below comes from an RTX 5090 whose memory the app was told to use less of (a test
+setting): **no real smaller card was tested**, and a capped 5090 is not a slower card. Each run was an opening, one
+end-picture edit (new words, then the same words again) and a continuation that ends on it (768x448, 5 s each), then one
+*Generate* and one *Fit* (outpaint):
 
 | Card memory (capped) | Opening and continuation | End-picture edit | *Generate* / *Fit* |
 |---|---|---|---|
-| 32 GB (not capped) | rendered; continuation 20 s | made beside the video model in 23 s | made in 24 s / 12 s |
-| 24 GiB | rendered, the same video bit for bit | made (an earlier measurement) | *untested* |
-| 20 GiB | rendered, the same video bit for bit | made beside the video model in 23 s; the image model stayed loaded, so the next one took 9 s. The next segment took 28 s | *untested* |
-| 16 GiB | rendered, the same video bit for bit | made beside the video model in 23 s; the next segment took 28 s | made in 18-25 s / 18-22 s |
-| 12 GiB | rendered, the same video bit for bit (at most 10.9 GiB in use) | made beside the video model in 24 s; the next segment took 29-31 s (it took 73 s when the app had to stop the video model) | made in 15-30 s / 18-21 s |
+| 32 GB (not capped) | rendered; a continuation in 28-30 s | made beside the video model in 23 s | not repeated (24 s / 12 s in an earlier measurement) |
+| 24 GiB | rendered, the same video bit for bit | made whole in 25 s, the video model unloaded first; the same words again 1.8 s. The next segment took 73 s | made whole in 24 s / 14 s |
+| 20 GiB | rendered, the same video bit for bit | made in parts in 26 s, the video model unloaded first; the same words again 4.4 s. The next segment took 77 s | made in parts in 29 s / 19 s |
+| 16 GiB | rendered, the same video bit for bit | made in parts in 27 s, the video model unloaded first; the same words again 4.5 s. The next segment took 77 s | made in parts in 28 s / 19 s |
+| 12 GiB | rendered, the same video bit for bit; the video model left little room, see below | made in parts in 26 s, the video model unloaded first; the same words again 4-5 s. The next segment took 76-77 s | made in parts in 27 s / 19 s |
 
-While a picture is made this way, its status line says so ("this card is small, so it takes longer"). When the
-card's memory is too short for it (other programs use it), the edit is refused in plain words without stopping the
-video model (stopping it would free no video memory); a card with less than about 6 GB is refused outright. A capped 5090 is not a slower card: a real card
-with less memory is also slower, which the measurement cannot show. Larger sizes and longer segments were not
-measured on less memory and are *untested* there. LoRA training checks for 28 GB of free video memory before it
-starts, so it does not run on a smaller card.
+The pictures were the same bit for bit at every size, whole or in parts, and image work always left at least 1.5 GiB of
+the capped card free. The largest edit (a 1536x896 scene) and *Generate* (1280x704, four actors), with one LoRA of the
+app's own test, were measured at 12 GiB (in parts), at 24 GiB (in parts: other programs used a little more then) and
+just where the whole model fits, at 24.2 GiB (1.6 GiB left); other LoRAs may need more. On a 24 GB card other programs
+therefore decide whether a picture is made whole or in parts. Before, at 24 GB the app loaded the image model whole
+beside the video model. The two together are calculated to need more than 24 GiB; that was never run.
+
+**The video model on a small card.** At 768x448 (5 s) it used at most 9.2 GiB more than other programs did (8.6 GiB for
+the first segment after it loads). Everything else that uses the card takes its share of the same memory: at 12 GiB, the
+video model alone left 1.2-1.4 GiB free, beside 1.5-1.7 GiB of other use. That is a capped card, not a real one, and the
+app keeps no reserve beside the video model. Larger sizes and longer segments were not measured on less memory and are
+*untested* there.
+
+While a picture is made, its status line says when the video model is unloaded for it and when the card is small ("this
+card is small, so it takes longer"). If the image model could not load even without the video model (other programs use
+the card, or the computer's memory is short), the picture is refused in plain words and the video model stays loaded; a
+card with less than about 6 GB of memory is refused outright. When the card's free memory cannot be read, the app treats
+the card as small and makes pictures in parts. If a model cannot be unloaded, nothing else loads beside it and the app
+says so; it tries again at the next attempt. LoRA training checks for 28 GB of free video memory before it starts, so it
+does not run on a smaller card, or when the free memory cannot be read.
 
 **Smaller PCs (less RAM).** The video model's transformer is used at every step of a render; its other parts (the one
 that turns the words into what the model reads, the video encoder, the upscaler and the decoders) only briefly. On a PC
@@ -91,22 +113,22 @@ turning it off does not unload it, restarting the app does. Below about 35.8 GiB
 director fits only with other programs closed. These limits are derived from the reference PC's measurements; no PC
 with so little memory was tested, so a 32 GB PC may still not load the video model (the app says so).
 
-On a smaller card the image model's weights are in the computer's memory too: all of them (23.9 GiB available needed,
+When the image model is loaded in parts, its weights are in the computer's memory too: all of them (23.9 GiB available needed,
 the 6 GiB the app keeps free included) on a PC with at least 52 GiB of RAM when that much is available. Otherwise it
 runs the lean way: the part that reads the words (7.5 GiB) stays on disk and is read when the words are new, so it needs
 16.6 GiB available (a little more with your own image LoRAs). Measured: the same pictures, bit for bit; the same words
-again take 3.5-3.8 s instead of 4.4-5.0, new words 5.2-5.8 s instead of 4.3-4.7 (8.6 s beside the video model; more with
-a slow disk). On the 64 GB reference PC this fits beside the video model. Where it does not, a video model that keeps all
-its parts gives them back (8.5 GiB, about 1 s) and continues the lean way until it next starts (the next segment took
-33 s); only when that is not enough is it stopped and loaded again for the next segment. *Generate* and *Fit* always
-stop the video model first, so they need only the image model's memory: on a 32 GB PC they work when 16.6 GiB is
-available, otherwise close other programs (the app says how much it needs).
+again take 3.5-3.8 s instead of 4.4-5.0, new words 5.2-5.8 s instead of 4.3-4.7 (more with a slow disk). In parts it
+only loads with the video model unloaded, as for *Generate* and *Fit* on every card, so it needs only the image model's
+memory: on a 32 GB PC these work when 16.6 GiB is available, otherwise close other programs (the app says how much it
+needs). On a larger card the image model loads whole beside the video model, which needs 9 GiB available. Where that is
+missing, a video model that keeps all its parts gives them back (8.5 GiB, about 1 s) and continues the lean way until it
+next starts; only when that is not enough is it unloaded.
 
 **What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
 is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
 the GPU (an NVIDIA driver, the card's name and memory; on a smaller card it warns with what the app does there: the
-image model loading in parts, or refusing to change pictures, and training that cannot run), the RAM (below 52 GiB it
+image model loading in parts, the two models taking turns, or refusing to change pictures, and training that cannot run), the RAM (below 52 GiB it
 says the video model runs the slower lean way, below 46 GiB that even that may not fit, with the 4-bit model as a way
 out, and below 39.4 GiB that the director starts off), RAM plus the page file (it warns below 82.9 GiB unless Windows manages the page file), the disk space for the models still to download, the models and the port. Neither checks the Windows version, the
 driver's version or the card's generation: check those yourself against the table above (`nvidia-smi` shows the driver
@@ -318,8 +340,8 @@ use: yourself, people who agreed, or fictional characters.
 
 A storyboard lets you plan and check the story cheaply in pictures, then spend video time once, on a plan you
 have already seen. It is a row of **beats**, like a comic strip: each beat is what happens (the movement words,
-which the video model gets) and its **end picture** (the moment the beat ends on, made by the image model in a few
-seconds).
+which the video model gets) and its **end picture** (the moment the beat ends on, made by the image model in
+seconds once it is loaded).
 
 - **Where**: *Storyboard* on the direction bar plans the current scene; *Storyboard…* in the starting-image
   panel plans a new scene from the image chosen there (it is used as the starting picture at once; while the
@@ -472,7 +494,10 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - Redoing an earlier segment can show a small step where the kept last second begins.
 - Each new prompt re-reads the text encoder (22.2 GiB) from disk or the file cache: 14.7-17.4 s of each render.
 - On a PC with less RAM the video model runs the lean way (*Smaller PCs*): about 0.5-0.7 s more per segment and
-  3.5-6 s more for new words; once it went lean to make room for the image model, it stays lean until it restarts.
+  3.5-6 s more for new words; once it went lean to make room for the image model (a larger card only), it stays lean
+  until it restarts.
+- On a card below 25.1 GiB each change between pictures and video unloads one model and loads the other (*Smaller
+  cards*).
 - The small director can misdescribe what it sees or miss part of a direction; its scene description carries
   on until a direction changes it.
 - Asking someone to leave does not always take them out: in the two GPU checks of "one of them leaves" the

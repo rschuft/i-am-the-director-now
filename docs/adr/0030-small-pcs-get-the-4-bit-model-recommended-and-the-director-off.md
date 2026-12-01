@@ -104,13 +104,16 @@ Chosen: two derived thresholds in `host_memory.py`, advice, and a director start
 
 `tests/unit/test_low_memory.py` (each threshold at, below and above; the 4-bit one against the load check, both ways;
 unreadable memory; a 4-bit file picked; LoRAs; the refusals; the launch starting the director or not; what loads a deferred director, and what does not);
-`tests/unit/test_memory_budget.py::test_a_fill_takes_the_offloaded_kleins_host_ram_before_it_runs_lean_or_is_refused`
-and `tests/unit/test_memory_budget.py::test_the_klein_stays_when_releasing_it_would_change_nothing` (the hand-over);
+two tests of the hand-over, removed by ADR 0031;
 `web/src/directorSwitch.test.ts` (every stored value with both defaults, no storage); and
 `tests/contract/test_browser_low_memory.py` (the real page: a large PC, the recommendation up to the download question,
 the pick, the switch kept over reloads, a late or failed answer). The director was a stand-in throughout.
 
 ## More Information
+
+Note (2026-11-30, ADR 0031): "The hand-over" above is gone. Klein loads offloaded only while no worker runs, and is
+released before any worker starts, so the step could never run; its two tests went with it. The thresholds are
+unchanged.
 
 ADR 0016 (the 4-bit file is a pick), ADR 0017 (models loaded when needed; this record changes when a small PC's
 launch loads the director), ADR 0027 (the table, and the later work it lists), ADR 0028 (the lean video model), ADR 0029

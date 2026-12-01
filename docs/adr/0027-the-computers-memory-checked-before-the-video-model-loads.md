@@ -135,6 +135,10 @@ low-RAM PCs (decided in ADR 0028: the lean worker, and the release of its parts 
 the FP8 figures to 31.92 GiB of RAM and 41.94 of commit, a checked need of 38.7 and 48.7); unloading the image model's text encoder; recommending the 4-bit file on low-RAM PCs and the director off
 by default on very small machines (both decided in ADR 0030). Each reads its figures from `host_memory.py`.
 
+Note (2026-11-30, ADR 0031): the same table's retained weights say what stopping the worker would give back in host RAM
+before a picture stops it. No offloaded image model is beside a worker any more, so the host RAM that a warm render takes
+(2.47 GiB) is no longer in the table.
+
 `docs/architecture.html` "Resident inference services and GPU memory custody" and "Target machine (the reference PC)";
 README "What you need", "Troubleshooting" and "Known limitations"; ADR 0004 (the director on the CPU), ADR 0016 (FP8 and NVFP4), ADR 0023 (the
 one owner of GPU work), ADR 0026 (the image model's host-RAM checks).

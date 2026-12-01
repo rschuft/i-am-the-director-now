@@ -66,3 +66,6 @@ while it renders).
   (`_end_keyframe_job`), `application/runtime_storyboard.py` (`make_beat_picture`).
 * W46a (2026-11-29). Since W46b the code lives in `application/` (it was `domain/runtime_gpu.py`); the rule is
   unchanged.
+* Added by ADR 0031 (2026-11-30): the owner also decides how a picture's image model finds room beside the video worker
+  or takes its place (`GpuOwner.make_picture`), and nothing that loads a model, the take-over included, goes ahead while
+  another model's process may still be there.

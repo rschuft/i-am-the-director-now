@@ -6,6 +6,16 @@ decision-makers: the project owner
 
 # The image model loads offloaded on a card too small for it whole
 
+Corrected by ADR 0031 (2026-11-30; the text below is kept as it was decided). "The idle worker holds about 0 VRAM" was
+wrong: the readings behind it (10.45 GiB free beside the worker and with it stopped; 14.45 under a 16 GiB cap) were
+`torch.cuda.mem_get_info`'s, which here leaves out other processes. The idle worker's stop gives back 2.5 GiB. Replaced
+by that record: the choice by `device_mode` (now `still.exclusive_mode`, one rule for edits with no worker, Generate and
+Fit); refusing a shortage of the card's memory without looking at what a stop gives back (`worker_stop_helps`); "a larger
+card never offloads an edit" (it does after the worker has stopped, when whole does not fit); an offloaded load beside
+the worker, and keeping it beside one. The peaks are 21.0 GiB whole and 3.9 offloaded (below: 20.7, and 10.4 then 3.7),
+so klein needs 22.5 and 5.4. The measurements below that were made beside a worker read too much free memory, and their
+edit, residency and next-segment times are not what the app does now. The offload itself and its pictures stand.
+
 ## Context and Problem Statement
 
 FLUX.2 [klein] 4B, the image model of end-picture edits, Generate and Fit, needs about 22.2 GiB of free video memory
@@ -102,7 +112,7 @@ Fit gave the same PNG bytes as the whole loads.
 `tests/unit/test_small_cards.py` (the mode per card and free memory, the host RAM side, residency at the hand-off, the
 W18 sequences, Generate and Fit, the texts); `tests/unit/test_vram_cap.py::test_the_image_model_checks_and_caps_against_the_capped_card`;
 `tests/unit/test_keyframes.py::test_the_worker_is_stopped_for_an_edit_only_when_the_edit_then_fits`;
-`tests/unit/test_small_cards.py::test_only_a_refusal_a_worker_stop_can_fix_asks_for_it` (W51b).
+`tests/unit/test_small_cards.py::test_only_a_refusal_a_worker_stop_can_fix_asks_for_it` (W51b; removed by ADR 0031).
 
 ## More Information
 
@@ -152,6 +162,8 @@ video run before them):
 
 The videos were the same bit for bit at every cap; at 16 and 12 GiB the continuation after the edit loaded the worker
 again (73-74 s). The whole (32 GB) path is unchanged code.
+
+Changed by ADR 0031 (2026-11-30): see the note at the top.
 
 Changed by ADR 0029 (W58): when the computer is short of memory an offloaded klein keeps its text encoder in its files
 (16.6 GiB available needed instead of 23.9, the same pictures), so on the reference PC an edit fits beside the worker; and

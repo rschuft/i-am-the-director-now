@@ -32,6 +32,9 @@ One recorded exception (2026-11-23, amended by W18 and W41): the image model (FL
 the idle video worker when a measured memory check passes; otherwise it runs strictly before or after video work on
 the same lane. Fit, Generate and training take the GPU with the video worker stopped.
 
+Note (2026-11-30, ADR 0031): the exception applies only on a card of at least 25.1 GiB; on a smaller one the two models
+are never on the card together, and the memory check reads the card device-wide.
+
 ### Consequences
 
 * Good: a direction's CPU work overlaps the previous render; the director never causes a GPU out-of-memory failure.

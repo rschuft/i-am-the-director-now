@@ -179,7 +179,7 @@ NO_KLEIN = f"No image model that can edit keyframes is installed. {detect.KLEIN_
 
 
 # Why no edit can be made now (:class:`StillUnavailable` ``code``).
-NO_IMAGE_MODEL = "no_image_model"  # no image model that can make the edit beside the LTX worker is installed
+NO_IMAGE_MODEL = "no_image_model"  # no image model that can make the edit is installed
 MEMORY = "memory"  # it does not fit in memory beside the render right now
 # W48b2: the card's whole memory (as the measurement-only cap makes it look) is below klein's offload peak plus the
 # headroom: it cannot load even with nothing else on the card, so stopping the video worker would not help.

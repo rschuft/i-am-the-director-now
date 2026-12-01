@@ -40,7 +40,8 @@ alternatives.
   sign-in token is kept by the Hub library in its own per-user place, never in the clone, the database or the logs.
 - The CPU director (Gemma) directs scenes and never uses the GPU. The GPU is reserved for the video model, with one
   exception: the image-edit model may stay resident beside the idle video worker for keyframe edits when the
-  measured room check passes. Fit, Generate and training take the GPU with the video worker stopped.
+  measured room check passes, except on a small card (below 25.1 GiB), where only one of the two is loaded at a time
+  (ADR 0031). Fit, Generate and training take the GPU with the video worker stopped.
 - Always separate requested action from observed scene changes.
 - Image plus seed prompt is a seeded opening: the normalized upload is the first frame and the seed prompt
   describes the action (it cannot change the setting). The opening render's last frame, not the original upload,

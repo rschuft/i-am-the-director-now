@@ -115,6 +115,11 @@ outside the repository; the figures are cited in `host_memory.py`).
 
 ## More Information
 
-ADR 0029 (the image model's own lean way, tried before this release), ADR 0027 (the check and the table this extends), ADR 0026 (the image model's offload and the W18 rule), ADR 0016 (FP8
+Note (2026-11-30, ADR 0031): the release before a stop now happens only on a card that is not small (at least 25.1 GiB),
+when klein whole beside the worker is short of host RAM; on a small card the worker stops for the picture. A shortage of
+the card's memory no longer refuses without a stop ("W51b's rule" above): the worker stops when klein could load then. A
+release that fails while the worker cannot be ended refuses the picture.
+
+ADR 0029 (the image model's own lean way; until ADR 0031 tried before this release), ADR 0027 (the check and the table this extends), ADR 0026 (the image model's offload and the W18 rule), ADR 0016 (FP8
 and NVFP4), ADR 0017 (models loaded only when needed). `docs/architecture.html` "Resident inference services and GPU
 memory custody"; README "What you need" (RAM) and "Smaller PCs".
