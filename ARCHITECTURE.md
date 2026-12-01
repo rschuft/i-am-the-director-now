@@ -48,8 +48,9 @@ Nothing renders in the cloud, and the server is reachable from this PC only
 
 Children start windowless in a kill-on-close job object with bounded output (`childproc.py`), so none outlives the
 app ([ADR 0005](docs/adr/0005-inference-in-child-processes.md)). A child is the venv's launcher and the interpreter it
-runs: it has gone only when the job object has no process left (`ManagedChild.gone`). Every model process starts
-through `application/model_processes.py` `ModelProcesses`.
+runs: it has gone only when the job object has no process left (`ManagedChild.gone`). The training environment's build
+steps and its check run the same way (`training/environment.py` `run_child`); the check also has a time limit. Every
+model process starts through `application/model_processes.py` `ModelProcesses`.
 
 Threads in the app process: the event loop; worker threads for routes and for each open event stream; two lane
 threads, `scene-director` and `scene-gpu` (`application/runtime_support.py` `_Lane`), one item at a time each; the media

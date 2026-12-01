@@ -50,7 +50,8 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -192,10 +193,10 @@ def default_base_files(settings: Any) -> tuple[Path, Path]:
     return Path(encoder), Path(vae)
 
 
-def default_environment(settings: Any, log: Callable[[str], None]) -> Path:
+def default_environment(settings: Any, log: Callable[[str], None], check: Any = None) -> Path:
     from i_am_the_director_now.training.environment import ensure_environment
 
-    return ensure_environment(settings, log).python
+    return ensure_environment(settings, log, check=check).python
 
 
 def default_assets(settings: Any) -> Path:
@@ -227,7 +228,7 @@ def default_detect(settings: Any, folder: Path) -> Any:
 class TrainingRunner:
     def __init__(self, settings: Any, store: Any, cast: Any, host: TrainingHost, *,
                  spawn: Callable[..., Any] = ManagedChild,
-                 environment: Callable[[Any, Callable[[str], None]], Path] = default_environment,
+                 environment: Callable[[Any, Callable[[str], None]], Path] | None = None,
                  assets: Callable[[Any], Path] = default_assets,
                  base_files: Callable[[Any], tuple[Path, Path]] = default_base_files,
                  detect: Callable[[Any, Path], Any] = default_detect,
@@ -870,7 +871,7 @@ class TrainingRunner:
             transformer = self._assets(self.settings)
             encoder, vae = self._base_files(self.settings)
             self._check(live)
-            python = self._environment(self.settings, lambda line: _log.info("%s", line))
+            python = self._python(live)
             self._check(live)
             photos = self.cast.rows.photos(live.actor_id)
             stills = dataset.stills_of(photos, Path(self.cast.root) / live.actor_id)
@@ -1007,25 +1008,55 @@ class TrainingRunner:
                 "samples": [{k: v for k, v in s.items() if k != "file"} for s in live.samples],
                 "validation_setup_s": live.validation_setup_s, "samples_added_s": samples_added_s(live)}  # fmt: skip
 
+    @contextmanager
+    def _step(self, live: _Live, args: list[str], **kwargs: Any) -> Iterator[Any]:
+        """A step's process: however the block ends (an exit, a cancel, a time limit, an error), it is ended, and
+        forgotten only once its exit is confirmed; none starts while one of before may still be there."""
+        self._check(live)
+        if not self.end_process():
+            raise TrainingFailed(STEP_STUCK)
+        child = self._spawn(args, **kwargs)
+        live.child = child
+        try:
+            yield child
+        finally:
+            live.child = None
+            self._process.end(child)  # (a cancel may be ending it too: both may)
+
+    def _python(self, live: _Live) -> Path:
+        """The training environment's Python. Its check is a step of this job (:meth:`_step`), so a cancel or the app's
+        close ends it."""
+        from i_am_the_director_now.training import environment
+
+        def log(line: str) -> None:
+            _log.info("%s", line)
+
+        if self._environment is not None:
+            return self._environment(self.settings, log)
+
+        def check(args: Any, env: dict[str, str]) -> tuple[int, str]:
+            return environment.run_check(args, env, child=lambda a, **kw: self._step(live, a, **kw),
+                                         cancelled=live.cancel.is_set)  # fmt: skip
+
+        try:
+            return default_environment(self.settings, log, check)
+        except environment.TrainingEnvironmentError as exc:  # in plain words
+            raise TrainingFailed(str(exc)) from None
+
     def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths, *,
                config: Path | None = None, extra: tuple[str, ...] = ()) -> dict[str, Any]:  # fmt: skip
         """Run one driver command to its end, following its events; returns the ``done`` event (train). ``config``:
         the command's input file (default: the trainer's config); ``extra``: arguments after the events file
-        (``train``'s loss masks file). However it ends (an exit, a cancel, an error here), its process is ended, and
-        forgotten only once its exit is confirmed; no step starts while one of before may still be there."""
+        (``train``'s loss masks file)."""
         env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
         args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command,
                 str(config or paths.config_file), str(paths.events_file), *extra]  # fmt: skip
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         offset = paths.events_file.stat().st_size if paths.events_file.exists() else 0
-        self._check(live)
-        if not self.end_process():
-            raise TrainingFailed(STEP_STUCK)
-        child = self._spawn(args, env=env, cwd=paths.job_dir, log_file=Path(self.settings.logs_dir) / LOG_NAME)
-        live.child = child
         done: dict[str, Any] = {}
-        try:
+        with self._step(live, args, env=env, cwd=paths.job_dir,
+                        log_file=Path(self.settings.logs_dir) / LOG_NAME) as child:  # fmt: skip
             while True:
                 try:
                     code = child.wait(self.poll_s)
@@ -1037,9 +1068,6 @@ class TrainingRunner:
                 if live.cancel.is_set():
                     raise _Cancelled()
             child.drain(5.0)
-        finally:
-            live.child = None
-            self._process.end(child)  # (a cancel may be ending it too: both may)
         self._check(live)
         if code != 0:
             refused = next((h for h in live.handoff.get("driver", ()) if not h.get("ok", True)), None)

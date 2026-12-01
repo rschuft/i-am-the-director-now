@@ -23,6 +23,12 @@ installs from PyPI with ``--require-hashes`` (wheels come from uv's cache ``.loc
 trainer from the LTX-2 git commit; then a probe imports the trainer, peft and quanto in the new interpreter. A failure
 removes the half-built venv and says what failed (typically: no network on the very first training).
 
+**Its processes** (:func:`run_child`) are windowless, each in its own kill-on-close job with bounded output
+(``childproc.ManagedChild``), and a step's tree has gone when the next one starts. The steps that download and install
+have no time limit of their own (a slow connection is fine). The probe has one (:data:`CHECK_TIMEOUT_S`): past it, its
+tree is ended, its exit confirmed, and the failure says what to try (:class:`CheckStopped`). The stamp, which is what
+makes an environment current, is written only after the probe passed.
+
 **The app's packages.** The stamp also records a digest of the distributions installed in the app's
 ``.venv`` (``app_packages_sha256``: their ``.dist-info`` names). When only that changed (the app gained or updated a
 package, as ``diffusers`` for the reference sheets did), nothing is rebuilt: the probe runs again in the existing
@@ -38,23 +44,55 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from i_am_the_director_now.childproc import ManagedChild, end_confirmed
 
 REQUIREMENTS = Path(__file__).with_name("requirements.txt")
 STAMP = "iatdn-training-env.json"
 APP_SITE_PTH = "iatdn-app-site.pth"
 TRAINER_SUBDIRECTORY = "packages/ltx-trainer"
 STAMP_SCHEMA = "iatdn-training-env.v1"
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# The ceiling on the probe, never an estimate. It reads the trainer's packages once: torch, whose libraries alone are
+# about 3.4 GB installed, and some ten thousand small files. At a slow hard disk's 50 MB/s and 10 ms per file that is
+# about three minutes when nothing is cached (derived, not measured); this leaves room for a virus scanner that reads
+# every file first.
+CHECK_TIMEOUT_S = 600.0
+POLL_S = 0.5  # how often a running step is asked whether it was cancelled or its time is up
+_DRAIN_S = 5.0  # bound on reading an ended step's last output
+_clock = time.monotonic
 PROBE_MARK = "IATDN-TRAINING-PROBE "  # training.driver.PROBE_MARK (that module runs in the training venv)
+
+
+# User-facing: the probe took too long, and it was ended or not (then nothing else starts beside it, ADR 0031).
+CHECK_TOO_LONG = ("checking the training setup took longer than {minutes} minutes, so it was stopped. Close other "
+                  "programs, then try again; if it happens again, restart the computer")  # fmt: skip
+CHECK_STUCK = ("checking the training setup took longer than {minutes} minutes and could not be ended, so nothing else "
+               "starts beside it; restart the app, then try again")  # fmt: skip
+# User-facing: the folder cannot be removed for a new build.
+IN_USE = ("files of the training setup are still in use, so it was not built again; restart the app, then try again")
 
 
 class TrainingEnvironmentError(RuntimeError):
     """The training environment cannot be built or used; the message is user-facing."""
+
+
+class CheckStopped(TrainingEnvironmentError):
+    """The probe took longer than :data:`CHECK_TIMEOUT_S`; ``gone``: its exit is confirmed."""
+
+    def __init__(self, gone: bool) -> None:
+        super().__init__((CHECK_TOO_LONG if gone else CHECK_STUCK).format(minutes=round(CHECK_TIMEOUT_S / 60)))
+        self.gone = gone
+
+
+class StepCancelled(Exception):
+    """The caller does not want the running step any more (its tree was ended)."""
 
 
 @dataclass(frozen=True)
@@ -181,11 +219,43 @@ def child_env(settings: Any) -> dict[str, str]:
 Runner = Callable[[Sequence[str], dict[str, str]], tuple[int, str]]
 
 
-def run_child(args: Sequence[str], env: dict[str, str]) -> tuple[int, str]:
-    """Run one build step windowless; returns ``(exit code, combined output)``."""
-    done = subprocess.run(list(args), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          creationflags=_NO_WINDOW, check=False)  # fmt: skip
-    return done.returncode, done.stdout.decode("utf-8", "replace")
+@contextmanager
+def own_child(args: Sequence[str], **kwargs: Any) -> Iterator[ManagedChild]:
+    """A step's process, its whole tree ended however the block ends."""
+    child = ManagedChild(args, **kwargs)
+    try:
+        yield child
+    finally:
+        end_confirmed(child)
+
+
+def run_child(args: Sequence[str], env: dict[str, str], *, timeout_s: float | None = None,
+              child: Callable[..., AbstractContextManager[Any]] = own_child,
+              cancelled: Callable[[], bool] = lambda: False) -> tuple[int, str]:  # fmt: skip
+    """Run one step to its end; returns ``(exit code, the end of its combined output)``. ``child`` starts its process
+    and ends its tree when the block ends (the app's own: in its stuck-process rule). Past ``timeout_s`` (None: no
+    limit) raises :class:`CheckStopped`, once ``cancelled()`` :class:`StepCancelled`; the tree is ended first."""
+    deadline = None if timeout_s is None else _clock() + timeout_s
+    code: int | None = None
+    late = False
+    with child(list(args), env=env, cwd=Path.cwd()) as process:
+        while code is None and not late:
+            try:
+                code = process.wait(POLL_S)
+            except subprocess.TimeoutExpired:
+                if cancelled():
+                    raise StepCancelled() from None
+                late = deadline is not None and _clock() >= deadline
+        if code is not None:
+            process.drain(_DRAIN_S)
+    if code is None:
+        raise CheckStopped(process.gone())
+    return code, "\n".join(process.output.lines())
+
+
+def run_check(args: Sequence[str], env: dict[str, str], **how: Any) -> tuple[int, str]:
+    """:func:`run_child` with the probe's time limit."""
+    return run_child(args, env, timeout_s=CHECK_TIMEOUT_S, **how)
 
 
 def probe_args(python: Path) -> list[str]:
@@ -196,11 +266,14 @@ class BuildNeeded(TrainingEnvironmentError):
     """The environment must be built first, and this caller may not build it (the training asks first, W17)."""
 
 
-def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: None, *,
-                       run: Runner = run_child, build: bool = False) -> TrainingEnvironment:  # fmt: skip
+def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: None, *, run: Runner | None = None,
+                       check: Runner | None = None, build: bool = False) -> TrainingEnvironment:  # fmt: skip
     """The training environment, built when missing or stale (see the module) when ``build``; without it a needed build
-    raises :class:`BuildNeeded` (nothing is fetched: the training's question builds it). Raises
+    raises :class:`BuildNeeded` (nothing is fetched: the training's question builds it). ``run`` runs a build's steps
+    (:func:`run_child`), ``check`` the probe (``run`` when only that is given, else :func:`run_check`). Raises
     :class:`TrainingEnvironmentError` with the failing step's message."""
+    check = check or run or run_check
+    run = run or run_child
     venv = Path(settings.training_venv_dir)
     python = venv_python(venv)
     key = environment_key(settings)
@@ -211,7 +284,9 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
         # Only the app's packages changed: check the trainer still imports with them, rebuild nothing.
         log("training environment: the app's packages changed; checking that the trainer still imports")
         try:
-            probe = _probe(run, python, child_env(settings))
+            probe = _probe(check, python, child_env(settings))
+        except CheckStopped:
+            raise
         except TrainingEnvironmentError as exc:
             raise TrainingEnvironmentError(f"the training environment no longer works with the app's packages: {exc}"
                                            ) from None  # fmt: skip
@@ -229,7 +304,11 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
     env = child_env(settings)
     log("training environment: building " + str(venv))
     if venv.exists():
-        shutil.rmtree(venv)
+        try:
+            shutil.rmtree(venv)
+        except OSError as exc:
+            log(f"training environment: {venv} cannot be removed: {exc}")
+            raise TrainingEnvironmentError(IN_USE) from None
     steps: list[tuple[str, list[str]]] = [
         ("create the venv", [str(app_python), "-I", "-m", "venv", "--without-pip", str(venv)]),
     ]
@@ -245,7 +324,7 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
         _step(run, env, log, "install ltx-trainer (pinned commit)",
               [str(uv), "pip", "install", "--python", str(python), "--no-deps", "--link-mode", "copy",
                key["trainer"]])  # fmt: skip
-        probe = _probe(run, python, env)
+        probe = _probe(check, python, env)
         stamp = {**key, "probe": probe}
         (venv / STAMP).write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         log("training environment: ready (" + ", ".join(f"{k} {v}" for k, v in sorted(probe.items())) + ")")
@@ -255,9 +334,9 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
         raise
 
 
-def _probe(run: Runner, python: Path, env: dict[str, str]) -> dict[str, Any]:
+def _probe(check: Runner, python: Path, env: dict[str, str]) -> dict[str, Any]:
     """Run the driver's probe in the training interpreter; its versions, or :class:`TrainingEnvironmentError`."""
-    code, output = run(probe_args(python), env)
+    code, output = check(probe_args(python), env)
     if code != 0:
         raise TrainingEnvironmentError("the training environment does not import the trainer: " + _error(output))
     try:

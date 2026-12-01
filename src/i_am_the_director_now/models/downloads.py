@@ -385,6 +385,9 @@ FAILURES = {
              "(Settings → Storage), then download again.",
     "failed": "Downloading {label} failed.",
     "build": "Building {label} failed: one of its install steps did not work (the log says which).",
+    "check_stopped": "Checking {label} took too long, so it was stopped. Close other programs, then try again; if it "
+                     "happens again, restart the computer.",
+    "check_stuck": "Checking {label} took too long and could not be ended. Restart the app, then try again.",
 }  # fmt: skip
 
 

@@ -12,8 +12,8 @@
   probe); its progress is one step at a time over the estimated size, and a failure deletes the half-built venv.
 * **Events.** JSON lines appended to ``events.jsonl``: ``downloading`` (a file starts: bundle, path, bytes),
   ``progress`` (``done`` bytes of that file, read from its staging folder about twice a second), ``verifying``,
-  ``verified``, ``failed`` (bundle, ``kind``: ``access`` / ``network`` / ``mismatch`` / ``space`` / ``failed``, and
-  the technical ``detail`` for the log) and ``done`` (the exit code, and whether torch was ever imported: never).
+  ``verified``, ``failed`` (bundle, ``kind``: ``access`` / ``network`` / ``mismatch`` / ``space`` / ``failed`` / a
+  build's (:class:`BuildFailed`), and the technical ``detail`` for the log) and ``done`` (the exit code, and whether torch was ever imported: never).
 * **Stopping.** Its own process so the app can stop it at any byte (Cancel, the app stopping): the app kills it and
   deletes the staging folder; a file is only ever in its place after it verified. Never touches the GPU.
 """
@@ -154,8 +154,9 @@ def fetch_url(item: dict[str, Any], progress: Callable[[dict[str, Any]], None],
 
 
 class BuildFailed(Exception):
-    """A build did not finish (``kind``: ``network`` when a package or the trainer could not be fetched, else
-    ``build``); nothing it made is used (the half-built environment is deleted)."""
+    """A build did not finish (``kind``: ``network`` when a package or the trainer could not be fetched,
+    ``check_stopped`` / ``check_stuck`` when its check took too long and was ended / could not be, else ``build``);
+    nothing it made is used (the half-built environment is deleted)."""
 
     def __init__(self, message: str, kind: str) -> None:
         super().__init__(message)
@@ -193,6 +194,8 @@ def build_environment(item: dict[str, Any], progress: Callable[[dict[str, Any]],
 
     try:
         ensure(settings, step, build=True)
+    except environment.CheckStopped as exc:
+        raise BuildFailed(str(exc), "check_stopped" if exc.gone else "check_stuck") from None
     except environment.TrainingEnvironmentError as exc:
         text = str(exc)
         kind = "network" if any(w in text.lower() for w in _NETWORK_WORDS) else "build"
