@@ -1104,6 +1104,7 @@ function DirectionBar({
         direct={!directorOn}
         segments={model.snapshot?.segments ?? []}
         testId="keyframe"
+        scene={epoch}
       />
       {note && showNote && !(note.queued && queueHasWork(model.snapshot?.queue)) && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">

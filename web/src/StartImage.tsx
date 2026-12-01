@@ -25,6 +25,7 @@ import {
   type StartView,
 } from "./startRules";
 import { isWaiting, WAITING_PICTURE } from "./downloadRules";
+import { useReveal } from "./Failure";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 const POLL_MS = 400;
@@ -132,10 +133,12 @@ interface Props {
 
 export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start" }: Props) {
   const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; downloading: boolean } | null>(null);
   const [madeFor, setMadeFor] = useState<Record<string, string>>({});
+  const [tried, setTried] = useState<string | null>(null); // the job before the last try: how it ended is not shown any more
   const gate = useModelsGate();
   const auto = useRef<string | null>(null);
+  const makeButton = useRef<HTMLButtonElement>(null);
   const fitMode = fitModeOf(view);
   const key = inputKey(mode, file, text, cast, fitMode);
   const shown = resultFor(view, mode, madeFor, key);
@@ -146,26 +149,35 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
   const caveat = caveatFor(view, mode, cast.length, fitMode);
 
   useEffect(() => onResult(shown), [shown, onResult]);
+  useEffect(() => setError(null), [mode, fitMode]); // it was about another way to make the picture
+  useEffect(() => {
+    const done = () => setError((now) => (now?.downloading ? null : now));
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
+  }, []);
 
+  const last = view?.last ?? null;
+  const lastId = last?.job_id ?? null;
   const make = useCallback(
     async (again: StartResultView | null) => {
       if (!key) return;
       setError(null);
+      setTried(lastId);
       try {
         // Generate and Fit's outpaint ask for the models they need first (no: no picture is made).
         const next = await gate((download) =>
           postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode }, download, purpose),
         );
         if (next === null) return;
-        if (isWaiting(next)) setError(WAITING_PICTURE);
+        if (isWaiting(next)) setError({ text: WAITING_PICTURE, downloading: true });
         const job = next.running ?? next.last;
         if (job) setMadeFor((m) => ({ ...m, [job.job_id]: key }));
         setView(next);
       } catch (err) {
-        setError(errorText(err));
+        setError({ text: errorText(err), downloading: false });
       }
     },
-    [key, mode, file, text, cast, fitMode, setView, gate, purpose],
+    [key, mode, file, text, cast, fitMode, setView, gate, purpose, lastId],
   );
 
   // Fit starts by itself for a newly chosen photo or Fit mode (once each); Generate waits for the words.
@@ -179,12 +191,20 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
     try {
       setView(await cancelStartImage());
     } catch (err) {
-      setError(errorText(err));
+      setError({ text: errorText(err), downloading: false });
     }
   };
 
-  const line = running ? jobLine(running) : view?.last && view.last.mode === mode && !shown ? jobLine(view.last) : null;
-  const failed = !running && view?.last?.mode === mode && (view.last.state === "failed" || view.last.state === "cancelled");
+  // How a job ended is shown where it was started or followed, until the next try there.
+  const followed = useRef(new Set<string>());
+  if (running) followed.current.add(running.job_id);
+  const mine = last !== null && last.job_id !== tried && (last.job_id in madeFor || followed.current.has(last.job_id));
+  const ended = mine && !running && last.mode === mode ? last : null;
+  const failed = ended !== null && (ended.state === "failed" || ended.state === "cancelled");
+  // A picture that was made says so itself; a failure is said beside an earlier picture too.
+  const line = running ? jobLine(running) : ended && (failed || !shown) ? jobLine(ended) : null;
+  const status = useReveal<HTMLParagraphElement>(failed ? ended.job_id : null, makeButton);
+  const refusal = useReveal<HTMLParagraphElement>(error, makeButton);
   // A mode whose model is not installed can be pressed: the server asks to download it first.
   const canMake = !running && (current?.available || current?.download) && (mode === "fit" ? file !== null : text.trim() !== "");
   return (
@@ -225,7 +245,14 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
       )}
       <div className="start-image-actions">
         {label && (
-          <button type="button" className="secondary" data-testid="start-make" disabled={!canMake} onClick={() => void make(shown)}>
+          <button
+            ref={makeButton}
+            type="button"
+            className="secondary"
+            data-testid="start-make"
+            disabled={!canMake}
+            onClick={() => void make(shown)}
+          >
             {label}
           </button>
         )}
@@ -237,8 +264,13 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
         {current?.model && <span className="field-note">{current.model.id}</span>}
       </div>
       {line && (
-        <p className={failed ? "field-error" : "field-note"} role="status" data-testid="start-status">
+        <p ref={status} className={failed ? "field-error" : "field-note"} role={failed ? "alert" : "status"} data-testid="start-status">
           {line}
+        </p>
+      )}
+      {error && (
+        <p ref={refusal} className="field-error" role="alert" data-testid="start-error">
+          {error.text}
         </p>
       )}
       {running && view?.paused_note && (
@@ -265,11 +297,6 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
           {n}
         </p>
       ))}
-      {error && (
-        <p className="field-error" data-testid="start-error">
-          {error}
-        </p>
-      )}
     </div>
   );
 }

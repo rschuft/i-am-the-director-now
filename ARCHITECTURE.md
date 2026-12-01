@@ -144,6 +144,7 @@ places (`media` and `inference`, `models` and `training`). A constant two layers
 | `errorWords.ts` | The words the page shows for an error: the app's, or its own; never an empty sentence |
 | `*Rules.ts` (with `*.test.ts`) | Pure rules the page applies before it sends or shows anything; limits come from `GET /api/page-rules` |
 | `App.tsx` and the screen components | The main screen, `Scenes`, `References`, `Storyboard`, `KeyframeSlot`, `Cast`, `Settings`, `Storage` |
+| `Failure.tsx`, `revealRules.ts` | Why a button of the end-picture panel (and Fit or Generate) did not work: right below that button, for one attempt, brought into the window by the least movement while the user is still at the button |
 | `directorSwitch.ts` | The director switch's one state for every place it shows: the user's choice, else the server's default, else not known yet |
 | `tipTexts.ts`, `Tip.tsx` | The hint lines, one switch to hide them |
 | `focusAfter.ts` | The keyboard focus after an action whose own control goes away or is greyed out while it runs: held on its container, then moved to the action's next control (never taken back from where the user moved it); also where the History's Delete dialog gives it back |

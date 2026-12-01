@@ -106,7 +106,8 @@ export interface StoryboardPanelProps {
   stopped?: number;
 }
 
-type Run = (call: () => Promise<StoryboardView | null | void>) => Promise<void>;
+// ``told``: the caller says why it failed (it rejects); otherwise the panel does.
+type Run = (call: () => Promise<StoryboardView | null | void>, told?: boolean) => Promise<void>;
 
 export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segments, onClose, progress = null, seedPicture = null, onRenderNew, onSent, snapshot = null, stopped = 0 }: StoryboardPanelProps) {
   const [view, setView] = useState<StoryboardView | null>(null);
@@ -143,7 +144,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     const timer = window.setTimeout(() => void reload(), POLL_MS);
     return () => window.clearTimeout(timer);
   }, [pending, view, reload]);
-  const run: Run = async (call) => {
+  const run: Run = async (call, told = false) => {
     setBusy(true);
     setError(null);
     changes.current += 1;
@@ -152,8 +153,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       changes.current += 1;
       if (next) setView(next);
     } catch (err) {
-      setError(errorText(err));
       void reload();
+      if (told) throw err;
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -937,7 +939,7 @@ function BeatMore({
           <p className="field-note beat-line">Another way to set the end picture:</p>
           <KeyframeSlot
             value={beat.keyframe}
-            onChange={(next: KeyframeView | null) => void run(() => patchBeat(scope, beat.id, { keyframe: next?.id ?? null }))}
+            onChange={(next: KeyframeView | null) => run(() => patchBeat(scope, beat.id, { keyframe: next?.id ?? null }), true)}
             disabled={busy}
             view={keyframes}
             opening={opening}
