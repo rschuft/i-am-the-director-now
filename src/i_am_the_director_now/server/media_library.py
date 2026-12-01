@@ -19,6 +19,7 @@ from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.media.anchors import sha256_file
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
 from i_am_the_director_now.media.stream import STREAM_FILE
+from i_am_the_director_now.safe_paths import inside
 
 
 MANIFEST_CACHE = 256  # entries per cache beyond the current scene's (which are never evicted)
@@ -56,8 +57,8 @@ class _Lru:
         self._items.pop(key, None)
 
 
-_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # media.bundle publish rule
-_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_BUNDLE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # media.bundle publish rule
+_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 UPLOAD_FILE = "image.png"
 ACTION_FILE = "action.mp4"
 CONTENT_TYPES = {".mp4": "video/mp4", ".png": "image/png"}
@@ -112,11 +113,11 @@ class MediaLibrary:
             return set()
 
     def manifest(self, bundle_id: str) -> dict[str, Any] | None:
-        if not _BUNDLE_ID_RE.match(bundle_id) or UPLOAD_ID_RE.match(bundle_id):
+        directory = self._bundle_folder(bundle_id)
+        if directory is None or UPLOAD_ID_RE.match(bundle_id):
             return None
         with self._lock:
             cached = self._manifests.get(bundle_id)
-        directory = self.published_root / bundle_id
         if cached is not None:
             return cached if directory.is_dir() else self._forget(bundle_id)
         if not directory.is_dir():
@@ -130,13 +131,17 @@ class MediaLibrary:
             self._manifests.put(bundle_id, manifest, pinned)
         return manifest
 
+    def _bundle_folder(self, bundle_id: str) -> Path | None:
+        """The published folder a bundle id names (it may not exist), or None."""
+        return inside(self.published_root, bundle_id) if _BUNDLE_ID_RE.fullmatch(bundle_id) else None
+
     def _forget(self, bundle_id: str) -> None:
         with self._lock:
             self._manifests.pop(bundle_id, None)
         return None
 
     def resolve(self, media_id: str, file_name: str) -> ResolvedMedia | None:
-        if not _FILE_RE.match(file_name) or self.hidden(media_id):
+        if not _FILE_RE.fullmatch(file_name) or self.hidden(media_id):
             return None
         if UPLOAD_ID_RE.match(media_id):
             return self._resolve_upload(media_id, file_name)
@@ -146,14 +151,15 @@ class MediaLibrary:
         record = manifest["files"].get(file_name)
         if record is None:
             return None
-        root = self.published_root / media_id
-        return self._inside(root, root / file_name, record["sha256"])
+        root = self._bundle_folder(media_id)
+        path = None if root is None else inside(root, file_name)
+        return None if root is None or path is None else self._inside(root, path, record["sha256"])
 
     def _resolve_upload(self, upload_id: str, file_name: str, sha256: str | None = None) -> ResolvedMedia | None:
         if file_name != UPLOAD_FILE:
             return None
-        path = self.uploads_root / f"{upload_id}.png"
-        if not path.is_file():
+        path = inside(self.uploads_root, f"{upload_id}.png")
+        if path is None or not path.is_file():
             return None
         with self._lock:
             sha256 = sha256 or self._upload_sha.get(upload_id)
@@ -215,9 +221,8 @@ class MediaLibrary:
     def segment_timing(self, bundle_id: str) -> tuple[int, int] | None:
         """A cheap availability check for lists: ``(frames, fps)`` of a bundle whose action file is
         still there and not retired, without verifying its hashes (a scene's detail and its export verify)."""
-        if not _BUNDLE_ID_RE.match(bundle_id) or self.hidden(bundle_id):
-            return None
-        if not (self.published_root / bundle_id / ACTION_FILE).is_file():
+        folder = self._bundle_folder(bundle_id)
+        if folder is None or self.hidden(bundle_id) or not (folder / ACTION_FILE).is_file():
             return None
         return self._action_timing(bundle_id)
 

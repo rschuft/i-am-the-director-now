@@ -309,8 +309,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
         hashed here, so a tag is honoured only for exactly these bytes (:func:`_tagged_file`)."""
         from i_am_the_director_now.training import export
 
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", lora_id):  # any LoRA id
-            raise HTTPException(404, "no such training result")
         path = export.result_file(Path(settings.training_dir), lora_id, file_name)
         sha = None if path is None else cache_policy.sha256_file(path)
         if path is None or sha is None:

@@ -35,6 +35,7 @@ from typing import Any
 
 from i_am_the_director_now.media.anchors import normalize_upload, sha256_file
 from i_am_the_director_now.media.trees import remove_tree
+from i_am_the_director_now.safe_paths import inside
 
 KEYFRAMES_DIR = "keyframes"
 DRAFTS, PREVIEWS, WORK = "drafts", "previews", "work"
@@ -49,10 +50,10 @@ SOURCES = (EDIT, GENERATE, UPLOAD, FRAME, PREVIEW_FRAME, START)
 SOURCE_LABELS = {EDIT: "edited with the image model", GENERATE: "generated with the image model", UPLOAD: "uploaded",
                  FRAME: "a frame of a segment", PREVIEW_FRAME: "a frame of a video-model preview",
                  START: "the starting picture"}  # fmt: skip
-_DRAFT_RE = re.compile(r"^k_[0-9a-f]{12}$")
-_PREVIEW_RE = re.compile(r"^p_[0-9a-f]{12}$")
-_WORK_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_JOB_RE = re.compile(r"^e\d{4,}-r\d{6,}-[A-Za-z0-9_-]{1,40}$")
+_DRAFT_RE = re.compile(r"k_[0-9a-f]{12}")
+_PREVIEW_RE = re.compile(r"p_[0-9a-f]{12}")
+_WORK_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_JOB_RE = re.compile(r"e\d{4,}-r\d{6,}-[A-Za-z0-9_-]{1,40}", re.ASCII)
 
 
 class KeyframeMissing(Exception):
@@ -66,15 +67,15 @@ def new_id(prefix: str) -> str:
 
 
 def is_draft_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(_DRAFT_RE.match(value))
+    return isinstance(value, str) and bool(_DRAFT_RE.fullmatch(value))
 
 
 def is_preview_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(_PREVIEW_RE.match(value))
+    return isinstance(value, str) and bool(_PREVIEW_RE.fullmatch(value))
 
 
 def is_job_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(_JOB_RE.match(value))
+    return isinstance(value, str) and bool(_JOB_RE.fullmatch(value))
 
 
 class KeyframeFiles:
@@ -99,9 +100,11 @@ class KeyframeFiles:
 
     def path(self, rel: str) -> Path:
         """A record's file under the keyframes folder (refused: anything else)."""
-        if not isinstance(rel, str) or not rel.startswith(KEYFRAMES_DIR + "/") or ".." in rel.split("/"):
+        top, _, names = rel.partition("/") if isinstance(rel, str) else ("", "", "")
+        path = inside(self.root, *names.split("/")) if top == KEYFRAMES_DIR else None
+        if path is None:
             raise KeyframeMissing(f"not a keyframe file: {rel!r}")
-        return self.media_root.joinpath(*rel.split("/"))
+        return path
 
     def draft_dir(self, draft_id: str) -> Path:
         if not is_draft_id(draft_id):
@@ -122,7 +125,7 @@ class KeyframeFiles:
 
     def work_dir(self, work_id: str) -> Path:
         """An empty working folder for one image-model job, registered in flight until :meth:`discard_work`."""
-        if not _WORK_RE.match(work_id):
+        if not _WORK_RE.fullmatch(work_id):
             raise ValueError(f"not a work id: {work_id!r}")
         with self._lock:
             self._busy.add(work_id)
@@ -259,7 +262,7 @@ class KeyframeFiles:
         """Leftover work folders (a crash mid-job); never one in flight."""
         busy = self.busy()
         removed = []
-        for name in _children(self.root / WORK, lambda n: bool(_WORK_RE.match(n))):
+        for name in _children(self.root / WORK, lambda n: bool(_WORK_RE.fullmatch(n))):
             if name in busy:
                 continue
             remove_tree(self.root / WORK / name, root=self.root)

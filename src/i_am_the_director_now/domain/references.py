@@ -123,7 +123,7 @@ FACE_ONLY_ON_OFF = f"{FACE_HAIR} is on or off"
 NOT_A_SUBJECT = f"only a person (a subject) has a face to pick or a {FACE_HAIR} switch"
 ACTOR_PICK = "an actor's picture is already the actor's crop: choose the actor's box in the Cast"
 _REF_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
-_LORA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")  # models/lora.py: a LoRA slot folder name
+_LORA_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}")
 # R1 (the Owner's decision of 2026-11-25): why a new LoRA binding on a reference photo is refused.
 LORA_FROM_CAST_ONLY = ("a LoRA comes into a scene only with its cast actor: add the actor from the cast instead of "
                        "binding a LoRA to a reference photo (an existing binding can still be removed)")  # fmt: skip
@@ -135,6 +135,13 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 
 class ReferenceRejected(ValueError):
     """A reference change cannot be accepted (nothing changed)."""
+
+
+def is_lora_id(value: object) -> bool:
+    """Whether ``value`` can be a LoRA's id, the name of its folder or file: the one rule for finding LoRAs, for making
+    ids and for the ids that come from a request or a file. (An id can end with a dot or a space, which a folder's name
+    cannot: a path is made from one only by ``safe_paths``.)"""
+    return isinstance(value, str) and _LORA_ID_RE.fullmatch(value) is not None
 
 
 def checked_label(label: Any, *, blank: bool = False) -> str:
@@ -316,7 +323,7 @@ def _check_bindings(items: Sequence[ReferenceImage]) -> None:
     for r in items:
         if r.lora_id is None:
             continue
-        if not isinstance(r.lora_id, str) or not _LORA_ID_RE.match(r.lora_id):
+        if not is_lora_id(r.lora_id):
             raise ReferenceRejected("an identity LoRA is named by its LoRA folder name")
         if r.role != ROLE_SUBJECT:
             raise ReferenceRejected(f"the background {r.label!r} cannot be bound to an identity LoRA; unbind it first")

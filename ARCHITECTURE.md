@@ -115,16 +115,17 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
 | `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only); the measurement-only VRAM cap (`vram_cap.py`, stdlib; torch only in the worker) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
 | `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
-| `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `training` (two modules) and `imagegen` (one) |
+| `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `domain.references` (a LoRA's id, in `lora.py`); `training` (two modules) and `imagegen` (one) |
 | `persistence/` | The SQLite store, migrations, startup recovery, cast and training rows | `domain`, `steering`; `inference.recipe` and `media.bundle` (in `recovery.py`) |
 | `server/` | The FastAPI app, the request guard, routes per area, request bodies and forms, JSON views, the media library, the event stream | the runtime and the packages whose views it serves; never torch (tested: `tests/unit/test_api.py::test_api_process_never_imports_torch`) |
 | `imagegen/` | The image model: detection, recipe, driver child, Fit and Generate jobs, keyframe edits | `models`, `media`, `childproc`, `training`, and one module each of `cast`, `domain`, `inference`, `persistence`, `steering`, `settings` |
 | `cast/` | Actors, photos, crops, face detection, trigger words, LoRA reference images | `media`, `models`, `persistence`, `training`, `domain` |
-| `training/` | Actor LoRA training: environment, dataset, driver child, results, backgrounds | `models`, `cast`, `inference` (recipe), `media`, `persistence`, `steering`, `childproc`, `vendored` |
+| `training/` | Actor LoRA training: environment, dataset, driver child, results, backgrounds | `models`, `cast`, `domain`, `inference` (recipe), `media`, `persistence`, `steering`, `childproc`, `vendored` |
 | `vendored/` | A reviewed copy of BiRefNet's inference code (MIT) | nothing of the app |
 | `settings.py`, `childproc.py`, `doctor.py`, `ops.py`, `__main__.py` | Paths and ports; child processes; diagnosis; the web stamp; the entry point | `settings.py` reads `models.layout` |
 | `host_memory.py` | The one table of what each part of the app needs of the computer's memory (RAM available and commit, measured), the reading of what the computer has, and the plain words when it is short (W56) | nothing of the app (stdlib only) |
 | `device_memory.py` | The graphics card's free memory now, device-wide (nvidia-smi's `memory.free`, matched to CUDA's device 0), read by the app and by its model children (W61); the doctor uses the match | nothing of the app (stdlib only) |
+| `safe_paths.py` | The paths made from names that come from a request or from a file the app reads: a plain name, and strictly inside its folder | nothing of the app (stdlib only) |
 | `page_errors.py` | The words the page shows for an error, live or stored: what its class lets the page say, else what the place that reports it says | the few classes a stored error can name, when asked |
 
 The two tested import rules are the hard ones: the app process never imports torch, and `domain/` imports nothing
@@ -326,6 +327,9 @@ Working rules for a change:
 * An error reaches the page through `page_errors.py` (in the page, `errorWords.ts`): the app's own words, else what
   failed and what to do next. A class whose message is written for the user says `for_page = True`. The technical error
   goes to the log and, for a direction, under the History's Details.
+* A path made from a name that comes from a request or from a file the app reads is checked by `safe_paths.py` where it
+  is made, before anything opens, lists or stats it. Only `domain/references.py` `is_lora_id` says what a LoRA's id may
+  be. The page's own files are served by `server/api.py` `PageFiles`, which checks the path the same way.
 * `docs/http-api.md` lists every registered route; a new route is added there in the same commit.
 
 ## 8. Tests

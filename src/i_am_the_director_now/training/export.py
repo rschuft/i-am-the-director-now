@@ -1,4 +1,4 @@
-"""Exporting a trained LoRA into the app-owned trained-LoRA folder; stdlib only, no torch.
+"""Exporting a trained LoRA into the app-owned trained-LoRA folder; no torch.
 
 * **Id and layout.** (the Owner's decision of 2026-11-25: "leverage the actor name in its own naming"): a
   filesystem-safe slug of the actor's name and a short unique suffix (``wren-3f9a``, :func:`new_lora_id`); LoRAs trained
@@ -43,7 +43,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.references import is_lora_id
 from i_am_the_director_now.models.layout import PENDING_DELETES
+from i_am_the_director_now.safe_paths import contained, inside
 
 LORA_SUFFIX = ".safetensors"
 STAGING = "staging"  # <training>\staging: a result being written
@@ -53,7 +55,7 @@ REMOVALS = "remove.json"
 RESULTS = "results"  # <training>\results\<lora id>\
 RESULT_FILE = "result.json"
 RESULT_SCHEMA = "iatdn-training-result.v1"
-_RESULT_NAME = re.compile(r"^step-\d{5}\.(mp4|png)$")
+_RESULT_NAME = re.compile(r"step-[0-9]{5}\.(mp4|png)")
 _MAX_HEADER = 100_000_000
 
 
@@ -99,9 +101,22 @@ def new_lora_id(loras_dir: Path, name: str, suffix: Any = None) -> str:
     base = slug(name)
     for _ in range(1000):
         candidate = f"{base}-{make()}"
-        if candidate.lower() not in taken:
+        if is_lora_id(candidate) and candidate.lower() not in taken:
             return candidate
     raise ExportError("no free LoRA name")
+
+
+def lora_folder(loras_dir: Path, lora_id: str) -> Path | None:
+    """The folder of the LoRA ``lora_id`` in the trained folder ``loras_dir`` (it may not exist), or None: no folder of
+    a LoRA can have that name."""
+    if not is_lora_id(lora_id) or lora_id.lower() == RETIRED:
+        return None
+    return inside(loras_dir, lora_id)
+
+
+def result_folder(training_dir: Path, lora_id: str) -> Path | None:
+    """The folder of the LoRA's training result (it may not exist), or None: no LoRA's folder can have that name."""
+    return inside(Path(training_dir) / RESULTS, lora_id) if is_lora_id(lora_id) else None
 
 
 def header_metadata(path: Path) -> dict[str, str]:
@@ -161,8 +176,8 @@ def actor_deletion_folders(loras_dir: Path, others: Sequence[Mapping[str, Any]],
     taken = {str(a["lora_id"]).lower() for a in others if a.get("lora_id") and a["actor_id"] != actor_id}
     owners = {actor_id}
     folders: list[Path] = []
-    had = loras_dir / lora_id if lora_id else None
-    if had is not None and had.parent == loras_dir and (had / f"{had.name}{LORA_SUFFIX}").is_file():
+    had = lora_folder(loras_dir, lora_id) if lora_id else None
+    if had is not None and (had / f"{had.name}{LORA_SUFFIX}").is_file():
         folders.append(had)
         owner = lora_actor_id(had)
         if owner and owner not in existing:
@@ -242,9 +257,11 @@ def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadat
     """
     loras = Path(loras_dir)
     staging, retired = loras / TRAINED_STAGING, loras / RETIRED
+    final = lora_folder(loras, lora_id)
+    if final is None:
+        raise ExportError(f"{lora_id!r} cannot name a LoRA's folder")
     for folder in (loras, staging, retired):
         folder.mkdir(parents=True, exist_ok=True)
-    final = loras / lora_id
     if final.exists():
         raise ExportError(f"a trained LoRA {lora_id!r} exists already")
     tmp = staging / lora_id
@@ -273,8 +290,9 @@ def earlier_loras(loras: Path, actor_id: str) -> list[Path]:
 
 def withdraw(loras_dir: Path, training_dir: Path, lora_id: str) -> None:
     """Remove an installed LoRA that failed its checks (the export is undone), and its result."""
-    shutil.rmtree(Path(loras_dir) / lora_id, ignore_errors=True)
-    shutil.rmtree(Path(training_dir) / RESULTS / lora_id, ignore_errors=True)
+    for folder in (lora_folder(loras_dir, lora_id), result_folder(training_dir, lora_id)):
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def install_result(training_dir: Path, lora_id: str, result: Mapping[str, Any], files: list[tuple[Path, str]]) -> Path:
@@ -282,10 +300,13 @@ def install_result(training_dir: Path, lora_id: str, result: Mapping[str, Any], 
     atomically; an earlier result of the same id is replaced. Returns the folder."""
     training_dir = Path(training_dir)
     results, staging = training_dir / RESULTS, training_dir / STAGING
+    final = result_folder(training_dir, lora_id)
+    if final is None:
+        raise ExportError(f"{lora_id!r} cannot name a result's folder")
     for folder in (results, staging):
         folder.mkdir(parents=True, exist_ok=True)
     for _source, name in files:
-        if not _RESULT_NAME.match(name):
+        if not _RESULT_NAME.fullmatch(name):
             raise ExportError(f"unexpected result file name {name!r}")
     tmp = staging / f"{lora_id}.result"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -294,7 +315,6 @@ def install_result(training_dir: Path, lora_id: str, result: Mapping[str, Any], 
         for source, name in files:
             shutil.copyfile(source, tmp / name)
         (tmp / RESULT_FILE).write_text(json.dumps(dict(result), indent=1) + "\n", encoding="utf-8")
-        final = results / lora_id
         shutil.rmtree(final, ignore_errors=True)
         os.replace(tmp, final)
     except BaseException:
@@ -305,8 +325,11 @@ def install_result(training_dir: Path, lora_id: str, result: Mapping[str, Any], 
 
 def read_result(training_dir: Path, lora_id: str) -> dict[str, Any] | None:
     """A LoRA's training result (``result.json``), or None when it has none (or it is unreadable)."""
+    folder = result_folder(training_dir, lora_id)
+    if folder is None:
+        return None
     try:
-        data = json.loads((Path(training_dir) / RESULTS / lora_id / RESULT_FILE).read_text(encoding="utf-8"))
+        data = json.loads((folder / RESULT_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and data.get("schema") == RESULT_SCHEMA else None
@@ -314,12 +337,13 @@ def read_result(training_dir: Path, lora_id: str) -> dict[str, Any] | None:
 
 def result_file(training_dir: Path, lora_id: str, name: str) -> Path | None:
     """A file of a LoRA's result that its ``result.json`` names (a sample), or None (the result view's file route)."""
+    folder = result_folder(training_dir, lora_id)
+    path = None if folder is None or not _RESULT_NAME.fullmatch(name) else inside(folder, name)
+    if path is None:
+        return None
     result = read_result(training_dir, lora_id)
-    if result is None or not _RESULT_NAME.match(name):
+    if result is None or name not in {s.get("file") for s in result.get("samples") or ()}:
         return None
-    if name not in {s.get("file") for s in result.get("samples") or ()}:
-        return None
-    path = Path(training_dir) / RESULTS / lora_id / name
     return path if path.is_file() else None
 
 
@@ -387,7 +411,22 @@ def _read_pending(loras: Path) -> list[str]:
     except (OSError, ValueError):
         return []
     entries = data.get("pending") if isinstance(data, dict) else None
-    return [str(e) for e in entries or () if isinstance(e, str) and e and ".." not in e.split("/")]
+    return [e for e in entries or () if isinstance(e, str) and _pending_folder(loras, e) is not None]
+
+
+def _pending_folder(loras: Path, entry: str) -> Path | None:
+    """The folder a recorded deletion removes, or None unless it is one the app records: a LoRA's folder in ``loras``
+    or its ``retired``, or one already moved to ``.staging``."""
+    *place, name = entry.split("/")
+    if not place:
+        known = name.lower() not in (RETIRED, TRAINED_STAGING)
+    else:
+        known = place == [RETIRED] or place == [TRAINED_STAGING] and name.find(_DELETING) > 0
+    if not name or not known:
+        return None
+    folder = Path(os.path.abspath(Path(loras).joinpath(*place)))
+    path = contained(folder, folder / name)
+    return path if path is not None and (path.parent, path.name) == (folder, name) else None
 
 
 def _write_pending(loras: Path, entries: list[str]) -> None:
@@ -427,7 +466,7 @@ def delete_loras(loras_dir: Path, training_dir: Path, folders: list[Path]) -> tu
 
 def finish_deletes(loras_dir: Path, training_dir: Path) -> tuple[list[str], list[str]]:
     """Try every recorded deletion again: ``(removed, pending)`` folder names (a LoRA's results go with it)."""
-    loras, results = Path(loras_dir), Path(training_dir) / RESULTS
+    loras = Path(loras_dir)
     removed: list[str] = []
     left: list[str] = []
     with _DELETES_LOCK:
@@ -435,8 +474,11 @@ def finish_deletes(loras_dir: Path, training_dir: Path) -> tuple[list[str], list
         if not entries:
             return [], []
         for rel in entries:
-            path = loras / rel
+            path = _pending_folder(loras, rel)
+            if path is None:
+                continue
             name = path.name.split(_DELETING)[0]
+            result = result_folder(training_dir, name)
             if path.exists() and path.parent.name != TRAINED_STAGING:
                 moved = loras / TRAINED_STAGING / f"{name}{_DELETING}{os.urandom(4).hex()}"
                 moved.parent.mkdir(parents=True, exist_ok=True)
@@ -450,7 +492,7 @@ def finish_deletes(loras_dir: Path, training_dir: Path) -> tuple[list[str], list
                 path, rel = moved, moved.relative_to(loras).as_posix()
             if path.exists():
                 shutil.rmtree(path, ignore_errors=True)
-            if path.exists() or (results / name).exists() and not _removed(results / name):
+            if path.exists() or result is not None and result.exists() and not _removed(result):
                 left.append(rel)
                 continue
             removed.append(name)

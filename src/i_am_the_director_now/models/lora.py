@@ -67,6 +67,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.references import is_lora_id
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import (
     FormatError,
@@ -91,7 +92,6 @@ DEFAULT_STRENGTH = 1.0
 NOT_DECLARED = "not declared (its factors fit the LTX-2.5 transformer)"
 LORA_SUFFIX = ".safetensors"
 _PARTIAL = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 # The files a TRAINED LoRA's folder may hold beside its .safetensors (``cast/lora_references.py``): the
 # sidecar describing its actor and the reference image with its crop. Only the trained folder accepts them.
 TRAINED_SIDECAR_FILES = frozenset({"actor.json", "reference.png", "reference-crop.png"})
@@ -588,7 +588,7 @@ def _validate_folder(
     folder: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str,
     foreign: Foreign | None = None, extra_ok: frozenset[str] = frozenset(),
 ) -> LoraIdentity:
-    if not _ID_RE.match(folder.name):
+    if not is_lora_id(folder.name):
         raise LoraRejected("the folder name must be 1-64 letters, digits, spaces, '.', '_' or '-'")
     entries = _entries(folder)
     folders = [e.name for e in entries if e.is_dir()]
@@ -616,7 +616,7 @@ def _validate_file(
 ) -> LoraIdentity:
     """A ``.safetensors`` put directly in the slot: its name is its id; everything is detected."""
     lora_id = path.name[: -len(LORA_SUFFIX)]
-    if not _ID_RE.match(lora_id):
+    if not is_lora_id(lora_id):
         raise LoraRejected("the file name (without .safetensors) must be 1-64 letters, digits, spaces, '.', '_' or '-'")
     if lora_id.lower() in folders:
         raise LoraRejected(f"a LoRA folder {lora_id!r} exists too; keep one of them")

@@ -14,8 +14,10 @@ the actor id, the base model and family, the time it was made and, since P3, the
   metadata-free photo) and its crop at the training bucket, as the Cast made it.
 
 A LoRA the app did not train (a LoRA folder of the Owner's: the app never writes there) keeps the same three files in
-the app's own ``<training>\\lora-references\\<lora id>\\``. Every file is written under a staging folder and renamed into
-place (the sidecar last), so the LoRA discovery never sees a half-written file.
+the app's own ``<training>\\lora-references\\<lora id>\\``. Such an id comes from a file's name, so it may not be
+usable as a folder's name (a device's name, or one that ends with a dot or a space). It then never becomes a path: its
+folder is the one whose sidecar names that id, else a new one named after the id's hash. Every file is written under a
+staging folder and renamed into place (the sidecar last), so the LoRA discovery never sees a half-written file.
 
 **At training** the app saves one of the photos the LoRA was trained on (:func:`best_photo`): the clearest face of the
 set - a crop whose view is a face close-up before a three-quarter, a profile or a full body (the order a scene's subject
@@ -45,7 +47,10 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.cast import geometry as geo
+from i_am_the_director_now.domain.references import is_lora_id
+from i_am_the_director_now.media.trees import is_link
 from i_am_the_director_now.models.layout import pending_deletes
+from i_am_the_director_now.safe_paths import inside
 
 SIDECAR, PHOTO_FILE, CROP_FILE = "actor.json", "reference.png", "reference-crop.png"
 SCHEMA = "iatdn-lora-actor.v1"
@@ -53,7 +58,6 @@ OTHER_DIR = "lora-references"  # under <training>: the reference of a LoRA the a
 RETIRED, STAGING = "retired", ".staging"
 ORIGIN_TRAINING, ORIGIN_CHOSEN = "training", "chosen"
 SIDECAR_OK, SIDECAR_MISSING, SIDECAR_UNREADABLE = "ok", "missing", "unreadable"
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 _ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)
 
 
@@ -121,26 +125,45 @@ class LoraStore:
     # -- where -----------------------------------------------------------------------------------------------------
 
     def _check_id(self, lora_id: str) -> str:
-        if not isinstance(lora_id, str) or not _ID_RE.match(lora_id) or lora_id.lower() in (RETIRED, STAGING):
+        if not is_lora_id(lora_id) or lora_id.lower() in (RETIRED, STAGING):
             raise ValueError(f"not a LoRA id: {lora_id!r}")
         return lora_id
 
     def trained_folder(self, lora_id: str) -> Path | None:
         """The LoRA's folder in the trained-LoRA storage, or None (not a LoRA the app trained)."""
-        folder = self.trained / self._check_id(lora_id)
-        return folder if (folder / f"{lora_id}.safetensors").is_file() else None
+        weights = inside(self.trained, self._check_id(lora_id), f"{lora_id}.safetensors")
+        return weights.parent if weights is not None and weights.is_file() else None
 
     def folder(self, lora_id: str) -> Path:
         """Where the LoRA's sidecar and reference image are: its trained folder, else the app's own folder for it."""
-        return self.trained_folder(lora_id) or self.other / self._check_id(lora_id)
+        return self.trained_folder(lora_id) or self._other_folder(self._check_id(lora_id))
+
+    def _other_folder(self, lora_id: str) -> Path:
+        """The app's own folder for a LoRA it did not train (see the module for an id no folder can be named after)."""
+        folder = inside(self.other, lora_id)
+        if folder is not None:
+            return folder
+        try:
+            made = sorted(p for p in self.other.iterdir() if not is_link(p) and p.is_dir())
+        except OSError:
+            made = []
+        found = next((p for p in made if (self._read(p)[0] or {}).get("lora_id") == lora_id), None)
+        return found or self.other / f"~{hashlib.sha256(lora_id.encode('utf-8')).hexdigest()[:16]}"
 
     # -- reading ---------------------------------------------------------------------------------------------------
 
     def sidecar(self, lora_id: str) -> tuple[dict[str, Any] | None, str]:
         """(the sidecar, SIDECAR_OK) or (None, SIDECAR_MISSING / SIDECAR_UNREADABLE)."""
-        path = self.folder(lora_id) / SIDECAR
+        data, status = self._read(self.folder(lora_id))
+        if data is not None and data.get("lora_id") != lora_id:
+            return None, SIDECAR_UNREADABLE
+        return data, status
+
+    @staticmethod
+    def _read(folder: Path) -> tuple[dict[str, Any] | None, str]:
+        """The sidecar in ``folder``, whichever LoRA it names, and how it read."""
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = (folder / SIDECAR).read_text(encoding="utf-8")
         except FileNotFoundError:
             return None, SIDECAR_MISSING
         except OSError:
@@ -149,7 +172,7 @@ class LoraStore:
             data = json.loads(raw)
         except ValueError:
             return None, SIDECAR_UNREADABLE
-        if not isinstance(data, dict) or data.get("schema") != SCHEMA or data.get("lora_id") != lora_id:
+        if not isinstance(data, dict) or data.get("schema") != SCHEMA:
             return None, SIDECAR_UNREADABLE
         return data, SIDECAR_OK
 
@@ -198,7 +221,7 @@ class LoraStore:
         """Write one file of the LoRA's folder through the staging folder and rename it into place (same volume)."""
         folder = self.folder(lora_id)
         folder.mkdir(parents=True, exist_ok=True)
-        tmp = self._staging(lora_id) / f"{lora_id}.{uuid.uuid4().hex[:8]}.{name}"
+        tmp = self._staging(lora_id) / f"{uuid.uuid4().hex}.{name}"
         try:
             write(tmp)
             os.replace(tmp, folder / name)
@@ -264,8 +287,8 @@ class LoraStore:
         deleting = pending_deletes(self.trained)  # W23: deleted on request, waiting for its files: never listed
         for folder in folders:
             lora_id = folder.name
-            if not _ID_RE.match(lora_id) or lora_id.lower() in (RETIRED, STAGING) or lora_id.lower() in deleting or \
-                    not (folder / f"{lora_id}.safetensors").is_file():  # fmt: skip
+            if not is_lora_id(lora_id) or lora_id.lower() in (RETIRED, STAGING) or lora_id.lower() in deleting or \
+                    self.trained_folder(lora_id) is None:  # fmt: skip
                 continue
             meta = self.header(lora_id)
             data, status = self.sidecar(lora_id)

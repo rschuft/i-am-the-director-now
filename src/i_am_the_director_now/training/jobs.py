@@ -70,6 +70,7 @@ from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
+from i_am_the_director_now.safe_paths import inside
 from i_am_the_director_now.training import backgrounds, dataset, export, health, recipe
 
 _log = logging.getLogger("i_am_the_director_now.training")
@@ -689,7 +690,7 @@ class TrainingRunner:
                             "mask": i.get("mask")} for i in record.get("images") or ()]}  # fmt: skip
 
     def _prepared_record(self, job_id: str | None) -> dict[str, Any] | None:
-        if not job_id or not JOB_ID.match(job_id):
+        if not job_id or not JOB_ID.fullmatch(job_id):
             return None
         try:
             data = json.loads((Path(self.settings.training_jobs_dir) / job_id / backgrounds.PREPARED_FILE)
@@ -700,10 +701,10 @@ class TrainingRunner:
 
     def prepared_file(self, job_id: str, name: str) -> Path | None:
         """A prepared image its job's record names (the file route), or None."""
-        record = self._prepared_record(job_id)
-        if record is None or name not in {i.get("file") for i in record.get("images") or ()}:
+        path = inside(self.settings.training_jobs_dir, job_id, backgrounds.PREPARED_DIR, name)
+        record = None if path is None else self._prepared_record(job_id)
+        if path is None or record is None or name not in {i.get("file") for i in record.get("images") or ()}:
             return None
-        path = Path(self.settings.training_jobs_dir) / job_id / backgrounds.PREPARED_DIR / name
         return path if path.is_file() else None
 
     # -- commands ------------------------------------------------------------------------------

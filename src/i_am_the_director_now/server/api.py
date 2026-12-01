@@ -153,6 +153,7 @@ request returns the first (successful) response without creating another revisio
 
 from __future__ import annotations
 
+import os
 import secrets
 import threading
 import uuid
@@ -176,6 +177,7 @@ from i_am_the_director_now.media.export import (
     ExportJobs,
     join_clips,
 )
+from i_am_the_director_now.safe_paths import inside
 from i_am_the_director_now.server import (
     routes_cast,
     routes_diagnostics,
@@ -303,6 +305,16 @@ def default_runtime_factory(settings: Settings) -> Any:
     return start_scene_runtime(settings)
 
 
+class PageFiles(StaticFiles):
+    """The built page's files. Starlette resolves a requested path, which asks Windows about it, before it checks that
+    the path is inside the folder; here the text is checked first."""
+
+    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
+        if self.directory is None or inside(self.directory, *path.split(os.sep)) is None:
+            return "", None
+        return super().lookup_path(path)
+
+
 def create_app(
     settings: Settings,
     *,
@@ -401,7 +413,7 @@ def create_app(
     routes_downloads.register(app, context)
 
     if dist.is_dir():
-        app.mount("/", StaticFiles(directory=dist), name="web")
+        app.mount("/", PageFiles(directory=dist), name="web")
     return app
 
 
