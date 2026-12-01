@@ -5,7 +5,7 @@ import { initialModel, type Model, statusFor } from "./model";
 import { progressFor } from "./progress";
 import { failedOpening } from "./screenRules";
 import { beatLine } from "./storyboardRules";
-import type { BeatView } from "./apiStoryboard";
+import type { BeatView, StoryboardView } from "./apiStoryboard";
 
 const CRASH = "WorkerCrashed: GPU worker failed during e0006-r000017-action (worker exited, exit 15 (0x0000000F))";
 
@@ -111,12 +111,12 @@ describe("a render that ran out of the card's memory", () => {
 
   it("says it on a storyboard's card and for a preview; every other error there stays as it was", () => {
     const beat = (note: string, opening = false) => ({ state: "failed", note, opening }) as unknown as BeatView;
-    const view = { pictures_available: null, video_estimate: null };
-    const retry = "Retry it in the queue, or change the beat and make the video again.";
+    const view = { scope: "scene", beats: [], render_all: [], can_render: true, pictures_available: null, video_estimate: null } as unknown as StoryboardView;
     const card = (text: string) => text.replace(" and try again", ""); // the card's Try again makes its end picture
-    expect(beatLine(beat(OOM), view)?.text).toBe(`The video failed. ${card(SEGMENT)} ${retry}`);
-    expect(beatLine(beat(OOM, true), view)?.text).toBe(`The video failed. ${card(OPENING)}`); // the queue cannot retry it
-    expect(beatLine(beat("boom"), view)?.text).toBe(`The video failed: boom. ${retry}`);
+    // The next step after it depends on the queue and History (storyboardRules.test.ts).
+    expect(beatLine(beat(OOM), view)?.text).toContain(`The video failed. ${card(SEGMENT)} `);
+    expect(beatLine(beat(OOM, true), view)?.text).toContain(`The video failed. ${card(OPENING)} `);
+    expect(beatLine(beat("boom"), view)?.text).toContain("The video failed: boom. ");
     expect(previewError(OOM)).toBe(SEGMENT);
     expect(previewError("RuntimeError: boom")).toBe("RuntimeError: boom");
     expect(previewError(null)).toBeNull();
@@ -125,7 +125,8 @@ describe("a render that ran out of the card's memory", () => {
   it("never shows a video hint for the image model's failures", () => {
     const picture = { state: "failed", error: "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", after: null };
     const beat = { state: "draft", text: "She waves.", picture } as unknown as BeatView;
-    expect(beatLine(beat, { pictures_available: null, video_estimate: null })?.text).toBe(
+    const view = { pictures_available: null, video_estimate: null } as unknown as StoryboardView;
+    expect(beatLine(beat, view)?.text).toBe(
       "The end picture failed: OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB.",
     );
   });

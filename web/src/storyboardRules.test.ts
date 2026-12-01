@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { RevisionView, StateSnapshot } from "./api";
 import type { BeatState, BeatView, StoryboardView } from "./apiStoryboard";
 import {
   CARD_TOO_SMALL,
@@ -76,7 +77,7 @@ function board(beats: BeatView[], extra: Partial<StoryboardView> = {}): Storyboa
 
 const kf = (id: string) => ({ id, source: "edit" as const, source_label: "edited", sha256: "x", width: 768, height: 448, url: `/k/${id}`, made: {} });
 const making = { state: "making" as const, after: null, loading: false, error: null };
-const view0 = { pictures_available: null, video_estimate: { seconds_per_10s: 40 } };
+const view0 = board([], { video_estimate: { seconds_per_10s: 40 } });
 
 describe("a beat card's actions", () => {
   it("lets a waiting beat be edited or removed until it starts, never a beat being made", () => {
@@ -226,6 +227,99 @@ describe("the panel's status line", () => {
       lines.push(boardStatus(view), makeVideoBlocked(view), beatLine(view.beats[0], view0)?.text ?? null);
     }
     for (const line of lines) expect(line ?? "", String(line)).not.toMatch(/waiting, being made or done|draft, queued|queued, rendering/i);
+  });
+});
+
+describe("a beat whose video failed", () => {
+  // What the page knows of the scene: its failed directions, what waits, and which one holds the queue.
+  const failed = (revision: number, extra: Partial<RevisionView> = {}) =>
+    ({ revision, epoch: 1, kind: "continuation", status: "failed", instruction: `direction ${revision}`, queue: null, ...extra }) as RevisionView;
+  const scene = (revisions: RevisionView[], queue: { count?: number; held?: number } = {}) =>
+    ({
+      epoch: 1,
+      epoch_status: "ready",
+      revisions,
+      queue: {
+        max: 8,
+        count: queue.count ?? 0,
+        full: queue.count === 8,
+        waiting: Array.from({ length: queue.count ?? 0 }, (_, i) => ({ revision: 100 + i })),
+        held: queue.held === undefined ? null : { revision: queue.held, instruction: "x", error: "boom", interrupted: false },
+        cleared: null,
+      },
+    }) as unknown as StateSnapshot;
+  const IN_QUEUE = "Retry it in the queue. To change it instead, press Stop there, then change the beat and make the video again.";
+  const IN_HISTORY = "Retry it in History, or change the beat and make the video again.";
+  const AGAIN = "Make the video again (you can change the beat first).";
+  const NO_ROOM = "The queue has too little room now: remove directions there, then make the video again.";
+  const START_AGAIN = "Press Start again: it makes the opening again, as a new scene.";
+  /** The card's line and the status line for ``view``'s failed beat (the first one). */
+  const says = (view: StoryboardView, snapshot: StateSnapshot | null) => {
+    const beat_ = view.beats.find((b) => b.state === "failed")!;
+    return [beatLine(beat_, view, null, snapshot)?.text, boardStatus(view, snapshot)];
+  };
+  const both = (step: string, n = 1) => [`The video failed: boom. ${step}`, `Beat ${n}'s video failed. ${step}`];
+  const one = (extra: Partial<BeatView> = {}) => board([beat(1, "failed", { revision: 5, note: "boom", ...extra })]);
+
+  it("names the queue's Retry while it holds the queue, also in the status line while later beats wait", () => {
+    const held = board([beat(1, "done"), beat(2, "failed", { revision: 5, note: "boom" }), beat(3, "queued", { revision: 6 })]);
+    expect(says(held, scene([failed(5)], { count: 1, held: 5 }))).toEqual(both(IN_QUEUE, 2));
+    expect(says(one(), scene([failed(5)], { count: 2, held: 5 }))).toEqual(both(IN_QUEUE)); // typed directions wait
+  });
+
+  it("names History's Retry when nothing waits", () => {
+    expect(says(one(), scene([failed(5)]))).toEqual(both(IN_HISTORY));
+    expect(says(one(), scene([failed(4), failed(5)]))).toEqual(both(IN_HISTORY));
+  });
+
+  it("names no Retry where none is offered: other directions wait, another one holds the queue, or it is not known", () => {
+    expect(says(one(), scene([failed(5)], { count: 1 }))).toEqual(both(AGAIN));
+    expect(says(one(), scene([failed(5), failed(7)], { count: 1, held: 7 }))).toEqual(both(AGAIN));
+    expect(says(one(), scene([]))).toEqual(both(AGAIN)); // no longer among the page's newest records
+    expect(says(one(), null)).toEqual(both(AGAIN));
+    expect(says(one(), scene([failed(5, { queue: { retried_by: 8 } } as Partial<RevisionView>)]))).toEqual(both(AGAIN));
+  });
+
+  it("says to make room first when the queue has too little for the beats Make the video sends", () => {
+    expect(says(one(), scene([failed(5)], { count: 8 }))).toEqual(both(NO_ROOM));
+    expect(says(one(), scene([failed(5)], { count: 7 }))).toEqual(both(AGAIN)); // just enough
+    const two = board([beat(1, "failed", { revision: 5, note: "boom" }), beat(2, "draft")]);
+    expect(says(two, scene([failed(5)], { count: 7 }))).toEqual(both(NO_ROOM));
+    expect(says(two, scene([failed(5)], { count: 6 }))).toEqual(both(AGAIN));
+  });
+
+  it("does not name Make the video while something else keeps it greyed out: it says what that is, or only the Retry", () => {
+    const empty = board([beat(1, "failed", { revision: 5, note: "boom" }), beat(2, "draft", { text: " " })]);
+    expect(makeVideoBlocked(empty)).toBe("Beat 2 has no words yet: write what happens.");
+    expect(says(empty, scene([failed(5)], { count: 1 }))).toEqual(both("Beat 2 has no words yet: write what happens. Then make the video again."));
+    expect(says(empty, scene([failed(5)]))).toEqual(both("Retry it in History."));
+    expect(says(empty, scene([failed(5)], { count: 1, held: 5 }))).toEqual(both("Retry it in the queue."));
+    const gone = one({ keyframe_missing: true });
+    expect(says(gone, null)).toEqual(both("Beat 1's end picture must be made again (it is gone). Then make the video again."));
+  });
+
+  it("names Start again for a failed opening and the beats behind it, whatever the page knows by then", () => {
+    const opening = board(
+      [beat(1, "failed", { revision: 5, note: "boom", opening: true }), beat(2, "failed", { revision: 6, note: "boom" })],
+      { can_render: false },
+    );
+    for (const snapshot of [null, scene([failed(5, { kind: "seeded_opening" }), failed(6)]), scene([failed(6)], { count: 1, held: 6 })]) {
+      expect(says(opening, snapshot)).toEqual(both(START_AGAIN));
+      expect(beatLine(opening.beats[1], opening, null, snapshot)?.text).toBe(both(START_AGAIN)[0]);
+    }
+  });
+
+  it("is the same for a render that ran out of memory, after what may help", () => {
+    const OOM = { note: "WorkerJobError: OOM: CUDA out of memory" };
+    const help = "The GPU ran out of memory. Close other programs that use the GPU.";
+    const texts = [scene([failed(5)], { count: 1, held: 5 }), scene([failed(5)]), scene([failed(5)], { count: 1 })].map((s) => says(one(OOM), s));
+    expect(texts.map(([card]) => card?.startsWith(`The video failed. ${help} A lower Longest segment`))).toEqual([true, true, true]);
+    expect(texts.map(([card, status], i) => [card?.endsWith(` ${[IN_QUEUE, IN_HISTORY, AGAIN][i]}`), status])).toEqual(
+      [IN_QUEUE, IN_HISTORY, AGAIN].map((step) => [true, `Beat 1's video failed. ${step}`]),
+    );
+    const [card] = says(board([beat(1, "failed", { revision: 5, opening: true, ...OOM })], { can_render: false }), null);
+    expect(card?.startsWith(`The video failed. ${help} In Settings > General,`)).toBe(true);
+    expect(card?.endsWith(` ${START_AGAIN}`)).toBe(true);
   });
 });
 

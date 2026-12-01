@@ -102,8 +102,8 @@ export interface StoryboardPanelProps {
   seedPicture?: SceneToBe | null;
   onRenderNew?: () => Promise<void>;
   onSent?: () => void; // the current scene's beats went into the queue (or a segment's redo did)
-  // W47s: the scene's state (each segment's takes, for a made beat's Redo), and a count the page bumps when the user
-  // pressed the queue's Stop: the next beat's box takes the focus back then.
+  // W47s: the scene's state (each segment's takes, for a made beat's Redo; W65b: where a failed beat's Retry is), and a
+  // count the page bumps when the user pressed the queue's Stop: the next beat's box takes the focus back then.
   snapshot?: StateSnapshot | null;
   stopped?: number;
 }
@@ -213,7 +213,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   const full = view.beats.length >= view.max_beats;
   const blocked = makeVideoBlocked(view);
   const ready = makeVideoReady(view);
-  const status = boardStatus(view);
+  const status = boardStatus(view, snapshot);
   const cards: ReactElement[] = [];
   const undo = (id: string) => setRestored(id);
   view.beats.forEach((beat, i) => {
@@ -546,7 +546,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
     el.setSelectionRange(el.value.length, el.value.length); // the caret at the end, to go on writing
   }, [editing]);
   const pending = picturePending(beat);
-  const line = beatLine(beat, view, progress);
+  const line = beatLine(beat, view, progress, snapshot);
   const note = pending ? null : endNote(beat); // a new "Ends on" may be on its way
   const place = historyPlace(beat);
   const saveWords = () => {

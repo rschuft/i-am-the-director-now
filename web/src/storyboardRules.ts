@@ -5,9 +5,9 @@
 // then spend video time once, on a plan they have already seen. The fast loop: write what happens -> see the picture it
 // ends on -> write the next beat. Every line here states the current fact and what to do next, or says nothing.
 
-import type { SlotView } from "./apiState";
+import type { SlotView, StateSnapshot } from "./apiState";
 import type { BeatView, StoryboardView } from "./apiStoryboard";
-import { outOfMemory, outOfMemoryHelp } from "./crashRules";
+import { canRetry, outOfMemory, outOfMemoryHelp } from "./crashRules";
 import { jobWords, SWAP_NOTE } from "./keyframeRules";
 
 export const STORYBOARD_TITLE = "Storyboard";
@@ -83,7 +83,40 @@ export function durationText(seconds: number): string {
   return `${minutes % 1 === 0 ? minutes.toFixed(0) : minutes.toFixed(1)} min`;
 }
 
-export function beatLine(beat: BeatView, view: Pick<StoryboardView, "pictures_available" | "video_estimate">, progress: VideoProgress | null = null): CardLine | null {
+// What can be done next about a beat whose video failed, where it can be done (``failedNext``).
+const START_AGAIN_NEXT = "Press Start again: it makes the opening again, as a new scene.";
+// [Retry alone, with the other way too]. In the queue, the changed beat would go behind the waiting ones, which still
+// wait for the failed direction: Stop takes back both.
+const QUEUE_NEXT = [
+  "Retry it in the queue.",
+  "Retry it in the queue. To change it instead, press Stop there, then change the beat and make the video again.",
+];
+const HISTORY_NEXT = ["Retry it in History.", "Retry it in History, or change the beat and make the video again."];
+const AGAIN_NEXT = "Make the video again (you can change the beat first).";
+const NO_ROOM_NEXT = "The queue has too little room now: remove directions there, then make the video again.";
+
+/** Whether the beat's video is the failed direction that holds the queue (its Retry is there, and in History too). */
+function holdsQueue(beat: BeatView, snapshot: StateSnapshot | null): boolean {
+  const held = snapshot?.queue?.held ?? null;
+  return beat.state === "failed" && held !== null && held.revision === beat.revision;
+}
+
+/** The next step for a beat whose video failed: only one that exists now, named where it is. A failed opening (and the
+ * beats behind it) is made again by Start again. Retry is where it is offered (:func:`canRetry`, the History's rule):
+ * in the queue when the beat holds it, else in History. Offered nowhere (other directions wait, another one holds the
+ * queue): Make the video sends the failed beat again, when the queue has room for what it sends. While something else
+ * keeps Make the video greyed out (another beat has no words yet), that comes first, or only the Retry is named. */
+export function failedNext(beat: BeatView, view: StoryboardView, snapshot: StateSnapshot | null): string {
+  if (beat.opening || !view.can_render) return START_AGAIN_NEXT;
+  const record = snapshot?.revisions.find((r) => r.revision === beat.revision);
+  const blocked = makeVideoBlocked(view);
+  if (record && canRetry(record, snapshot)) return (holdsQueue(beat, snapshot) ? QUEUE_NEXT : HISTORY_NEXT)[blocked ? 0 : 1];
+  if (blocked) return `${blocked} Then make the video again.`;
+  const queue = snapshot?.queue;
+  return queue && toSend(view).length > queue.max - queue.count ? NO_ROOM_NEXT : AGAIN_NEXT;
+}
+
+export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoProgress | null = null, snapshot: StateSnapshot | null = null): CardLine | null {
   if (beat.state === "rendering") {
     if (progress && progress.revision === beat.revision) {
       if (progress.loading) return { text: "Video being made: the video model is loading first.", tone: "busy" };
@@ -95,11 +128,8 @@ export function beatLine(beat: BeatView, view: Pick<StoryboardView, "pictures_av
   if (beat.state === "queued") return { text: "In the video queue.", tone: "busy" };
   if (beat.state === "done") return { text: "Video made.", tone: "note" };
   if (beat.state === "failed") {
-    const next = "Retry it in the queue, or change the beat and make the video again.";
-    const text = !outOfMemory(beat.note) ? `: ${beat.note ?? "no reason given"}. ${next}`
-      : beat.opening ? `. ${outOfMemoryHelp("opening", false)}`
-      : `. ${outOfMemoryHelp("segment", false)} ${next}`;
-    return { text: `The video failed${text}`, tone: "error" };
+    const why = outOfMemory(beat.note) ? `. ${outOfMemoryHelp(beat.opening ? "opening" : "segment", false)}` : `: ${beat.note ?? "no reason given"}.`;
+    return { text: `The video failed${why} ${failedNext(beat, view, snapshot)}`, tone: "error" };
   }
   const picture = beat.picture;
   if (picture && picture.state === "waiting" && picture.after !== null) return { text: `Waits for beat ${picture.after}'s end picture.`, tone: "busy" };
@@ -216,8 +246,9 @@ export function makeVideoConfirm(view: StoryboardView, from: number | null = nul
 }
 
 /** The panel's status line: the one fact that matters now and what to do, or nothing (Make the video speaks). */
-export function boardStatus(view: StoryboardView): string | null {
+export function boardStatus(view: StoryboardView, snapshot: StateSnapshot | null = null): string | null {
   const beats = view.beats;
+  const videoFailed = (b: BeatView) => `Beat ${b.index}'s video failed. ${failedNext(b, view, snapshot)}`;
   const pending = beats.filter(picturePending);
   if (pending.length) {
     const first = pending[0];
@@ -228,11 +259,14 @@ export function boardStatus(view: StoryboardView): string | null {
   const rendering = beats.find((b) => b.state === "rendering");
   const queued = beats.filter((b) => b.state === "queued");
   if (rendering) return queued.length ? `Beat ${rendering.index}'s video is being made; ${beatList(queued.map((b) => b.index))} ${queued.length === 1 ? "waits" : "wait"}.` : `Beat ${rendering.index}'s video is being made.`;
+  // The beats behind the one that holds the queue wait until it is retried or removed.
+  const holder = view.can_render ? beats.find((b) => holdsQueue(b, snapshot)) : undefined;
+  if (holder) return videoFailed(holder);
   if (queued.length) return `${beatList(queued.map((b) => b.index)).replace(/^b/, "B")} ${queued.length === 1 ? "waits" : "wait"} in the video queue.`;
   const failedPicture = beats.find((b) => b.picture?.state === "failed");
   if (failedPicture) return `Beat ${failedPicture.index}'s end picture failed: try again on its card.`;
   const failedVideo = beats.find((b) => b.state === "failed");
-  if (failedVideo) return `Beat ${failedVideo.index}'s video failed: retry it in the queue, or change the beat.`;
+  if (failedVideo) return videoFailed(failedVideo);
   const empty = beats.find((b) => !b.text.trim() && (b.state === "draft" || b.state === "failed"));
   if (empty) return `Beat ${empty.index} has no words yet: write what happens on its card.`;
   const stale = beats.find((b) => b.stale && (b.state === "draft" || b.state === "failed"));

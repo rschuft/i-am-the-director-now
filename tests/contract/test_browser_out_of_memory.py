@@ -29,7 +29,7 @@ SEGMENT = (f"{CLOSE} A lower Longest segment, or a smaller Render size for a new
            "General).")  # fmt: skip
 OPENING = (f"{CLOSE} In Settings > General, a lower Longest segment may also help. So may a smaller Render size, if you "
            "choose the image again: Start again keeps this scene's size.")  # fmt: skip
-RETRY = "Retry it in the queue, or change the beat and make the video again."
+RETRY = "Retry it in History, or change the beat and make the video again."  # nothing waits behind it
 
 # How much of the element's text is cut off: by its own box, by an ancestor that clips, or by the window's sides (px).
 CUT = """(el) => {

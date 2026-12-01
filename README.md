@@ -382,8 +382,9 @@ seconds once it is loaded).
   director writes its video prompt then, from the movement words. A beat is one segment: it is never split.
 - **While it is made** each card says where its beat is ("In the video queue", "Video being made: about 20 s left",
   "Video made"). A beat that waits can still be edited or deleted; a beat being made cannot be changed, and a made
-  one is duplicated to change it. *Stop* and *Retry* are the queue's own buttons; after *Stop* the box for the next
-  beat has the focus again, so you can go on writing.
+  one is duplicated to change it. When a beat's video fails, its card says what you can do then: *Retry* in the queue
+  while directions wait behind it, or in the History when nothing waits; otherwise, make the video again. *Stop* is
+  the queue's own button; after it the box for the next beat has the focus again, so you can go on writing.
 - Made beats are segments in the History. *Redo segment N* on a made beat's card opens the same redo form as the
   History's (the words, the director switch, *Make a new take*). Redoing an earlier segment makes a new take of that
   segment only: the segments after it are not made again.
