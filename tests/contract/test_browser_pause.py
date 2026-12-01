@@ -450,7 +450,7 @@ def test_retry_in_the_queue_waits_for_the_pause_too(edge, clips, tmp_path, size)
         def both(route) -> None:  # noqa: ANN001
             answer = route.fetch()
             state = answer.json()
-            state["queue"]["held"] = {"revision": failed, "instruction": "she jumps", "error": None, "interrupted": False}
+            state["queue"]["held"] = {"revision": failed, "instruction": "she jumps", "interrupted": False}
             route.fulfill(response=answer, json=state)
 
         page.route("**/api/state", both)

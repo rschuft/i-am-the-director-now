@@ -29,6 +29,7 @@ from PIL import Image
 
 from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.imagegen import detect, start_jobs
 from i_am_the_director_now.imagegen.sources import ActorPhotos
 from i_am_the_director_now.server import refusals
@@ -63,10 +64,8 @@ EDGES = {"top": "start", "middle": "center", "bottom": "end"}
 NUMBERS = itertools.count(1)
 
 
-class Failed(Exception):
-    """A failure whose words the page shows."""
-
-    for_page = True
+class Failed(UserError):
+    """A failure with words for the user."""
 
 
 def words() -> str:
