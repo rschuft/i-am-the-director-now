@@ -37,6 +37,7 @@ operation's question, yes and no are:
 from __future__ import annotations
 
 import dataclasses
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -137,10 +138,12 @@ class DownloadsMixin:
                 return director_first()
 
         if any(g.op == dl.LENGTH and g.names for g in gates):  # the length answered: a held restored queue goes on
-            first = act
+            first, asking = act, threading.get_ident()
 
             def act() -> T:  # type: ignore[no-redef]
-                self._release_length_hold()
+                # At once, on the request's own thread: refused like the request, before anything changes. After a
+                # download, on its thread: nobody is there to refuse, so the queue waits for the GPU.
+                self._release_length_hold(refuse=threading.get_ident() == asking)
                 return first()
 
         return self._models_gate(gates, download, act, key=key, who=who)
@@ -223,11 +226,16 @@ class DownloadsMixin:
         self.resume_queue()
         return False
 
-    def _release_length_hold(self) -> None:
+    def _release_length_hold(self, *, refuse: bool = False) -> None:
         """The held restored queue goes on, once. While an exclusive job holds the GPU it stays held until the job
-        gives it back (:meth:`_resume_waiting_queue`); once the app closes, it stays as it is stored."""
+        gives it back (:meth:`_resume_waiting_queue`), or, when a request of the user would let it go on (``refuse``),
+        the request is refused and nothing changes. Once the app closes, it stays as it is stored."""
         with self._lock:
-            if not self._length_held or self._gpu.closing:
+            if not self._length_held:
+                return
+            if refuse:
+                self._check_renders()
+            if self._gpu.closing:
                 return
             if self._gpu.paused is not None:
                 self._length_release_due = True

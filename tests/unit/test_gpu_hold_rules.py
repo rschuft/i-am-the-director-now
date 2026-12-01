@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from i_am_the_director_now.application import runtime_keyframes, runtime_storyboard
+from i_am_the_director_now.application.runtime_downloads import Gate
 from i_am_the_director_now.application.runtime_gpu import (
     BUSY_PICTURE,
     BUSY_PREVIEW,
@@ -23,6 +24,7 @@ from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import InstructionSubmitted, Phase, RenderAction
 from i_am_the_director_now.imagegen import start_jobs
 from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.models.downloads import LENGTH
 from i_am_the_director_now.training import jobs as training_jobs
 
 from .gpu_hold_site import (  # noqa: F401 - a fixture
@@ -569,6 +571,31 @@ def test_a_restored_queue_that_goes_on_by_itself_waits_for_the_gpu_and_goes_on_o
         rt._release_length_hold()  # noqa: SLF001
         rt.wait_until(lambda _: len(rig.renderer.requests) == 1 and rt.training_busy_reason() is None, TIMEOUT)
         assert resumed == [1]
+    finally:
+        rt.close()
+
+
+def test_a_request_that_would_let_a_restored_queue_go_on_is_refused_and_a_downloads_end_waits(tmp_path) -> None:
+    """A direction, a redo or a storyboard's beats answer the length question too (its model is there by now). The
+    request itself is refused before anything changes; the end of a download has nobody to refuse."""
+    rig, rt = _unanswered(tmp_path)
+    try:
+        acted: list[str] = []
+        hold = rt.pause_renders(HELD_BY)
+        with pytest.raises(SubmissionRejected, match=REFUSED):
+            rt.models_gate([Gate(LENGTH, ("duration-head",))], None, lambda: acted.append("a direction"))
+        assert acted == [] and not rt._length_release_due  # noqa: SLF001
+        later: list = []
+        with pytest.MonkeyPatch.context() as patch:  # a download that ends on its own thread
+            patch.setattr(rt, "_models_gate", lambda gates, download, act, **kw: later.append(act))
+            rt.models_gate([Gate(LENGTH, ("duration-head",))], True, lambda: acted.append("after the download"))
+        ended = threading.Thread(target=later[0], daemon=True)
+        ended.start()
+        ended.join(TIMEOUT)
+        assert acted == ["after the download"] and rt._length_release_due and rt._length_held  # noqa: SLF001
+        assert rig.renderer.requests == []
+        rt.resume_renders(hold)
+        rt.wait_until(lambda _: len(rig.renderer.requests) == 1 and rt.training_busy_reason() is None, TIMEOUT)
     finally:
         rt.close()
 
