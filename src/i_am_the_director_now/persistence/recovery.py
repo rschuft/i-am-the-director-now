@@ -433,6 +433,10 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         def note(r: SessionRecord) -> dict[str, Any] | None:
             if r.revision in rerun_ids:
                 return {**(r.queue or {}), "interrupted": "restart"}
+            if (session is not None and session.status is EpochStatus.INITIALIZING and r.epoch == session.epoch
+                    and r.kind is RevisionKind.CONTINUATION):  # fmt: skip
+                # W66: it waited behind the opening the stop cut off, as behind one that fails while the app runs.
+                return {**(r.queue or {}), "cleared": "opening_failed"}
             return {**(r.queue or {}), "held": True} if r.revision == held else r.queue
 
         marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR, queue=note(r))

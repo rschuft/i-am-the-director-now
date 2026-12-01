@@ -7,7 +7,7 @@ import os
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.references as refs
@@ -24,6 +24,9 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import AnchorError
+
+if TYPE_CHECKING:
+    from i_am_the_director_now.application.runtime_storyboard import BoardStart
 
 
 class SeedMixin:
@@ -49,6 +52,8 @@ class SeedMixin:
         start: Mapping[str, Any] | None = None,
         exact: bool = False,
         carried: Sequence[ReferenceImage] = (),
+        board: BoardStart | None = None,
+        replaces: int | None = None,
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
@@ -74,6 +79,10 @@ class SeedMixin:
         (:meth:`start_again`). Raises
         ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
+
+        ``board`` (W66): the storyboard the scene starts with; the caller holds the storyboards' lock. It becomes the
+        new scene's and its beats are queued behind the opening in the start's own step and transaction. ``replaces``:
+        only while this scene, its opening failed, is the current one (:meth:`start_again`).
 
         W66: the pending video-model picks are planned first and adopted in the start's one step: refused for whatever
         reason, the current scene keeps its models and the picks stay pending. Once it is accepted one failure is left,
@@ -133,21 +142,27 @@ class SeedMixin:
                                          "the scene and nothing is rendered")  # fmt: skip
             planned = self._plan_model_picks()  # a video-model pick applies at the scene start
             with self._lock:
-                replaced = self.snapshot().epoch  # W47s: the scene this start replaces (0: none)
+                now = self.snapshot()
+                replaced = now.epoch  # W47s: the scene this start replaces (0: none)
+                if replaces is not None and (replaced, now.epoch_status) != (replaces, EpochStatus.FAILED):
+                    raise SubmissionRejected("another scene started meanwhile, so nothing was started again")
                 chosen = self._with_parts(scene_models.SceneModel(self._next_scene_bundle(planned)), planned)
 
-                def accepted(_: Step) -> None:
+                def accepted(started: Step) -> None:
                     self._adopt_planned(planned)
                     self._scene_model = chosen
                     # W45: the scene's model and framing records go in the scene start's own transaction: where the
-                    # starting image was cut and why, or how a Fit or Generate first frame was made.
+                    # starting image was cut and why, or how a Fit or Generate first frame was made. W66: the storyboard
+                    # it starts with too.
                     self._scene_start_rows = {"model": chosen.to_json(),
                                               "framing": framing.record() if framing is not None else
-                                              (dict(start) if start is not None else None)}  # fmt: skip
+                                              (dict(start) if start is not None else None),
+                                              "storyboard": None if board is None else board.moved(started, direct)}  # fmt: skip
 
                 step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
                                                    self._clock(), (width, height), direct, tuple(images), request,
-                                                   self._bundle_request(planned, "scene start (default model)")),
+                                                   self._bundle_request(planned, "scene start (default model)"),
+                                                   () if board is None else tuple(d for _, d in board.behind)),
                                      accepted)  # fmt: skip
                 # W47s: the replaced scene's end pictures and previews are for it too: stopped in the same step as its
                 # render (W47), never waiting; work for the scene about to start runs to its end.
@@ -159,10 +174,14 @@ class SeedMixin:
             self._drop_files([upload.path, *files])
             raise
         assert step.revision is not None
-        self._stop_replaced_pictures(replaced)  # W47s: its storyboard's end pictures (the storyboard lock, after)
+        # W47s: its storyboard's end pictures (the storyboard lock, after)
+        self._stop_replaced_pictures(replaced, moved=board is not None and replaces is not None)
         self._gpu.drop_early_work()  # the next scene started
         self._keyframes_scene_changed()  # drafts made for the earlier scene and every preview go
-        self._sent(request)
+        for sent in (request, *(() if board is None else (d.keyframe for _, d in board.behind))):
+            self._sent(sent)
+        if board is not None:
+            self._forget_deleted(board.deleted, board.board)
         # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
         # whether it fits beside the video work (runtime_gpu.GpuOwner.make_room).
         return step.revision
@@ -218,25 +237,50 @@ class SeedMixin:
     def start_again(self) -> int:
         """Start a scene whose opening failed again (W6; the supervisor's decision on W4: the failed scene stays failed
         and its opening revision never moves): a NEW scene (a new epoch) from the same starting image (its first frame
-        as it was cut), seed prompt, director setting, end keyframe, size and references. Returns the new
-        opening's revision. Raises ``SubmissionRejected`` (no failed opening, or its starting image is gone)."""
+        as it was cut), seed prompt, director setting, end keyframe, size and references. W66: its storyboard goes
+        along (:meth:`~.runtime_storyboard.StoryboardMixin._again_start`): the beats that only went down with the
+        opening are queued behind the new one. Returns the new opening's revision. Raises ``SubmissionRejected`` (no
+        failed opening, its starting image is gone, or another scene started meanwhile) and then changes nothing."""
         self._check_open()
-        with self._lock:
-            snap = self.snapshot()
-        if snap.epoch_status != EpochStatus.FAILED or snap.epoch <= 0:
-            raise SubmissionRejected("only a scene whose opening failed can start again")
-        session = self.store.session(snap.epoch)
+        with self._boards:  # one at a time, and its storyboard as it is until it has moved
+            found = self._failed_opening()
+            if found is None:
+                raise SubmissionRejected("only a scene whose opening failed can start again")
+            session, record = found
+            image = Path(session.upload.path)
+            if not image.is_file():
+                raise SubmissionRejected("its starting image is gone: add an image again")
+            board = self._again_start(session, record)
+            keyframe = record.keyframe if board is None or board.keyframe is None else board.keyframe
+            try:
+                return self.submit_seed(image, session.seed_prompt, size=self._size_of(session),
+                                        direct=record.direction_mode == DirectionMode.DIRECT,
+                                        keyframe_request=keyframe, start=session.framing, exact=True,
+                                        carried=self.store.references(session.epoch), board=board,
+                                        replaces=session.epoch)  # fmt: skip
+            except AnchorError as exc:
+                raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None
+
+    def _size_of(self, session: Any) -> tuple[int, int]:
+        return session.size or (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+
+    def _failed_opening(self) -> tuple[Any, Any] | None:
+        """The current scene's session and opening record when that opening failed, else None."""
+        snap = self.snapshot()
+        session = self.store.session(snap.epoch) if snap.epoch_status is EpochStatus.FAILED and snap.epoch else None
         record = None if session is None else self.store.load_record(session.opening_revision)
-        if session is None or record is None or record.status != Phase.FAILED:
-            raise SubmissionRejected("only a scene whose opening failed can start again")
-        image = Path(session.upload.path)
-        if not image.is_file():
-            raise SubmissionRejected("its starting image is gone: add an image again")
-        size = session.size or (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
-        try:
-            return self.submit_seed(image, session.seed_prompt, size=size,
-                                    direct=record.direction_mode == DirectionMode.DIRECT,
-                                    keyframe_request=record.keyframe,
-                                    start=session.framing, exact=True, carried=self.store.references(snap.epoch))  # fmt: skip
-        except AnchorError as exc:
-            raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None
+        return None if record is None or record.status is not Phase.FAILED else (session, record)
+
+    def start_again_view(self) -> dict[str, Any] | None:
+        """W66: what Start again sends of the failed scene's storyboard (None: no failed opening, or no storyboard):
+        the numbers of the ``beats`` it sends (its opening's too) and of those that stay ``planned``, the beat that is
+        ``blocked`` with its reason (None: none), and whether any beat behind the opening is ``directed``. The same rule
+        decides what is sent."""
+        found = self._failed_opening()
+        start = None if found is None else self._again_start(*found)
+        if start is None:
+            return None
+        sent = sorted(i + 1 for i in (*(() if start.opening is None else (start.opening,)), *(i for i, _ in start.behind)))
+        return {"beats": sent, "planned": [n for n in range(1, len(start.board["beats"]) + 1) if n not in sent],
+                "blocked": None if start.blocked is None else {"beat": start.blocked[0] + 1, "reason": start.blocked[1]},
+                "directed": any(not d.direct for _, d in start.behind)}  # fmt: skip

@@ -186,7 +186,9 @@ writes how the beat ends from the picture the beat starts from and the words (`s
 through the keyframe edit path on the GPU lane; a later beat's picture waits for the earlier one. A picture made from
 an earlier picture that changed since is marked, never remade. Make the video sends the beats, in order, as keyframe
 directions into the same queue, with their movement words; the new scene's is the scene start with beat 1 as the
-opening ([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
+opening: its step also queues the later beats and its transaction moves the board to the scene (`BoardStart`). Start
+again after a failed opening does the same with the failed scene's board and the beats that only went down with it
+([ADR 0022](docs/adr/0022-storyboard-over-the-direction-queue.md)).
 
 **References.** A scene has up to five reference pictures (uploads or cast actors). Each revision takes the set as it
 was when it was typed. The director describes them for the scene's appearance; the render request does not carry them
@@ -284,6 +286,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | An actor's LoRA is fused only into that actor's segments | `domain/lora_bindings.py` | Arch "Identity LoRAs: triggers and the cast per segment"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
 | A video LoRA's switch belongs to one model file; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Model folders: two trees and an overlay"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
 | A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `application/runtime_keyframes.py` | Arch "Keyframe directions"; [0021](docs/adr/0021-keyframe-directions.md) |
+| A scene that starts (or starts again) with a storyboard takes the board and the beats queued behind its opening in its own step and transaction, all or nothing; what Start again says it sends is the rule that sends it | `application/runtime_storyboard.py` `BoardStart`, `_board_start`, `domain/storyboard.py` `again`, `persistence/store.py` `save_step`; `tests/unit/test_start_again_storyboard.py` | Arch "Storyboard"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
 | A storyboard beat is one keyframe direction in the ordinary queue, never split; its end picture is made when its words are confirmed, through the keyframe edit path, and never remade by itself | `application/runtime_storyboard.py` | Arch "Storyboard"; [0022](docs/adr/0022-storyboard-over-the-direction-queue.md) |
 | The app's code is MIT; third-party code, models and pictures keep their own licences and are named; GPL code gives ideas only, never code; copied or transcribed permissive code carries its attribution and licence copy; tracked files name no file of the user's overrides | `LICENSE`, `THIRD_PARTY.md`, `docs/licenses/`, `tests/fixtures/images/PROVENANCE.md`, `tests/windows_gpu/smoke_picks.py` | Arch "Licence, fixtures and smaller cards"; [0025](docs/adr/0025-mit-licence-and-third-party-material.md) |
 | `IATDN_GPU_WORKER_VRAM_CAP_GIB` (measurement only) makes the card look smaller to the worker's allocator (no headroom), the room check and the image model's fit, Generate and Fit included; unset, nothing changes | `inference/vram_cap.py` | Arch "Licence, fixtures and smaller cards" |

@@ -76,6 +76,10 @@ class DirectionsMixin:
             raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is the "
                                      "scene and nothing is rendered")  # fmt: skip
         models = None if ev.gpu is None else self._checked_models(ev.gpu)
+        for direction in ev.then:
+            self._check_instruction(direction.text)
+        if len(ev.then) > MAX_WAITING_DIRECTIONS:
+            raise SubmissionRejected(f"at most {MAX_WAITING_DIRECTIONS} directions can wait behind the opening")
 
         self._supersede_epoch("superseded by a new starting image")
         if ev.gpu is not None and models is not None:
@@ -122,7 +126,16 @@ class DirectionsMixin:
         self._set_phase(rec, Phase.QUEUED)
         if seed is not None and ev.direct:
             self._resolve_direct(rec)
+        for direction in ev.then:  # an opening that fails at once takes them down with it: none is left unsent
+            self._on_instruction(direction)
         return revision
+
+    @staticmethod
+    def _check_instruction(text: object) -> None:
+        if not isinstance(text, str) or not text.strip():
+            raise SubmissionRejected("the instruction is empty")
+        if len(text) > MAX_TEXT_CHARS:
+            raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
 
     def _resolve_direct(self, rec: _Revision) -> None:
         """A direct prompt resolves to itself at once: no director call, no appearance description (its lines as one
@@ -306,10 +319,7 @@ class DirectionsMixin:
         if old.part is not None:
             raise SubmissionRejected("a part of a split direction cannot be edited: remove it and send the words again")
         text = ev.text
-        if not isinstance(text, str) or not text.strip():
-            raise SubmissionRejected("the instruction is empty")
-        if len(text) > MAX_TEXT_CHARS:
-            raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
+        self._check_instruction(text)
         assert self._preview is not None
         new = self._take_revision()
         rec = _Revision(new, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at)
@@ -479,10 +489,7 @@ class DirectionsMixin:
         if self._status is EpochStatus.FAILED:
             raise SubmissionRejected("the scene opening failed: upload a starting image again")
         text = ev.text
-        if not isinstance(text, str) or not text.strip():
-            raise SubmissionRejected("the instruction is empty")
-        if len(text) > MAX_TEXT_CHARS:
-            raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
+        self._check_instruction(text)
         if self._waiting_count() >= MAX_WAITING_DIRECTIONS:
             raise SubmissionRejected(QUEUE_FULL)
         revision = self._take_revision()

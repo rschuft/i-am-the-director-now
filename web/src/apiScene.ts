@@ -158,8 +158,11 @@ export function discardStartImage(jobId: string): Promise<StartView> {
   return call<StartView>("/api/seed/start-image/discard", { method: "POST", body: JSON.stringify({ job_id: jobId }), headers: JSON_HEADERS });
 }
 
-/** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings). */
-export function postStartAgain(download: boolean | null = null): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null }> {
+/** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings; W66: with its
+ * storyboard, when it has one). */
+export function postStartAgain(
+  download: boolean | null = null,
+): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null; with_storyboard?: boolean }> {
   const body = download === null ? "{}" : JSON.stringify({ download });
   return call("/api/scene/start-again", { method: "POST", body, headers: { "Content-Type": "application/json" } });
 }

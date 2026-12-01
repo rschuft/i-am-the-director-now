@@ -10,7 +10,7 @@ The app's real path on a scratch ``IATDN_STATE_ROOT`` (``scratch_roots.scratch_s
 ``start_scene_runtime`` (the resident CPU director on llama.cpp, the LTX GPU worker process with the model selection
 the clone's junctioned ``.local\\models`` gives, ``imagegen.still.KleinStills`` with the installed FLUX.2 [klein]),
 driven through :class:`SceneRuntime` exactly as the API drives it (the new scene's Render all as ``POST /api/seed``
-``storyboard=new`` does it: ``storyboard_opening``, the exact starting picture, ``storyboard_started``). The plain LoRAs
+``storyboard=new`` does it: ``start_storyboard``, the exact starting picture). The plain LoRAs
 named in ``IATDN_SMOKE_LORAS_OFF`` are switched off through the app's picks (W38c); 10 s segments at most (no length
 prediction), the director on, 768x448.
 
@@ -210,11 +210,8 @@ def main() -> int:
         """The new scene's Render all, as routes_seed.start_seed runs it."""
         mark("render_all")
         started = time.perf_counter()
-        inputs = runtime.storyboard_opening(SIZE)
         extra = {"references": list(references)} if references else {}
-        revision = runtime.submit_seed(Path(inputs["path"]), inputs["text"], size=SIZE, direct=direct, exact=True,
-                                       start=inputs["start"], keyframe=inputs["keyframe"], **extra)  # fmt: skip
-        view = runtime.storyboard_started(runtime.snapshot().epoch, revision, direct=direct)
+        view = runtime.start_storyboard(SIZE, direct=direct, **extra)
         queued = list(view["queued"])
         names.extend(f"beat{i + 1}" for i in range(len(queued)))
         stop = threading.Event()

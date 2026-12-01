@@ -69,16 +69,35 @@ card offers "Upload a picture" (one click to the file dialog; the picture joins 
 is made, "Redo segment N", which opens the History's own redo form under the cards (redo rules unchanged). After Stop or
 Make the video the next beat's box takes the focus back. The other picture sources stay under More.
 
+### Amendment: a scene starts, and starts again, with its whole storyboard (W66, 2026-12-01)
+
+The user asked for the whole storyboard's video, but Start again made a new scene of the opening alone, and the board
+stayed with the failed scene, where the page does not show it. The beats were also sent after the new scene had started,
+one by one: an opening that failed at once (a refused memory check, say) left them unsent. Amended decision:
+
+* The scene start takes its storyboard with it. The coordinator's one step opens the scene and queues the beats behind
+  it (`SeedSubmitted.then`), and its one transaction moves the board. All of it is accepted, or nothing changes. Make
+  the video of a new scene and Start again share this. Sending beats into a scene that runs is still one submission
+  each.
+* Start again continues what the failure took down and nothing else: the failed opening's beat and the beats dropped
+  only with it, in order. What the user took out, stopped, changed or never sent stays planned, so a planned beat
+  between two sent ones is left out, as it was. Nothing goes ahead of a beat that cannot be sent or whose own video
+  failed. The opening itself always starts; if its end picture is gone it renders without one, as Start again did before.
+* The board's unfinished end pictures stop with the failed scene (ADR 0024). Their cards say so and offer Try again.
+* The button's count and the text beside it are that rule's answer, never the page's own copy of it.
+
 ### Confirmation
 
 `tests/unit/test_storyboard.py`, `tests/unit/test_storyboard_pictures.py`, `tests/contract/test_browser_storyboard.py`,
 `web/src/storyboardRules.test.ts`, `tests/windows_gpu/storyboard_smoke.py`, `tests/windows_gpu/storyboard_pictures_smoke.py`;
-W47s: `tests/contract/test_browser_storyboard.py::test_an_upload_from_the_card_focus_after_stop_and_a_made_beats_redo`.
+W47s: `tests/contract/test_browser_storyboard.py::test_an_upload_from_the_card_focus_after_stop_and_a_made_beats_redo`;
+W66: `tests/unit/test_start_again_storyboard.py`, `tests/contract/test_browser_start_again.py`,
+`web/src/screenRules.test.ts`.
 
 ## More Information
 
 * Authority: `docs/architecture.html` "Storyboard", "Tips".
 * Code: `domain/storyboard.py`, `application/runtime_storyboard.py` (`render_storyboard`, `_send_beats`,
-  `storyboard_started`), `server/routes_storyboard.py`, migration 26 (`storyboards`), `web/src/Storyboard.tsx`.
+  `start_storyboard`, `_again_start`), `server/routes_storyboard.py`, migration 26 (`storyboards`), `web/src/Storyboard.tsx`.
 * Commits: `f6334ca` (W42, 2026-11-29); W44 (2026-11-29): `steering/endframe.py`,
   `application/runtime_storyboard.py` `make_beat_picture`, `web/src/Storyboard.tsx`.

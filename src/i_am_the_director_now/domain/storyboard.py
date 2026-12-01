@@ -155,6 +155,28 @@ def state_of(rec: Any) -> tuple[str, str | None]:
     return DRAFT, "Cleared from the video queue before its video was made."
 
 
+def dropped_with_opening(rec: Any) -> bool:
+    """Whether a direction waited behind its scene's opening and was dropped only because that failed."""
+    return rec is not None and rec.status is Phase.FAILED and (rec.queue or {}).get("cleared") == "opening_failed"
+
+
+def again(board: Mapping[str, Any], lookup: Callable[[int], Any],
+          opening: int) -> tuple[int | None, list[int], int | None]:  # fmt: skip
+    """What Start again goes on with of a scene whose opening (revision ``opening``) failed (W66): the beat that was it
+    (None: none is), the beats that only went down with it, in order, and the first beat whose own video failed (None:
+    none; nothing may go ahead of it). A beat taken out, changed, stopped or never sent is none of them."""
+    first, behind, own = None, [], None
+    for i, b in enumerate(board["beats"]):
+        rec = current_record(lookup, b.get("revision"))
+        if rec is not None and rec.revision == opening:
+            first = i
+        elif dropped_with_opening(rec):
+            behind.append(i)
+        elif own is None and rec is not None and rec.status is Phase.FAILED:
+            own = i
+    return first, behind, own
+
+
 def is_sent(state: str) -> bool:
     """Queued or being made: it cannot be moved, and only a queued one can be edited."""
     return state in (QUEUED, RENDERING)

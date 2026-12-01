@@ -309,6 +309,24 @@ describe("a beat whose video failed", () => {
     }
   });
 
+  it("names exactly the beats Start again makes, as the server says", () => {
+    const at = (start_again: number[]) =>
+      says(board([beat(1, "failed", { revision: 5, note: "boom", opening: true })], { can_render: false, start_again }), null);
+    expect(at([1, 2, 3])).toEqual(both("Press Start again: it makes beats 1–3 again, as a new scene."));
+    expect(at([1])).toEqual(both("Press Start again: it makes beat 1 again, as a new scene."));
+    expect(at([])).toEqual(both(START_AGAIN));
+  });
+
+  it("offers the end picture of a beat that was not sent for it", () => {
+    const note = "Not sent to the video model: its end picture is gone.";
+    const gone = board([beat(1, "draft", { note, keyframe: null, keyframe_missing: true })]);
+    expect(beatLine(gone.beats[0], gone)).toEqual({ text: `${note} Make the picture again, then the video.`, tone: "error", action: "make" });
+    const other = board([beat(1, "draft", { note: "Not sent to the video model: beat 1 comes before it." })]);
+    expect(beatLine(other.beats[0], other)?.text).toBe(
+      "Not sent to the video model: beat 1 comes before it. Make the video again when the story is ready.",
+    );
+  });
+
   it("is the same for a render that ran out of memory, after what may help", () => {
     const OOM = { note: "WorkerJobError: OOM: CUDA out of memory" };
     const help = "The GPU ran out of memory. Close other programs that use the GPU.";

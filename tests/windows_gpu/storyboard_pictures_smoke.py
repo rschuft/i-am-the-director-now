@@ -173,10 +173,7 @@ def main() -> int:
         # Make the video: the new scene's, as routes_seed.start_seed runs it.
         mark("make_video")
         started = time.perf_counter()
-        inputs = runtime.storyboard_opening(SIZE)
-        revision = runtime.submit_seed(Path(inputs["path"]), inputs["text"], size=SIZE, direct=False, exact=True,
-                                       start=inputs["start"], keyframe=inputs["keyframe"])  # fmt: skip
-        board = runtime.storyboard_started(runtime.snapshot().epoch, revision, direct=False)
+        board = runtime.start_storyboard(SIZE, direct=False)
         for i, rev in enumerate(board["queued"]):
             record = runtime.wait_for_revision(rev, TIMEOUT_S)
             row = {"beat": i + 1, "revision": rev, "status": str(record.status), "error": record.error,

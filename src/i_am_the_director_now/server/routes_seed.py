@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -108,14 +107,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         size = next_size()
         start_record = None
-        board_start: dict[str, Any] | None = None
-        if storyboard:  # W42: the storyboard's starting picture is the first frame as it was cut (no cut now)
+        board: dict[str, Any] | None = None
+        if storyboard:  # W42: it brings its own picture (the first frame as it was cut: no cut now), words and keyframe
             try:
-                board_start = rt.storyboard_opening(size)
+                rt.storyboard_opening(size)
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
-            image = Path(board_start["path"]).read_bytes()
-            prompt, keyframe = board_start["text"], board_start["keyframe"]
         if start_image is not None:  # a Fit or Generate result is the first frame
             from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
@@ -146,9 +143,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 extra["frame"] = frame
             if start_record is not None:
                 extra["start"] = start_record
-            if board_start is not None:
-                extra.update(exact=True, start=board_start["start"])
-            revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
+            if storyboard:  # the later beats queue behind the opening; the storyboard is the scene's now
+                board = rt.start_storyboard(size, direct=direct, **extra)
+                revision = board["queued"][0]
+            else:
+                revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
             if start_image is not None:
                 rt.start_images.discard(start_image)  # the scene's upload holds it now
         except AnchorError as exc:
@@ -164,10 +163,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
         snap = rt.snapshot()
         record = snap.record(revision)
         epoch = record.epoch if record is not None else snap.epoch
-        board = None
-        if board_start is not None:  # the later beats queue behind the opening; the storyboard is the scene's now
-            board = rt.storyboard_started(epoch, revision, direct=direct)
-            snap = rt.snapshot()
         return 202, {
             **({} if board is None else {"storyboard": board}),
             "revision": revision,

@@ -64,10 +64,8 @@ def _ids(view) -> list[str]:  # noqa: ANN001
 
 def _start_new_scene(rt, direct: bool = False):  # noqa: ANN001, ANN202
     """What ``POST /api/seed`` with ``storyboard=new`` does (routes_seed.start_seed)."""
-    inputs = rt.storyboard_opening(SIZE)
-    revision = rt.submit_seed(Path(inputs["path"]), inputs["text"], size=SIZE, direct=direct, exact=True,
-                              start=inputs["start"], keyframe=inputs["keyframe"])  # fmt: skip
-    return revision, rt.storyboard_started(rt.snapshot().epoch, revision, direct=direct)
+    view = rt.start_storyboard(SIZE, direct=direct)
+    return view["queued"][0], view
 
 
 # --- the beats and their order -----------------------------------------------------------------------------------

@@ -258,7 +258,8 @@ already made is kept; after a restart the scene plays again and the next directi
    you typed them. **Remove** takes one out; **Stop** clears every waiting direction (the segment being
    made still finishes). If a direction fails, the queue waits for you: **Retry** makes it again,
    **Remove** skips it. A direction cut off by a GPU worker crash runs again by itself.
-5. **If the opening fails**, **Start again** opens a new scene from the same image, words and settings.
+5. **If the opening fails**, **Start again** opens a new scene from the same image, words and settings. If
+   you made it from a storyboard, **Start again (3 beats)** continues the storyboard too.
 
 **On the bar**
 

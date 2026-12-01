@@ -99,11 +99,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def start_again(body: AnswerBody | None = None) -> JSONResponse:
         """W6: a scene whose opening failed starts again as a new scene (the same starting image, seed prompt and
         settings); the failed scene stays failed. 409 with the plain reason. W16: a new scene asks for the length
-        model as a start does (``download``: the user's answer)."""
+        model as a start does (``download``: the user's answer). W66: its storyboard goes along (``with_storyboard``:
+        whether there is one; its beats may need the director)."""
         rt = runtime()
         download = None if body is None else body.download
-        gates = [rt.video_model_gate(), rt.director_gate(opening_directed(rt.snapshot())),
-                 rt.length_gate(new_scene=True)]  # fmt: skip
+        again = rt.start_again_view()
+        directed = opening_directed(rt.snapshot()) or (again is not None and again["directed"])
+        gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True)]
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.DIRECTOR in ops:
@@ -130,6 +132,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             "direct": None if record is None else record.direction_mode == "direct",
             "instruction": None if record is None else record.instruction,
             "preview": holder["library"].upload_view(snap.preview) if snap.epoch == epoch else None,
+            "with_storyboard": again is not None,
         }, 202)  # fmt: skip
 
     @app.post("/api/scene")
@@ -234,6 +237,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "download": rt.download_view(),
                 # W16b: a restored queue held for the length question (the question), or None.
                 "length_question": rt.length_question(),
+                # W66: what Start again sends of the failed scene's storyboard, or None.
+                "start_again": rt.start_again_view(),
                 # W66: why a restored queue does not go on and what to do, or None.
                 "queue_wait": rt.queue_wait(),
                 "gpu": gpu_view(rt),  # switching early, loading the image model early, restarting after a crash

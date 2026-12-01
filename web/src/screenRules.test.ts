@@ -2,7 +2,44 @@ import { describe, expect, it } from "vitest";
 
 import type { RevisionView, StateSnapshot } from "./api";
 import { CRASH_TEXT, STOPPED_TEXT } from "./crashRules";
-import { failedOpening, seedShowsDirector, showsDirectionBar } from "./screenRules";
+import { failedOpening, seedShowsDirector, showsDirectionBar, startAgainHint, startAgainLabel } from "./screenRules";
+
+describe("Start again with a storyboard (W66)", () => {
+  const board = (beats: number[], planned: number[] = [], blocked: { beat: number; reason: string } | null = null) => ({ beats, planned, blocked });
+  const SAME = "A new scene from the same image, words and settings";
+  const OTHER = "Or choose another image below: the storyboard then stays with this scene.";
+
+  it("stays as it is without one", () => {
+    expect(startAgainLabel(null)).toBe("Start again");
+    expect(startAgainHint(null)).toBe(`${SAME}. Or choose another image below.`);
+  });
+
+  it("names how many beats it sends and what happens to each", () => {
+    expect(startAgainLabel(board([1, 2, 3]))).toBe("Start again (3 beats)");
+    expect(startAgainLabel(board([1]))).toBe("Start again (1 beat)");
+    expect(startAgainHint(board([1, 2, 3]))).toBe(
+      `${SAME}, with its storyboard. Beats 1–3 are sent to the video model, in order. ${OTHER}`,
+    );
+    expect(startAgainHint(board([1], [2]))).toBe(
+      `${SAME}, with its storyboard. Beat 1 is sent to the video model. Beat 2 stays planned. ${OTHER}`,
+    );
+    expect(startAgainHint(board([1, 3], [2, 4]))).toBe(
+      `${SAME}, with its storyboard. Beats 1 and 3 are sent to the video model, in order. Beats 2 and 4 stay planned. ${OTHER}`,
+    );
+  });
+
+  it("says why a beat is not sent, and that those after it stay planned", () => {
+    expect(startAgainHint(board([1, 2], [3, 4], { beat: 3, reason: "its end picture is gone" }))).toBe(
+      `${SAME}, with its storyboard. Beats 1–2 are sent to the video model, in order. ` +
+        `Beat 3 is not sent: its end picture is gone. Beat 4 stays planned. ${OTHER}`,
+    );
+  });
+
+  it("sends the opening alone when none of its beats goes along", () => {
+    expect(startAgainLabel(board([], [1, 2]))).toBe("Start again");
+    expect(startAgainHint(board([], [1, 2]))).toBe(`${SAME}, with its storyboard. Beats 1–2 stay planned. ${OTHER}`);
+  });
+});
 
 function rec(n: number, kind: string, status: string, error: string | null, epoch = 2): RevisionView {
   return { revision: n, epoch, kind, status, instruction: "she drops the vase", resolved_prompt: null, direction_mode: null,

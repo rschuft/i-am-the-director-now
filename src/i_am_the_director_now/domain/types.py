@@ -405,6 +405,8 @@ class SeedSubmitted:
     keyframe: dict[str, Any] | None = None  # the opening's end keyframe (W41; a seeded opening only)
     # W66: the models the new scene starts on, when they change: accepted with the scene or refused with it.
     gpu: GpuBundleRequested | None = None
+    # W66: directions queued behind the opening in the same step (its storyboard's beats), in order.
+    then: tuple[InstructionSubmitted, ...] = ()
 
 
 @dataclass(frozen=True)

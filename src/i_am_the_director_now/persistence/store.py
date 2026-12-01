@@ -512,7 +512,8 @@ class SqliteSceneStore:
 
     def save_step(self, step: Step, *, scene: Mapping[str, Any] | None = None) -> None:
         """Persist what one coordinator step changed, atomically (one transaction). ``scene`` (W45): a scene start's
-        own records (``model``, ``framing``) for the epoch this step starts, written in the same transaction."""
+        own records (``model``, ``framing``) for the epoch this step starts, written in the same transaction, and the
+        ``storyboard`` that becomes the new scene's (W66: ``{"from", "to", "board"}``, its scopes and what it is)."""
         if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
                 or step.take_published or step.context or step.deletion or step.queue
                 or step.reference_sets):  # fmt: skip
@@ -528,6 +529,10 @@ class SqliteSceneStore:
                                (None if scene.get("model") is None else _json(dict(scene["model"])),
                                 None if scene.get("framing") is None else _json(dict(scene["framing"])), now,
                                 step.epoch_start.epoch))  # fmt: skip
+                    moved = scene.get("storyboard")
+                    if moved is not None:
+                        db.execute("DELETE FROM storyboards WHERE scope = ?", (moved["from"],))
+                        self._put_storyboard(db, moved["to"], step.epoch_start.epoch, moved["board"], now)
             for record in step.records:
                 self._upsert_record(db, record, now)
             if step.commit is not None:
@@ -917,19 +922,15 @@ class SqliteSceneStore:
 
     def save_storyboard(self, scope: str, epoch: int | None, storyboard: Mapping[str, Any]) -> None:
         with self._transaction() as db:
-            db.execute(
-                "INSERT INTO storyboards (scope, epoch, storyboard_json, updated_at) VALUES (?, ?, ?, ?)"
-                " ON CONFLICT (scope) DO UPDATE SET epoch = excluded.epoch, storyboard_json = excluded.storyboard_json,"
-                " updated_at = excluded.updated_at", (scope, epoch, _json(dict(storyboard)), self._now()))  # fmt: skip
+            self._put_storyboard(db, scope, epoch, storyboard, self._now())
 
-    def move_storyboard(self, scope: str, to: str, epoch: int, storyboard: Mapping[str, Any]) -> None:
-        """``scope``'s storyboard becomes ``to`` (the new scene's, once its opening was accepted), in one write."""
-        with self._transaction() as db:
-            db.execute("DELETE FROM storyboards WHERE scope = ?", (scope,))
-            db.execute(
-                "INSERT INTO storyboards (scope, epoch, storyboard_json, updated_at) VALUES (?, ?, ?, ?)"
-                " ON CONFLICT (scope) DO UPDATE SET epoch = excluded.epoch, storyboard_json = excluded.storyboard_json,"
-                " updated_at = excluded.updated_at", (to, int(epoch), _json(dict(storyboard)), self._now()))  # fmt: skip
+    @staticmethod
+    def _put_storyboard(db: sqlite3.Connection, scope: str, epoch: int | None, storyboard: Mapping[str, Any],
+                        now: str) -> None:  # fmt: skip
+        db.execute(
+            "INSERT INTO storyboards (scope, epoch, storyboard_json, updated_at) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (scope) DO UPDATE SET epoch = excluded.epoch, storyboard_json = excluded.storyboard_json,"
+            " updated_at = excluded.updated_at", (scope, epoch, _json(dict(storyboard)), now))  # fmt: skip
 
     def delete_storyboard(self, scope: str) -> bool:
         with self._transaction() as db:

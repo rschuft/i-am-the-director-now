@@ -84,7 +84,8 @@ export function durationText(seconds: number): string {
 }
 
 // What can be done next about a beat whose video failed, where it can be done (``failedNext``).
-const START_AGAIN_NEXT = "Press Start again: it makes the opening again, as a new scene.";
+const startAgainNext = (view: StoryboardView) =>
+  `Press Start again: it makes ${view.start_again?.length ? beatList(view.start_again) : "the opening"} again, as a new scene.`;
 // [Retry alone, with the other way too]. In the queue, the changed beat would go behind the waiting ones, which still
 // wait for the failed direction: Stop takes back both.
 const QUEUE_NEXT = [
@@ -101,13 +102,13 @@ function holdsQueue(beat: BeatView, snapshot: StateSnapshot | null): boolean {
   return beat.state === "failed" && held !== null && held.revision === beat.revision;
 }
 
-/** The next step for a beat whose video failed: only one that exists now, named where it is. A failed opening (and the
- * beats behind it) is made again by Start again. Retry is where it is offered (:func:`canRetry`, the History's rule):
+/** The next step for a beat whose video failed: only one that exists now, named where it is. A failed opening and the
+ * beats it took down with it are made again by Start again (the server says which, W66). Retry is where it is offered (:func:`canRetry`, the History's rule):
  * in the queue when the beat holds it, else in History. Offered nowhere (other directions wait, another one holds the
  * queue): Make the video sends the failed beat again, when the queue has room for what it sends. While something else
  * keeps Make the video greyed out (another beat has no words yet), that comes first, or only the Retry is named. */
 export function failedNext(beat: BeatView, view: StoryboardView, snapshot: StateSnapshot | null): string {
-  if (beat.opening || !view.can_render) return START_AGAIN_NEXT;
+  if (beat.opening || !view.can_render) return startAgainNext(view);
   const record = snapshot?.revisions.find((r) => r.revision === beat.revision);
   const blocked = makeVideoBlocked(view);
   if (record && canRetry(record, snapshot)) return (holdsQueue(beat, snapshot) ? QUEUE_NEXT : HISTORY_NEXT)[blocked ? 0 : 1];
@@ -144,6 +145,8 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
     return { text: `${picture.error.charAt(0).toUpperCase()}${picture.error.slice(1)}.`, tone: "error", action: "upload" };
   }
   if (picture && picture.state === "failed") return { text: `The end picture failed: ${picture.error ?? "no reason given"}.`, tone: "error", action: "retry" };
+  // W66: a beat that was not sent for its end picture: the card offers it again.
+  if (beat.note && (beat.keyframe_missing || beat.keyframe_other_size)) return { text: `${beat.note} Make the picture again, then the video.`, tone: "error", action: "make" };
   if (beat.note) return { text: `${beat.note} Make the video again when the story is ready.`, tone: "note" };
   if (beat.stale) return { text: `${staleText(beat.stale)}: remake it, or keep it.`, tone: "note", action: "remake" };
   if (beat.keyframe_missing) return { text: "Its end picture is gone: make it again.", tone: "error", action: "make" };
@@ -183,7 +186,7 @@ export function historyPlace(beat: BeatView): { at: number; of: number } | null 
   return { at: at < 0 ? beat.pictures.length : at + 1, of: beat.pictures.length };
 }
 
-function beatList(numbers: number[]): string {
+export function beatList(numbers: number[]): string {
   if (numbers.length === 1) return `beat ${numbers[0]}`;
   const run = numbers.every((n, i) => i === 0 || n === numbers[i - 1] + 1);
   if (run) return `beats ${numbers[0]}–${numbers[numbers.length - 1]}`;

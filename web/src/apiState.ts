@@ -280,6 +280,14 @@ export interface ActiveJob {
   progress?: RenderProgressView | null;
 }
 
+/** W66: what Start again sends of the failed scene's storyboard (the beats' numbers; the opening's too when one of
+ * them is it), what stays planned, and the beat that cannot be sent with its reason. The server sends exactly this. */
+export interface StartAgainBoard {
+  beats: number[];
+  planned: number[];
+  blocked: { beat: number; reason: string } | null;
+}
+
 /** W66: why a restored queue does not go on; ``action``: the button's words (null: it goes on by itself), and the
  * question it asks (null: none, the button only says yes). */
 export interface QueueWait {
@@ -305,6 +313,7 @@ export interface StateSnapshot {
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;
   queue_wait?: QueueWait | null; // why a restored queue does not go on, and what to do
+  start_again?: StartAgainBoard | null; // the failed scene's storyboard, as Start again goes on with it
   scene_model?: SceneModelView | null; // this scene's GPU bundle (what it is made of)
   gpu?: GpuView | null; // what the GPU lane does ahead (loading the image model early, restarting after a crash)
   segments: SegmentView[]; // every playable segment of the scene, oldest first

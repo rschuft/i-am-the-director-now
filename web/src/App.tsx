@@ -38,6 +38,7 @@ import {
   type QueueClearReason,
   type QueueView,
   type QueueWait,
+  type StartAgainBoard,
   type SceneDetail,
   type StateSnapshot,
   type StorageReport,
@@ -80,8 +81,8 @@ import {
   NEW_SCENE_LABEL,
   seedShowsDirector,
   showsDirectionBar,
-  START_AGAIN_HINT,
-  START_AGAIN_TEXT,
+  startAgainHint,
+  startAgainLabel,
   type FailedOpeningView,
 } from "./screenRules";
 import { gpuIndicator, INDICATOR_TITLE } from "./gpuRules";
@@ -486,7 +487,7 @@ export function App() {
             {snapshot.storage_fault}
           </p>
         )}
-        {failed && <StartAgain view={failed} onStarted={started} />}
+        {failed && <StartAgain view={failed} board={snapshot?.start_again ?? null} onStarted={started} />}
         {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
@@ -1131,8 +1132,17 @@ function DirectionBar({
 // --- a failed opening: Start again (W6) ---------------------------------------------------------------
 
 /** The scene's opening failed: why, in plain words, and "Start again" (a new scene from the same image, words and
- * settings; the failed scene stays failed). Another image can be chosen in the panel below instead. */
-function StartAgain({ view, onStarted }: { view: FailedOpeningView; onStarted: (accepted: Started) => void }) {
+ * settings, W66: with its storyboard; the failed scene stays failed). Another image can be chosen in the panel below
+ * instead. */
+function StartAgain({
+  view,
+  board,
+  onStarted,
+}: {
+  view: FailedOpeningView;
+  board: StartAgainBoard | null;
+  onStarted: (accepted: Started) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
@@ -1147,7 +1157,8 @@ function StartAgain({ view, onStarted }: { view: FailedOpeningView; onStarted: (
         setWaiting(true); // the scene starts by itself when the models are there (the bar shows the download)
         return;
       }
-      onStarted({ ...accepted, seedPrompt: accepted.instruction, direct: Boolean(accepted.direct) });
+      const fromStoryboard = Boolean(accepted.with_storyboard); // its cards follow the beats as they are made
+      onStarted({ ...accepted, seedPrompt: accepted.instruction, direct: Boolean(accepted.direct), fromStoryboard });
     } catch (err) {
       setError(message(err));
     } finally {
@@ -1160,9 +1171,11 @@ function StartAgain({ view, onStarted }: { view: FailedOpeningView; onStarted: (
         <strong>The opening failed.</strong> {view.reason}
       </p>
       <button type="button" className="primary" data-testid="start-again" disabled={busy || waiting} onClick={() => void again()}>
-        {busy ? "Starting…" : START_AGAIN_TEXT}
+        {busy ? "Starting…" : startAgainLabel(board)}
       </button>
-      <span className="field-note">{waiting ? WAITING_SCENE : `${START_AGAIN_HINT} Or choose another image below.`}</span>
+      <span className="field-note" data-testid="start-again-hint">
+        {waiting ? WAITING_SCENE : startAgainHint(board)}
+      </span>
       {error && (
         <p className="field-error" data-testid="start-again-error">
           {error}

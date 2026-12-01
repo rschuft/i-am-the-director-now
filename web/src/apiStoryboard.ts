@@ -91,6 +91,7 @@ export interface StoryboardView {
   render_all: string[];
   can_render: boolean;
   sent: boolean;
+  start_again?: number[]; // the beats Start again sends (the scene's opening failed)
   suggest: boolean;
   queued?: number[];
   queue?: QueueView;

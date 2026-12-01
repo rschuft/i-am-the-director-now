@@ -80,7 +80,8 @@ scene's storyboard stop in the scene start's own step, never waiting
   a keyframe job asked for a scene already replaced is refused with it.
 
 Work for the scene about to start (its storyboard's pictures, the starting-image panel's end picture or preview) runs to
-its end, as in W47. Confirmation: `tests/unit/test_supersede_stop.py` (the W47s tests). No worker change, no protocol
+its end, as in W47. A scene that starts again takes its storyboard along (W66, ADR 0022): that board's unfinished end
+pictures stop too, and their cards say so and offer Try again. Confirmation: `tests/unit/test_supersede_stop.py` (the W47s tests). No worker change, no protocol
 change.
 
 ### Confirmation

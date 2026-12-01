@@ -3,8 +3,9 @@
 See ``domain/storyboard.py`` for what a storyboard is. This mixin keeps each storyboard in the store (one row per
 scope), reads each beat's state from the revision it was sent as, and sends beats as W41 keyframe directions:
 :meth:`StoryboardMixin.render_storyboard` (Render all / Render from here) for the current scene, and
-:meth:`StoryboardMixin.storyboard_opening` + :meth:`StoryboardMixin.storyboard_started` around the starting-image
-submission for the new scene (beat 1 is the opening). A beat that waits is edited in its place in line
+:meth:`StoryboardMixin.start_storyboard` for the new scene (beat 1 is the opening). W66: a scene that starts with a
+storyboard (:class:`BoardStart`; also one that starts again) takes it and queues its beats in the start's own step.
+A beat that waits is edited in its place in line
 (:meth:`~.runtime_directions.DirectionsMixin.edit_queued`) and removed with the queue's own removal.
 
 The pictures a storyboard holds (its starting picture and its beats' keyframes) are keyframe drafts: the keyframe
@@ -20,10 +21,12 @@ a picture made from an earlier picture that changed since is marked on its card 
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import secrets
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,7 +38,7 @@ from i_am_the_director_now.application.runtime_gpu import GpuWork
 from i_am_the_director_now.application.runtime_keyframes import KEYFRAME_TIMEOUT_S, MAX_DESCRIPTION_CHARS, draft_view
 from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.application.runtime_support import _log, clip_error
-from i_am_the_director_now.domain.types import EpochStatus, Phase
+from i_am_the_director_now.domain.types import EpochStatus, InstructionSubmitted, Phase, RevisionKind, Step
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.media.anchors import AnchorError
@@ -46,6 +49,11 @@ TIPS_DEFAULT = True
 # W44: a beat's end picture while it is made (the page reads its state with the storyboard).
 WAITING, DESCRIBING, MAKING, MADE, FAILED = "waiting", "describing", "making", "made", "failed"
 _PENDING = (WAITING, DESCRIBING, MAKING)
+# W66: why a beat's end picture was not made, and what a beat that was not sent says (its card shows both).
+STARTED_AGAIN = "the scene started again before it was made"
+NOT_SENT = "Not sent to the video model: {reason}."
+BEFORE_IT = "beat {beat} comes before it"
+OWN_FAILURE = "its own video failed"
 ESTIMATE_SECONDS = 10  # the video estimate is per 10 s of video (as the size estimates in Settings > General)
 
 
@@ -77,6 +85,30 @@ class _BeatPicture:
     def view(self) -> dict[str, Any]:
         return {"state": self.state, "after": self.after, "loading": self.loading, "slow": self.slow,
                 "error": self.error, "error_code": self.error_code}
+
+
+@dataclass(frozen=True)
+class BoardStart:
+    """W66: the storyboard a new scene starts with. Nothing of it is saved before the start is accepted: the scene's
+    step takes the beats ``behind`` the opening with it, and its transaction moves the board (:meth:`moved`)."""
+
+    scope: str  # where it is kept until then: the next new scene's, or the failed scene's
+    board: dict[str, Any]  # a copy, as the new scene's (its sent beats' revisions come with the accepted step)
+    opening: int | None  # the beat that opens the scene (None: none of them does)
+    keyframe: dict[str, Any] | None  # that beat's end picture as it is submitted
+    behind: tuple[tuple[int, InstructionSubmitted], ...]  # the beats queued behind it, in order
+    blocked: tuple[int, str] | None  # the beat that cannot be sent, and why; nothing goes ahead of it
+    deleted: Any  # a deleted beat that could be put back until now
+
+    def moved(self, step: Step, direct: bool) -> dict[str, Any]:
+        """The board as the scene of the accepted ``step`` keeps it (``SqliteSceneStore.save_step``)."""
+        start = step.epoch_start
+        assert start is not None
+        queued = [r.revision for r in step.records if r.epoch == start.epoch and r.kind is RevisionKind.CONTINUATION]
+        sent = [(i, revision, d.direct) for (i, d), revision in zip(self.behind, queued)]
+        for i, revision, as_typed in ([] if self.opening is None else [(self.opening, start.revision, direct)]) + sent:
+            self.board["beats"][i].update(revision=revision, direct=as_typed, note=None)
+        return {"from": self.scope, "to": sb.scene_scope(start.epoch), "board": self.board}
 
 
 class _Superseded(Exception):
@@ -134,12 +166,13 @@ class StoryboardMixin:
 
     # -- the view ----------------------------------------------------------------------------------------------
 
-    def _states(self, board: Mapping[str, Any]) -> list[tuple[str, str | None, Any]]:
+    def _record_of(self) -> Any:
+        """Looks a revision's record up."""
         snap = self.snapshot()
+        return lambda revision: snap.record(revision) or self.store.load_record(revision)
 
-        def lookup(revision: int) -> Any:
-            return snap.record(revision) or self.store.load_record(revision)
-
+    def _states(self, board: Mapping[str, Any]) -> list[tuple[str, str | None, Any]]:
+        lookup = self._record_of()
         out = []
         for b in board["beats"]:
             rec = sb.current_record(lookup, b.get("revision"))
@@ -205,11 +238,14 @@ class StoryboardMixin:
         scene_ready = scope != sb.NEW and snap.epoch_status in (EpochStatus.READY, EpochStatus.INITIALIZING)
         plain = [s for s, _, _ in states]
         deleted = board.get("deleted") if isinstance(board.get("deleted"), Mapping) else None
+        again = self.start_again_view() if scope != sb.NEW and snap.epoch_status is EpochStatus.FAILED else None
         return {"scope": scope, "key": key, "epoch": epoch, "size": {"width": width, "height": height},
                 "start": start, "beats": beats, "max_beats": sb.MAX_BEATS,
                 "render_all": [board["beats"][i]["id"] for i in sb.renders_all(plain)],
                 "can_render": scene_ready or (scope == sb.NEW and start is not None and bool(beats)),
                 "sent": any(sb.is_sent(s) for s in plain),
+                # W66: the beats Start again sends (its scene's opening failed).
+                "start_again": [] if again is None else again["beats"],
                 "suggest": self.director.suggests_movement,
                 # W44: where the next beat starts, a deleted beat to put back, the end pictures' maker, the estimate.
                 "next_starts_from": self._starts_from(scope, start, keyframes),
@@ -683,21 +719,73 @@ class StoryboardMixin:
             return {"path": path, "start": dict(made) if isinstance(made, Mapping) else None, "text": first["text"],
                     "keyframe": first.get("keyframe")}  # fmt: skip
 
-    def storyboard_started(self, epoch: int, revision: int, *, direct: bool) -> dict[str, Any]:
-        """The new scene started from its storyboard (its opening is ``revision``): the storyboard becomes the scene's
-        and the later beats go into the queue behind the opening; returns the scene storyboard's view."""
+    def start_storyboard(self, size: tuple[int, int], *, direct: bool = False, **extra: Any) -> dict[str, Any]:
+        """The new scene's Make the video: beat 1 opens the scene from the starting picture, the later beats are queued
+        behind it and the storyboard becomes the scene's, all in one step (W66). ``extra``: the seed panel's references
+        and cast (:meth:`~.runtime_seed.SeedMixin.submit_seed`). Returns the scene storyboard's view with ``queued``: the
+        revisions, the opening's first."""
+        self._check_open()
         with self._boards:
+            inputs = self.storyboard_opening(size)
             board = self._board(sb.NEW)
-            deleted = board.pop("deleted", None)  # W44: the scene started: a deleted beat is no longer put back
-            if board["beats"]:
-                first = board["beats"][0]
-                first["revision"], first["direct"], first["note"] = int(revision), bool(direct), None
-            key = sb.scene_scope(epoch)
-            self.store.move_storyboard(sb.NEW, key, epoch, board)
-            sent = self._send_beats(key, epoch, board, list(range(1, len(board["beats"]))), direct)
-            view = {**self._view("scene", key, epoch, board, None), "queued": [int(revision), *sent]}
-        self._forget_deleted(deleted, board)
-        return view
+            start = self._board_start(sb.NEW, board, 0, [(i, direct) for i in range(1, len(board["beats"]))], size)
+            revision = self.submit_seed(Path(inputs["path"]), inputs["text"], size=size, direct=direct, exact=True,
+                                        start=inputs["start"], keyframe=inputs["keyframe"], board=start, **extra)  # fmt: skip
+            sent = [start.board["beats"][i]["revision"] for i, _ in start.behind]
+            record = self.snapshot().record(revision) or self.store_record(revision)
+            epoch = self.snapshot().epoch if record is None else record.epoch
+            view = self._view("scene", sb.scene_scope(epoch), epoch, start.board, None)
+        return {**view, "queued": [revision, *sent]}
+
+    def _again_start(self, session: Any, opening: Any) -> BoardStart | None:
+        """The storyboard a failed scene starts again with (None: it has none): the beat that was its ``opening``, and
+        the beats that only went down with it (``domain/storyboard.py`` ``again``), each with its own director setting
+        and its end picture as it is now."""
+        key = sb.scene_scope(session.epoch)
+        board = self._board(key)
+        if not board["beats"]:
+            return None
+        first, behind, own = sb.again(board, self._record_of(), opening.revision)
+        return self._board_start(key, board, first, [(i, bool(board["beats"][i].get("direct"))) for i in behind],
+                                 self._size_of(session), own)  # fmt: skip
+
+    def _board_start(self, scope: str, board: Mapping[str, Any], opening: int | None,
+                     behind: Iterable[tuple[int, bool]], size: tuple[int, int],
+                     own: int | None = None) -> BoardStart:  # fmt: skip
+        """``board`` as a new scene starts with it: its beat ``opening`` and, queued behind it in order, its beats
+        ``behind`` (each with whether it is sent as typed) up to the first that cannot be sent: it and those after it
+        stay planned and say why. ``own``: a beat whose own video failed; none after it is sent either."""
+        kept = copy.deepcopy(dict(board))
+        deleted = kept.pop("deleted", None)  # W44: a deleted beat is no longer put back
+        beats, directions, blocked = kept["beats"], [], None
+        for i, direct in behind:
+            if blocked is None and own is not None and i > own:
+                blocked = (own, OWN_FAILURE)
+            if blocked is None:
+                request, reason = self._beat_request(beats[i], size)
+                if reason is None:
+                    directions.append((i, InstructionSubmitted(beats[i]["text"], self._clock(), direct, request)))
+                    continue
+                blocked = (i, reason)
+            note = blocked[1] if i == blocked[0] else BEFORE_IT.format(beat=blocked[0] + 1)
+            beats[i].update(revision=None, note=NOT_SENT.format(reason=note))
+        request = None if opening is None else self._beat_request(beats[opening], size)[0]
+        return BoardStart(scope, kept, opening, request, tuple(directions), blocked, deleted)
+
+    def _beat_request(self, b: Mapping[str, Any], size: tuple[int, int]) -> tuple[dict[str, Any] | None, str | None]:
+        """A beat's end picture as it is submitted (None: it has none), and why the beat cannot be sent (None: it
+        can)."""
+        if not (b.get("text") or "").strip():
+            return None, "it has no words"
+        task = self._beat_pictures.get(b["id"])
+        if task is not None and task.state in _PENDING:
+            return None, "its end picture is still being made"
+        draft = None if b.get("keyframe") is None else self._draft_or_none(b["keyframe"])
+        if draft is None:
+            return None, None if b.get("keyframe") is None else "its end picture is gone"
+        if (draft["width"], draft["height"]) != tuple(size):
+            return None, "its end picture is for another size"
+        return self._keyframe_request(draft["id"], width=size[0], height=size[1]), None
 
     # -- W44: a beat's end picture ----------------------------------------------------------------------------------
 
@@ -792,20 +880,25 @@ class StoryboardMixin:
         with self._changed:
             self._changed.notify_all()
 
-    def _stop_replaced_pictures(self, epoch: int) -> None:
+    def _stop_replaced_pictures(self, epoch: int, *, moved: bool = False) -> None:
         """W47s: a new starting picture replaced the scene ``epoch``: its storyboard's end pictures not made yet are for
         it, so they stop (the Owner's decision of 2026-11-29, ADR 0024). A request still waiting for an earlier picture
         or for the director is dropped (its thread finds it superseded at its next check); one whose image-model edit
         was asked stops with that edit (:meth:`~.runtime_keyframes.KeyframesMixin._stop_replaced_keyframe_work`). Its
         card shows nothing of it; a picture that still arrives is let go. The new scene's storyboard (``new``) is not
-        touched."""
+        touched. W66: ``moved``, its storyboard is the new scene's now (it started again): the card says that the
+        picture was stopped, and Try again makes it there."""
         if not epoch:
             return
         key = sb.scene_scope(epoch)
         with self._boards:
             gone = [beat for beat, task in self._beat_pictures.items() if task.key == key and task.state in _PENDING]
             for beat in gone:
-                self._gpu.release(self._beat_pictures.pop(beat).claim)
+                task = self._beat_pictures.pop(beat)
+                self._gpu.release(task.claim)
+                if moved:  # a request of its own, so the stopped one's thread finds itself superseded
+                    self._beat_pictures[beat] = dataclasses.replace(
+                        task, token=secrets.token_hex(6), state=FAILED, after=None, error=STARTED_AGAIN, job_id=None)
         if gone:
             _log.info("%d end picture(s) of the replaced scene %d stopped", len(gone), epoch)
             self._picture_changed()

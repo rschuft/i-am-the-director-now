@@ -4,11 +4,13 @@
 // place for the director switch; with a scene the bar has it. A scene whose opening failed says why in plain words
 // and offers "Start again" (a new scene from the same image, words and settings; the failed scene stays failed).
 
-import type { StateSnapshot } from "./api";
+import type { StartAgainBoard, StateSnapshot } from "./api";
 import { plainError, revisionError } from "./crashRules";
+import { beatList } from "./storyboardRules";
 
-export const START_AGAIN_TEXT = "Start again";
-export const START_AGAIN_HINT = "A new scene from the same image, words and settings.";
+const START_AGAIN_TEXT = "Start again";
+const START_AGAIN_HINT = "A new scene from the same image, words and settings.";
+const OTHER_IMAGE = "Or choose another image below";
 export const FAILED_PREVIEW_NOTE = "The opening was not made.";
 export const NEW_SCENE_LABEL = "New scene";
 
@@ -21,6 +23,27 @@ export function showsDirectionBar(hasScene: boolean, viewing: boolean): boolean 
  * one switch on screen at a time. */
 export function seedShowsDirector(barShown: boolean): boolean {
   return !barShown;
+}
+
+/** W66: the button names the beats it sends to the video model, as Make the video does (without a storyboard, or with
+ * none of its beats to send, it stays as it is). */
+export function startAgainLabel(board: StartAgainBoard | null): string {
+  const n = board?.beats.length ?? 0;
+  return n === 0 ? START_AGAIN_TEXT : `${START_AGAIN_TEXT} (${n} ${n === 1 ? "beat" : "beats"})`;
+}
+
+/** W66: what happens to the storyboard, beat by beat, and what choosing another image does with it. */
+export function startAgainHint(board: StartAgainBoard | null): string {
+  if (!board) return `${START_AGAIN_HINT} ${OTHER_IMAGE}.`;
+  const are = (beats: number[], one: string, more: string) =>
+    beats.length ? ` ${beatList(beats).replace(/^b/, "B")} ${beats.length === 1 ? one : more}.` : "";
+  const blocked = board.blocked ? ` Beat ${board.blocked.beat} is not sent: ${board.blocked.reason}.` : "";
+  const planned = are(board.planned.filter((n) => n !== board.blocked?.beat), "stays planned", "stay planned");
+  return (
+    `${START_AGAIN_HINT.slice(0, -1)}, with its storyboard.` +
+    `${are(board.beats, "is sent to the video model", "are sent to the video model, in order")}${blocked}${planned}` +
+    ` ${OTHER_IMAGE}: the storyboard then stays with this scene.`
+  );
 }
 
 export interface FailedOpeningView {
