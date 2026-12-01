@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from i_am_the_director_now.imagegen import still
 from i_am_the_director_now.inference.client import WorkerCrashed
 
 _spec = importlib.util.spec_from_file_location("browser_storyboard", Path(__file__).with_name("test_browser_storyboard.py"))
@@ -43,8 +44,10 @@ def _raise(error: Exception):  # noqa: ANN202
 
 
 def _after(page, button, line, text: str, name: str) -> None:  # noqa: ANN001
-    """``line`` shows ``text`` after ``button`` is pressed, on screen without a scroll."""
+    """``line`` shows ``text`` after ``button`` is pressed, on screen without a scroll (and not before: a line that is
+    still there from an earlier failure shows nothing)."""
     button.evaluate("(el) => el.scrollIntoView({ block: 'start' })")
+    expect(line.filter(has_text=text)).to_have_count(0)
     button.click()
     expect(line).to_have_text(text, timeout=TIMEOUT * 1000)
     expect(line).to_be_in_viewport(ratio=0.99)
@@ -106,7 +109,12 @@ def test_a_storyboard_card_says_what_to_do_next(edge, clips, tmp_path, width) ->
         line = card.get_by_test_id("beat-status")
         said = f"The end picture failed: {EDIT}."
         expect(line).to_have_text(said, timeout=TIMEOUT * 1000)
+        again = card.get_by_test_id("beat-make")
+        app.stills.make = _raise(MemoryError())
+        _after(page, again, line, f"The end picture failed: {still.HOST_RAN_OUT}.", f"card-memory-{width}")
+        expect(card).to_have_attribute("data-picture", "failed")
         app.stills.make = _raise(FILE_ERROR)
-        _after(page, card.get_by_test_id("beat-make"), line, said, f"card-{width}")
+        _after(page, again, line, said, f"card-{width}")
+        expect(card).to_have_attribute("data-picture", "failed")
         assert app.runtime.faults == []
         page.close()
