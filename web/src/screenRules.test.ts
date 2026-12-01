@@ -71,6 +71,9 @@ describe("what the main screen shows (W6)", () => {
     expect(reason("The video worker stopped unexpectedly.")).toEqual({ revision: 4, reason: "The video worker stopped unexpectedly." });
     const unsaid = "It could not be made. If Start again fails too, restart the app.";
     expect([reason(null)?.reason, reason(".")?.reason]).toEqual([unsaid, unsaid]);
+    // Start again is refused while a job holds the GPU: nothing says to press it then.
+    const paused = snap({ revisions: [{ ...opening, error_text: null }], renders_paused: "Rendering is paused while the starting image is made." });
+    expect(failedOpening(paused)?.reason).toBe("It could not be made.");
     expect(failedOpening(snap({ revisions: [], last_error: "revision 4 render: KeyError: 'x'" }))).toEqual({ revision: null, reason: unsaid });
   });
 

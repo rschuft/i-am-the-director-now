@@ -65,7 +65,7 @@ import { KeyframeSlot } from "./KeyframeSlot";
 import { discardKeyframe } from "./apiKeyframes";
 import { fetchTips } from "./apiStoryboard";
 import { StoryboardPanel } from "./Storyboard";
-import { storyboardRefreshKey } from "./storyboardRules";
+import { pausedNext, storyboardRefreshKey } from "./storyboardRules";
 import { TipsContext } from "./Tip";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
@@ -481,7 +481,7 @@ export function App() {
             {snapshot.storage_fault}
           </p>
         )}
-        {failed && <StartAgain view={failed} board={snapshot?.start_again ?? null} onStarted={started} />}
+        {failed && <StartAgain view={failed} board={snapshot?.start_again ?? null} paused={snapshot?.renders_paused ?? null} onStarted={started} />}
         {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
@@ -512,6 +512,7 @@ export function App() {
             onStarted={started}
             keyframes={snapshot?.keyframes ?? null}
             refreshKey={storyboardRefreshKey(snapshot)}
+            snapshot={snapshot}
           />
         )}
         <ScenesPanel shownEpoch={shownEpoch} refreshKey={liveKey} onOpen={(epoch) => void openScene(epoch)} />
@@ -1127,19 +1128,22 @@ function DirectionBar({
 
 /** The scene's opening failed: why, in plain words, and "Start again" (a new scene from the same image, words and
  * settings, W66: with its storyboard; the failed scene stays failed). Another image can be chosen in the panel below
- * instead. */
+ * instead. ``paused``: why rendering is paused, so no scene can start until that is over. */
 function StartAgain({
   view,
   board,
+  paused,
   onStarted,
 }: {
   view: FailedOpeningView;
   board: StartAgainBoard | null;
+  paused: string | null;
   onStarted: (accepted: Started) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
+  useEffect(() => setError(null), [paused]); // a refusal for the pause goes with it
   const gate = useModelsGate();
   const again = async () => {
     setBusy(true);
@@ -1164,11 +1168,11 @@ function StartAgain({
       <p>
         <strong>The opening failed.</strong> {view.reason}
       </p>
-      <button type="button" className="primary" data-testid="start-again" disabled={busy || waiting} onClick={() => void again()}>
+      <button type="button" className="primary" data-testid="start-again" disabled={busy || waiting || paused !== null} onClick={() => void again()}>
         {busy ? "Starting…" : startAgainLabel(board)}
       </button>
       <span className="field-note" data-testid="start-again-hint">
-        {waiting ? WAITING_SCENE : startAgainHint(board)}
+        {waiting ? WAITING_SCENE : paused ? pausedNext(paused) : startAgainHint(board)}
       </span>
       {error && (
         <p className="field-error" data-testid="start-again-error">
@@ -1202,6 +1206,7 @@ interface SeedPanelProps {
   onStarted: (accepted: Started) => void;
   keyframes: KeyframesView | null; // W41: what the end keyframe's menu can do now
   refreshKey: string; // W42: the new scene's storyboard reads again when the scene changes
+  snapshot: StateSnapshot | null; // and it says why rendering is paused
 }
 
 function SeedPanel({
@@ -1214,6 +1219,7 @@ function SeedPanel({
   onStarted,
   keyframes: keyframesView,
   refreshKey,
+  snapshot,
 }: SeedPanelProps) {
   const [boardOpen, setBoardOpen] = useState(false); // W42: the new scene's storyboard
   const fileInput = useRef<HTMLInputElement>(null);
@@ -1425,6 +1431,7 @@ function SeedPanel({
           onClose={() => setBoardOpen(false)}
           seedPicture={seedPicture}
           onRenderNew={renderBoard}
+          snapshot={snapshot}
         />
       )}
       {showDirector && <DirectorNote />}

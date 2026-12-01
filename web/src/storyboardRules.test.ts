@@ -317,6 +317,61 @@ describe("a beat whose video failed", () => {
     expect(at([])).toEqual(both(START_AGAIN));
   });
 
+  describe("while a training or a starting image holds the GPU", () => {
+    const TRAINING = "Rendering is paused while Mira's LoRA trains (about 30 min); new segments start after it.";
+    const WAIT = `${TRAINING} Wait for it to finish first.`;
+    const hold = (snapshot: StateSnapshot, paused: string | null = TRAINING) => ({ ...snapshot, renders_paused: paused });
+    const FORBIDDEN = /Retry|retry|Make the|make the|\bmake it|Start again|Remake it|try again/;
+
+    it("names what holds it and says to wait, instead of any Retry, Make the video or Start again", () => {
+      const opening = board([beat(1, "failed", { revision: 5, note: "boom", opening: true })], { can_render: false });
+      const empty = board([beat(1, "failed", { revision: 5, note: "boom" }), beat(2, "draft", { text: " " })]);
+      const cases: [StoryboardView, StateSnapshot][] = [
+        [one(), scene([failed(5)], { count: 1, held: 5 })],
+        [one(), scene([failed(5)])],
+        [one(), scene([failed(5)], { count: 1 })],
+        [one(), scene([failed(5)], { count: 8 })],
+        [empty, scene([failed(5)], { count: 1 })],
+        [opening, scene([failed(5, { kind: "seeded_opening" })])],
+      ];
+      for (const [view, snapshot] of cases) {
+        expect(says(view, hold(snapshot))).toEqual(both(WAIT));
+        expect(says(view, hold(snapshot, null))).toEqual(says(view, snapshot)); // and the usual steps once it is done
+        expect(says(view, snapshot).join()).not.toContain("paused");
+      }
+    });
+
+    it("says so for the end pictures too", () => {
+      const snapshot = hold(scene([]));
+      const stale = { beat: null, source: "start", from_beat: null, from_start: true } as unknown as NonNullable<BeatView["stale"]>;
+      const note = "Not sent to the video model: its end picture is gone.";
+      const picture = { state: "failed", error: "the disk is full", after: null } as unknown as BeatView["picture"];
+      const line = (extra: Partial<BeatView>) => {
+        const view = board([beat(1, "draft", extra)]);
+        return [beatLine(view.beats[0], view, null, snapshot)?.text ?? "", boardStatus(view, snapshot) ?? ""];
+      };
+      expect(line({ picture })).toEqual([`The end picture failed: the disk is full. ${WAIT}`, `Beat 1's end picture failed. ${WAIT}`]);
+      expect(line({ keyframe: null })[0]).toBe(`No end picture. ${WAIT}`);
+      expect(line({ keyframe_missing: true })[0]).toBe(`Its end picture is gone. ${WAIT}`);
+      expect(line({ keyframe_other_size: true })[0]).toBe(`Its end picture is another size. ${WAIT}`);
+      expect(line({ note, keyframe_missing: true })[0]).toBe(`${note} ${WAIT}`);
+      expect(line({ note: "Not sent to the video model: beat 1 comes before it." })[0]).toContain(WAIT);
+      const [card, status] = line({ stale });
+      expect(card).toBe(`Made from an earlier starting picture: keep it, or remake it later. ${TRAINING}`); // Keep it works
+      expect(status).toContain(`keep it on its card, or remake it later. ${TRAINING}`);
+      for (const extra of [{ picture }, { keyframe: null }, { keyframe_missing: true }, { note, keyframe_missing: true }, { stale }]) {
+        expect(line(extra).join(" ").replaceAll("Not sent to the video model", "")).not.toMatch(FORBIDDEN);
+      }
+    });
+
+    it("keeps Make the video greyed out with that reason, except while there is no beat to send", () => {
+      const ready = board([beat(1, "draft")]);
+      expect(makeVideoBlocked(ready)).toBeNull();
+      expect([makeVideoBlocked(ready, TRAINING), makeVideoReady(ready, TRAINING)]).toEqual([WAIT, false]);
+      expect(makeVideoBlocked(board([]), TRAINING)).toBe("Write the first beat first.");
+    });
+  });
+
   it("offers the end picture of a beat that was not sent for it", () => {
     const note = "Not sent to the video model: its end picture is gone.";
     const gone = board([beat(1, "draft", { note, keyframe: null, keyframe_missing: true })]);

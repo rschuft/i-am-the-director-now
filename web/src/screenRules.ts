@@ -58,5 +58,6 @@ export function failedOpening(s: StateSnapshot | null | undefined): FailedOpenin
   if (!s || s.epoch_status !== "failed") return null;
   const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
   const said = opening ? (outOfMemoryError(opening) ?? plainError(opening.error_text)) : plainError(s.last_error_text);
-  return { revision: opening?.revision ?? null, reason: said ?? OPENING_NOT_MADE };
+  // While rendering is paused Start again is refused: nothing then says to press it.
+  return { revision: opening?.revision ?? null, reason: said ?? (s.renders_paused ? "It could not be made." : OPENING_NOT_MADE) };
 }

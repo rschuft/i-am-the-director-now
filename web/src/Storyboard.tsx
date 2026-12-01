@@ -60,6 +60,7 @@ import {
   makeVideoConfirm,
   makeVideoLabel,
   makeVideoReady,
+  pausedNext,
   picturePending,
   REDO_SEGMENT,
   STORYBOARD_TITLE,
@@ -208,8 +209,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     );
   }
   const full = view.beats.length >= view.max_beats;
-  const blocked = makeVideoBlocked(view);
-  const ready = makeVideoReady(view);
+  const paused = snapshot?.renders_paused ?? null;
+  const blocked = makeVideoBlocked(view, paused);
+  const ready = makeVideoReady(view, paused);
   const status = boardStatus(view, snapshot);
   const cards: ReactElement[] = [];
   const undo = (id: string) => setRestored(id);
@@ -315,8 +317,14 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       )}
       {confirming ? (
         <div className="storyboard-confirm" role="group" aria-label="Make the video" data-testid="storyboard-confirm">
-          <span>{makeVideoConfirm(view, confirming.from?.index ?? null)}</span>
-          <button type="button" className="primary" disabled={busy} onClick={() => void sendVideo(confirming.from)} data-testid="storyboard-confirm-go">
+          <span>{paused ? pausedNext(paused) : makeVideoConfirm(view, confirming.from?.index ?? null)}</span>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || paused !== null}
+            onClick={() => void sendVideo(confirming.from)}
+            data-testid="storyboard-confirm-go"
+          >
             {MAKE_VIDEO}
           </button>
           <button type="button" className="secondary" onClick={() => setConfirming(null)} data-testid="storyboard-confirm-cancel">
@@ -544,6 +552,8 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
   }, [editing]);
   const pending = picturePending(beat);
   const line = beatLine(beat, view, progress, snapshot);
+  const paused = snapshot?.renders_paused ?? null;
+  const noPicture = paused ? pausedNext(paused) : undefined; // why an end picture cannot be made now
   const note = pending ? null : endNote(beat); // a new "Ends on" may be on its way
   const place = historyPlace(beat);
   const saveWords = () => {
@@ -706,12 +716,13 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             <button
               type="button"
               className="secondary small"
-              disabled={busy}
+              disabled={busy || paused !== null}
               onClick={() => {
                 hold(AFTER_PICTURE);
                 void run(() => picture(beat.id, null, true));
               }}
               data-testid="beat-remake"
+              title={noPicture}
             >
               Remake
             </button>
@@ -733,12 +744,13 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
           <button
             type="button"
             className="secondary small"
-            disabled={busy}
+            disabled={busy || paused !== null}
             onClick={() => {
               hold(AFTER_PICTURE);
               void run(() => picture(beat.id, null, line.action === "retry"));
             }}
             data-testid="beat-make"
+            title={noPicture}
           >
             {line.action === "retry" ? "Try again" : MAKE_PICTURE}
           </button>
@@ -747,13 +759,13 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
           <button
             type="button"
             className="secondary small"
-            disabled={busy}
+            disabled={busy || paused !== null}
             onClick={() => {
               hold(AFTER_PICTURE);
               void run(() => picture(beat.id, null, true));
             }}
             data-testid="beat-retry"
-            title="Another end picture from the same Ends on (a new seed)"
+            title={noPicture ?? "Another end picture from the same Ends on (a new seed)"}
           >
             Try again
           </button>
@@ -795,6 +807,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             onInsert();
           }}
           onVideoFrom={onVideoFrom}
+          paused={paused}
         />
       )}
     </li>
@@ -859,6 +872,7 @@ function BeatMore({
   segments,
   onInsert,
   onVideoFrom,
+  paused,
 }: {
   view: StoryboardView;
   beat: BeatView;
@@ -871,6 +885,7 @@ function BeatMore({
   segments: FrameSourceLike[];
   onInsert: () => void;
   onVideoFrom: () => void;
+  paused: string | null;
 }) {
   const [suggesting, setSuggesting] = useState(false);
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
@@ -908,10 +923,10 @@ function BeatMore({
           <button
             type="button"
             className="secondary small"
-            disabled={busy || !can.renderFromHere}
+            disabled={busy || paused !== null || !can.renderFromHere}
             onClick={onVideoFrom}
             data-testid="beat-render-from"
-            title={beat.state === "done" ? "Makes this beat's video and the later ones again, as new segments after the scene's last one" : "Sends this beat and the later ones to the video model, in order"}
+            title={paused ? pausedNext(paused) : beat.state === "done" ? "Makes this beat's video and the later ones again, as new segments after the scene's last one" : "Sends this beat and the later ones to the video model, in order"}
           >
             {MAKE_VIDEO_FROM_HERE}
           </button>

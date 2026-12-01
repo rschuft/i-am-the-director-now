@@ -97,6 +97,38 @@ def test_work_that_reaches_the_lane_behind_a_held_job_waits_its_turn_and_is_not_
     assert site.rt.wait_for_revision(revision, TIMEOUT).status is Phase.PUBLISHED
 
 
+def test_the_page_reads_the_state_again_when_a_hold_starts_and_when_it_ends(make_site) -> None:  # noqa: F811
+    """So it names a paused render's steps only while they are there: the event comes after the change it tells of."""
+    site: Site = make_site()
+    _scene(site)
+    rt, told = site.rt, []
+    tell = rt._gpu._tell_indicator  # noqa: SLF001
+    rt._gpu._tell_indicator = lambda indicator: (told.append(rt.renders_paused), tell(indicator))  # noqa: SLF001
+
+    def events() -> int:
+        return sum(e.kind == "gpu.worker" for e in rt.events_after(0))
+
+    before = events()
+    hold = rt.pause_renders(HELD_BY)
+    assert (told, events()) == ([HELD_BY], before + 1)
+    with pytest.raises(SubmissionRejected):
+        rt.pause_renders("another job")  # refused: nothing changed
+    assert (told, events()) == ([HELD_BY], before + 1)
+    rt.resume_renders(hold)
+    assert (told, events()) == ([HELD_BY, None], before + 2)
+
+
+def test_a_hold_that_ends_at_the_close_tells_the_page_nothing(make_site) -> None:  # noqa: F811
+    site: Site = make_site()
+    _scene(site)
+    rt, told = site.rt, []
+    hold = rt.pause_renders(HELD_BY)
+    rt._gpu._tell_indicator = told.append  # noqa: SLF001
+    rt._gpu.begin_close()  # noqa: SLF001
+    rt.resume_renders(hold)
+    assert told == [] and rt.renders_paused is None
+
+
 @KINDS
 def test_a_preload_that_is_loading_ends_first_and_klein_is_then_released(make_site, kind) -> None:  # noqa: F811
     site: Site = make_site()

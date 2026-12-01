@@ -866,6 +866,12 @@ class GpuOwner:
             self._indicator = indicator
         self._tell_indicator(indicator)
 
+    def hold_changed(self) -> None:
+        """An exclusive job took the GPU or gave it back: the page re-reads the state (``gpu.worker``), so what it says
+        can be done follows :attr:`paused`."""
+        if not self.closing:
+            self._tell_indicator(self.activity())
+
     def view(self) -> dict[str, Any]:
         """What the page shows of the lane's early work: ``indicator`` (loading_image_model | restarting | None) and its
         words, the running worker's bundle, the last early action, and a crash's recovery."""
@@ -1016,12 +1022,15 @@ class GpuMixin:
     def pause_renders(self, reason: str) -> GpuHold:
         """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` of the hold returned (nothing
         in flight; one GPU job at a time holds the GPU)."""
-        return self._gpu.take(reason)
+        hold = self._gpu.take(reason)
+        self._gpu.hold_changed()
+        return hold
 
     def resume_renders(self, hold: GpuHold) -> None:
         try:
             self._gpu.give_back(hold)
         finally:
+            self._gpu.hold_changed()
             self._resume_waiting_queue()  # a restored queue that could go on while the GPU was held
 
     def stop_renderer(self, hold: GpuHold, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
