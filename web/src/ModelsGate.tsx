@@ -18,7 +18,7 @@ import {
 } from "./downloadRules";
 import { ModelsQuestion } from "./ModelsQuestion";
 
-type Answer = "download" | "decline";
+type Answer = "download" | "decline" | "withdrawn";
 
 export interface GateOptions {
   /** A no is sent to the server (``download: false``): it changes what happens. Otherwise nothing is sent. */
@@ -28,7 +28,7 @@ export interface GateOptions {
 export type Gate = <T>(send: (download: boolean | null) => Promise<T>, options?: GateOptions) => Promise<T | null>;
 
 interface GateContext {
-  ask: (offer: ModelsOfferLike) => Promise<Answer>;
+  ask: (offer: ModelsOfferLike, until?: AbortSignal) => Promise<Answer>;
   kick: () => void;
 }
 
@@ -71,15 +71,16 @@ export function useModelsGate(): Gate {
 }
 
 /** For an answer that asks without refusing (a picture added without the face detector): show the question and
- * send the answer with ``answer(download)``. */
-export function useModelsAsk(): (body: unknown, answer: (download: boolean) => Promise<unknown>) => Promise<void> {
+ * send the answer with ``answer(download)``. ``until``: the question is withdrawn then, and nothing is sent. */
+export function useModelsAsk(): (body: unknown, answer: (download: boolean) => Promise<unknown>, until?: AbortSignal) => Promise<void> {
   const ctx = useContext(Context);
   return useCallback(
-    async (body: unknown, answer: (download: boolean) => Promise<unknown>) => {
+    async (body: unknown, answer: (download: boolean) => Promise<unknown>, until?: AbortSignal) => {
       let offer = modelsOfferFrom(body);
       if (!offer || !ctx) return;
       for (;;) {
-        const choice = await ctx.ask(offer);
+        const choice = await ctx.ask(offer, until);
+        if (choice === "withdrawn") return;
         try {
           await answer(choice === "download");
         } catch (err) {
@@ -100,11 +101,19 @@ export function ModelsGateProvider({ children }: { children: ReactNode }) {
   const [question, setQuestion] = useState<{ offer: ModelsOfferLike; resolve: (a: Answer) => void } | null>(null);
   const [kicks, setKicks] = useState(0);
   const ask = useCallback(
-    (offer: ModelsOfferLike) =>
+    (offer: ModelsOfferLike, until?: AbortSignal) =>
       new Promise<Answer>((resolve) => {
+        if (until?.aborted) {
+          resolve("withdrawn");
+          return;
+        }
         setQuestion((current) => {
           current?.resolve("decline"); // one question at a time: an earlier one unanswered is a no
           return { offer, resolve };
+        });
+        until?.addEventListener("abort", () => {
+          resolve("withdrawn"); // (nothing when it was answered)
+          setQuestion((current) => (current?.resolve === resolve ? null : current));
         });
       }),
     [],

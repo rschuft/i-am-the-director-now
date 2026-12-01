@@ -62,14 +62,20 @@ export function fullText(view: QueueView | null | undefined): string | null {
   return `The queue is full (${view.max} waiting). Your words stay in the box: send them when one starts rendering, or remove one.`;
 }
 
+/** What to do about the failed direction that holds the queue. While rendering is ``paused`` the app refuses Retry. */
+export function heldNext(paused: boolean): string {
+  return paused ? "remove it, or retry it later" : "retry it or remove it to go on";
+}
+
 /** The failed direction the queue waits behind (until it is retried or removed). */
-export function heldText(view: QueueView): string | null {
+export function heldText(view: QueueView, paused = false): string | null {
   const held = view.held;
   if (!held) return null;
   const what = held.interrupted ? "was interrupted again" : "failed";
   const behind =
     view.count > 0 ? `${plural(view.count, "direction")} ${view.count === 1 ? "waits" : "wait"} behind it` : "nothing waits behind it";
-  return `“${held.instruction ?? ""}” ${what}: ${behind}. Retry it or remove it to go on.`;
+  const next = heldNext(paused);
+  return `“${held.instruction ?? ""}” ${what}: ${behind}. ${next.charAt(0).toUpperCase()}${next.slice(1)}.`;
 }
 
 /** The notice after the queue was cleared (null: nothing was waiting). */

@@ -39,6 +39,7 @@ import {
   timeOf,
 } from "./keyframeRules";
 import type { EditSource, PreviewFrom } from "./apiStoryboard";
+import { pausedNext } from "./storyboardRules";
 import { useModelsGate } from "./ModelsGate";
 import { StartImage, useStartView } from "./StartImage";
 import { Tip } from "./Tip";
@@ -86,6 +87,7 @@ export interface KeyframeSlotProps {
   direct: boolean; // the director is off: a preview renders the words as typed
   segments: FrameSourceLike[]; // the scene's published segments (frames to pick from)
   testId: string;
+  paused: string | null; // why rendering is paused: the app makes no edit, preview or picture then
   scene?: number; // a message about an earlier scene goes with it
   // W42, a storyboard beat: what an edit can start from (the default first) and where a preview starts.
   sources?: EditSource[] | null;
@@ -103,6 +105,7 @@ export function KeyframeSlot({
   direct,
   segments,
   testId,
+  paused,
   scene,
   sources = null,
   defaultSource = null,
@@ -110,7 +113,7 @@ export function KeyframeSlot({
 }: KeyframeSlotProps) {
   const [menu, setMenu] = useState(false);
   const [source, setSource] = useState<KeyframeSource | null>(null);
-  const failures = useFailures();
+  const failures = useFailures(paused);
   const { clear, reset } = failures;
   useEffect(() => clear(), [scene, clear]);
   // A video-model preview is kept while the direction is being made (the server drops it when the direction is
@@ -188,7 +191,7 @@ export function KeyframeSlot({
           </div>
         )}
       </div>
-      <FailureLine failures={failures} at="slot" testId={`${testId}-error`} />
+      <FailureLine failures={failures} at="slot" testId={`${testId}-error`} paused={paused} />
       {value && !source && <Tip id="keyframe-movement" />}
       {source && (
         <div className="keyframe-panel" data-testid={`${testId}-panel`} data-source={source}>
@@ -200,13 +203,14 @@ export function KeyframeSlot({
               onUse={choose}
               failures={failures}
               testId={testId}
+              paused={paused}
               sources={sources}
               defaultSource={defaultSource}
               segments={segments}
             />
           )}
-          {source === "generate" && <GeneratePanel opening={opening} onUse={choose} failures={failures} testId={testId} />}
-          {source === "upload" && <UploadPanel opening={opening} onUse={choose} failures={failures} testId={testId} />}
+          {source === "generate" && <GeneratePanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} />}
+          {source === "upload" && <UploadPanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} />}
           {source === "frame" && (
             <FramePanel
               view={view}
@@ -223,6 +227,7 @@ export function KeyframeSlot({
               onUse={choose}
               failures={failures}
               testId={testId}
+              paused={paused}
             />
           )}
           <button type="button" className="link" onClick={() => setSource(null)} data-testid={`${testId}-close`}>
@@ -239,6 +244,7 @@ interface PanelProps {
   onUse: (k: KeyframeView) => Promise<void>; // rejects when it was not set
   failures: Failures; // why a button of the panel did not work (each button's message is right below it)
   testId: string;
+  paused: string | null;
 }
 
 /** What happens now, below the button that started it; when it fails, the message comes here. */
@@ -274,6 +280,7 @@ function EditPanel({
   onUse,
   failures,
   testId,
+  paused,
   sources,
   defaultSource,
   segments,
@@ -307,6 +314,8 @@ function EditPanel({
     }
   });
   const running = job !== null && !jobFinished(job.state);
+  // Without its model, an edit only asks to download it: the app does that during a pause too.
+  const waits = paused !== null && view?.edit.available !== false ? pausedNext(paused) : undefined;
   const [using, use] = useUse(failures, onUse);
   const edit = async (from: "edit" | "redo", button: HTMLElement) => {
     const mine = failures.begin(from, button);
@@ -351,7 +360,8 @@ function EditPanel({
         <button
           type="button"
           className="secondary"
-          disabled={running || !description.trim()}
+          disabled={running || !description.trim() || waits !== undefined}
+          title={waits}
           onClick={(e) => void edit("edit", e.currentTarget)}
           data-testid={`${testId}-edit-go`}
         >
@@ -359,7 +369,7 @@ function EditPanel({
         </button>
       </div>
       {running && at === "edit" && <JobLine job={job} testId={testId} />}
-      <FailureLine failures={failures} at="edit" testId={`${testId}-error`} />
+      <FailureLine failures={failures} at="edit" testId={`${testId}-error`} paused={paused} />
       {chosen.base === "frame" && (
         <div className="keyframe-row" data-testid={`${testId}-base-frame`}>
           <select value={segment} onChange={(e) => setSegment(e.target.value)} aria-label="Which segment" data-testid={`${testId}-base-segment`}>
@@ -392,7 +402,8 @@ function EditPanel({
             <button
               type="button"
               className="secondary"
-              disabled={running || using}
+              disabled={running || using || waits !== undefined}
+              title={waits}
               onClick={(e) => void edit("redo", e.currentTarget)}
               data-testid={`${testId}-redo`}
             >
@@ -411,14 +422,14 @@ function EditPanel({
         </figure>
       )}
       {running && at === "redo" && <JobLine job={job} testId={testId} />}
-      <FailureLine failures={failures} at="redo" testId={`${testId}-error`} />
-      <FailureLine failures={failures} at="use" testId={`${testId}-error`} />
+      <FailureLine failures={failures} at="redo" testId={`${testId}-error`} paused={paused} />
+      <FailureLine failures={failures} at="use" testId={`${testId}-error`} paused={paused} />
     </div>
   );
 }
 
-function GeneratePanel({ opening, onUse, failures, testId }: PanelProps) {
-  const [view, setView] = useStartView();
+function GeneratePanel({ opening, onUse, failures, testId, paused }: PanelProps) {
+  const [view, setView] = useStartView(paused);
   const [made, setMade] = useState<StartResultView | null>(null);
   const [using, use] = useUse(failures, onUse);
   const onResult = useCallback((r: StartResultView | null) => setMade(r), []);
@@ -426,7 +437,7 @@ function GeneratePanel({ opening, onUse, failures, testId }: PanelProps) {
   useEffect(() => clear(), [made?.job_id, clear]); // a message about another picture
   return (
     <div className="keyframe-generate">
-      <StartImage active mode="generate" view={view} setView={setView} file={null} cast={[]} onResult={onResult} purpose={opening ? "opening-keyframe" : "keyframe"} />
+      <StartImage active mode="generate" view={view} setView={setView} file={null} cast={[]} onResult={onResult} purpose={opening ? "opening-keyframe" : "keyframe"} paused={paused} />
       {made && (
         <button
           type="button"
@@ -438,12 +449,12 @@ function GeneratePanel({ opening, onUse, failures, testId }: PanelProps) {
           Use
         </button>
       )}
-      <FailureLine failures={failures} at="use" testId={`${testId}-error`} />
+      <FailureLine failures={failures} at="use" testId={`${testId}-error`} paused={paused} />
     </div>
   );
 }
 
-function UploadPanel({ opening, onUse, failures, testId }: PanelProps) {
+function UploadPanel({ opening, onUse, failures, testId, paused }: PanelProps) {
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -479,7 +490,7 @@ function UploadPanel({ opening, onUse, failures, testId }: PanelProps) {
         {busy ? "Uploading…" : "Choose a picture"}
       </button>
       <span className="field-note">It is cut to the scene's shape like a starting image.</span>
-      <FailureLine failures={failures} at="upload" testId={`${testId}-error`} />
+      <FailureLine failures={failures} at="upload" testId={`${testId}-error`} paused={paused} />
     </div>
   );
 }
@@ -496,6 +507,7 @@ function FramePanel({
   onUse,
   failures,
   testId,
+  paused,
 }: PanelProps & {
   view: KeyframesView | null | undefined;
   text: string;
@@ -568,8 +580,8 @@ function FramePanel({
         <button
           type="button"
           className="secondary"
-          disabled={running || !text.trim() || view?.preview.available === false}
-          title={text.trim() ? undefined : "Type the action first"}
+          disabled={running || !text.trim() || view?.preview.available === false || paused !== null}
+          title={paused !== null ? pausedNext(paused) : text.trim() ? undefined : "Type the action first"}
           onClick={(e) => void startPreview(e.currentTarget)}
           data-testid={`${testId}-preview-go`}
         >
@@ -577,7 +589,7 @@ function FramePanel({
         </button>
       </div>
       {running && <JobLine job={job} testId={testId} />}
-      <FailureLine failures={failures} at="preview" testId={`${testId}-error`} />
+      <FailureLine failures={failures} at="preview" testId={`${testId}-error`} paused={paused} />
       {previewFrom?.approximate && (
         <p className="field-note keyframe-approximate" data-testid={`${testId}-preview-approximate`}>
           Approximate: it starts from {previewFrom.label}, not from the real start (the beats before this one are not
@@ -633,7 +645,7 @@ function FramePanel({
               Use this frame
             </button>
           </div>
-          <FailureLine failures={failures} at="use" testId={`${testId}-error`} />
+          <FailureLine failures={failures} at="use" testId={`${testId}-error`} paused={paused} />
         </div>
       )}
     </div>

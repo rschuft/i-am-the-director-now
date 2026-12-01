@@ -7,8 +7,9 @@
 // untrue (another scene, a finished download). A panel starts without one, and shows none of an attempt from before.
 
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { TRY_AGAIN } from "./errorWords";
+import { TRY_AGAIN, withoutTryAgain } from "./errorWords";
 import { DOWNLOAD_DONE_EVENT } from "./ModelsGate";
+import { usePauseRefusal, visible } from "./PauseLine";
 import { atButton, revealBy } from "./revealRules";
 
 /** The ref of a message: whenever ``shown`` changes to something, all of the message is brought into the window, but only
@@ -17,7 +18,7 @@ export function useReveal<T extends HTMLElement>(shown: unknown, button: RefObje
   const message = useRef<T>(null);
   useLayoutEffect(() => {
     if (!shown || !message.current || !button.current?.isConnected) return;
-    const view = { top: 0, bottom: document.documentElement.clientHeight };
+    const view = visible();
     if (!atButton(button.current.getBoundingClientRect(), view)) return;
     const by = revealBy(message.current.getBoundingClientRect(), view);
     if (by !== 0) window.scrollBy({ top: by, behavior: "instant" });
@@ -46,8 +47,8 @@ export interface Failures {
   reset: () => void; // a panel opens: nor is any that is still to come of the attempts so far
 }
 
-/** The message of one panel: there is one at a time. */
-export function useFailures(): Failures {
+/** The message of one panel: there is one at a time. ``paused``: why rendering is paused. */
+export function useFailures(paused: string | null): Failures {
   const [shown, setShown] = useState<Failed | null>(null);
   const attempts = useRef(0);
   const latest = useRef(new Map<string, number>());
@@ -62,6 +63,7 @@ export function useFailures(): Failures {
     };
   }, []);
   const clear = useCallback(() => setShown(null), []);
+  usePauseRefusal(shown?.text, paused, clear);
   const reset = useCallback(() => {
     latest.current.clear();
     setShown(null);
@@ -75,7 +77,7 @@ export function useFailures(): Failures {
 }
 
 /** Where the message of the buttons that use the place ``at`` comes: right below them. */
-export function FailureLine({ failures, at, testId }: { failures: Failures; at: string; testId: string }) {
+export function FailureLine({ failures, at, testId, paused }: { failures: Failures; at: string; testId: string; paused: string | null }) {
   const failed = failures.shown?.at === at ? failures.shown : null;
   const button = useRef<HTMLElement | null>(null);
   button.current = failed?.button ?? null;
@@ -83,7 +85,7 @@ export function FailureLine({ failures, at, testId }: { failures: Failures; at: 
   if (!failed) return null;
   return (
     <p ref={line} className="field-error" role="alert" data-testid={testId} data-at={at}>
-      {failed.text}
+      {paused === null ? failed.text : withoutTryAgain(failed.text)}
     </p>
   );
 }

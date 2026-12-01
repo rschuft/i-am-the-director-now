@@ -64,6 +64,7 @@ import { touchedScenes } from "./deleteRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { discardKeyframe } from "./apiKeyframes";
 import { fetchTips } from "./apiStoryboard";
+import { PauseLine, usePauseRefusal } from "./PauseLine";
 import { StoryboardPanel } from "./Storyboard";
 import { pausedNext, storyboardRefreshKey } from "./storyboardRules";
 import { TipsContext } from "./Tip";
@@ -156,16 +157,30 @@ export function App() {
   // A queue restored after a restart waits for the length question (its scene never answered): asked once.
   const askModels = useModelsAsk();
   const lengthQuestion = model.snapshot?.length_question ?? null;
+  // The app takes no answer while rendering is paused: the question is not asked then (one that is open is withdrawn),
+  // but when the pause is over.
   const askedLength = useRef<number | null>(null);
+  const paused = model.snapshot?.renders_paused ?? null;
+  const pausing = usePausing(paused);
   useEffect(() => {
     const epoch = model.snapshot?.epoch ?? null;
-    if (!lengthQuestion || epoch === null || askedLength.current === epoch) return;
+    if (!lengthQuestion || epoch === null || askedLength.current === epoch || paused !== null) return;
     askedLength.current = epoch;
-    askModels({ models_needed: lengthQuestion }, async (download) => {
-      await answerLengthQuestion(download);
-      dispatch({ type: "resync" });
-    }).catch((err: unknown) => setQueueError(errorText(err))); // refused (a job holds the GPU): the queue asks again
-  }, [lengthQuestion, model.snapshot?.epoch, askModels, dispatch]);
+    const until = pausing();
+    let answered = false;
+    until.addEventListener("abort", () => {
+      if (!answered) askedLength.current = null;
+    });
+    askModels(
+      { models_needed: lengthQuestion },
+      async (download) => {
+        answered = true;
+        await answerLengthQuestion(download);
+        dispatch({ type: "resync" });
+      },
+      until,
+    ).catch((err: unknown) => setQueueError(errorText(err))); // refused (a job holds the GPU): the queue asks again
+  }, [lengthQuestion, model.snapshot?.epoch, paused, pausing, askModels, dispatch]);
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
   const playback = viewing ? archive : live;
@@ -279,6 +294,7 @@ export function App() {
   // says how many were cleared. Only Stop - playing from a segment, Replay and watching another scene are
   // playback and never touch generation, so they leave the queue alone.
   const [queueError, setQueueError] = useState<string | null>(null);
+  usePauseRefusal(queueError, paused, () => setQueueError(null));
   const [sent, setSent] = useState(0); // what this page sent to the queue (the queue shows why it waits, when it does)
   const clearWaiting = useCallback(
     async (reason: QueueClearReason) => {
@@ -400,6 +416,7 @@ export function App() {
       {castOpen && (
         <CastScreen
           hasScene={hasScene}
+          paused={paused}
           onClose={() => {
             setCastOpen(false);
             void refreshCastActors(); // the scene pickers show the cast as it is now
@@ -471,17 +488,12 @@ export function App() {
             stopped={stops}
           />
         )}
-        {snapshot?.renders_paused && (
-          <p className="renders-paused" role="status" data-testid="renders-paused">
-            {snapshot.renders_paused}
-          </p>
-        )}
         {snapshot?.storage_fault && (
           <p className="renders-paused" role="alert" data-testid="storage-fault">
             {snapshot.storage_fault}
           </p>
         )}
-        {failed && <StartAgain view={failed} board={snapshot?.start_again ?? null} paused={snapshot?.renders_paused ?? null} onStarted={started} />}
+        {failed && <StartAgain view={failed} board={snapshot?.start_again ?? null} paused={paused} onStarted={started} />}
         {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
@@ -489,6 +501,7 @@ export function App() {
           sent={sent}
           scene={sceneMark(snapshot?.epoch, snapshot?.current?.revision)}
           error={queueError}
+          paused={paused}
           onStop={() => {
             setStops((n) => n + 1); // the storyboard's next-beat box takes the focus back (the Stop button goes away)
             void clearWaiting("stop");
@@ -527,10 +540,26 @@ export function App() {
         />
       </main>
       {deleting && <DeleteDialog target={deleting.target} onClose={closeDelete} onDeleted={onDeleted} />}
+      <PauseLine paused={paused} />
     </div>
     </DeleteContext.Provider>
     </TipsContext.Provider>
   );
+}
+
+/** A signal for what may only go on until the next pause. */
+function usePausing(paused: string | null): () => AbortSignal {
+  const controllers = useRef<AbortController[]>([]);
+  useEffect(() => {
+    if (paused === null) return;
+    controllers.current.forEach((c) => c.abort());
+    controllers.current = [];
+  }, [paused]);
+  return useCallback(() => {
+    const controller = new AbortController();
+    controllers.current.push(controller);
+    return controller.signal;
+  }, []);
 }
 
 // --- status ---------------------------------------------------------------------------------
@@ -715,6 +744,7 @@ function QueueStrip({
   sent,
   scene,
   error,
+  paused,
   onStop,
   onChanged,
 }: {
@@ -723,9 +753,11 @@ function QueueStrip({
   sent: number; // grows with each thing this page sends to the queue
   scene: string; // sceneMark: the scene and its newest segment
   error: string | null;
+  paused: string | null; // why rendering is paused: the app takes no Retry and no answer then (Remove and Stop it does)
   onStop: () => void;
   onChanged: () => void;
 }) {
+  const waits = paused === null ? undefined : pausedNext(paused);
   // A clear is announced once: the page's first snapshot is the baseline (clears before it are not news).
   const [seen, setSeen] = useState<number | null>(null);
   useEffect(() => {
@@ -733,6 +765,7 @@ function QueueStrip({
   }, [view, seen]);
   const [busy, setBusy] = useState<number | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  usePauseRefusal(failure, paused, () => setFailure(null));
   const gate = useModelsGate(); // W17: a Retry of a directed direction asks for the director's model when it is missing
   const cleared = freshCleared(view, seen);
   const [shown, setShown] = useState<ClearShown | null>(null);
@@ -771,11 +804,12 @@ function QueueStrip({
   }, [sent]);
   // W66: answer what a restored queue waits for (the same question as at the launch; none when it only needs a yes).
   const ask = useModelsAsk();
+  const pausing = usePausing(paused);
   const answer = async (waiting: QueueWait) => {
     setBusy(0);
     setFailure(null);
     try {
-      if (waiting.question) await ask({ models_needed: waiting.question }, answerLengthQuestion);
+      if (waiting.question) await ask({ models_needed: waiting.question }, answerLengthQuestion, pausing());
       else await answerLengthQuestion(true);
     } catch (err) {
       setFailure(errorText(err));
@@ -815,7 +849,8 @@ function QueueStrip({
               type="button"
               className="secondary small"
               data-testid="queue-wait-action"
-              disabled={busy !== null}
+              disabled={busy !== null || paused !== null}
+              title={waits}
               onClick={() => void answer(wait)}
             >
               {wait.action}
@@ -825,12 +860,13 @@ function QueueStrip({
       )}
       {view?.held && (
         <p className="queue-held field-error" data-testid="queue-held" data-revision={view.held.revision}>
-          <span>{heldText(view)}</span>
+          <span>{heldText(view, paused !== null)}</span>
           <button
             type="button"
             className="link"
             data-testid="queue-held-retry"
-            disabled={busy !== null}
+            disabled={busy !== null || paused !== null}
+            title={waits}
             onClick={() => void retry(view.held!.revision)}
           >
             Retry
@@ -974,7 +1010,9 @@ function DirectionBar({
   }, [epoch]);
   const gate = useModelsGate();
   const [sending, setSending] = useState(false);
+  const paused = model.snapshot?.renders_paused ?? null; // the app takes no direction: the words stay in the box
   const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null; queued?: boolean } | null>(null);
+  usePauseRefusal(note?.error ? note.text : null, paused, () => setNote(null));
   const initializing = model.snapshot?.epoch_status === "initializing";
   // An acknowledgement stays only while its direction is still on its way to the screen.
   const noteRecord = note?.revision != null ? model.snapshot?.revisions.find((r) => r.revision === note.revision) : undefined;
@@ -985,7 +1023,7 @@ function DirectionBar({
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     const instruction = text.trim();
-    if (!instruction || sending || !enabled) return;
+    if (!instruction || sending || !enabled || paused !== null) return;
     setSending(true);
     setNote(null);
     const direct = !directorOn; // as set at the moment of submitting
@@ -1089,7 +1127,13 @@ function DirectionBar({
           Storyboard
         </button>
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
-        <button type="submit" className="primary" data-testid="direct-submit" disabled={!enabled || sending || !text.trim()}>
+        <button
+          type="submit"
+          className="primary"
+          data-testid="direct-submit"
+          disabled={!enabled || sending || !text.trim() || paused !== null}
+          title={paused === null ? undefined : pausedNext(paused)}
+        >
           Direct →
         </button>
       </div>
@@ -1104,6 +1148,7 @@ function DirectionBar({
         direct={!directorOn}
         segments={model.snapshot?.segments ?? []}
         testId="keyframe"
+        paused={paused}
         scene={epoch}
       />
       {note && showNote && !(note.queued && queueHasWork(model.snapshot?.queue)) && (
@@ -1144,7 +1189,8 @@ function StartAgain({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
-  useEffect(() => setError(null), [paused]); // a refusal for the pause goes with it
+  usePauseRefusal(error, paused, () => setError(null));
+  const hint = waiting ? WAITING_SCENE : paused ? null : startAgainHint(board);
   const gate = useModelsGate();
   const again = async () => {
     setBusy(true);
@@ -1169,12 +1215,21 @@ function StartAgain({
       <p>
         <strong>The opening failed.</strong> {view.reason}
       </p>
-      <button type="button" className="primary" data-testid="start-again" disabled={busy || waiting || paused !== null} onClick={() => void again()}>
+      <button
+        type="button"
+        className="primary"
+        data-testid="start-again"
+        disabled={busy || waiting || paused !== null}
+        title={paused === null ? undefined : pausedNext(paused)}
+        onClick={() => void again()}
+      >
         {busy ? "Starting…" : startAgainLabel(board)}
       </button>
-      <span className="field-note" data-testid="start-again-hint">
-        {waiting ? WAITING_SCENE : paused ? pausedNext(paused) : startAgainHint(board)}
-      </span>
+      {hint && (
+        <span className="field-note" data-testid="start-again-hint">
+          {hint}
+        </span>
+      )}
       {error && (
         <p className="field-error" data-testid="start-again-error">
           {error}
@@ -1249,10 +1304,12 @@ function SeedPanel({
   const gate = useModelsGate();
   const [mode, setMode] = useState<StartMode>("fill"); // Fill (the cut), Fit or Generate
   const [jobMode, setJobMode] = useState<"fit" | "generate">("fit"); // the last of the two picked (kept mounted)
-  const [startView, setStartView, startError] = useStartView();
+  const paused = snapshot?.renders_paused ?? null; // the app starts no scene
+  const [startView, setStartView, startError] = useStartView(paused);
   const [made, setMade] = useState<StartResultView | null>(null); // the Fit / Generate picture shown
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  usePauseRefusal(error, paused, () => setError(null));
   const [note, setNote] = useState<string | null>(null); // a start that waits for its models
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
 
@@ -1279,7 +1336,7 @@ function SeedPanel({
   };
   const start = async (event: FormEvent) => {
     event.preventDefault();
-    if (!ready || sending) return;
+    if (!ready || sending || paused !== null) return;
     if (draftProblem) {
       setError(draftProblem);
       return;
@@ -1388,6 +1445,7 @@ function SeedPanel({
           file={file}
           cast={cast}
           onResult={setMade}
+          paused={paused}
         />
       </div>
       {/* W44: with the storyboard open its beats are the opening's action: no second box asks for it. */}
@@ -1417,6 +1475,7 @@ function SeedPanel({
         direct={!directorOn}
         segments={[]}
         testId="seed-keyframe"
+        paused={paused}
       />
       </>
       )}
@@ -1463,7 +1522,13 @@ function SeedPanel({
           {boardOpen ? "Close the storyboard" : "Storyboard…"}
         </button>
         {!boardOpen && (
-          <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
+          <button
+            type="submit"
+            className="primary"
+            disabled={!ready || sending || draftProblem !== null || paused !== null}
+            title={paused === null ? undefined : pausedNext(paused)}
+            data-testid="seed-start"
+          >
             {sending ? "Uploading…" : "Start scene"}
           </button>
         )}

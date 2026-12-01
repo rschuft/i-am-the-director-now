@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryRevision, SlotView, StateSnapshot } from "./api";
-import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
+import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeLocked, takeOf } from "./takeRules";
 
 function rev(revision: number, extra: Partial<HistoryRevision> = {}): HistoryRevision {
   return {
@@ -44,6 +44,13 @@ describe("takes of a segment", () => {
     expect(redoBlocked(snap({}, "initializing"), slots[0])).toBe("The scene's opening is being made: redo a segment after it is published.");
     expect(redoBlocked(snap({}, "failed"), slots[0])).toBe("The scene's opening failed: start it again first.");
     expect(redoBlocked(null, slots[0])).toBe("The scene is still loading: redo a segment once it shows.");
+  });
+
+  it("lets a take be chosen during a pause, which makes a redo wait", () => {
+    const paused = { ...snap(), renders_paused: "The starting image is made." };
+    expect(redoBlocked(paused, slots[0])).toBe("The starting image is made. Wait for it to finish first.");
+    expect(slots.map((slot) => takeLocked(paused, slot))).toEqual([false, false]);
+    expect(slots.map((slot) => takeLocked({ ...paused, ...snap({ pending_revision: 7 }) }, slot))).toEqual([true, false]);
   });
 
   it("labels redos, takes and the pinned note", () => {

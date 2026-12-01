@@ -6,7 +6,7 @@
 // direction that really failed holds the queue until Retry or Remove; Retry makes it again, first in line.
 
 import type { GpuRecovery, KeyframeJob, RevisionView, StateSnapshot } from "./api";
-import { plainError, TRY_AGAIN } from "./errorWords";
+import { plainError, TRY_AGAIN, withoutTryAgain } from "./errorWords";
 
 export const RESTARTING_TEXT = "The video worker stopped unexpectedly. Restarting it…";
 export const RUNS_AGAIN_TEXT = "Your direction will run again.";
@@ -41,10 +41,12 @@ export function outOfMemoryError(r: RevisionView): string | null {
 }
 
 /** What the page says of a failed revision: the app's words for it, or that it could not be made. What can be tried is
- * said only for a ``live`` one (in the current scene) that was not already tried again. */
-export function revisionError(r: RevisionView, live: boolean): string {
+ * said only for a ``live`` one (in the current scene) that was not already tried again, and not to try again while
+ * rendering is ``paused``. */
+export function revisionError(r: RevisionView, live: boolean, paused = false): string {
   const open = live && !r.queue?.retried_by;
-  return (open ? outOfMemoryError(r) : null) ?? plainError(r.error_text) ?? (open ? `${NOT_MADE} ${TRY_AGAIN}` : NOT_MADE);
+  const said = (open ? outOfMemoryError(r) : null) ?? plainError(r.error_text) ?? (open ? `${NOT_MADE} ${TRY_AGAIN}` : NOT_MADE);
+  return paused ? withoutTryAgain(said) : said;
 }
 
 /** A failed preview's error, as the app reports it, or what may help when it ran out of the card's memory. */

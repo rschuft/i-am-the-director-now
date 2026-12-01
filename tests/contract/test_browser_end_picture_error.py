@@ -352,7 +352,7 @@ def test_a_user_who_scrolled_away_stays_there(edge, clips, tmp_path, place, size
         page.set_viewport_size({"width": size[0], "height": size[1]})
         open_place(app, page, place)
         page.add_style_tag(content=".gpu-indicator { display: none !important }")
-        for source in ("edit", "frame"):
+        for source in ("edit", "generate", "frame"):
             button = buttons(app, page, place, source)[0]
             for away in (-1, 1):
                 said = words()

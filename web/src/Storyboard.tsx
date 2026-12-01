@@ -40,6 +40,7 @@ import { isWaiting } from "./downloadRules";
 import type { FrameSourceLike } from "./keyframeRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
+import { usePauseRefusal } from "./PauseLine";
 import { focusLost, testId, useFocusAfter } from "./focusAfter";
 import { RedoForm } from "./Scenes";
 import {
@@ -179,9 +180,13 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     }
     return next;
   };
+  // During a pause the words are kept and no end picture is asked for by itself: the card offers it afterwards.
+  const paused = snapshot?.renders_paused ?? null;
+  usePauseRefusal(error, paused, () => setError(null));
   const addAndPicture = (text: string, after: string | null) =>
     run(async () => {
       const added = await addBeat(scope, text, null, after);
+      if (paused !== null) return added;
       changes.current += 1;
       setView(added);
       const index = after === null ? added.beats.length - 1 : added.beats.findIndex((b) => b.id === after) + 1;
@@ -211,7 +216,6 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     );
   }
   const full = view.beats.length >= view.max_beats;
-  const paused = snapshot?.renders_paused ?? null;
   const blocked = makeVideoBlocked(view, paused);
   const ready = makeVideoReady(view, paused);
   const status = boardStatus(view, snapshot);
@@ -248,6 +252,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
           key={`insert-${beat.id}`}
           view={view}
           after={beat}
+          paused={paused}
           onConfirm={(text) => {
             setInserting(null);
             void addAndPicture(text, beat.id);
@@ -284,7 +289,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
           />
         )}
         {cards}
-        {inserting === null && <Composer view={view} after={null} focus={refocus} onConfirm={(text) => void addAndPicture(text, null)} />}
+        {inserting === null && <Composer view={view} after={null} focus={refocus} paused={paused} onConfirm={(text) => void addAndPicture(text, null)} />}
       </ol>
       {redoBeat && redoSlot && (
         <div className="storyboard-redo" data-testid="storyboard-redo">
@@ -319,11 +324,12 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       )}
       {confirming ? (
         <div className="storyboard-confirm" role="group" aria-label="Make the video" data-testid="storyboard-confirm">
-          <span>{paused ? pausedNext(paused) : makeVideoConfirm(view, confirming.from?.index ?? null)}</span>
+          {paused === null && <span>{makeVideoConfirm(view, confirming.from?.index ?? null)}</span>}
           <button
             type="button"
             className="primary"
             disabled={busy || paused !== null}
+            title={paused === null ? undefined : pausedNext(paused)}
             onClick={() => void sendVideo(confirming.from)}
             data-testid="storyboard-confirm-go"
           >
@@ -345,7 +351,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
           >
             {makeVideoLabel(view)}
           </button>
-          {blocked && view.beats.length > 0 && !status && (
+          {blocked && paused === null && view.beats.length > 0 && !status && (
             <span className="field-note" data-testid="storyboard-blocked">
               {blocked}
             </span>
@@ -434,7 +440,7 @@ function UndoCard({ view, busy, run, scope, onUndo }: { view: StoryboardView; bu
 
 /** The box for a new beat: what happens next, beside the picture it starts from (Enter makes the beat and its end
  * picture). ``after``: a beat inserted after that one; null: at the end. */
-function Composer({ view, after, focus = 0, onConfirm, onCancel }: { view: StoryboardView; after: BeatView | null; focus?: number; onConfirm: (text: string) => void; onCancel?: () => void }) {
+function Composer({ view, after, focus = 0, paused, onConfirm, onCancel }: { view: StoryboardView; after: BeatView | null; focus?: number; paused: string | null; onConfirm: (text: string) => void; onCancel?: () => void }) {
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const blocked = composerBlocked(view);
@@ -490,7 +496,7 @@ function Composer({ view, after, focus = 0, onConfirm, onCancel }: { view: Story
         </p>
       ) : (
         <div className="beat-actions">
-          <button type="button" className="secondary small" disabled={!text.trim()} onClick={confirm} data-testid={`${testId}-add`} title="Adds the beat and makes its end picture (Enter)">
+          <button type="button" className="secondary small" disabled={!text.trim()} onClick={confirm} data-testid={`${testId}-add`} title={paused === null ? "Adds the beat and makes its end picture (Enter)" : "Adds the beat (Enter)"}>
             Add beat
           </button>
           {onCancel && (
@@ -556,6 +562,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
   const line = beatLine(beat, view, progress, snapshot);
   const paused = snapshot?.renders_paused ?? null;
   const noPicture = paused ? pausedNext(paused) : undefined; // why an end picture cannot be made now
+  const pictureNow = can.picture && paused === null;
   const note = pending ? null : endNote(beat); // a new "Ends on" may be on its way
   const place = historyPlace(beat);
   const saveWords = () => {
@@ -565,10 +572,12 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
     void run(async () => {
       const next = await patchBeat(scope, beat.id, { text: words });
       // A beat not sent yet gets a new "Ends on" and end picture for its new words; a waiting one keeps its picture.
-      return can.picture ? ((await picture(beat.id)) ?? next) : next;
+      // During a pause the app would refuse the picture: the card offers it afterwards.
+      return pictureNow ? ((await picture(beat.id)) ?? next) : next;
     });
   };
   const saveEnd = () => {
+    if (paused !== null) return; // they are kept with their picture only: they stay in the box until it can be made
     const words = end.trim();
     setEditingEnd(false);
     if (!words || words === beat.end?.text) return;
@@ -630,7 +639,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
           />
           <div className="beat-actions">
             <button type="button" className="primary small" onClick={saveWords} data-testid="beat-save">
-              {can.picture ? "Save and make the end picture" : "Save"}
+              {pictureNow ? "Save and make the end picture" : "Save"}
             </button>
             <button
               type="button"
@@ -677,7 +686,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
                 aria-label={`What beat ${beat.index}'s end picture shows`}
                 data-testid="beat-end-input"
               />
-              <button type="button" className="primary small" onClick={saveEnd} data-testid="beat-end-save">
+              <button type="button" className="primary small" disabled={paused !== null} title={noPicture} onClick={saveEnd} data-testid="beat-end-save">
                 {MAKE_PICTURE}
               </button>
             </>
@@ -947,6 +956,7 @@ function BeatMore({
             direct={!directorOn}
             segments={segments}
             testId="beat-keyframe"
+            paused={paused}
             sources={beat.edit_sources}
             defaultSource={beat.edit_default}
             previewFrom={beat.preview_from}

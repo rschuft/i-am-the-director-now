@@ -76,14 +76,16 @@ DIRECTOR_MODEL = "director"  # models.manifest.DIRECTOR
 DIRECTOR_FAILED = "the director's server could not be started; try again, and restart the app if it fails again"
 VIDEO_FAILED = "The video model is downloaded, but the app could not use it. Restart the app, then try again."
 
-# W66: what a restored queue that does not go on says (user-facing; ``{rest}``: what waits).
+# W66: what a restored queue that does not go on says (user-facing; ``{rest}``: what waits; ``{later}``: while a job has
+# the GPU, no answer is taken, so it comes later; the page says why once, in its pause line).
 WAIT_ANSWER = "{rest} for your answer about a model that is not downloaded."
 WAIT_DOWNLOAD = "{rest} for the model download (the bar at the top shows it)."
 WAIT_OTHER_DOWNLOAD = ("{rest} for your answer about a model that is not downloaded. Another download runs: answer when "
                        "it is done.")  # fmt: skip
-WAIT_DIRECTOR = ("{rest} for the director: “{words}” needs it, and its model is not downloaded. Download it, or {out}")
-WAIT_START = "{rest} for the director, which did not start: “{words}” needs it. Start it again, or {out}"
-WAIT_GPU = "{rest} for the GPU and then goes on by itself. {reason}"
+WAIT_DIRECTOR = ("{rest} for the director: “{words}” needs it, and its model is not downloaded. Download it{later}, or "
+                 "{out}")  # fmt: skip
+WAIT_START = "{rest} for the director, which did not start: “{words}” needs it. Start it again{later}, or {out}"
+WAIT_GPU = "{rest} for the GPU and then goes on by itself."
 OUT_OF_LINE = "remove that direction (Stop clears them all)."
 OUT_OF_RERUN = "press Stop: that direction was cut off when the app closed and is made again first."
 WAIT_WORDS = 60  # the direction's words there, at most
@@ -354,11 +356,11 @@ class DownloadsMixin:
 
         def view(text: str, action: str | None = None, question: dict[str, Any] | None = None,
                  **more: str) -> dict[str, Any]:  # fmt: skip
-            return {"text": text.format(rest=rest, **more), "action": action, "question": question}
+            later = "" if self._gpu.paused is None else " later"
+            return {"text": text.format(rest=rest, later=later, **more), "action": action, "question": question}
 
         if self._length_release_due:
-            return {"text": WAIT_GPU.format(rest="The queue waits", reason=self._gpu.paused or "").strip(),
-                    "action": None, "question": None}  # fmt: skip
+            return {"text": WAIT_GPU.format(rest="The queue waits"), "action": None, "question": None}
         downloads = self.downloads
         if downloads is not None and (downloads.running_for(dl.LENGTH) or downloads.running_for(dl.DIRECTOR)):
             return view(WAIT_DOWNLOAD)

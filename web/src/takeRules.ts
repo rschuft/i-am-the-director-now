@@ -5,6 +5,7 @@
 // frames are kept exactly), so only its middle is made again.
 
 import type { HistoryRevision, RedoInfo, SlotView, StateSnapshot, TakeItem } from "./api";
+import { pausedNext } from "./storyboardRules";
 
 /** The slot view a history entry belongs to, when it is its slot's active take (where the Redo control sits). */
 export function activeSlotOf(r: HistoryRevision, slots: SlotView[] | undefined): SlotView | null {
@@ -19,6 +20,11 @@ export function takeOf(r: HistoryRevision, slots: SlotView[] | undefined): TakeI
   return slot?.takes.find((t) => t.revision === r.revision) ?? null;
 }
 
+/** Whether another take of ``slot`` can be chosen now. Nothing is rendered for it, so a pause does not matter. */
+export function takeLocked(snapshot: StateSnapshot | null, slot: SlotView): boolean {
+  return !slot.latest && redoBlocked(snapshot && { ...snapshot, renders_paused: null }, slot) !== null;
+}
+
 /** Why a redo cannot be submitted now (null: it can). The server decides; this only explains a disabled button. */
 export function redoBlocked(snapshot: StateSnapshot | null, slot: SlotView): string | null {
   // W47s: the specific fact and what to do (it said "The scene is not ready yet.").
@@ -26,7 +32,7 @@ export function redoBlocked(snapshot: StateSnapshot | null, slot: SlotView): str
   if (snapshot.epoch_status === "initializing") return "The scene's opening is being made: redo a segment after it is published.";
   if (snapshot.epoch_status === "failed") return "The scene's opening failed: start it again first.";
   if (snapshot.epoch_status !== "ready") return "There is no scene yet: add a starting image first.";
-  if (snapshot.renders_paused) return snapshot.renders_paused;
+  if (snapshot.renders_paused) return pausedNext(snapshot.renders_paused);
   const r = snapshot.rendering;
   // A latest redo runs before the waiting directions (they continue from the new take); a render in
   // progress is never interrupted, and one redo waits at a time.

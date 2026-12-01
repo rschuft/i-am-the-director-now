@@ -5,7 +5,7 @@
 // a new seed; Start scene uses it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorText } from "./errorWords";
+import { errorText, withoutTryAgain } from "./errorWords";
 import { cancelStartImage, fetchStartImage, postStartImage, putFitMode } from "./api";
 import {
   caveatFor,
@@ -26,12 +26,14 @@ import {
 } from "./startRules";
 import { isWaiting, WAITING_PICTURE } from "./downloadRules";
 import { useReveal } from "./Failure";
+import { pausedNext } from "./storyboardRules";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 const POLL_MS = 400;
 
-/** The server's view of the starting-image jobs, polled while one runs. */
-export function useStartView(): [StartView | null, (v: StartView) => void, string | null] {
+/** The server's view of the starting-image jobs, polled while one runs. It is read again when a pause starts or ends, as
+ * the job behind it may have been started elsewhere in the page (its progress and Cancel show here too). */
+export function useStartView(paused: string | null): [StartView | null, (v: StartView) => void, string | null] {
   const [view, setView] = useState<StartView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
@@ -42,7 +44,7 @@ export function useStartView(): [StartView | null, (v: StartView) => void, strin
       })
       .catch((err) => setError(errorText(err)));
   }, []);
-  useEffect(() => load(), [load]);
+  useEffect(() => load(), [load, paused]);
   useEffect(() => {
     // A download for Generate or Fit ended: its picture is being made now.
     window.addEventListener(DOWNLOAD_DONE_EVENT, load);
@@ -129,9 +131,10 @@ interface Props {
   cast: string[]; // Generate's actors (the Cast row)
   onResult: (result: StartResultView | null) => void;
   purpose?: "start" | "keyframe" | "opening-keyframe"; // W41: a picture for an end keyframe (the scene's size)
+  paused: string | null; // why rendering is paused
 }
 
-export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start" }: Props) {
+export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start", paused }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<{ text: string; downloading: boolean } | null>(null);
   const [madeFor, setMadeFor] = useState<Record<string, string>>({});
@@ -149,7 +152,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
   const caveat = caveatFor(view, mode, cast.length, fitMode);
 
   useEffect(() => onResult(shown), [shown, onResult]);
-  useEffect(() => setError(null), [mode, fitMode]); // it was about another way to make the picture
+  useEffect(() => setError(null), [mode, fitMode, paused]); // it was about another way to make the picture, or a pause
   useEffect(() => {
     const done = () => setError((now) => (now?.downloading ? null : now));
     window.addEventListener(DOWNLOAD_DONE_EVENT, done);
@@ -180,12 +183,20 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
     [key, mode, file, text, cast, fitMode, setView, gate, purpose, lastId],
   );
 
-  // Fit starts by itself for a newly chosen photo or Fit mode (once each); Generate waits for the words.
+  // Why the app would refuse to make it now: its image model needs the GPU a job has (blurred sides need no model, and
+  // without its model it only asks to download that first).
+  const waits = paused !== null && current?.available && !(mode === "fit" && fitMode === "blurred") ? pausedNext(paused) : undefined;
+  const ownPause = useRef<string | null>(null); // the pause of a starting image, as the server names it
+  if (view?.paused_note) ownPause.current = view.paused_note;
+
+  // Fit starts by itself for a newly chosen photo or Fit mode (once each); Generate waits for the words. Chosen during a
+  // training, it is not started by itself at all (the button starts it); after a starting image, it starts as before.
   useEffect(() => {
     if (!active || mode !== "fit" || !file || !view || running || shown || !current?.available || auto.current === key) return;
+    if (waits !== undefined && paused === ownPause.current) return;
     auto.current = key;
-    void make(null);
-  }, [active, mode, file, view, running, shown, current, key, make]);
+    if (waits === undefined) void make(null);
+  }, [active, mode, file, view, running, shown, current, key, make, waits, paused]);
 
   const cancel = async () => {
     try {
@@ -206,7 +217,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
   const status = useReveal<HTMLParagraphElement>(failed ? ended.job_id : null, makeButton);
   const refusal = useReveal<HTMLParagraphElement>(error, makeButton);
   // A mode whose model is not installed can be pressed: the server asks to download it first.
-  const canMake = !running && (current?.available || current?.download) && (mode === "fit" ? file !== null : text.trim() !== "");
+  const canMake = !running && waits === undefined && (current?.available || current?.download) && (mode === "fit" ? file !== null : text.trim() !== "");
   return (
     <div className="start-image" data-testid="start-image" data-mode={mode} data-state={running?.state ?? (shown ? "done" : "none")}>
       {mode === "generate" && (
@@ -251,6 +262,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
             className="secondary"
             data-testid="start-make"
             disabled={!canMake}
+            title={waits}
             onClick={() => void make(shown)}
           >
             {label}
@@ -265,17 +277,12 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
       </div>
       {line && (
         <p ref={status} className={failed ? "field-error" : "field-note"} role={failed ? "alert" : "status"} data-testid="start-status">
-          {line}
+          {failed && paused !== null ? withoutTryAgain(line) : line}
         </p>
       )}
       {error && (
         <p ref={refusal} className="field-error" role="alert" data-testid="start-error">
           {error.text}
-        </p>
-      )}
-      {running && view?.paused_note && (
-        <p className="renders-paused" data-testid="start-paused">
-          {view.paused_note}
         </p>
       )}
       {shown && (

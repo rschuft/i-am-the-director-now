@@ -1,6 +1,8 @@
 // Pure rules of the Cast screen: box geometry in photo pixels (the bucket aspect is locked; the
 // server applies the same rules, cast/geometry.py), the trainer's caption, and the short status texts.
 
+import { pausedNext } from "./storyboardRules";
+
 export type Orientation = "landscape" | "portrait";
 
 export interface Box {
@@ -325,6 +327,7 @@ export function trainState(
   actorId: string,
   available: boolean,
   download?: { running: boolean; actor_id?: string; operation?: string } | null,
+  paused: string | null = null, // why rendering is paused: another job has the whole GPU
 ): { enabled: boolean; reason: string | null } {
   if (!available) return { enabled: false, reason: "LoRA training is not available in this runtime." };
   if (running) {
@@ -342,7 +345,8 @@ export function trainState(
     };
   }
   if (!set) return { enabled: false, reason: null };
-  return { enabled: set.can_train, reason: set.can_train ? null : set.note };
+  if (!set.can_train) return { enabled: false, reason: set.note };
+  return { enabled: paused === null, reason: paused === null ? null : pausedNext(paused) };
 }
 
 /** Photo pixels -> displayed pixels (and back) for an image shown ``shownWidth`` wide. */

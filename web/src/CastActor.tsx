@@ -92,6 +92,7 @@ export function ActorList({ actors, training, current, busy, onSelect, onCreate 
 // --- one actor ------------------------------------------------------------------------------------
 
 interface ActorEditorProps {
+  paused: string | null;
   actor: CastActor;
   others: CastActor[];
   view: CastView;
@@ -101,7 +102,7 @@ interface ActorEditorProps {
   hasScene: boolean;
 }
 
-export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene }: ActorEditorProps) {
+export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, paused }: ActorEditorProps) {
   const [name, setName] = useState(actor.name);
   const [trigger, setTrigger] = useState(actor.trigger);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -266,7 +267,7 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
         <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.can_join, actor.lora_plain ?? false)}</p>
       </div>
       <LoraReferencePanel actor={actor} busy={busy} run={run} />
-      <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
+      <TrainingPanel actor={actor} view={view} busy={busy} run={run} paused={paused} />
       <p className="field-note">
         {actor.ready} of {actor.photos.length} photos cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
       </p>

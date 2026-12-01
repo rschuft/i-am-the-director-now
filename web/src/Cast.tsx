@@ -26,9 +26,10 @@ function pending(view: CastView | null): boolean {
 interface CastScreenProps {
   onClose: () => void;
   hasScene?: boolean; // a scene is running (where an actor is used next)
+  paused: string | null; // why rendering is paused, as the page knows it (the cast is read again only while it changes)
 }
 
-export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
+export function CastScreen({ onClose, hasScene = false, paused }: CastScreenProps) {
   const [view, setView] = useState<CastView | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -200,6 +201,7 @@ export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
                   run={run}
                   onDeleted={() => setSelected(null)}
                   hasScene={hasScene}
+                  paused={paused}
                 />
               ) : (
                 <p className="field-note cast-empty">Add an actor: a name, then a few photos of them.</p>

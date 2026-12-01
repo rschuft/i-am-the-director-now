@@ -8,7 +8,7 @@
 import type { SlotView, StateSnapshot } from "./apiState";
 import type { BeatView, StoryboardView } from "./apiStoryboard";
 import { canRetry, outOfMemoryHelp } from "./crashRules";
-import { failed, TRY_AGAIN } from "./errorWords";
+import { failed, TRY_AGAIN, withoutTryAgain } from "./errorWords";
 import { jobWords, SWAP_NOTE } from "./keyframeRules";
 
 export const STORYBOARD_TITLE = "Storyboard";
@@ -85,7 +85,9 @@ export function durationText(seconds: number): string {
 }
 
 /** What can be done while a starting image or a training holds the GPU: wait. ``paused`` is the server's own reason; the
- * server refuses every render, scene start and end picture until it is done. */
+ * server refuses every render, scene start and end picture until it is done. The page says this once, in its pause line
+ * (PauseLine.tsx), wherever the user is, and as the title of what is greyed out; so the lines here only say what they
+ * know themselves, and name no step that is refused. */
 export function pausedNext(paused: string): string {
   return `${paused} Wait for it to finish first.`;
 }
@@ -110,12 +112,12 @@ function holdsQueue(beat: BeatView, snapshot: StateSnapshot | null): boolean {
 }
 
 /** The next step for a beat whose video failed: only one that exists now, named where it is. While rendering is paused
- * the server refuses them all, so the step is to wait. A failed opening and the beats it took down with it are made again by Start again (the server says which, W66). Retry is where it is offered (:func:`canRetry`, the History's rule):
+ * the server refuses them all, so there is none (""). A failed opening and the beats it took down with it are made again by Start again (the server says which, W66). Retry is where it is offered (:func:`canRetry`, the History's rule):
  * in the queue when the beat holds it, else in History. Offered nowhere (other directions wait, another one holds the
  * queue): Make the video sends the failed beat again, when the queue has room for what it sends. While something else
  * keeps Make the video greyed out (another beat has no words yet), that comes first, or only the Retry is named. */
 export function failedNext(beat: BeatView, view: StoryboardView, snapshot: StateSnapshot | null): string {
-  if (snapshot?.renders_paused) return pausedNext(snapshot.renders_paused);
+  if (snapshot?.renders_paused) return "";
   if (beat.opening || !view.can_render) return startAgainNext(view);
   const record = snapshot?.revisions.find((r) => r.revision === beat.revision);
   const blocked = makeVideoBlocked(view);
@@ -139,7 +141,7 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
   const paused = snapshot?.renders_paused ?? null; // no end picture and no video can be started now
   if (beat.state === "failed") {
     const why = beat.out_of_memory ? `The video failed. ${outOfMemoryHelp(beat.opening ? "opening" : "segment", false)}` : failed("The video failed", beat.note, "");
-    return { text: `${why} ${failedNext(beat, view, snapshot)}`, tone: "error" };
+    return { text: paused ? withoutTryAgain(why) : `${why} ${failedNext(beat, view, snapshot)}`, tone: "error" };
   }
   const picture = beat.picture;
   if (picture && picture.state === "waiting" && picture.after !== null) return { text: `Waits for beat ${picture.after}'s end picture.`, tone: "busy" };
@@ -154,18 +156,18 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
     return { text: `${picture.error.charAt(0).toUpperCase()}${picture.error.slice(1)}.`, tone: "error", action: "upload" };
   }
   if (picture && picture.state === "failed") {
-    const why = failed("The end picture failed", picture.error, paused ? "" : TRY_AGAIN);
-    return { text: paused ? `${why} ${pausedNext(paused)}` : why, tone: "error", action: "retry" };
+    const why = failed("The end picture failed", picture.error, TRY_AGAIN);
+    return { text: paused ? withoutTryAgain(why) : why, tone: "error", action: "retry" };
   }
   // W66: a beat that was not sent for its end picture: the card offers it again.
-  if (beat.note && (beat.keyframe_missing || beat.keyframe_other_size)) return { text: `${beat.note} ${paused ? pausedNext(paused) : "Make the picture again, then the video."}`, tone: "error", action: "make" };
-  if (beat.note) return { text: `${beat.note} ${paused ? pausedNext(paused) : "Make the video again when the story is ready."}`, tone: "note" };
-  if (beat.stale) return { text: `${staleText(beat.stale)}: ${paused ? `keep it, or remake it later. ${paused}` : "remake it, or keep it."}`, tone: "note", action: "remake" };
-  if (beat.keyframe_missing) return { text: paused ? `Its end picture is gone. ${pausedNext(paused)}` : "Its end picture is gone: make it again.", tone: "error", action: "make" };
-  if (beat.keyframe_other_size) return { text: paused ? `Its end picture is another size. ${pausedNext(paused)}` : "Its end picture is another size: make it again.", tone: "error", action: "make" };
+  if (beat.note && (beat.keyframe_missing || beat.keyframe_other_size)) return { text: paused ? beat.note : `${beat.note} Make the picture again, then the video.`, tone: "error", action: "make" };
+  if (beat.note) return { text: paused ? beat.note : `${beat.note} Make the video again when the story is ready.`, tone: "note" };
+  if (beat.stale) return { text: `${staleText(beat.stale)}: ${paused ? "keep it, or remake it later." : "remake it, or keep it."}`, tone: "note", action: "remake" };
+  if (beat.keyframe_missing) return { text: paused ? "Its end picture is gone." : "Its end picture is gone: make it again.", tone: "error", action: "make" };
+  if (beat.keyframe_other_size) return { text: paused ? "Its end picture is another size." : "Its end picture is another size: make it again.", tone: "error", action: "make" };
   if (!beat.keyframe) {
     if (view.pictures_available) return { text: `${view.pictures_available} Without one, the video ends wherever the video model takes it.`, tone: "note" };
-    if (paused) return { text: `No end picture. ${pausedNext(paused)}`, tone: "note", action: "make" };
+    if (paused) return { text: "No end picture.", tone: "note", action: "make" };
     return { text: "No end picture: make one, or the video ends wherever the video model takes it.", tone: "note", action: "make" };
   }
   return null;
@@ -267,7 +269,7 @@ export function makeVideoConfirm(view: StoryboardView, from: number | null = nul
 export function boardStatus(view: StoryboardView, snapshot: StateSnapshot | null = null): string | null {
   const beats = view.beats;
   const paused = snapshot?.renders_paused ?? null;
-  const videoFailed = (b: BeatView) => `Beat ${b.index}'s video failed. ${failedNext(b, view, snapshot)}`;
+  const videoFailed = (b: BeatView) => `Beat ${b.index}'s video failed. ${failedNext(b, view, snapshot)}`.trimEnd();
   const pending = beats.filter(picturePending);
   if (pending.length) {
     const first = pending[0];
@@ -283,13 +285,13 @@ export function boardStatus(view: StoryboardView, snapshot: StateSnapshot | null
   if (holder) return videoFailed(holder);
   if (queued.length) return `${beatList(queued.map((b) => b.index)).replace(/^b/, "B")} ${queued.length === 1 ? "waits" : "wait"} in the video queue.`;
   const failedPicture = beats.find((b) => b.picture?.state === "failed");
-  if (failedPicture) return `Beat ${failedPicture.index}'s end picture failed${paused ? `. ${pausedNext(paused)}` : ": try again on its card."}`;
+  if (failedPicture) return `Beat ${failedPicture.index}'s end picture failed${paused ? "." : ": try again on its card."}`;
   const failedVideo = beats.find((b) => b.state === "failed");
   if (failedVideo) return videoFailed(failedVideo);
   const empty = beats.find((b) => !b.text.trim() && (b.state === "draft" || b.state === "failed"));
   if (empty) return `Beat ${empty.index} has no words yet: write what happens on its card.`;
   const stale = beats.find((b) => b.stale && (b.state === "draft" || b.state === "failed"));
-  if (stale) return `Beat ${stale.index}'s end picture was made from an earlier picture: ${paused ? `keep it on its card, or remake it later. ${paused}` : "remake it or keep it on its card."}`;
+  if (stale) return `Beat ${stale.index}'s end picture was made from an earlier picture: ${paused ? "keep it on its card, or remake it later." : "remake it or keep it on its card."}`;
   if (beats.length > 0 && beats.every((b) => b.state === "done")) return "Every beat's video is made: write a new beat to continue the story.";
   return null;
 }

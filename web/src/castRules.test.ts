@@ -285,6 +285,10 @@ describe("actor LoRA training", () => {
     expect(trainState(ready, { actor_id: "b" }, "a", true).enabled).toBe(false);
     expect(trainState(ready, { actor_id: "a" }, "a", true)).toEqual({ enabled: false, reason: null });
     expect(trainState(ready, null, "a", false).enabled).toBe(false);
+    const picture = "Rendering is paused while the starting image is made.";
+    expect(trainState(ready, null, "a", true, null, picture)).toEqual({ enabled: false, reason: `${picture} Wait for it to finish first.` });
+    expect(trainState(ready, { actor_id: "a" }, "a", true, null, picture).reason).toBeNull(); // its own training
+    expect(trainState({ can_train: false, note: "Add photos." }, null, "a", true, null, picture).reason).toBe("Add photos.");
   });
 });
 

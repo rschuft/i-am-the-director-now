@@ -32,7 +32,9 @@ import { historyReferencesText } from "./referenceRules";
 import { lengthText, partLabel } from "./partRules";
 import { isWaiting, WAITING_DIRECTION } from "./downloadRules";
 import { useModelsGate } from "./ModelsGate";
-import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
+import { usePauseRefusal } from "./PauseLine";
+import { pausedNext } from "./storyboardRules";
+import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeLocked, takeOf } from "./takeRules";
 import {
   exportActive,
   exportText,
@@ -354,10 +356,12 @@ export function RedoForm({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useModelsGate();
+  const paused = snapshot?.renders_paused ?? null; // the app takes no redo: the words stay
+  usePauseRefusal(error, paused, () => setError(null));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!text.trim() || sending || directorOn === null) return;
+    if (!text.trim() || sending || directorOn === null || paused !== null) return;
     setSending(true);
     setError(null);
     try {
@@ -426,7 +430,13 @@ export function RedoForm({
         <button type="button" className="secondary small" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="primary small" data-testid="redo-submit" disabled={sending || !text.trim() || directorOn === null}>
+        <button
+          type="submit"
+          className="primary small"
+          data-testid="redo-submit"
+          disabled={sending || !text.trim() || directorOn === null || paused !== null}
+          title={paused === null ? undefined : pausedNext(paused)}
+        >
           {sending ? "Sending…" : "Make a new take"}
         </button>
       </div>
@@ -512,7 +522,7 @@ function SegmentTakes({
                   type="button"
                   className="link"
                   data-testid="take-use"
-                  disabled={switching || blocked !== null && !slot.latest}
+                  disabled={switching || takeLocked(snapshot, slot)}
                   onClick={() => void use(t.revision)}
                 >
                   Use this take
@@ -536,7 +546,7 @@ function SegmentTakes({
           Redo segment {slot.position}
         </button>
       )}
-      {live && blocked && <span className="muted redo-blocked" data-testid="redo-blocked">{blocked}</span>}
+      {live && blocked && !snapshot?.renders_paused && <span className="muted redo-blocked" data-testid="redo-blocked">{blocked}</span>}
       {live && open && (
         <RedoForm
           slot={slot}
@@ -586,6 +596,8 @@ function HistoryItem({
   const remove = entryDeleteAction(r, slots);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const paused = live ? (snapshot?.renders_paused ?? null) : null; // the app takes no Retry
+  usePauseRefusal(retryError, paused, () => setRetryError(null));
   const retry = async () => {
     setRetrying(true);
     setRetryError(null);
@@ -721,7 +733,7 @@ function HistoryItem({
       ) : (
         r.error && (
           <p className="field-error" data-testid="history-error">
-            {revisionError(r, live)}
+            {revisionError(r, live, paused !== null)}
           </p>
         )
       )}
@@ -736,8 +748,8 @@ function HistoryItem({
           type="button"
           className="secondary small"
           data-testid="history-retry"
-          disabled={retrying}
-          title="Make this direction again: the same words, first in line"
+          disabled={retrying || paused !== null}
+          title={paused === null ? "Make this direction again: the same words, first in line" : pausedNext(paused)}
           onClick={() => void retry()}
         >
           Retry

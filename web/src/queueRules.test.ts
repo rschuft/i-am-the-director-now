@@ -57,6 +57,9 @@ describe("the direction queue", () => {
     expect(heldText(view({ held: { ...held, interrupted: true }, waiting: [entry(1)], count: 1 }))).toBe(
       "“pour the wine” was interrupted again: 1 direction waits behind it. Retry it or remove it to go on.",
     );
+    expect(heldText(view({ held, waiting: [], count: 0 }), true)).toBe(
+      "“pour the wine” failed: nothing waits behind it. Remove it, or retry it later.",
+    );
     expect(heldText(view())).toBeNull();
   });
 

@@ -323,7 +323,7 @@ describe("a beat whose video failed", () => {
     const hold = (snapshot: StateSnapshot, paused: string | null = TRAINING) => ({ ...snapshot, renders_paused: paused });
     const FORBIDDEN = /Retry|retry|Make the|make the|\bmake it|Start again|Remake it|try again/;
 
-    it("names what holds it and says to wait, instead of any Retry, Make the video or Start again", () => {
+    it("says only what failed, and names no Retry, Make the video or Start again (the pause line says to wait)", () => {
       const opening = board([beat(1, "failed", { revision: 5, note: "boom", opening: true })], { can_render: false });
       const empty = board([beat(1, "failed", { revision: 5, note: "boom" }), beat(2, "draft", { text: " " })]);
       const cases: [StoryboardView, StateSnapshot][] = [
@@ -335,13 +335,13 @@ describe("a beat whose video failed", () => {
         [opening, scene([failed(5, { kind: "seeded_opening" })])],
       ];
       for (const [view, snapshot] of cases) {
-        expect(says(view, hold(snapshot))).toEqual(both(WAIT));
+        expect(says(view, hold(snapshot))).toEqual(["The video failed: boom.", "Beat 1's video failed."]);
         expect(says(view, hold(snapshot, null))).toEqual(says(view, snapshot)); // and the usual steps once it is done
         expect(says(view, snapshot).join()).not.toContain("paused");
       }
     });
 
-    it("says so for the end pictures too", () => {
+    it("does so for the end pictures too, and keeps what can still be done", () => {
       const snapshot = hold(scene([]));
       const stale = { beat: null, source: "start", from_beat: null, from_start: true } as unknown as NonNullable<BeatView["stale"]>;
       const note = "Not sent to the video model: its end picture is gone.";
@@ -350,16 +350,21 @@ describe("a beat whose video failed", () => {
         const view = board([beat(1, "draft", extra)]);
         return [beatLine(view.beats[0], view, null, snapshot)?.text ?? "", boardStatus(view, snapshot) ?? ""];
       };
-      expect(line({ picture })).toEqual([`The end picture failed: the disk is full. ${WAIT}`, `Beat 1's end picture failed. ${WAIT}`]);
-      expect(line({ keyframe: null })[0]).toBe(`No end picture. ${WAIT}`);
-      expect(line({ keyframe_missing: true })[0]).toBe(`Its end picture is gone. ${WAIT}`);
-      expect(line({ keyframe_other_size: true })[0]).toBe(`Its end picture is another size. ${WAIT}`);
-      expect(line({ note, keyframe_missing: true })[0]).toBe(`${note} ${WAIT}`);
-      expect(line({ note: "Not sent to the video model: beat 1 comes before it." })[0]).toContain(WAIT);
+      expect(line({ picture })).toEqual(["The end picture failed: the disk is full.", "Beat 1's end picture failed."]);
+      const again = { state: "failed", error: "it could not be made; try again, and restart the app if it fails again", after: null };
+      expect(line({ picture: again as unknown as BeatView["picture"] })[0]).toBe("The end picture failed: it could not be made.");
+      expect(line({ keyframe: null })[0]).toBe("No end picture.");
+      expect(line({ keyframe_missing: true })[0]).toBe("Its end picture is gone.");
+      expect(line({ keyframe_other_size: true })[0]).toBe("Its end picture is another size.");
+      expect(line({ note, keyframe_missing: true })[0]).toBe(note);
+      const before = "Not sent to the video model: beat 1 comes before it.";
+      expect(line({ note: before })[0]).toBe(before);
       const [card, status] = line({ stale });
-      expect(card).toBe(`Made from an earlier starting picture: keep it, or remake it later. ${TRAINING}`); // Keep it works
-      expect(status).toContain(`keep it on its card, or remake it later. ${TRAINING}`);
-      for (const extra of [{ picture }, { keyframe: null }, { keyframe_missing: true }, { note, keyframe_missing: true }, { stale }]) {
+      expect(card).toBe("Made from an earlier starting picture: keep it, or remake it later."); // Keep it works
+      expect(status).toContain("keep it on its card, or remake it later.");
+      const none = { state: "failed", error: null, after: null } as unknown as BeatView["picture"];
+      for (const extra of [{ picture }, { picture: none }, { keyframe: null }, { keyframe_missing: true }, { note, keyframe_missing: true }, { stale }]) {
+        expect(line(extra).join()).not.toContain("paused");
         expect(line(extra).join(" ").replaceAll("Not sent to the video model", "")).not.toMatch(FORBIDDEN);
       }
     });

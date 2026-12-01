@@ -3,6 +3,7 @@
 import type { RevisionView, SegmentView, ServerEvent, StateSnapshot } from "./api";
 import type { PlaybackInput, PlaybackSegment } from "./playback/machine";
 import { recoveryStatus, revisionError } from "./crashRules";
+import { heldNext } from "./queueRules";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "stopped";
 
@@ -263,7 +264,7 @@ export function statusFor(model: Model): Status {
   const held = s.queue?.held ?? null;
   if (held && r.active === null && r.pending_revision === null) {
     const what = held.interrupted ? "was interrupted" : "failed";
-    return status("Queue waiting", "error", `Direction #${held.revision} ${what}: retry it or remove it to go on.`);
+    return status("Queue waiting", "error", `Direction #${held.revision} ${what}: ${heldNext(Boolean(s.renders_paused))}.`);
   }
   // W66: a restored queue waits for the user (the queue says what for); a redo may still be made meanwhile.
   if (s.queue_wait && r.active === null && !r.director_busy) return status("Queue waiting", "neutral");
@@ -272,7 +273,7 @@ export function statusFor(model: Model): Status {
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
   // Plain words (no exception class, job id or exit code), and the label says what happened.
-  if (last?.status === "failed") return status("The last direction failed", "error", revisionError(last, true));
+  if (last?.status === "failed") return status("The last direction failed", "error", revisionError(last, true, Boolean(s.renders_paused)));
   if (s.scene_media?.over_ceiling) {
     const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
     return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);

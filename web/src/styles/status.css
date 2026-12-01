@@ -151,6 +151,34 @@
   flex: none;
 }
 
+/* Why rendering is paused and what to do (PauseLine.tsx): at the bottom of the window, under its dialogs. The page can
+   be scrolled until its end is above it, and the keyboard's focus stops above it. (That room is a box of its own: a
+   changed padding around the page would keep the browser from holding what is on screen in place meanwhile.) */
+.pause-line {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--accent);
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 13px;
+  text-align: center;
+}
+
+.app:has(.pause-line)::after {
+  flex: none;
+  height: 88px;
+  content: "";
+}
+
+:root:has(.pause-line) {
+  scroll-padding-bottom: 88px;
+}
+
 .resolution {
   margin-left: auto;
   color: var(--muted);

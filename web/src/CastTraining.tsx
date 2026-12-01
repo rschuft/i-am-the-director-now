@@ -39,16 +39,17 @@ export interface TrainingPanelProps {
   view: CastView;
   busy: boolean;
   run: (change: () => Promise<CastView>) => Promise<CastView | null>;
+  paused: string | null; // why rendering is paused: no other training starts
 }
 
-export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
+export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelProps) {
   const training = view.training;
   const running = training?.running ?? null;
   const mine = running && running.actor_id === actor.actor_id ? running : null;
   const last = !mine ? training?.last?.[actor.actor_id] ?? null : null;
   const set = actor.training_set;
   const download = training?.download ?? null;
-  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available), download);
+  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available), download, paused);
   const fraction = mine ? trainingFraction(mine) : null;
   // The download of the models this actor's training needs: running, or how it ended (failed / cancelled).
   const myDownload = download && download.actor_id === actor.actor_id ? download : null;

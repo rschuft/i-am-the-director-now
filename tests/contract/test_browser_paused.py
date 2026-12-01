@@ -1,7 +1,8 @@
 """Browser contract for a failed beat and a failed opening while a training or a starting image holds the GPU, in headless
-Microsoft Edge: the page names what holds it (the server's own reason) and says to wait, never a step that the server
-refuses then, and the usual steps come back when the job ends. Nothing but the hold tells the page, and nothing scrolls
-between its start or its end and the check, in a wide and in a narrow window.
+Microsoft Edge: they say only what failed, never a step that the server refuses then; the page's one pause line names
+what holds the GPU (the server's own reason) and says to wait, in the same window; and the usual steps come back when the
+job ends. Nothing but the hold tells the page, and nothing scrolls between its start or its end and the check, in a wide
+and in a narrow window.
 
 The rig of ``test_browser_storyboard_failed.py``; the hold is the real one an exclusive job takes (no job runs here).
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
@@ -40,16 +41,20 @@ def _on_screen(page, locator, text: str, name: str) -> None:  # noqa: ANN001
 
 
 def _through_a_hold(app, page, locator, reason: str, shown: tuple[str, str], name: str, during) -> None:  # noqa: ANN001
-    """``locator`` (put in the middle of the window first) through a hold: ``shown`` is its text (with it, without it)."""
+    """``locator`` (put in the middle of the window first) through a hold: ``shown`` is its text (with it, without it).
+    Meanwhile the pause line is in the window too, and only it says why."""
     locator.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
     expect(locator).to_have_text(shown[1], timeout=UI_MS)
     hold = app.runtime.pause_renders(reason)
     try:
         _on_screen(page, locator, shown[0], f"{name}-paused")
+        _on_screen(page, page.get_by_test_id("renders-paused"), f"{reason} Wait for it to finish first.", f"{name}-line")
+        assert page.locator("main").inner_text().count(reason) == 0
         during()
     finally:
         app.runtime.resume_renders(hold)
     _on_screen(page, locator, shown[1], f"{name}-after")
+    expect(page.get_by_test_id("renders-paused")).to_have_count(0)
 
 
 @WIDTHS
@@ -62,7 +67,6 @@ def test_a_failed_beat_names_no_step_the_app_refuses(edge, clips, tmp_path, widt
         expect(card).to_have_attribute("data-state", "failed", timeout=TIMEOUT * 1000)
         page.set_viewport_size({"width": width, "height": 900})
         make, again = page.get_by_test_id("storyboard-render-all"), card.get_by_test_id("beat-retry")
-        wait = f"{TRAINING} Wait for it to finish first."
 
         def during() -> None:
             expect(make).to_be_disabled()
@@ -73,19 +77,23 @@ def test_a_failed_beat_names_no_step_the_app_refuses(edge, clips, tmp_path, widt
 
         for line, start, name in ((page.get_by_test_id("storyboard-status"), "Beat 1's video failed.", "status"),
                                   (card.get_by_test_id("beat-status"), "The video failed.", "card")):
-            texts = (f"{start} {wait}", f"{start} {failed_mod.IN_HISTORY}")
+            texts = (start, f"{start} {failed_mod.IN_HISTORY}")
             _through_a_hold(app, page, line, TRAINING, texts, f"beat-{name}-{width}", during)
             expect(make).to_be_enabled()
             expect(again).to_be_enabled()
 
-        # The confirmation that is open when a job takes the GPU says so too, and works once it is done.
+        # The confirmation that is open when a job takes the GPU asks nothing then, and works once it is done.
         make.click()
-        go = page.get_by_test_id("storyboard-confirm-go")
+        go, confirm = page.get_by_test_id("storyboard-confirm-go"), page.get_by_test_id("storyboard-confirm")
+        expect(confirm).to_contain_text("Make the video of beat 1, in order?")
         hold = app.runtime.pause_renders(TRAINING)
-        expect(page.get_by_test_id("storyboard-confirm")).to_contain_text(wait, timeout=UI_MS)
-        expect(go).to_be_disabled()
+        expect(go).to_be_disabled(timeout=UI_MS)
+        expect(confirm).not_to_contain_text("?")
+        expect(page.get_by_test_id("renders-paused")).to_be_in_viewport(ratio=0.99)
+        expect(go).to_be_in_viewport(ratio=0.99)
         app.runtime.resume_renders(hold)
         expect(go).to_be_enabled(timeout=UI_MS)
+        expect(confirm).to_contain_text("Make the video of beat 1, in order?")
         app.failing.clear()
         go.click()
         expect(card).to_have_attribute("data-state", "done", timeout=TIMEOUT * 1000)
@@ -107,7 +115,8 @@ def test_start_again_waits_for_the_job_too(edge, clips, tmp_path, width) -> None
         def during() -> None:
             expect(button).to_be_disabled()
             expect(button).to_be_in_viewport(ratio=0.99)
-            expect(reason).to_have_text("The opening failed. It could not be made.")
+            expect(button).to_have_attribute("title", f"{PICTURE} Wait for it to finish first.")
+            expect(hint).to_have_count(0)
             expect(box).not_to_contain_text("If Start again fails")
             with pytest.raises(SubmissionRejected) as refused:
                 app.runtime.start_again()
@@ -115,9 +124,11 @@ def test_start_again_waits_for_the_job_too(edge, clips, tmp_path, width) -> None
 
         hint = page.get_by_test_id("start-again-hint")
         usual = "A new scene from the same image, words and settings. Or choose another image below."
-        texts = (f"{PICTURE} Wait for it to finish first.", usual)
-        _through_a_hold(app, page, hint, PICTURE, texts, f"opening-{width}", during)
-        expect(reason).to_have_text("The opening failed. It could not be made. If Start again fails too, restart the app.")
+        expect(hint).to_have_text(usual)
+        texts = ("The opening failed. It could not be made.",
+                 "The opening failed. It could not be made. If Start again fails too, restart the app.")  # fmt: skip
+        _through_a_hold(app, page, reason, PICTURE, texts, f"opening-{width}", during)
+        expect(hint).to_have_text(usual)
         expect(button).to_be_enabled()
         app.failing.clear()
         button.click()

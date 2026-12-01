@@ -569,8 +569,8 @@ def test_a_queue_released_while_a_job_holds_the_gpu_goes_on_once_whatever_comes_
             rt.decline_length(epoch)
         install(site.settings, "duration-head")  # its model arrives: it may go on by itself
         assert rt.length_question() is None and rt._length_release_due  # noqa: SLF001
-        assert rt.queue_wait() == {"text": f"The queue waits for the GPU and then goes on by itself. {HELD_BY}",
-                                   "action": None, "question": None}  # fmt: skip
+        assert rt.queue_wait() == {"text": "The queue waits for the GPU and then goes on by itself.", "action": None,
+                                   "question": None}  # fmt: skip
         EVENTS["another bundle, or a LoRA strength"](site, rt)
         _nothing_started(rt, [waiting])
         assert site.renderer.requests == []

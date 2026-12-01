@@ -37,6 +37,16 @@ export function failed(what: string, words: string | null | undefined, next: str
   return said ? `${what}: ${said}.` : `${what}. ${next}`.trim();
 }
 
+/** An error's words without the "try again" the app ends many of them with: while rendering is paused, it would refuse
+ * that. What else they say to do stays ("Close other programs, then try again." is "Close other programs."). */
+export function withoutTryAgain(words: string): string {
+  return words
+    .split(/(?<=[.!?…])\s+/)
+    .map((sentence) => sentence.replace(/(?:^|[,;:]?\s+(?:(?:and|then)\s+)?)try again\b.*?(?=[.!?…]*$)/i, ""))
+    .filter((sentence) => /[\p{L}\p{N}]/u.test(sentence))
+    .join(" ");
+}
+
 /** The words of an error caught in the page. */
 export function errorText(err: unknown): string {
   const said = err instanceof ApiError || err instanceof PageError ? firstLine(err.message) : null;

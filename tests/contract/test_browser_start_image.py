@@ -174,7 +174,7 @@ def test_fit_outpaint_is_kept_shows_the_picture_fills_again_and_starts_from_the_
         make.click()
         expect(page.get_by_test_id("start-status")).to_contain_text("Making the picture")
         expect(page.get_by_test_id("start-cancel")).to_be_visible()
-        expect(page.get_by_test_id("start-paused")).to_contain_text("Rendering is paused")
+        expect(page.get_by_test_id("renders-paused")).to_contain_text("Rendering is paused")
         expect(page.get_by_test_id("seed-start")).to_be_disabled()
         player._shot(page, "s1-02-fill-again-running")
         app.gate.set()
