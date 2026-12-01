@@ -247,7 +247,8 @@ reports a bundle published without its commit, and reconciles staging and leases
   models\overrides\video\<model>\trained\    LoRAs the app trained for actors
   tools\        uv, llama.cpp, FFmpeg, the trainer's venv
   upstream\     the pinned LTX checkout
-  cache\        download cache, model hash cache, the web build stamp, scratch of measurements
+  cache\        download caches, recorded file hashes, the web build stamp: the app makes or downloads it again
+  work\         coding agents' clones and temporary files (CLAUDE.md); the app never uses it
   config\       user edits of prompts and guides (a missing file means the shipped default), ffmpeg.json
   data\         state.sqlite3
   media\        uploads\  staging\  published\  trash\      the reclaimer's managed areas

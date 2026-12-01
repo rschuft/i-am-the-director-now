@@ -34,6 +34,10 @@ web/dist/
 # Machine-local agent notes (Claude Code loads them beside CLAUDE.md)
 CLAUDE.local.md
 
+# Claude Code's folder: only the project's skills are shared; agent notes and settings stay on this PC
+.claude/*
+!.claude/skills/
+
 # OS/editor
 .DS_Store
 Thumbs.db

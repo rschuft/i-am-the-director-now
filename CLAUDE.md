@@ -6,12 +6,13 @@ AGENTS.md (imported above) holds the repository rules and the authority order. T
 commands and known traps that agents learned while building the app. Paths are relative to the repository root.
 Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and rules index), then
 [docs/adr/](docs/adr/README.md) (why each rule exists), then `docs/architecture.html` (the requirements).
+"Where to write things down" below says where new information goes.
 
 ## Product rules for agents
 
 - The user's creations are private: never upload or examine them. App-controlled content is fair game.
   - Open to agents (list, explore, read headers): `.local/` itself, `.local/models/**` (downloaded models, LoRAs,
-    overrides), `.local/tools`, `.local/upstream`, `.local/cache`.
+    overrides), `.local/tools`, `.local/upstream`, `.local/cache`, `.local/work`.
   - Forbidden (never open, list, stat, glob, hash, query, copy or view; they hold the user's pictures or words):
     `.local/data` (the database), `.local/media`, `.local/logs` (session logs carry prompts), `.local/cast`,
     `.local/training`, and `.local/models/overrides/video/<model>/trained/` (LoRAs trained from the user's cast).
@@ -38,6 +39,29 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - GPL projects: take ideas only, copy no code.
 - Clothing changes made by image edits are out of scope unless the project owner asks; do not test them.
 
+## Where to write things down
+
+Put each fact in one place and link to it. Write what is true now: Git keeps what changed, when and in which task.
+
+| What | Where |
+|---|---|
+| How to set up, use or work on the app, and how it works | the docs for users and contributors, in the same commit as the change |
+| A settled decision and why | an ADR in `docs/adr/` |
+| A rule every agent must follow (privacy, safety, limits, working rules) | `AGENTS.md`, or `CLAUDE.md` for detail; safety rules are never only in a skill |
+| How a model behaves and how to prompt or test it | the project skill for it in `.claude/skills/`, checked on the current app |
+| A trap in one piece of code | a short comment beside that code, saying what is true now |
+| A fact about this one machine or the user's own setup | `CLAUDE.local.md` (never committed); agents change it only with the user's yes |
+| A bug, gap or idea you did not handle | your report, with the evidence; the supervisor queues it. Never a doc, comment or agent memory |
+| What you did, test counts, commit ids, run results, file and bundle hashes | your report and the commit message; never agent memory |
+| Evidence (screenshots, logs, test output) | the slice's `tmp` folder, until the supervisor accepts the work; what must outlast it goes in the report |
+| A script or other file that later work needs | the repository (`scripts/` or `tests/`), never a cache or temp folder |
+
+Agent memory (`.claude/agent-memory*`, or an agent's own user folder) is private and only for lasting lessons that
+belong nowhere above. Before adding a line, check that it is not already in the docs, rules or a skill. A lesson every
+agent needs goes in your report as a proposed rule or skill change instead. Never keep the user's private file names,
+anything about their creations, a log of finished work or instructions that go against these rules. Correct or delete a
+line when it stops being true, and keep each memory file short enough to read in one go (about 10 KB).
+
 ## A running app and real state
 
 - A user's app listens on port 8765 by default. Before GPU work or touching a checkout whose app may be running,
@@ -46,12 +70,14 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   protected logs and state (the doctor opens the database and walks the media tree).
 - A real app run writes into the real `.local/media` and database: use scratch roots instead
   (`IATDN_STATE_ROOT=<absolute dir>`, or `tests/windows_gpu/scratch_roots.py`).
+- A one-off clean-up on the user's PC needs the project owner's yes first; then do it directly.
 
 ## Building a slice in a side clone
 
-- Work in `.local/cache/<slice>/clone` (cloned from origin), with TEMP, TMP and pytest `--basetemp` under
-  `.local/cache/<slice>/tmp`. Set TEMP/TMP for every command (tests, focused ones too, web tools, git, helper
-  scripts). Never write into the user temp folder (Git Bash `/tmp` and background-task output both land there).
+- Work in `.local/work/<slice>/clone` (cloned from origin), with TEMP, TMP and pytest `--basetemp` under
+  `.local/work/<slice>/tmp`. Never keep work in `.local/cache`: it holds only what the app can download or make
+  again. Set TEMP/TMP for every command (tests, focused ones too, web tools, git, helper scripts). Never write
+  into the user temp folder (Git Bash `/tmp` and background-task output both land there).
 - Venv: run the main checkout's `.venv\Scripts\python.exe -I tests\checkout_venv.py` from the clone (a venv without
   pip and one `.pth`: the clone's `src` plus the main site-packages; no download). `tests/conftest.py` stops a run
   whose process or `-I` children would import another checkout's `src`.
@@ -71,6 +97,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   names the FFmpeg it tests ("FFmpeg for the tests: ...").
 - A fresh clone checks text out as CRLF (`core.autocrlf=true`): edit helpers normalize CRLF to LF before exact
   matching; writing LF back is fine (the index stays LF). Set `core.longpaths true` in deep clones.
+- Once a slice is pushed, accepted and, where one is in use, installed in the user's checkout, the supervisor
+  deletes its folder, keeping only small evidence that the next slice needs.
 - Before deleting a slice folder, list its reparse points (pytest basetemps leave thousands of `*current` symlinks,
   some tests junctions), check every target stays inside, remove the links without following them, then the folder.
 
@@ -95,7 +123,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - Counting a full run: the default addopts deselect 30 tests (the `windows_gpu` and `director_live` markers); report
   "N passed, S skipped, 30 deselected" and compare against a baseline counted the same way. Every other test runs
   inside the normal basetemp (the repo-root settings test fakes the folders above its temp folder, so a basetemp
-  inside a checkout is fine).
+  inside a checkout is fine). Compare the skip count too: an FFmpeg that was not found, or a copy of the
+  face-detector model in the clone, changes it.
 - The test suite asserts that every coordinator `snapshot()` and `handle()` runs under the runtime lock
   (`runtime_core.CHECK_COORDINATOR_LOCK`, set in `tests/conftest.py`); read the coordinator only through
   `SceneRuntime.snapshot()`.
@@ -126,12 +155,21 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   smokes' 1.5 GiB VRAM headroom guard. Never lower the floor without the project owner's explicit yes.
 - Models for a run in a side clone: make `.local/models` an ordinary folder and link only `.local/models/downloaded`
   in it (a junction to the main checkout's), plus `.local/tools` or `.local/upstream` only when the run needs them.
-  Never link `.local/models` itself or any folder that holds a `trained` folder (LoRAs trained from the user's cast),
-  and never copy `model-hashes.json` (the app checks that every path it lists exists, private ones too). Use
-  `IATDN_DISABLE_OVERRIDES=1` unless the run is about an override. This replaces any older local procedure.
+  Copy `.local/models/bundles.json` as an ordinary file: without it the app finds no verified models. Never link
+  `.local/models` itself or any folder that holds a `trained` folder (LoRAs trained from the user's cast), and never
+  copy `model-hashes.json` (the app checks that every path it lists exists, private ones too). Use
+  `IATDN_DISABLE_OVERRIDES=1` unless the run is about an override.
+- The smokes that call `smoke_links.check` need `tools` and refuse a link to `upstream`, or any other unsafe or unneeded
+  link they check. Their `guard.py` refuses private paths in their own process only, not in the processes they start.
+  A driver or test that doesn't use both has no such checks: set its links up the same way.
 - Remove those links (`cmd /c rmdir`, never a recursive delete) before any pytest run and before deleting the clone.
   While a link exists, run nothing recursive (a search, a listing, a size count, a delete) at or above it. Evidence
   from such a run is handed over as exact file names, never as a folder to search.
+- Drive GPU work through `start_scene_runtime(scratch_settings(...))`, never with
+  `python -m i_am_the_director_now` or `start.ps1` in a clone that has links.
+- A defect seen only with a user's own models does not show on the official files: reproduce it with that
+  selection first, then compare with `IATDN_DISABLE_OVERRIDES=1` and with the plain LoRAs switched off. Link only
+  that model's own files, never a folder that holds `trained`; if that is not possible, ask the project owner.
 - Never fill the real PC's memory or graphics card on purpose (no ballast, no spill test) without the project owner's
   explicit yes. A run with a memory limit on a large card is evidence for that limit, never proof for a real small
   card: say so.
@@ -164,6 +202,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   moved to the background mid-wait.
 - The Microsoft Store PowerShell lets its children escape a caller's job object: launch the app's python directly.
 - `pwsh -File script.ps1 | Out-Null` hangs when the script starts a long-lived child (the pipe stays open).
+- `Start-Process -ArgumentList` joins its items without quoting them: put quotes inside an argument that contains
+  spaces, or pass one string that is already quoted.
 - PowerShell binds `-n` to a script parameter by prefix: pass `--numprocesses=auto`.
 - `python -I` does not put the script's folder on `sys.path` and ignores `PYTHONIOENCODING`
   (`sys.stdout.reconfigure(encoding="utf-8")` for non-cp1252 output).
@@ -240,11 +280,38 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   `git status --porcelain` stops with "pathspec did not match"), and a following `; git commit` then commits only what
   was staged before. Stage the rest with `git add -A -- <dirs or files>` (or leave the deleted paths out of the list),
   and chain the commit with `&&`.
-- Push: fast-forward only; no tags. Check the outgoing diff for user-folder paths, personal file names and anything
-  token-like before pushing.
+- Push: fast-forward only, to `origin main`; no tags. Check the outgoing diff for the user's own file names, then
+  push in one line that stops when the check fails:
+  `python -I <clone>/scripts/check_outgoing.py <clone> && git -C <clone> push origin HEAD:main`
+- `scripts/check_outgoing.py` reads every line of `git diff origin/main..HEAD`, context and deleted lines included.
+  It fails on user-folder paths, on the Hub token prefix (except in two reviewed identifiers in
+  `imagegen/detect.py`) and on an empty diff. So name new identifiers without that prefix, don't edit within three
+  lines of the Hub environment names (in `inference/client.py`, `models/downloader.py` and the doctor), and run the
+  check before the final commit.
+- On any hit, stop and report it; never change the check to get past it. Only the supervisor may push past a hit,
+  and only when it is on a deleted line: added and context lines must stay clean.
 - After adding packages to the venv, re-run the training import probe: the trainer's venv borrows the app's
   packages, and a new package once broke training. Never edit `training/requirements.txt` casually: its SHA-256 is
   in the training environment's stamp (a rebuild, with downloads).
+
+### Updating a checkout in use
+
+The supervisor does this after a push is accepted, so that the user only has to start the app. Stop at the first
+step that fails.
+
+1. Nothing listens on the app's port, and `git status --porcelain --untracked-files=no` is empty.
+2. `git pull --ff-only`: check its exit code and the new HEAD.
+3. When `uv.lock` or `pyproject.toml` changed: `uv sync --locked --offline`, then the same with `--check`. Use uv
+   from `components.lock.toml` `[uv] install_dir`, with `UV_PROJECT_ENVIRONMENT=<checkout>\.venv`,
+   `UV_CACHE_DIR=<checkout>\.local\cache\uv` and `UV_PYTHON_DOWNLOADS=never`. A changed `pyproject.toml` needs it
+   too: without it the doctor's `venv-sync` check fails.
+4. When the web changed, in `web`: `npm ci --prefer-offline --no-audit --no-fund` with
+   `npm_config_cache=<checkout>\.local\cache\npm` (never `--offline`: it empties `node_modules` and then fails),
+   `npm run build`, then `ops web-stamp write --node <bare version>`.
+5. `ops web-stamp check --node <bare version>`.
+6. With the checkout's `.venv` Python and `-I`, import every `i_am_the_director_now.server` and
+   `i_am_the_director_now.application` submodule, `__main__` and each changed module that never needs torch.
+   `git status --porcelain --untracked-files=no` is still empty.
 
 ## Lessons
 

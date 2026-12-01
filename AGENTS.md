@@ -29,6 +29,8 @@ alternatives.
   compatibility adaptation, and continue on the product path.
 - The official Windows FP8 path is the default. NVFP4 transformer files are an option the user picks, kept 4-bit;
   never block a release on them. Further end-to-end performance tuning is not planned.
+- The project owner is the only user until the first release. Until then, build no upgrade, migration or retirement
+  paths for other installs.
 - Do not re-pin major dependencies ad hoc. Exact versions and hashes come from actually downloaded bytes, recorded
   in the locks.
 - Treat quality limitations (imperfect identity persistence, visible joins, generation lag) as measured product
