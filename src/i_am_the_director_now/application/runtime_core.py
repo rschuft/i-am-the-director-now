@@ -53,6 +53,7 @@ from i_am_the_director_now.application.runtime_support import (
     _Lane,
 )
 from i_am_the_director_now.domain.types import (
+    RuntimeClosed,
     TERMINAL_PHASES,
     DirectionRetried,
     DirectorPromptObserved,
@@ -442,7 +443,7 @@ class SceneRuntime(
 
     def _check_open(self) -> None:
         if self._closed:
-            raise RuntimeError("the scene runtime is closed")
+            raise RuntimeClosed("the scene runtime is closed")
 
     # -- the single writer ----------------------------------------------------------
 

@@ -25,6 +25,7 @@ import base64
 import hashlib
 import http.client
 import json
+import logging
 import os
 import secrets
 import socket
@@ -42,6 +43,8 @@ from typing import Any
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment
 from i_am_the_director_now.settings import LOOPBACK_HOST, Settings
+
+_log = logging.getLogger("i_am_the_director_now.steering")
 
 DEFAULT_CTX_SIZE = 8192
 MAX_THREADS = 8
@@ -430,7 +433,8 @@ class LlamaServer:
                 return MultimodalValidation(False, f"image probe returned HTTP {status}", self.cfg.model_alias)
             reply = parse_chat_response(data, self.pid).content.strip()
         except (OSError, http.client.HTTPException, LlamaServerError) as exc:
-            return MultimodalValidation(False, f"image probe failed: {exc}")
+            _log.warning("image probe failed: %s: %s", type(exc).__name__, exc)
+            return MultimodalValidation(False, "image probe failed")
         ok = "red" in reply.lower()
         detail = "image probe answered correctly" if ok else "image probe answered incorrectly"
         return MultimodalValidation(ok, detail, self.cfg.model_alias, reply)

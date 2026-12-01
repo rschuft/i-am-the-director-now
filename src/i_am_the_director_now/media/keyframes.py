@@ -56,6 +56,9 @@ _WORK_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _JOB_RE = re.compile(r"e\d{4,}-r\d{6,}-[A-Za-z0-9_-]{1,40}", re.ASCII)
 
 
+GONE = "that end picture is gone: set it again"
+
+
 class KeyframeMissing(Exception):
     """A keyframe file is gone or no longer matches its SHA-256."""
 
@@ -103,12 +106,12 @@ class KeyframeFiles:
         top, _, names = rel.partition("/") if isinstance(rel, str) else ("", "", "")
         path = inside(self.root, *names.split("/")) if top == KEYFRAMES_DIR else None
         if path is None:
-            raise KeyframeMissing(f"not a keyframe file: {rel!r}")
+            raise KeyframeMissing(GONE)
         return path
 
     def draft_dir(self, draft_id: str) -> Path:
         if not is_draft_id(draft_id):
-            raise KeyframeMissing(f"not a keyframe id: {draft_id!r}")
+            raise KeyframeMissing(GONE)
         return self.root / DRAFTS / draft_id
 
     def job_dir(self, job_id: str) -> Path:
@@ -118,7 +121,7 @@ class KeyframeFiles:
 
     def preview_dir(self, preview_id: str) -> Path:
         if not is_preview_id(preview_id):
-            raise KeyframeMissing(f"not a preview id: {preview_id!r}")
+            raise KeyframeMissing("that preview is gone: preview again")
         return self.root / PREVIEWS / preview_id
 
     # -- work folders ---------------------------------------------------------------------------------
@@ -176,7 +179,7 @@ class KeyframeFiles:
         try:
             record = json.loads((folder / RECORD).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            raise KeyframeMissing("that end picture is gone: set it again") from None
+            raise KeyframeMissing(GONE) from None
         self.verify(record)
         return record
 

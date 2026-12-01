@@ -3,6 +3,11 @@
 The page talks to the app through this loopback HTTP API. It is documented for scripts and tools; the
 contracts are in [the architecture](architecture.html).
 
+A refusal is JSON with its reason as `detail`, in plain words. Two refusals always have the same words, and the app's
+log has the details: `422` for a request that does not fit its route (for example broken JSON, an unknown or missing
+field, or a value of the wrong type), and `500` for an unexpected error. A name in an address that cannot name a file
+answers `404`, like a missing file.
+
 | Route | Purpose |
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. An optional `frame` JSON part `{"x", "y", "w", "h"}` (the image's pixels, the scene's shape) says where to cut the image; without it the cut is placed around the faces. W41: a `keyframe` part (a keyframe draft id) is the opening's end keyframe; a `start_image` part (a Fit or Generate job id) replaces `image`; W42: `storyboard=new` starts the next new scene's storyboard (its picture, beat 1's words and keyframe). |

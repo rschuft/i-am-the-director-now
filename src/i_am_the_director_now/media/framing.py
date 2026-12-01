@@ -39,6 +39,8 @@ REASONS = (REASON_FACES, REASON_CENTER, REASON_USER)
 class FramingRejected(ValueError):
     """A dragged window that cannot be used (nothing is cropped)."""
 
+    for_page = True
+
 
 def cover(src_w: int, src_h: int, width: int, height: int) -> tuple[float, int, int]:
     """Upstream's cover scale and the scaled image's size (``ceil``), as ``anchors.normalize_upload`` uses it."""

@@ -179,6 +179,7 @@ from i_am_the_director_now.media.export import (
 )
 from i_am_the_director_now.safe_paths import inside
 from i_am_the_director_now.server import (
+    refusals,
     routes_cast,
     routes_diagnostics,
     routes_downloads,
@@ -390,6 +391,7 @@ def create_app(
     def _incoming(rt: Any) -> Path:
         return rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
 
+    refusals.register(app)
     context = RouteContext(
         settings=settings, token=token, stream=stream, index_file=index_file, heartbeat_s=heartbeat_s,
         idempotency=idempotency, preferences_lock=preferences_lock, preferences=preferences,

@@ -76,6 +76,7 @@ place, not deleted.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -84,7 +85,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now import childproc
+from i_am_the_director_now import childproc, page_errors
 
 from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR as PREVIEWS_DIR
 from i_am_the_director_now.media.export import EXPORT_DIR
@@ -92,6 +93,8 @@ from i_am_the_director_now.media.keyframes import KEYFRAMES_DIR
 from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.training import backgrounds, export
+
+_log = logging.getLogger("i_am_the_director_now.storage")
 
 TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES = "training-leftovers", "retired-loras", "previews-caches"
 DELETE_ACTORS, DELETE_HISTORY, DELETE_LOGS = "delete-actors", "delete-history", "delete-logs"  # W26
@@ -786,8 +789,8 @@ def run(action: str, places: Places, ctx: Context) -> dict[str, Any]:
                 outcome = item.apply()
             except Exception as exc:  # noqa: BLE001 - one item that cannot go is reported; the others still go
                 failed.append(item.label)
-                if str(exc) and not isinstance(exc, OSError):
-                    notes.append(str(exc))
+                page_errors.log_failure(_log, "a clean-up's item was not removed", exc)
+                notes += [said] if (said := page_errors.words(exc)) else []
                 continue
             removed += 1
             freed += outcome.freed
@@ -798,7 +801,8 @@ def run(action: str, places: Places, ctx: Context) -> dict[str, Any]:
         for path in item.paths:
             try:
                 _remove(path, places)
-            except OSError:
+            except OSError as exc:
+                page_errors.log_failure(_log, "a clean-up's file was not removed", exc)
                 ok = False
         if ok:
             removed += 1

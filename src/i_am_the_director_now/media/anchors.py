@@ -66,7 +66,13 @@ _SRGB = ImageCms.createProfile("sRGB")
 
 
 class AnchorError(ValueError):
-    """An anchor could not be derived (bad upload, wrong frame, write-once violation)."""
+    """An anchor could not be derived (a picture that cannot be used, wrong frame, write-once violation)."""
+
+
+class PictureRejected(AnchorError):
+    """A picture the user gave cannot be used; the message is user-facing."""
+
+    for_page = True
 
 
 @dataclass(frozen=True)
@@ -213,26 +219,26 @@ def _decoded_upload(source: Path) -> Image.Image:
         size = source.stat().st_size
     except OSError as exc:
         _log.warning("upload not read: %s: %s", type(exc).__name__, exc)
-        raise AnchorError("its file could not be read; add it again") from None
+        raise PictureRejected("its file could not be read; add it again") from None
     if not 0 < size <= MAX_UPLOAD_BYTES:
-        raise AnchorError(f"upload must be 1..{MAX_UPLOAD_BYTES} bytes, got {size}")
+        raise PictureRejected(f"upload must be 1..{MAX_UPLOAD_BYTES} bytes, got {size}")
     try:
         with Image.open(source) as opened:
             if opened.format not in UPLOAD_FORMATS:
-                raise AnchorError(f"upload must be PNG, JPEG or WebP, got {opened.format}")
+                raise PictureRejected(f"upload must be PNG, JPEG or WebP, got {opened.format}")
             src_w, src_h = opened.size
             if src_w * src_h > MAX_UPLOAD_PIXELS:
-                raise AnchorError(f"upload has {src_w}x{src_h} pixels; the limit is {MAX_UPLOAD_PIXELS}")
+                raise PictureRejected(f"upload has {src_w}x{src_h} pixels; the limit is {MAX_UPLOAD_PIXELS}")
             if min(src_w, src_h) < MIN_UPLOAD_SIDE:
-                raise AnchorError(f"upload is {src_w}x{src_h}; each side must be at least {MIN_UPLOAD_SIDE}")
+                raise PictureRejected(f"upload is {src_w}x{src_h}; each side must be at least {MIN_UPLOAD_SIDE}")
             image = ImageOps.exif_transpose(opened)  # orientation as a viewer shows it
             icc = opened.info.get("icc_profile")
             return _to_srgb_rgb(image, icc)
     except Image.DecompressionBombError:
-        raise AnchorError(f"it has too many pixels; the limit is {MAX_UPLOAD_PIXELS}") from None
+        raise PictureRejected(f"it has too many pixels; the limit is {MAX_UPLOAD_PIXELS}") from None
     except (UnidentifiedImageError, OSError) as exc:
         _log.warning("upload not decoded: %s: %s", type(exc).__name__, exc)
-        raise AnchorError("it could not be read as a picture; use a PNG, JPEG or WebP file") from None
+        raise PictureRejected("it could not be read as a picture; use a PNG, JPEG or WebP file") from None
 
 
 def normalize_upload(
@@ -280,7 +286,7 @@ def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
 
     ``frame``: the window the user dragged (checked: ``framing.FramingRejected``); else around the faces
     ``detector`` (``cast/faces.FaceDetector``; None: not installed) finds, else centred. The upload guard
-    applies (AnchorError). A detector that fails leaves the centred cut, saying why.
+    applies (PictureRejected). A detector that fails leaves the centred cut, saying why.
     """
     image = _decoded_upload(source)
     if frame is not None:
@@ -318,18 +324,18 @@ def normalize_reference(source: Path, dest: Path, *, max_side: int = MAX_REFEREN
 
 def cut_reference(source: Path, box: tuple[int, int, int, int], dest: Path) -> AnchorImage:
     """The box ``(x, y, w, h)`` of a stored reference picture, stored as a PNG of its own: the picture's own pixels,
-    never scaled (a person or face crop of a scene reference). Raises AnchorError for an unreadable picture or a box
+    never scaled (a person or face crop of a scene reference). Raises PictureRejected for an unreadable picture or a box
     outside it."""
     started = time.perf_counter()
     x, y, w, h = (int(v) for v in box)
     try:
         with Image.open(source) as opened:
             if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > opened.width or y + h > opened.height:
-                raise AnchorError(f"the box {box} is not inside the picture")
+                raise PictureRejected("the box is not inside the picture")
             crop = opened.convert("RGB").crop((x, y, x + w, y + h))
     except (OSError, UnidentifiedImageError) as exc:
         _log.warning("reference picture not read: %s: %s", type(exc).__name__, exc)
-        raise AnchorError("its file could not be read; add it again") from None
+        raise PictureRejected("its file could not be read; add it again") from None
     sha, out_bytes = _write_png_once(crop.tobytes(), crop.size, dest)
     elapsed = (time.perf_counter() - started) * 1000.0
     return AnchorImage(Path(dest), sha, crop.width, crop.height, out_bytes, "reference", None, elapsed)

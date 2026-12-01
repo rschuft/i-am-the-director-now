@@ -109,8 +109,8 @@ class MediaMixin:
             "runs": self.reclaimer.runs,
             "reclaimed_total": dict(self.reclaimer.reclaimed_total),
             "leases": {"browser_assets": len(self.leases.leased_assets()), "startup": self.lease_reconciliation},
-            "startup": self.gc_startup,
-            "last": self.gc_last,
+            "startup": _shown(self.gc_startup),
+            "last": _shown(self.gc_last),
             "scene": None if self.gc_last is None else self.gc_last.get("scene"),
         }
 
@@ -296,6 +296,15 @@ class MediaMixin:
         if removed:
             logging.getLogger("i_am_the_director_now.media").info("deleted %d trained LoRA folder(s) let go",
                                                                    len(removed))  # fmt: skip
+
+
+def _shown(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A reclaimer run's report as a response has it: what stays, without the computer's own words for why (the log has
+    them)."""
+    if report is None:
+        return None
+    return {**report, **{key: [{"entry": item["entry"]} for item in report.get(key) or ()]
+                         for key in ("deferred", "refused")}}  # fmt: skip
 
 
 class _Reclaim:

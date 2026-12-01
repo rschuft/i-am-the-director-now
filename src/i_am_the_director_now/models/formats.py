@@ -56,6 +56,8 @@ def toml_refusal(name: str, exc: Exception) -> str:
 class FormatError(ValueError):
     """The file is not a well-formed, complete instance of the expected format."""
 
+    for_page = True
+
 
 def sniff(path: Path) -> str:
     """``"gguf"``, ``"safetensors"`` (plausible header length + JSON start) or ``"unknown"``."""

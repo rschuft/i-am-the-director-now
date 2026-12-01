@@ -23,7 +23,7 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.anchors import AnchorError, PictureRejected
 
 if TYPE_CHECKING:
     from i_am_the_director_now.application.runtime_storyboard import BoardStart
@@ -103,7 +103,7 @@ class SeedMixin:
             size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
         try:
             width, height = recipe.check_size(*size)
-        except (TypeError, ValueError) as exc:
+        except recipe.ChoiceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
         if start is not None or exact:
@@ -228,7 +228,7 @@ class SeedMixin:
             size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
         try:
             width, height = recipe.check_size(*size)
-        except (TypeError, ValueError) as exc:
+        except recipe.ChoiceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
         framing, faces = frame_upload(Path(image), width, height, detector=self._face_detector())
         return {**framing.record(), "faces": [{"x": round(f.x, 1), "y": round(f.y, 1), "w": round(f.w, 1),
@@ -258,7 +258,7 @@ class SeedMixin:
                                         keyframe_request=keyframe, start=session.framing, exact=True,
                                         carried=self.store.references(session.epoch), board=board,
                                         replaces=session.epoch)  # fmt: skip
-            except AnchorError as exc:
+            except PictureRejected as exc:
                 raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None
 
     def _size_of(self, session: Any) -> tuple[int, int]:

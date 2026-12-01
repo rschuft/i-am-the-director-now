@@ -8,11 +8,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.application.runtime_support import (
     LENGTH_LONGEST,
     LOADING_MODEL_PHASE,
+    PREDICTION_FAILED,
     PREDICT_OFF,
     PROMPT_PHASE,
     _JobState,
@@ -225,14 +227,15 @@ class JobsMixin:
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
             _log.warning("length prediction failed: %s: %s", type(exc).__name__, exc)
             return capped(fallback, "fallback", predicted_s=None,
-                          reason="the prediction failed (the log has the details)")  # fmt: skip
+                          reason=PREDICTION_FAILED)  # fmt: skip
         if result.seconds is None:
             return capped(fallback, "fallback", predicted_s=None, reason=result.failure, head=result.head,
                           ms=round(result.ms, 1))  # fmt: skip
         try:
             frames = recipe.snap_length(result.seconds, fps, longest=longest)
         except ValueError as exc:
-            return capped(fallback, "fallback", predicted_s=None, reason=str(exc), head=result.head)
+            page_errors.log_failure(_log, "the predicted length is not usable", exc)
+            return capped(fallback, "fallback", predicted_s=None, reason=PREDICTION_FAILED, head=result.head)
         return capped(frames, "duration-head", predicted_s=round(result.seconds, 3), head=result.head,
                       ms=round(result.ms, 1))  # fmt: skip
 

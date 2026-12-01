@@ -75,7 +75,7 @@ from i_am_the_director_now.imagegen.still import (
     HOST_RAN_OUT, edit_size, host_busy_text, loads_in_parts, vram_busy_text,
 )  # fmt: skip
 from i_am_the_director_now.inference import vram_cap
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.media.fitting import FitBox
 from i_am_the_director_now.media.trees import remove_tree
 
@@ -635,7 +635,7 @@ class StartImageRunner:
     def _read_photo(self, live: _Live, image: Path) -> None:
         try:
             decoded = start_compose.decoded(image)
-        except AnchorError as exc:
+        except PictureRejected as exc:
             raise StartRejected(f"unusable image: {exc}") from None
         live.source_sha256 = _sha(image)
         live.fit = start_compose.fitted(decoded, *live.size)

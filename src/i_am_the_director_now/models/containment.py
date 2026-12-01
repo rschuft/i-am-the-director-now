@@ -78,6 +78,8 @@ OVERLAY_OFF = "overrides-lora"  # the disable name of the LoRAs under overrides\
 class ModelRefused(ValueError):
     """A model folder the app cannot use; the message is user-facing."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class PartFile:

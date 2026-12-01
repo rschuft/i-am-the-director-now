@@ -66,6 +66,7 @@ from i_am_the_director_now.childproc import (
 )
 from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import AppStopping
+from i_am_the_director_now.domain.types import NotFound
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
@@ -345,7 +346,7 @@ class TrainingRunner:
         ``(removed, pending)`` folder names (``export.delete_loras``)."""
         entry = next((e for e in self.cast.orphan_loras() if e["lora_id"] == lora_id), None)
         if entry is None:
-            raise KeyError(lora_id)
+            raise NotFound("no such LoRA without an actor")
         loras_dir = Path(self.settings.trained_lora_dir)
         folders = [loras_dir / entry["lora_id"]]
         owner = entry.get("actor_id")
@@ -757,7 +758,7 @@ class TrainingRunner:
             raise TrainingRejected(self.downloads.busy_text())
         actor = self.cast.rows.actor(actor_id)
         if actor is None:
-            raise KeyError(actor_id)
+            raise NotFound("no such actor in the cast")
         ready = dataset.readiness(self.cast.rows.photos(actor_id))
         if not ready["can_train"]:
             raise TrainingRejected(ready["note"])
@@ -783,7 +784,7 @@ class TrainingRunner:
             adopt()
         try:
             self.start(actor_id)
-        except KeyError:
+        except NotFound:
             raise TrainingRejected("the actor was deleted") from None
 
     def cancel(self) -> dict[str, Any] | None:

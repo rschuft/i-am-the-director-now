@@ -50,12 +50,12 @@ from i_am_the_director_now.application.runtime_support import (
     clip_error,
     director_references,
 )
-from i_am_the_director_now.domain.types import EpochStatus, JobSpec, Phase, RedoMode, RevisionKind
+from i_am_the_director_now.domain.types import EpochStatus, JobSpec, NotFound, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import RenderCancelled
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media import keyframes as kf
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.anchors import AnchorError, PictureRejected
 from i_am_the_director_now.media.cache_policy import tag
 from i_am_the_director_now.steering.director import AnchorRef
 
@@ -292,7 +292,7 @@ class KeyframesMixin:
                 size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
             try:
                 return recipe.check_size(*size)
-            except (TypeError, ValueError) as exc:
+            except recipe.ChoiceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
         profile = self._keyframe_scene().profile
         return profile.width, profile.height
@@ -300,7 +300,7 @@ class KeyframesMixin:
     def _new_draft(self, picture: Path, width: int, height: int, source: str, made: Mapping[str, Any]) -> dict[str, Any]:
         try:
             record = self._keyframes.store_draft(picture, width, height, made, source=source)
-        except AnchorError as exc:
+        except PictureRejected as exc:
             raise SubmissionRejected(f"unusable picture: {exc}") from None
         with self._lock:
             self._unsent_keyframes.add(record["id"])
@@ -331,7 +331,7 @@ class KeyframesMixin:
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             self.media.normalize_upload(Path(image), dest, width=width, height=height, **extra)
-        except AnchorError as exc:
+        except PictureRejected as exc:
             raise SubmissionRejected(f"unusable image: {exc}") from None
         return dest
 
@@ -431,7 +431,7 @@ class KeyframesMixin:
         try:
             return draft_view(self._keyframes.draft(draft_id))
         except kf.KeyframeMissing as exc:
-            raise KeyError(str(exc)) from None
+            raise NotFound(str(exc)) from None
 
     def keyframe_file(self, draft_id: str) -> Path | None:
         try:
@@ -751,7 +751,7 @@ class KeyframesMixin:
             result = self.director.resolve_direction(AnchorRef(anchor.anchor_id, Path(anchor.path), anchor.revision),
                                                      str(job.text), snap.context, snap.director_prompt_sha256, **extra)  # fmt: skip
         job.timings["director_ms"] = self._elapsed(started)
-        job.director = {"enhanced": bool(result.enhanced), "failure": result.failure_reason}
+        job.director = {"enhanced": bool(result.enhanced), "failure": page_errors.words(result.failure_reason)}
         return str(result.prompt)
 
     def _preview_job(self, job: _KeyframeJob) -> JobSpec:
@@ -855,7 +855,7 @@ class KeyframesMixin:
         with self._lock:
             job = self._keyframe_jobs.get(job_id)
         if job is None:
-            raise KeyError("no such keyframe job")
+            raise NotFound("no such keyframe job")
         return job.view()
 
     def _prune_keyframe_jobs(self) -> None:

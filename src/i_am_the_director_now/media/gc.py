@@ -48,6 +48,7 @@ journal does not grow with every segment ever reclaimed.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
@@ -59,6 +60,8 @@ from typing import Any
 
 from i_am_the_director_now.media.bundle import is_transient_lock
 from i_am_the_director_now.media.trees import UnsafePath, remove_tree
+
+_log = logging.getLogger("i_am_the_director_now.media")
 
 CEILING_BYTES = 2 * 1024**3
 # Committed media is reclaimed down to ``ceiling - headroom`` so that the job rendering next
@@ -388,6 +391,9 @@ class MediaReclaimer:
                 current -= e.bytes - left
                 reclaimed_bytes += e.bytes - left
             deferred.append({"entry": e.asset_id or f"{e.area}/{e.name}", "reason": detail or outcome})
+        for what, items in (("stays for now", deferred), ("is left alone", refused)):
+            for item in items[:REPORT_LIMIT]:
+                _log.warning("%s %s: %s", item["entry"], what, item["reason"])
         self.store.update_assets(changes)
         rows = plan.rows
         _apply(rows, changes)

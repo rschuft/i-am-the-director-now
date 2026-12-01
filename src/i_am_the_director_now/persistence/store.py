@@ -67,6 +67,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from i_am_the_director_now.domain.types import (
+    NotFound,
     DELETE_ALL,
     DELETE_ENTRY,
     DELETE_SCENE,
@@ -984,7 +985,7 @@ class SqliteSceneStore:
         known = {row["epoch"] for row in self._query("SELECT epoch FROM sessions")}
         unknown = [e for e in wanted if e not in known]
         if unknown or (kind != DELETE_ALL and not wanted):
-            raise KeyError(f"no scene {unknown[0] if unknown else ''}".strip())
+            raise NotFound(f"no scene {unknown[0] if unknown else ''}".strip())
         scope = set(wanted)
         records = [r for r in self.records() if r.epoch in scope]
         contexts = tuple(row["context_revision"] for row in self._query("SELECT epoch, context_revision FROM contexts")
@@ -1001,10 +1002,10 @@ class SqliteSceneStore:
         one or a later one (their takes, redos and history entries), their contexts and their media. Raises KeyError
         when ``slot`` is not a published segment of the scene."""
         if self.session(epoch) is None:
-            raise KeyError(f"no scene {epoch}")
+            raise NotFound(f"no scene {epoch}")
         records = list(self.records(epoch=epoch))
         if slot not in self.segment_slots(epoch):
-            raise KeyError(f"segment {slot} is not part of scene {epoch}")
+            raise NotFound(f"segment {slot} is not part of scene {epoch}")
         doomed = [r for r in records if r.slot_id >= slot]
         gone = {r.revision for r in doomed}
         contexts = tuple(row["context_revision"] for row in self._query(
@@ -1018,7 +1019,7 @@ class SqliteSceneStore:
         go (the active take, an opening, work in progress) are the runtime's; this only reads what it would remove."""
         record = self.load_record(revision)
         if record is None:
-            raise KeyError(f"no history entry {revision}")
+            raise NotFound(f"no history entry {revision}")
         published = record.status is Phase.PUBLISHED and bool(record.result.bundle_id)
         latest = self._query("SELECT MAX(context_revision) AS c FROM contexts WHERE epoch = ?", (record.epoch,))
         newest = latest[0]["c"] if latest else None

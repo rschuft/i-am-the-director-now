@@ -255,9 +255,9 @@ class LoraStore:
                        fill_actor: bool = False) -> dict[str, Any]:  # fmt: skip
         """A cropped Cast photo (``row``, its files in ``actor_folder``) as the LoRA's reference image (replacing one),
         then the sidecar (``actor``: its actor fields, written over the sidecar's, or with ``fill_actor`` only where it
-        has none; ``extra``: more sidecar fields). Raises ValueError when the photo has no crop."""
+        has none; ``extra``: more sidecar fields). Raises BoxRejected when the photo has no crop."""
         if not row.get("crop_file") or not row.get("box_json"):
-            raise ValueError("choose the photo's box first: the reference image is the photo with its face box")
+            raise geo.BoxRejected("choose the photo's box first: the reference image is the photo with its face box")
         face = subject_face(row)
         for name, source in ((PHOTO_FILE, row["file"]), (CROP_FILE, row["crop_file"])):
             self._put(lora_id, name, lambda tmp, s=source: shutil.copyfile(Path(actor_folder) / s, tmp))

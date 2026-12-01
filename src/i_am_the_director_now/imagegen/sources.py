@@ -37,6 +37,7 @@ import numpy as np
 from PIL import Image
 
 from i_am_the_director_now.cast import geometry as geo
+from i_am_the_director_now.domain.types import NotFound
 
 FACE_ROLE = "face"
 CLOSE = "close"
@@ -218,7 +219,7 @@ class ActorPhotos:
     def actor_name(self, actor_id: str) -> str:
         row = self.cast_rows.actor(actor_id) if ACTOR_ID_RE.match(str(actor_id)) else None
         if row is None:
-            raise KeyError(actor_id)
+            raise NotFound("no such actor in the cast")
         return str(row["name"])
 
     def sources(self, actor_id: str) -> list[SourcePhoto]:

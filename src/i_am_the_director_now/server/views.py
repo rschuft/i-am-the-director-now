@@ -85,7 +85,7 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "resolved_prompt": record.resolved_prompt,
         "direction_mode": None if record.direction_mode is None else str(record.direction_mode),
         "direct": record.direction_mode == "direct",  # the director was off: rendered as typed
-        "director_failure": record.director_failure,
+        "director_failure": page_errors.words(record.director_failure),
         "error": record.error,
         **failure_view(record.error),
         "media": bundle,
@@ -102,7 +102,7 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "gpu_bundle_id": record.gpu_bundle_id,
         "scene_model": scene_model,
         # The direction part it is (None: not split) and its segment length (None: none yet / pre-D6).
-        "part": record.part,
+        "part": part_view(record.part),
         # What the queue did with it (removed by you, cleared and why, held the queue); None: nothing.
         "queue": record.queue,
         "length": length_view(record),
@@ -186,6 +186,14 @@ def segment_length_view(rt: Any) -> dict[str, Any] | None:
     return rt.segment_length_view()
 
 
+def part_view(part: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The direction part a revision is, with what the page may say of a failed split."""
+    split = (part or {}).get("split")
+    if not isinstance(split, dict) or not split.get("failure"):
+        return part
+    return {**part, "split": {**split, "failure": page_errors.words(str(split["failure"]))}}  # type: ignore[dict-item]
+
+
 def length_view(record: SessionRecord) -> dict[str, Any] | None:
     """A revision's segment length (its ``recipe["length"]``: predicted, chosen, source, why it fell
     back, and since W38 the longest segment it was made under); None: no render yet, or a segment made before D6
@@ -195,8 +203,9 @@ def length_view(record: SessionRecord) -> dict[str, Any] | None:
         return None
     keys = ("frames", "seconds", "source", "predicted_s", "reason", "head", "ms", "longest_s")
     view = {k: length.get(k) for k in keys if k in length}
-    if view.get("reason"):
-        view["reason"] = page_errors.page_text(str(view["reason"]), "the prediction failed")
+    if view.get("reason"):  # with a head, the reason is that head's own error
+        own = None if view.get("head") else str(view["reason"])
+        view["reason"] = page_errors.page_text(own, "the prediction failed")
     return view
 
 

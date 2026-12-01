@@ -18,6 +18,7 @@ from i_am_the_director_now.application.runtime_support import (
     take_frames,
 )
 from i_am_the_director_now.domain.types import (
+    NotFound,
     AnchorInfo,
     DirectionRetried,
     EpochStatus,
@@ -118,7 +119,7 @@ class DirectionsMixin:
         with self._lock:
             record = self.snapshot().record(int(revision)) or self.store.load_record(int(revision))
             if record is None:
-                raise KeyError(f"no direction {revision}")
+                raise NotFound("no such direction")
             references = self._references_of(record)
             self._check_renders()
             step = self._deliver(DirectionRetried(record, references, self._clock()))
@@ -166,7 +167,7 @@ class DirectionsMixin:
         if longest_s is not None:
             try:
                 recipe.check_longest_s(longest_s)
-            except ValueError as exc:
+            except recipe.ChoiceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
         if predict is not None and not isinstance(predict, bool):
             raise SubmissionRejected("predicting the length is on or off")
@@ -223,7 +224,7 @@ class DirectionsMixin:
             index = next((i for i, r in enumerate(slots) if r.slot_id == slot), None)
             take = self.store.load_record(int(revision))
             if index is None or take is None or take.epoch != epoch or take.slot_id != slot:
-                raise KeyError(f"no take {revision} of segment {slot} in the current scene")
+                raise NotFound("no such take of a segment of the current scene")
             if take.status is not Phase.PUBLISHED:
                 raise SubmissionRejected("that take was not published")
             current = slots[index]
@@ -292,7 +293,7 @@ class DirectionsMixin:
         slots = self._slots(snap.epoch)
         index = next((i for i, r in enumerate(slots) if r.slot_id == slot), None)
         if index is None:
-            raise KeyError(f"segment {slot} is not part of the current scene")
+            raise NotFound("that segment is not part of the current scene")
         take = slots[index]
         if take.kind is RevisionKind.LITERAL_ANCHOR:
             raise SubmissionRejected("the starting image is not a segment: it cannot be redone")

@@ -26,6 +26,7 @@ PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX)
 SEED_BODY_LIMIT = (1 + refs.MAX_REFERENCES) * MAX_UPLOAD_BYTES + (256 << 10)
 REFERENCE_BODY_LIMIT = MAX_UPLOAD_BYTES + (64 << 10)  # one reference image, its label and role
 SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
+UNREADABLE = "the request could not be read; reload the page, then try again"
 
 
 _SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
@@ -121,7 +122,7 @@ async def read_multipart(request: Request, *, files: dict[str, int], fields: tup
         parser.finalize()
     except MultipartParseError as exc:
         _log.warning("malformed multipart body: %s", exc)
-        raise HTTPException(400, "the request could not be read; reload the page, then try again") from None
+        raise HTTPException(400, UNREADABLE) from None
     if not state["ended"]:
         raise HTTPException(400, "incomplete multipart body")
     names = (*files, *fields)
@@ -129,8 +130,8 @@ async def read_multipart(request: Request, *, files: dict[str, int], fields: tup
     out: list[tuple[str, bytes]] = []
     for part in parts:
         if part.name not in names:
-            expected = ", ".join(f"'{n}'" for n in names)
-            raise HTTPException(400, f"unexpected form field {part.name!r}; expected {expected}")
+            _log.warning("unexpected form field %r; expected %s", part.name, ", ".join(names))
+            raise HTTPException(400, UNREADABLE)
         counts[part.name] = counts.get(part.name, 0) + 1
         if counts[part.name] > files.get(part.name, 1):
             raise HTTPException(400, f"form field {part.name!r} given more than once")

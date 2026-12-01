@@ -79,6 +79,8 @@ CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's ca
 class PickRejected(ValueError):
     """A pick names no picker or no current candidate; the message is user-facing."""
 
+    for_page = True
+
 
 LTX_SWITCH = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model (L6)
 LTX_STRENGTH = picks_module.strength_key(layout.LTX_BASE, "")  # W12: an LTX LoRA's strength set in the app
@@ -333,7 +335,7 @@ def set_strength(ctx: ModelsContext, key: str, value: Any) -> tuple[dict[str, st
     if value is not None:
         try:
             value = picks_module.checked_strength(value)
-        except ValueError as exc:
+        except picks_module.StrengthRejected as exc:
             raise PickRejected(str(exc)) from None
     actor_lora = None
     if key.startswith(picks_module.ACTOR_STRENGTH_PREFIX):

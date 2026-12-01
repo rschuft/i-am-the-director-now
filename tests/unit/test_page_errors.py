@@ -463,7 +463,7 @@ def test_the_page_gets_the_words_and_the_history_the_error(tmp_path) -> None:  #
         state = client.get("/api/state").json()
         view = next(r for r in state["revisions"] if r["revision"] == failed)
         assert (view["error"], view["error_text"], view["out_of_memory"]) == ("KeyError: 'frames'", None, False)
-        assert "KeyError" in state["last_error"] and state["last_error_text"] is None
+        assert state["last_error"] is None and state["last_error_text"] is None  # only the Details have it
         refused = client.post("/api/seed", files={"image": ("a.png", b"not a picture", "image/png")})
         assert refused.status_code == 422
         _plain(refused.json()["detail"])

@@ -68,6 +68,7 @@ from i_am_the_director_now.application.runtime_support import (
     _startup_log,
     clip_error,
 )
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.types import SceneSnapshot, Step
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Progress
@@ -831,7 +832,8 @@ class GpuOwner:
         except StillUnavailable as exc:
             row.update(released=exc.code, detail=str(exc), figures=exc.figures)
         except Exception as exc:  # noqa: BLE001 - the held direction loads it itself (or releases the hold)
-            row["error"] = clip_error(f"{type(exc).__name__}: {exc}")
+            page_errors.log_failure(_startup_log, "early image-model load", exc)
+            row["error"] = page_errors.page_text(exc, "the image model was not loaded early")
         finally:
             self._discard_work(job_id)
             self.set_activity(None)

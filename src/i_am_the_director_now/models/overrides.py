@@ -196,6 +196,8 @@ DIRECTOR_FAMILY = "gemma4-e2b"
 class SlotRejected(ValueError):
     """An override slot cannot be adopted; the message is the user-facing reason."""
 
+    for_page = True
+
 
 class OverrideSettingError(ValueError):
     """``IATDN_DISABLE_OVERRIDES`` holds a value that names no slot (a startup error, never ignored)."""

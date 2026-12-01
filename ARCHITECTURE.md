@@ -118,7 +118,7 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | `models/` | Locks and downloads, bundle selection and identity, folder layout and overlay, picks, file formats, LoRA detection, the Hub account | `inference` (formats), `settings`, `childproc`, `vendored`; `domain.references` (a LoRA's id, in `lora.py`); `training` (two modules) and `imagegen` (one) |
 | `persistence/` | The SQLite store, migrations, startup recovery, cast and training rows | `domain`, `steering`; `inference.recipe` and `media.bundle` (in `recovery.py`) |
 | `server/` | The FastAPI app, the request guard, routes per area, request bodies and forms, JSON views, the media library, the event stream | the runtime and the packages whose views it serves; never torch (tested: `tests/unit/test_api.py::test_api_process_never_imports_torch`) |
-| `imagegen/` | The image model: detection, recipe, driver child, Fit and Generate jobs, keyframe edits | `models`, `media`, `childproc`, `training`, and one module each of `cast`, `domain`, `inference`, `persistence`, `steering`, `settings` |
+| `imagegen/` | The image model: detection, recipe, driver child, Fit and Generate jobs, keyframe edits | `models`, `media`, `childproc`, `training`, `domain` (two modules), and one module each of `cast`, `inference`, `persistence`, `steering`, `settings` |
 | `cast/` | Actors, photos, crops, face detection, trigger words, LoRA reference images | `media`, `models`, `persistence`, `training`, `domain` |
 | `training/` | Actor LoRA training: environment, dataset, driver child, results, backgrounds | `models`, `cast`, `domain`, `inference` (recipe), `media`, `persistence`, `steering`, `childproc`, `vendored` |
 | `vendored/` | A reviewed copy of BiRefNet's inference code (MIT) | nothing of the app |
@@ -327,6 +327,10 @@ Working rules for a change:
 * An error reaches the page through `page_errors.py` (in the page, `errorWords.ts`): the app's own words, else what
   failed and what to do next. A class whose message is written for the user says `for_page = True`. The technical error
   goes to the log and, for a direction, under the History's Details.
+* A route or another error repeats an error's message only when it catches a class that says `for_page = True` (a
+  missing thing is `domain/types.py` `NotFound`), never a broad class such as `ValueError` or `KeyError`. Any other
+  error is left to `server/refusals.py`, which answers it, and a request that does not fit its route, in fixed words,
+  without the request's values, and logs the details.
 * A path made from a name that comes from a request or from a file the app reads is checked by `safe_paths.py` where it
   is made, before anything opens, lists or stats it. Only `domain/references.py` `is_lora_id` says what a LoRA's id may
   be. The page's own files are served by `server/api.py` `PageFiles`, which checks the path the same way.

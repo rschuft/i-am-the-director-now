@@ -104,7 +104,7 @@ def test_a_key_or_choice_at_the_limit_reaches_the_app_and_one_character_more_is_
         r = c.put("/api/settings/model-pick", json={"key": key, "choice": "off"})
         assert r.status_code == 409 and "there is no LoRA" in r.json()["detail"]  # accepted in size: no such LoRA
         r = c.put("/api/settings/model-pick", json={"key": key + "k", "choice": "off"})
-        assert r.status_code == 422 and "at most 777 characters" in r.json()["detail"][0]["msg"]
+        assert r.status_code == 422 and len(key) == 777 and "k" * 99 not in r.text  # refused, and not repeated
         r = c.put("/api/settings/model-pick", json={"key": "transformer", "choice": "c" * model_picks.MAX_NAME})
         assert r.status_code == 409 and "is not one of the candidates" in r.json()["detail"]
         r = c.put("/api/settings/model-pick", json={"key": "transformer", "choice": "c" * (model_picks.MAX_NAME + 1)})

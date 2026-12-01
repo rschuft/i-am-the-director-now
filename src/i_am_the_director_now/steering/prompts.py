@@ -89,6 +89,10 @@ SPECS: tuple[PromptSpec, ...] = (
 )
 
 
+class NoSuchPrompt(KeyError):
+    """No editable prompt has that id."""
+
+
 class PromptCatalog:
     """The editable prompts, by id (:data:`SPECS` order)."""
 
@@ -128,13 +132,13 @@ class PromptCatalog:
         try:
             return self._loaders[prompt_id]
         except KeyError:
-            raise KeyError(f"no prompt {prompt_id!r}") from None
+            raise NoSuchPrompt("no such prompt") from None
 
     def spec(self, prompt_id: str) -> PromptSpec:
         for spec in SPECS:
             if spec.id == prompt_id:
                 return spec
-        raise KeyError(f"no prompt {prompt_id!r}")
+        raise NoSuchPrompt("no such prompt")
 
     def current(self, prompt_id: str) -> PromptRevision:
         return self.loader(prompt_id).current()

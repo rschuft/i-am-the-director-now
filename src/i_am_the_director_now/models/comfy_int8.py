@@ -89,6 +89,8 @@ _CHUNK_ELEMENTS = 16 << 20  # float32 working set per dequantization step: 64 Mi
 class ComfyQuantRefused(ValueError):
     """The checkpoint uses a ComfyUI quantization this module does not (or cannot) dequantize."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class QuantSpec:

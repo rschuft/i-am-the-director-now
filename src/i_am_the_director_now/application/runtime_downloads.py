@@ -49,7 +49,14 @@ from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionReje
 from i_am_the_director_now.application.model_processes import APP_STOPPING
 from i_am_the_director_now.application.runtime_ports import Unsupported
 from i_am_the_director_now.application.runtime_support import _log, writes_uploads
-from i_am_the_director_now.domain.types import TERMINAL_PHASES, DirectionMode, QueueHold, SceneSnapshot, SessionRecord
+from i_am_the_director_now.domain.types import (
+    TERMINAL_PHASES,
+    DirectionMode,
+    NotFound,
+    QueueHold,
+    SceneSnapshot,
+    SessionRecord,
+)
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
 
@@ -134,11 +141,11 @@ class DownloadsMixin:
     def download_optional_model(self, name: str, download: bool | None) -> Any:
         """S14: an optional video model file the user asked for in Settings > Models (``models.downloads.VIDEO_OPTION``):
         asked, downloaded, then the models are selected again (:meth:`~.runtime_models.ModelsMixin.reload_models`) so its
-        part's picker offers it; a pick chooses it, at the next scene. ``LookupError``: no such optional file."""
+        part's picker offers it; a pick chooses it, at the next scene. ``NotFound``: no such optional file."""
         downloads = self.downloads
         reqs = [] if downloads is None else [r for r in downloads.requirements if dl.VIDEO_OPTION in r.operations]
         if name not in {r.name for r in reqs}:
-            raise LookupError(f"{name!r} is not an optional video model file")
+            raise NotFound("that is not an optional video model file")
         return self.models_gate([Gate(dl.VIDEO_OPTION, (name,))], download, self.reload_models)
 
     def models_gate(self, gates: Sequence[Gate], download: bool | None, act: Callable[[], T], *,
@@ -187,7 +194,7 @@ class DownloadsMixin:
             view = self.downloads.start(offer["operation"], act, names=names, key=key, who=who)
         except dl.DownloadBusy as exc:
             raise SubmissionRejected(str(exc)) from None
-        except ValueError as exc:  # installed meanwhile, or the space went
+        except dl.DownloadRefused as exc:  # installed meanwhile, or the space went
             raise SubmissionRejected(str(exc)) from None
         return Downloading(view)
 

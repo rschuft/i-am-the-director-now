@@ -13,6 +13,7 @@ from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.takes import TakeRow
 from i_am_the_director_now.application.runtime_gpu import BUSY_PREVIEW, BUSY_SCENE
 from i_am_the_director_now.domain.types import (
+    NotFound,
     DELETE_ALL,
     DELETE_ENTRY,
     DELETE_SCENE,
@@ -269,15 +270,15 @@ class HistoryMixin:
             return HistoryDeleted(self.store.plan_scenes(epochs, DELETE_ALL), at=at)
         if kind == DELETE_SCENE:
             if epoch is None:
-                raise KeyError("no scene given")
+                raise NotFound("no scene given")
             return HistoryDeleted(self.store.plan_scenes([int(epoch)]), at=at)
         if kind == DELETE_SEGMENT:
             if epoch is None or slot is None:
-                raise KeyError("no segment given")
+                raise NotFound("no segment given")
             return self._segment_event(int(epoch), int(slot), at)
         if kind in (DELETE_ENTRY, DELETE_TAKE):
             if revision is None:
-                raise KeyError("no history entry given")
+                raise NotFound("no history entry given")
             return self._entry_event(int(revision), at)
         raise SubmissionRejected(f"unknown delete {kind!r}")
 
@@ -285,7 +286,7 @@ class HistoryMixin:
         session = self.store.session(epoch)
         slots = self.store.segment_slots(epoch)
         if session is None or slot not in slots:
-            raise KeyError(f"segment {slot} is not part of scene {epoch}")
+            raise NotFound(f"segment {slot} is not part of scene {epoch}")
         index = slots.index(slot)
         if index == 0:  # the opening segment (or the starting image): the whole scene goes
             return HistoryDeleted(dataclasses.replace(self.store.plan_scenes([epoch]), target=slot), at=at)
@@ -318,7 +319,7 @@ class HistoryMixin:
         record = self.store.load_record(revision)
         session = None if record is None else self.store.session(record.epoch)
         if record is None or session is None:
-            raise KeyError(f"no history entry {revision}")
+            raise NotFound(f"no history entry {revision}")
         if record.status not in TERMINAL_PHASES:
             raise SubmissionRejected("this entry is still queued or being made: it can be deleted once it is "
                                      "published or has failed")  # fmt: skip

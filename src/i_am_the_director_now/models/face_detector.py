@@ -58,6 +58,8 @@ YUNET = DetectorModel(
 class DetectorUnavailable(RuntimeError):
     """The face-detector model is missing or does not match its pin; the message is user-facing."""
 
+    for_page = True
+
 
 # What a page-facing reason says (W16: the app downloads it, after asking, when an operation needs it; the doctor keeps
 # the fetch command as a fallback).

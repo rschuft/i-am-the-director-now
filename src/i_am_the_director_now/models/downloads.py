@@ -411,6 +411,18 @@ class DownloadBusy(RuntimeError):
     for_page = True
 
 
+class DownloadRefused(ValueError):
+    """There is nothing to download, or no room for it; the message is user-facing."""
+
+    for_page = True
+
+
+class NothingToRetry(LookupError):
+    """Retry without a failed download; the message is user-facing."""
+
+    for_page = True
+
+
 class ModelsNeeded(Exception):
     """An operation needs models that are not downloaded: ``offer`` is the question to ask; nothing was done."""
 
@@ -624,7 +636,7 @@ class ModelDownloads:
     def start(self, op: str, on_ready: Callable[[], None], *, names: Iterable[str] | None = None,
               mode: str | None = None, key: str | None = None, who: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Download what operation ``op`` needs (``names`` / ``mode`` as in :meth:`missing`), then call ``on_ready()``
-        (raises :class:`DownloadBusy`, or ``ValueError`` when nothing is missing or the space does not cover it).
+        (raises :class:`DownloadBusy`, or :class:`DownloadRefused` when nothing is missing or the space does not cover it).
         ``key``: who asked (an actor id), ``who``: a name the page shows (never logged)."""
         request = _Request(op, None if names is None else tuple(names), mode, key, who, on_ready)
         return self._start(request)
@@ -637,9 +649,9 @@ class ModelDownloads:
                 raise DownloadBusy(self.busy_text())
             offer = self.offer(request.op, names=request.names, mode=request.mode)
             if offer is None:
-                raise ValueError("nothing to download")
+                raise DownloadRefused("nothing to download")
             if not offer["enough_space"]:
-                raise ValueError(offer["space_text"])
+                raise DownloadRefused(offer["space_text"])
             missing = {r.name: r for r in self.missing(request.op, names=request.names, mode=request.mode)}
             self._check_access(offer, list(missing.values()))  # before anything is staged (W16c)
             folder = Path(self.settings.cache_dir) / FOLDER
@@ -692,11 +704,11 @@ class ModelDownloads:
 
     def retry(self) -> dict[str, Any]:
         """Download again what the last failed download was for, then run its operation (raises
-        :class:`DownloadBusy`, ``LookupError`` without a failed download, ``ValueError`` as :meth:`start`)."""
+        :class:`DownloadBusy`, :class:`NothingToRetry`, :class:`DownloadRefused` as :meth:`start`)."""
         with self._lock:
             request = self._retry
             if request is None:
-                raise LookupError("no download failed")
+                raise NothingToRetry("no download failed")
         return self._start(request)
 
     def cancel(self) -> dict[str, Any] | None:

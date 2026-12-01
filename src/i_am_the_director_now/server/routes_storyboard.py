@@ -27,7 +27,8 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import (
     BeatAddBody,
@@ -69,10 +70,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json(call(), status)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
-        except AnchorError as exc:
+        except PictureRejected as exc:
             return _json({"detail": f"unusable picture: {exc}"}, 422)
-        except KeyError as exc:
-            return _json({"detail": str(exc).strip("'\"")}, 404)
+        except NotFound as exc:
+            return _json({"detail": str(exc)}, 404)
 
     def beat_id(value: str) -> str:
         import re
@@ -206,8 +207,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             status, result = gated(lambda: rt.models_gate(gates, body.download, send) if gates else send(),
                                    lambda view: (202, view))  # fmt: skip
-        except KeyError as exc:
-            return _json({"detail": str(exc).strip("'\"")}, 404)
+        except NotFound as exc:
+            return _json({"detail": str(exc)}, 404)
         if status == 202 and "beats" in result:
             result = {**result, "queue": queue_view(rt.snapshot())}
         return _json(result, status)

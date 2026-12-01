@@ -42,7 +42,7 @@ from i_am_the_director_now.application.runtime_support import _log, clip_error
 from i_am_the_director_now.domain.types import EpochStatus, InstructionSubmitted, Phase, RevisionKind, Step
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import keyframes as kf
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.steering.director import failure_words
 
 _UNSET: Any = object()
@@ -427,7 +427,7 @@ class StoryboardMixin:
             at = len(board["beats"]) if after is None else sb.index_of(board, after) + 1
             board["beats"].insert(at, new)
 
-        return self._keyed(lambda: self._change(scope, size, change))
+        return self._change(scope, size, change)
 
     def update_beat(self, scope: str, beat_id: str, *, text: Any = _UNSET, keyframe: Any = _UNSET,
                     keep_picture: bool = False, size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
@@ -470,7 +470,7 @@ class StoryboardMixin:
                 sb.follow(b, follows)
             b["text"], b["note"] = new_text, None
 
-        view = self._keyed(lambda: self._change(scope, size, change))
+        view = self._change(scope, size, change)
         self._let_go(set(dropped))
         return view
 
@@ -487,7 +487,7 @@ class StoryboardMixin:
                 copy["end"] = dict(source["end"])
             board["beats"].insert(i + 1, copy)
 
-        return self._keyed(lambda: self._change(scope, size, change))
+        return self._change(scope, size, change)
 
     def delete_beat(self, scope: str, beat_id: str, *, size: tuple[int, int] | None = None) -> dict[str, Any]:
         """Take a beat out of the storyboard; a queued one leaves the queue too (a made one stays in History). W44: it
@@ -514,7 +514,7 @@ class StoryboardMixin:
                 if gone_task is not None:
                     self._gpu.release(gone_task.claim)
 
-        return self._keyed(lambda: self._change(scope, size, change))
+        return self._change(scope, size, change)
 
     def restore_beat(self, scope: str, beat_id: str, *, size: tuple[int, int] | None = None) -> dict[str, Any]:
         """W44: Undo of the last Delete: the beat comes back in its place (as a draft when it had waited in the queue);
@@ -550,7 +550,7 @@ class StoryboardMixin:
                     raise sb.StoryboardRejected("a beat that waits, is being made or was made keeps its place")
             board["beats"][i], board["beats"][j] = board["beats"][j], board["beats"][i]
 
-        return self._keyed(lambda: self._change(scope, size, change))
+        return self._change(scope, size, change)
 
     def clear_storyboard(self, scope: str, *, size: tuple[int, int] | None = None) -> dict[str, Any]:
         """The storyboard goes (its pictures are collected); refused while a beat waits or is being made."""
@@ -565,13 +565,6 @@ class StoryboardMixin:
             self.store.delete_storyboard(key)
             return self._view(scope, key, epoch, sb.empty(), size)
 
-    @staticmethod
-    def _keyed(call: Any) -> dict[str, Any]:
-        try:
-            return call()
-        except KeyError as exc:
-            raise KeyError(str(exc).strip("'\"")) from None
-
     # -- the new scene's starting picture -----------------------------------------------------------------------
 
     def set_storyboard_start(self, *, size: tuple[int, int], image: Path | None = None, start_image: str | None = None,
@@ -581,7 +574,7 @@ class StoryboardMixin:
         self._check_open()
         try:
             width, height = recipe.check_size(*size)
-        except (TypeError, ValueError) as exc:
+        except recipe.ChoiceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
         work_id = kf.new_id("w")
         work = self._keyframes.work_dir(work_id)
@@ -609,12 +602,12 @@ class StoryboardMixin:
                 picture = work / "start.png"
                 try:
                     self.media.normalize_upload(Path(image), picture, width=width, height=height, **extra)
-                except AnchorError as exc:
+                except PictureRejected as exc:
                     raise SubmissionRejected(f"unusable image: {exc}") from None
                 how = {"framing": None if framing is None else framing.record()}
             try:
                 record = self._keyframes.store_draft(picture, width, height, how, source=kf.START)
-            except AnchorError as exc:
+            except PictureRejected as exc:
                 raise SubmissionRejected(f"unusable picture: {exc}") from None
         finally:
             self._keyframes.discard_work(work_id)
@@ -686,10 +679,7 @@ class StoryboardMixin:
                 raise SubmissionRejected("the scene opening failed: start it again first")
             board = self._board(key)
             states = [s for s, _, _ in self._states(board)]
-            try:
-                indices = sb.renders_all(states) if start is None else sb.renders_from(states, sb.index_of(board, start))
-            except KeyError:
-                raise KeyError("no such beat") from None
+            indices = sb.renders_all(states) if start is None else sb.renders_from(states, sb.index_of(board, start))
             if not indices:
                 raise SubmissionRejected(f"nothing to send: {sb.nothing_to_send(states)}")
             self._check_beats(board, indices)
@@ -823,10 +813,7 @@ class StoryboardMixin:
         with self._boards:
             key, epoch = self._board_key(scope)
             board = self._board(key)
-            try:
-                i = sb.index_of(board, beat_id)
-            except KeyError:
-                raise KeyError("no such beat") from None
+            i = sb.index_of(board, beat_id)
             b = board["beats"][i]
             state = self._states(board)[i][0]
             if state in (sb.QUEUED, sb.RENDERING):
@@ -1094,10 +1081,7 @@ class StoryboardMixin:
         with self._boards:
             key, _ = self._board_key(scope)
             board = self._board(key)
-            try:
-                i = sb.index_of(board, beat_id)
-            except KeyError:
-                raise KeyError("no such beat") from None
+            i = sb.index_of(board, beat_id)
             end = self._draft_or_none(board["beats"][i].get("keyframe"))
             if end is None:
                 raise SubmissionRejected("make this beat's end picture first: the suggestion reads it")

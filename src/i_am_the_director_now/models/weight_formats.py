@@ -105,6 +105,8 @@ _QUANT_METADATA_VERSION = "1.0"
 class UnsupportedFormat(ValueError):
     """The file's weight format is not one this decoder table reads; the message names it."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class TensorDecode:

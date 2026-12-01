@@ -41,6 +41,7 @@ LONGEST_PREFERENCE_KEY = "longest_segment_s"
 PREDICT_PREFERENCE_KEY = "predict_length"
 # A segment's ``recipe_json["length"]["source"]`` when predicting is off (it renders the longest), and its reason.
 LENGTH_LONGEST = "longest"
+PREDICTION_FAILED = "the prediction failed (the log has the details)"
 PREDICT_OFF = "Predict length from the prompt is off (Settings), so every segment is the longest"
 # Render steps the runtime itself reports as progress phases (the worker reports its own), so the header
 # names what runs between a render's start and the worker's first phase.

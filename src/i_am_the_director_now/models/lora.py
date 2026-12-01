@@ -169,6 +169,8 @@ _REFUSED: tuple[tuple[re.Pattern[str], str], ...] = (
 class LoraRejected(ValueError):
     """A LoRA folder cannot be loaded; the message is the user-facing reason."""
 
+    for_page = True
+
 
 def normalize_key(name: str) -> str:
     """A LoRA tensor name as the loader stage renames it (``str.replace`` of every :data:`KEY_RENAMES`)."""

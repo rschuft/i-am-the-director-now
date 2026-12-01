@@ -30,6 +30,8 @@ SUFFIX_LETTERS = 3
 class TriggerRejected(ValueError):
     """A trigger the user typed cannot be used; the message is user-facing."""
 
+    for_page = True
+
 
 def _letters(name: str) -> str:
     folded = unicodedata.normalize("NFKD", name)

@@ -332,7 +332,7 @@ export interface StateSnapshot {
   preferences: Profile; // the size the next new scene renders at
   profiles: Profile[];
   scene_size?: Size; // the current scene's size
-  last_error: string | null; // technical
+  last_error: string | null; // its words for the user (a direction's own error: its Details)
   last_error_text?: string | null; // what the page may say of it
 }
 

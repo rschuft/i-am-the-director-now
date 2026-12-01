@@ -28,6 +28,19 @@ from typing import Any, ClassVar
 from i_am_the_director_now.steering.scene_context import SceneContext
 
 
+class NotFound(KeyError):
+    """What a request names is not there (any more); the message is user-facing."""
+
+    for_page = True
+
+    def __str__(self) -> str:  # a KeyError would quote it
+        return str(self.args[0]) if self.args else ""
+
+
+class RuntimeClosed(RuntimeError):
+    """The scene runtime (or a part of it) is closed: the app is stopping."""
+
+
 class SeedMode(StrEnum):
     LITERAL_ANCHOR = "literal_anchor"  # image only: the normalized upload is A0
     SEEDED_OPENING = "seeded_opening"  # image + seed prompt: A0 = the opening render's last frame

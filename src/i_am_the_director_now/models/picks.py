@@ -159,15 +159,24 @@ def is_strength_key(key: str) -> bool:
     return key.startswith((STRENGTH_PREFIX, ACTOR_STRENGTH_PREFIX))
 
 
+class StrengthRejected(ValueError):
+    """A LoRA strength the app does not take; the message is user-facing."""
+
+    for_page = True
+
+
 def checked_strength(value: Any) -> float:
     """A strength the app may store: a finite number in :data:`STRENGTH_MIN`..:data:`STRENGTH_MAX`, rounded to
-    :data:`STRENGTH_DECIMALS` decimals (W12b: 0.097 stays exactly 0.097). Raises ValueError for anything else (a
+    :data:`STRENGTH_DECIMALS` decimals (W12b: 0.097 stays exactly 0.097). Raises StrengthRejected for anything else (a
     bool, text, NaN, infinity, or a number outside the range: refused, never clamped)."""
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError(f"a LoRA strength is a number from {STRENGTH_MIN:g} to {STRENGTH_MAX:g}")
-    value = float(value)
+        raise StrengthRejected(f"a LoRA strength is a number from {STRENGTH_MIN:g} to {STRENGTH_MAX:g}")
+    try:
+        value = float(value)
+    except OverflowError:  # a whole number that no float can hold
+        value = math.inf if value > 0 else -math.inf
     if not math.isfinite(value) or not STRENGTH_MIN <= value <= STRENGTH_MAX:
-        raise ValueError(f"a LoRA strength is a number from {STRENGTH_MIN:g} to {STRENGTH_MAX:g}, not {value!r}")
+        raise StrengthRejected(f"a LoRA strength is a number from {STRENGTH_MIN:g} to {STRENGTH_MAX:g}, not {value!r}")
     return round(value, STRENGTH_DECIMALS) + 0.0  # + 0.0: -0.0 is stored as 0.0
 
 

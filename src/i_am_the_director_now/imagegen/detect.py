@@ -151,6 +151,8 @@ def lora_family_of_modules(modules: Iterable[str]) -> str | None:
 class ImageModelRejected(ValueError):
     """A folder in the image slot the app cannot use; the message is user-facing."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class ImageModel:

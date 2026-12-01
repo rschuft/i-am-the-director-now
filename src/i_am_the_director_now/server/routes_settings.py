@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.types import RuntimeClosed
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.server.bodies import (
     LoraStrengthBody,
@@ -24,6 +25,7 @@ from i_am_the_director_now.server.views import (
     split_view,
 )
 from i_am_the_director_now.steering.prompt_loader import PromptRejected
+from i_am_the_director_now.steering.prompts import NoSuchPrompt
 
 
 def register(app: FastAPI, context: RouteContext) -> None:
@@ -63,8 +65,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def prompt_view(prompt_id: str) -> dict[str, Any]:
         try:
             return catalog().view(prompt_id)
-        except KeyError:
-            raise HTTPException(404, f"no prompt {prompt_id!r}") from None
+        except NoSuchPrompt:
+            raise HTTPException(404, "no such prompt") from None
 
     @app.get("/api/settings")
     def get_settings() -> JSONResponse:
@@ -97,7 +99,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             view = rt.set_model_pick(body.key, body.choice)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
-        except RuntimeError:
+        except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"models": view})
 
@@ -110,13 +112,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if value is not None:  # W12b: a value outside -10..10 is refused (422), never clamped; kept to 3 decimals
             try:
                 value = model_picks.checked_strength(value)
-            except ValueError as exc:
+            except model_picks.StrengthRejected as exc:
                 return _json({"detail": str(exc)}, 422)
         try:
             view = setter(body.key, value)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
-        except RuntimeError:
+        except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"models": view})
 
@@ -127,7 +129,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             view = rt.set_split_directions(body.enabled)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "split": split_view(rt)}, 409)
-        except RuntimeError:
+        except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"split": view})
 
@@ -142,7 +144,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             view = setter(longest_s=body.longest_s, predict=body.predict)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "segment_length": segment_length_view(rt)}, 409)
-        except RuntimeError:
+        except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"segment_length": view, "split": split_view(rt)})
 
@@ -150,8 +152,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         try:
             loader = catalog().loader(prompt_id)
-        except KeyError:
-            raise HTTPException(404, f"no prompt {prompt_id!r}") from None
+        except NoSuchPrompt:
+            raise HTTPException(404, "no such prompt") from None
         try:
             change(loader)
         except PromptRejected as exc:

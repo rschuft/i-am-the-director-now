@@ -41,6 +41,7 @@ from urllib.parse import quote
 from PIL import Image
 
 import i_am_the_director_now.domain.references as refs
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import triggers
 from i_am_the_director_now.cast.lora_references import (
@@ -51,7 +52,7 @@ from i_am_the_director_now.cast.lora_references import (
     best_photo,
     name_from_id,
 )
-from i_am_the_director_now.domain.types import ReferenceView
+from i_am_the_director_now.domain.types import NotFound, ReferenceView, RuntimeClosed
 from i_am_the_director_now.media import anchors, cache_policy
 from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.training import dataset as training_set
@@ -174,7 +175,8 @@ class CastLibrary:
                     self._detector = factory()
                     self._detector_note = None
                 except Exception as exc:  # noqa: BLE001 - the Cast still works: boxes are drawn by hand
-                    self._detector_note = str(exc)[:300]
+                    page_errors.log_failure(_log, "the face detector did not start", exc)
+                    self._detector_note = page_errors.page_text(exc, "the face detector did not start")[:300]
             return self._detector
 
     def rearm_detector(self) -> None:
@@ -216,7 +218,7 @@ class CastLibrary:
     def _actor_row(self, actor_id: str) -> dict[str, Any]:
         row = self.rows.actor(actor_id) if ACTOR_ID_RE.match(str(actor_id)) else None
         if row is None:
-            raise KeyError(actor_id)
+            raise NotFound("no such actor in the cast")
         return row
 
     def _checked_name(self, name: Any, exclude: str | None = None) -> str:
@@ -307,7 +309,7 @@ class CastLibrary:
     def _photo_row(self, photo_id: str) -> dict[str, Any]:
         row = self.rows.photo(photo_id) if PHOTO_ID_RE.match(str(photo_id)) else None
         if row is None:
-            raise KeyError(photo_id)
+            raise NotFound("no such photo in the cast")
         return row
 
     def path_of(self, row: dict[str, Any], key: str = "file") -> Path:
@@ -354,7 +356,7 @@ class CastLibrary:
             actor = self._actor_row(actor_id)
             row = self._photo_row(photo_id)
             if row["actor_id"] != actor_id:
-                raise KeyError(photo_id)
+                raise NotFound("no such photo in the cast")
             if self.lora_refs is None:
                 raise CastRejected("LoRA reference images are not available in this runtime")
             if not actor["lora_id"]:
@@ -364,7 +366,7 @@ class CastLibrary:
             try:
                 self.lora_refs.save_reference(actor["lora_id"], row, self.root / actor_id, self._view_kind(row),
                                               ORIGIN_CHOSEN, actor=self._sidecar_actor(actor), fill_actor=True)  # fmt: skip
-            except ValueError as exc:
+            except geo.BoxRejected as exc:
                 raise CastRejected(str(exc)) from None
             return self.actor_view(actor_id)
 
@@ -417,7 +419,7 @@ class CastLibrary:
         reference image as the actor's photo with the recorded face box, and the LoRA bound."""
         entry = next((e for e in self.orphan_loras() if e["lora_id"] == lora_id), None)
         if entry is None:
-            raise KeyError(lora_id)
+            raise NotFound("no such LoRA without an actor")
         if entry["owner"] is not None:
             raise CastRejected(f"this LoRA belongs to {entry['owner']['name']}: bind it in their LoRA list")
         name = entry["restore_name"]
@@ -674,7 +676,9 @@ class CastLibrary:
             if text is not None:
                 self.rows.update_photo(photo_id, {"caption": text, "caption_origin": "drafted", "caption_error": None})
             else:
-                self.rows.update_photo(photo_id, {"caption_error": f"no caption drafted ({error})"[:300]})
+                _log.warning("caption draft failed: %s", error)
+                said = page_errors.words(error)
+                self.rows.update_photo(photo_id, {"caption_error": f"no caption drafted{f' ({said})' if said else ''}"[:300]})
                 self._batch["failed"] += 1
 
     def draft_waiting(self) -> int:
@@ -852,4 +856,4 @@ class CastLibrary:
 
     def _check_open(self) -> None:
         if self._closed:
-            raise RuntimeError("the cast is closed")
+            raise RuntimeClosed("the cast is closed")

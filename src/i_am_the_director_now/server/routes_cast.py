@@ -13,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.media import cache_policy
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.domain.types import NotFound, RuntimeClosed
+from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.server.bodies import (
     ActorBody,
     ActorEdit,
@@ -59,13 +60,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
         cast_library()
         try:
             change()
-        except KeyError:
+        except NotFound:
             return _json({"detail": "no such actor or photo in the cast"}, 404)
-        except AnchorError as exc:
+        except PictureRejected as exc:
             return _json({"detail": f"unusable image: {exc}"}, 422)
         except CastRejected as exc:
             return _json({"detail": str(exc)}, 409)
-        except RuntimeError:
+        except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         follow = runtime().cast_loras_changed  # W12: an actor's strength follows their LoRA
         follow(force=True) if reselect is not None and reselect() else follow()
@@ -117,7 +118,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         runner = training_runner()
         try:
             runner.start(actor_id, download=body is not None and body.download)
-        except KeyError:
+        except NotFound:
             return _json({"detail": "no such actor in the cast"}, 404)
         except ModelsNeeded as exc:
             return _json({"detail": str(exc), "models_needed": exc.offer, **cast_body()}, 409)

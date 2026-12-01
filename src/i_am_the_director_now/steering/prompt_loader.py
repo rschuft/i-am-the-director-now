@@ -67,6 +67,8 @@ class StalePromptRevision(LookupError):
 class PromptRejected(ValueError):
     """A proposed edit is not a usable prompt (nothing was changed)."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class PromptRevision:

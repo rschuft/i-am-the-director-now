@@ -21,6 +21,7 @@ def storage_context(rt: Any, exports: Any) -> Any:
     from i_am_the_director_now.cast.deletes import delete_actor
     from i_am_the_director_now.application import storage
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
+    from i_am_the_director_now.domain.types import NotFound
     from i_am_the_director_now.persistence.cast import CastRows
     from i_am_the_director_now.persistence.training import TrainingRows
 
@@ -50,7 +51,7 @@ def storage_context(rt: Any, exports: Any) -> Any:
     history = None
     try:
         view = rt.delete_preview("all")
-    except (KeyError, SubmissionRejected):
+    except (NotFound, SubmissionRejected):
         view = None  # no scene
     if view is not None:
         files, size = exports.epoch_files(None)

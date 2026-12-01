@@ -46,26 +46,35 @@ class EventSource(Protocol):
     def snapshot(self) -> Any: ...
 
 
+class InvalidResumePoint(ValueError):
+    """A resume point that is none; the message is user-facing."""
+
+    for_page = True
+
+    def __init__(self) -> None:
+        super().__init__("invalid event id; reload the page")
+
+
 class StaleResumePoint(Exception):
     """A ``Last-Event-ID`` of another launch: resume from the present after a resync."""
 
 
 def _seq(value: str) -> int:
     if not value.isdigit() or len(value) > 18:
-        raise ValueError(f"invalid event id {value!r}")
+        raise InvalidResumePoint
     return int(value)
 
 
 def parse_resume_point(stream: str, last_event_id: str | None, after: str | None) -> int | None:
     """``Last-Event-ID`` (``<stream>.<seq>``) wins over ``?after=<seq>``; ``None`` = from now.
 
-    Raises ``ValueError`` for a malformed value and :class:`StaleResumePoint` for an id of
+    Raises :class:`InvalidResumePoint` for a malformed value and :class:`StaleResumePoint` for an id of
     another launch.
     """
     if last_event_id:
         launch, dot, seq = last_event_id.partition(".")
         if not dot:
-            raise ValueError(f"invalid event id {last_event_id!r}")
+            raise InvalidResumePoint
         number = _seq(seq)
         if launch != stream:
             raise StaleResumePoint(last_event_id)

@@ -48,6 +48,12 @@ def from_iso_utc(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
+class LeaseRefused(ValueError):
+    """A player cannot hold more media; the message is user-facing."""
+
+    for_page = True
+
+
 @dataclass(frozen=True)
 class Lease:
     holder: str
@@ -83,11 +89,11 @@ class LeaseBook:
             held = self._leases.get(holder)
             if held is None:
                 if len(self._leases) >= MAX_HOLDERS:
-                    raise ValueError(f"more than {MAX_HOLDERS} playback holders")
+                    raise LeaseRefused(f"more than {MAX_HOLDERS} playback holders")
                 held = {}
             ids = [m for m in dict.fromkeys(media_ids) if m in held or refuse is None or not refuse(m)]
             if len(set(held) | set(ids)) > MAX_MEDIA_PER_HOLDER:
-                raise ValueError(f"a holder may lease at most {MAX_MEDIA_PER_HOLDER} media files")
+                raise LeaseRefused(f"a holder may lease at most {MAX_MEDIA_PER_HOLDER} media files")
             for media_id in ids:
                 held[media_id] = now + ttl_s
             if held:

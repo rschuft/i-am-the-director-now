@@ -190,7 +190,7 @@ def test_what_changed_while_the_card_was_read_is_seen(tmp_path, monkeypatch, wha
             rig.runner.close()
         card.go.set()
         thread.join(TIMEOUT)
-        words = {"the GPU": "a segment is being made; start this when it is published", "the actor": repr(aid),
+        words = {"the GPU": "a segment is being made; start this when it is published", "the actor": "no such actor in the cast",
                  "the app": "the app is stopping"}[what]  # fmt: skip
         assert isinstance(out[0], KeyError if what == "the actor" else jobs.TrainingRejected) and str(out[0]) == words
         _nothing_began(rig)

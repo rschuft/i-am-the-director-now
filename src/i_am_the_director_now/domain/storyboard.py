@@ -35,7 +35,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from i_am_the_director_now.domain.types import Phase
+from i_am_the_director_now.domain.types import NotFound, Phase
 
 NEW = "new"  # the next new scene's storyboard
 SCOPES = ("new", "scene")  # what the API names: the next new scene's, or the current scene's
@@ -59,6 +59,8 @@ _BEAT_RE = re.compile(r"^b_[0-9a-f]{10}$")
 
 class StoryboardRejected(ValueError):
     """A storyboard change that cannot be made (the page shows why; nothing changed)."""
+
+    for_page = True
 
 
 def scene_scope(epoch: int) -> str:
@@ -108,7 +110,7 @@ def index_of(board: Mapping[str, Any], beat_id: str) -> int:
     for i, b in enumerate(board["beats"]):
         if b["id"] == beat_id:
             return i
-    raise KeyError("no such beat")
+    raise NotFound("no such beat")
 
 
 # -- states ---------------------------------------------------------------------------------------------------

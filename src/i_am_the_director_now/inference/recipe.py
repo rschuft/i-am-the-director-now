@@ -104,11 +104,17 @@ def check_segment_frames(frames: int) -> int:
     return frames
 
 
+class ChoiceRejected(ValueError):
+    """A size or length the user cannot choose; the message is user-facing."""
+
+    for_page = True
+
+
 def check_longest_s(seconds: int) -> int:
-    """``seconds`` if it is a longest-segment setting (:data:`LONGEST_CHOICES_S`), else ``ValueError``."""
+    """``seconds`` if it is a longest-segment setting (:data:`LONGEST_CHOICES_S`), else :class:`ChoiceRejected`."""
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds not in LONGEST_CHOICES_S:
-        raise ValueError(f"the longest segment is a whole number of seconds from {LONGEST_CHOICES_S[0]} to "
-                         f"{LONGEST_CHOICES_S[-1]}, got {seconds!r}")
+        raise ChoiceRejected(f"the longest segment is a whole number of seconds from {LONGEST_CHOICES_S[0]} to "
+                             f"{LONGEST_CHOICES_S[-1]}, got {seconds!r}")
     return seconds
 
 
@@ -305,10 +311,10 @@ ACTION_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, SEGMENT_FRAMES)
 
 
 def check_size(width: int, height: int) -> tuple[int, int]:
-    """``(width, height)`` if it is one of :data:`SIZES`, else ``ValueError``."""
+    """``(width, height)`` if it is one of :data:`SIZES`, else :class:`ChoiceRejected`."""
     if isinstance(width, bool) or isinstance(height, bool) or (width, height) not in SIZES:
         choices = ", ".join(f"{w}x{h}" for w, h in SIZES)
-        raise ValueError(f"unsupported render size {width}x{height}; the sizes are {choices}")
+        raise ChoiceRejected(f"unsupported render size {width}x{height}; the sizes are {choices}")
     return width, height
 
 

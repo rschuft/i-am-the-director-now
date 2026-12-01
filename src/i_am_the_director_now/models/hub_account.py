@@ -40,6 +40,8 @@ def license_url(repo: str) -> str:
 class SignInRejected(ValueError):
     """The token could not be used (the message is fixed words: never the token, never the library's text)."""
 
+    for_page = True
+
 
 class HubLike(Protocol):
     def whoami(self, token: str | None = None) -> dict[str, Any]: ...  # raises when not signed in / invalid

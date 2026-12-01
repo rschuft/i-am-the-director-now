@@ -14,13 +14,14 @@ from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime_support import writes_uploads
 from i_am_the_director_now.domain.types import (
+    NotFound,
     ReferenceCrop,
     ReferenceImage,
     ReferencePerson,
     ReferencesChanged,
     SessionRecord,
 )
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.anchors import AnchorError, PictureRejected
 
 NO_DETECTOR = "no face detector is installed"
 
@@ -277,7 +278,7 @@ class ReferencesMixin:
         self._check_open()
         current = {r.ref_id: r for r in self.references()}
         if ref_id not in current:
-            raise KeyError(ref_id)
+            raise NotFound("no such reference in the current scene")
         new = self._normalized_reference(source, current[ref_id].label, current[ref_id].role)
         try:
             new = self._with_found(new)  # the new picture's faces (a pick was the old picture's)
@@ -295,7 +296,7 @@ class ReferencesMixin:
         self._check_open()
         current = {r.ref_id: r for r in self.references()}
         if ref_id not in current:
-            raise KeyError(ref_id)
+            raise NotFound("no such reference in the current scene")
         picture = current[ref_id]
         if (face is None) == (box is None):
             raise SubmissionRejected("click a face, or draw a box around the person")
@@ -314,7 +315,7 @@ class ReferencesMixin:
             person = self._picked(picture, found, face=face, drawn=drawn, origin=refs.ORIGIN_USER)
         except refs.ReferenceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
-        except AnchorError as exc:
+        except PictureRejected as exc:
             raise SubmissionRejected(f"this picture cannot be cut: {exc}") from None
 
         def compute(now: tuple[ReferenceImage, ...]) -> tuple[ReferenceImage, ...]:

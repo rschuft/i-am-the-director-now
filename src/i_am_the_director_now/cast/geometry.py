@@ -269,6 +269,8 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
 class BoxRejected(ValueError):
     """A box cannot be chosen (the message is user-facing)."""
 
+    for_page = True
+
 
 def size_text(orientation: str) -> str:
     w, h = BUCKETS[orientation]

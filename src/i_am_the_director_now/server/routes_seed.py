@@ -12,7 +12,8 @@ from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime import ReferenceUpload
-from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE, AnchorError
+from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE, PictureRejected
 from i_am_the_director_now.server.bodies import FitModeBody, StartDiscardBody
 from i_am_the_director_now.server.forms import (
     REFERENCE_BODY_LIMIT,
@@ -150,11 +151,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
             if start_image is not None:
                 rt.start_images.discard(start_image)  # the scene's upload holds it now
-        except AnchorError as exc:
+        except PictureRejected as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:
             return 422, {"detail": str(exc)}
-        except KeyError:
+        except NotFound:
             return 422, {"detail": "no such actor in the cast"}
         finally:
             incoming.unlink(missing_ok=True)
@@ -212,7 +213,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             # W16b: centred because no face detector is installed: the face-detection question (once per launch).
             offer = rt.detection_offer() if proposal.get("note") == NO_DETECTOR_NOTE else None
             return 200, {**proposal, **({"models_needed": offer} if offer is not None else {})}
-        except AnchorError as exc:
+        except PictureRejected as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:
             return 422, {"detail": str(exc)}
@@ -296,7 +297,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     return status, {**runner.view(), **body}
             else:
                 make()
-        except KeyError:
+        except NotFound:
             return 422, {"detail": "no such actor in the cast"}
         except StartRejected as exc:
             return 409, {"detail": str(exc), **runner.view()}

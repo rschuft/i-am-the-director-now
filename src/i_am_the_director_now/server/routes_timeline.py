@@ -12,7 +12,7 @@ from starlette.background import BackgroundTask
 import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.types import SessionRecord
+from i_am_the_director_now.domain.types import NotFound, RuntimeClosed, SessionRecord
 from i_am_the_director_now.media.export import ExportBusy, ExportError, ExportJobs
 from i_am_the_director_now.server.bodies import DeleteBody
 from i_am_the_director_now.server.routes_common import NO_STORE, RouteContext, _json
@@ -127,12 +127,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def _deletion(change: Callable[[], dict[str, Any]], status: int = 200) -> JSONResponse:
         try:
             return _json(change(), status)
-        except KeyError as exc:
-            detail = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "no such scene, segment or entry"
-            return _json({"detail": detail}, 404)
+        except NotFound as exc:
+            return _json({"detail": str(exc)}, 404)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
-        except RuntimeError:
+        except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
 
     def _export_epochs(view: Mapping[str, Any]) -> set[int] | None:

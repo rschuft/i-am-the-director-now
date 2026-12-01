@@ -8,8 +8,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from i_am_the_director_now.domain.types import RuntimeClosed
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.media.ffmpeg import FFmpegError
+from i_am_the_director_now.media.leases import LeaseRefused
 from i_am_the_director_now.media.stream import STREAM_FILE, fragmented_mp4
 from i_am_the_director_now.server.bodies import PlaybackBody
 from i_am_the_director_now.server.media_library import ACTION_FILE
@@ -33,11 +35,11 @@ def register_playback(app: FastAPI, context: RouteContext) -> None:
                     return _json({"detail": "unknown media", "unknown": unknown}, 404)
                 try:
                     held = rt.playback_heartbeat(body.holder, body.media, body.ttl_s)
-                except ValueError as exc:
+                except LeaseRefused as exc:
                     return _json({"detail": str(exc)}, 429)
             else:
                 held = rt.playback_release(body.holder, body.media or None)
-        except RuntimeError:  # closed between the check and the call
+        except RuntimeClosed:  # closed between the check and the call
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"holder": body.holder, "leases": [lease.media_id for lease in held]})
 

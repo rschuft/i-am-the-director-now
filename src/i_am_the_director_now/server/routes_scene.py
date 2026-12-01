@@ -9,12 +9,18 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import i_am_the_director_now.domain.takes as takes
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.types import SceneSnapshot, StateEvent
+from i_am_the_director_now.domain.types import NotFound, SceneSnapshot, StateEvent
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import AnswerBody, RedoBody, SceneBody, TakeBody
-from i_am_the_director_now.server.events import StaleResumePoint, event_stream, parse_resume_point
+from i_am_the_director_now.server.events import (
+    InvalidResumePoint,
+    StaleResumePoint,
+    event_stream,
+    parse_resume_point,
+)
 from i_am_the_director_now.server.idempotency import _fingerprint, _idempotency_key
 from i_am_the_director_now.server.media_library import MediaLibrary
 from i_am_the_director_now.server.routes_common import (
@@ -165,7 +171,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             status, result = gated(lambda: rt.models_gate(gates, body.download, submit) if gates else submit(),
                                    lambda r: (200, {"revision": r}))  # fmt: skip
-        except KeyError:
+        except NotFound:
             return 404, {"detail": "that segment is not part of the current scene"}
         if status != 200:
             return status, {**result, "slot": body.slot, "instruction": body.instruction}
@@ -197,7 +203,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         try:
             rt.select_take(slot, body.revision)
-        except KeyError:
+        except NotFound:
             raise HTTPException(404, "no such take of a segment of the current scene") from None
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
@@ -276,7 +282,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "scene_size": {"width": snap.profile.width, "height": snap.profile.height},  # this scene's
                 "director": {"id": snap.director_id, "prompt_sha256": snap.director_prompt_sha256},
                 "gpu_bundle_id": snap.gpu_bundle_id,
-                "last_error": snap.last_error,
+                "last_error": last_error_text(snap.last_error),  # a direction's own error: its Details
                 "last_error_text": last_error_text(snap.last_error),
                 "recovery": rt.recovery.to_json(),
                 # Read-only (S11): this launch's model selection; there is no API to choose models.
@@ -291,6 +297,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return {"media": lib.bundle_view(bundle_id), "segment": lib.segment_view(bundle_id, event.revision)}
         if event.kind == "revision.phase" and event.data.get("error"):
             return failure_view(str(event.data["error"]))
+        if event.kind == "direction.split":
+            return {"data": {**event.data, "failure": page_errors.words(event.data.get("failure"))}}
         if event.kind == "scene.epoch":
             preview = holder["runtime"].snapshot().preview
             if preview is not None and preview.sha256 == event.data.get("upload_sha256"):
@@ -305,7 +313,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             resume = parse_resume_point(stream, request.headers.get("last-event-id"), after)
         except StaleResumePoint:
             resume, stale = None, True
-        except ValueError as exc:
+        except InvalidResumePoint as exc:
             raise HTTPException(400, str(exc)) from None
         body = event_stream(rt, stream, resume, stale=stale, heartbeat_s=heartbeat_s, enrich=enrich,
                             stopping=holder.get("stopping"))  # fmt: skip

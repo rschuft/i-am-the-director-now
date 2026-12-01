@@ -14,7 +14,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.models.downloads import DownloadBusy, ModelsNeeded
+from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.models.downloads import DownloadBusy, DownloadRefused, ModelsNeeded, NothingToRetry
 from i_am_the_director_now.server.bodies import AnswerBody, OptionalModelBody
 from i_am_the_director_now.server.routes_common import RouteContext, _json, gated
 
@@ -53,9 +54,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
             view = downloads.retry()
         except ModelsNeeded as exc:  # W16c: sign in or accept a license first (nothing staged)
             return _json({"detail": str(exc), "models_needed": exc.offer, "download": downloads.view()}, 409)
-        except LookupError:
+        except NothingToRetry:
             return _json({"detail": "no download failed", "download": downloads.view()}, 409)
-        except (DownloadBusy, ValueError) as exc:
+        except (DownloadBusy, DownloadRefused) as exc:
             return _json({"detail": str(exc), "download": downloads.view()}, 409)
         return _json({"download": view}, 202)
 
@@ -116,7 +117,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             status, result = gated(lambda: answer(body.model, body.download),
                                    lambda _view: (200, {"models": rt.models_in_use()}),
                                    extra=lambda: {"download": rt.download_view()})  # fmt: skip
-        except LookupError as exc:
+        except NotFound as exc:
             return _json({"detail": str(exc)}, 404)
         return _json(result, status)
 

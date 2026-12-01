@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.types import NotFound
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import QueueClearBody, QueueRemoveBody, RetryBody
 from i_am_the_director_now.server.routes_common import RouteContext, _json, gated
@@ -49,7 +50,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             status, result = gated(lambda: rt.models_gate(gates, body.download, lambda: rt.retry(body.revision))
                                    if gates else rt.retry(body.revision), lambda r: (200, {"revision": r}))  # fmt: skip
-        except KeyError:
+        except NotFound:
             raise HTTPException(404, "no such direction") from None
         if status != 200:
             return _json({**result, "retry_of": body.revision}, status)
