@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from i_am_the_director_now.cast.library import CastLibrary
+from i_am_the_director_now.domain.types import QueueHold
 from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.application.runtime_bundles import BundleOptions, GpuSelection
 from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
@@ -854,12 +855,21 @@ def test_the_page_reads_and_answers_the_held_queues_question_through_the_api(mak
         assert c.get("/api/state").json()["length_question"] is None
         assert c.post("/api/downloads/length", json={"download": True}).status_code == 409  # nothing is held
         rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
-        rig.runtime._length_held = True  # as a launch that restored an unanswered queue leaves it
+        assert c.get("/api/state").json()["queue_wait"] is None
+        with rig.runtime._lock:  # as a launch that restored an unanswered queue leaves it
+            rig.runtime._coordinator._queue_hold = QueueHold.ALL
         app_path(rig.settings, "duration-head").unlink()
-        assert c.get("/api/state").json()["length_question"]["operation"] == dl.LENGTH
+        waiting = rig.runtime.submit_instruction("she waves", direct=True)
+        state = c.get("/api/state").json()
+        assert state["length_question"]["operation"] == dl.LENGTH and state["rendering"]["active"] is None
+        assert state["queue_wait"] == {"text": "The direction waits for your answer about a model that is not "
+                                               "downloaded.", "action": "Answer",
+                                       "question": state["length_question"]}  # fmt: skip
         r = c.post("/api/downloads/length", json={"download": False})
         assert r.status_code == 200 and r.json() == {"download": None, "declined": True}
-        assert c.get("/api/state").json()["length_question"] is None
+        rig.wait_published(waiting)
+        state = c.get("/api/state").json()
+        assert state["length_question"] is None and state["queue_wait"] is None
 
 
 # --- W16c: the Hugging Face sign-in and licenses in the app; a launch without the video model -----------------------

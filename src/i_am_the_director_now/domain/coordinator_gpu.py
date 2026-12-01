@@ -86,7 +86,7 @@ class GpuLaneMixin:
             return False  # nothing else runs until the opening is committed
         if self._status is not EpochStatus.READY:
             return False
-        rec = self._rev(self._pending)
+        rec = self._startable()
         if rec is None or rec.phase is not Phase.DIRECTED:
             return False
         if rec.redo_spec is not None:

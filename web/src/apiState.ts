@@ -280,6 +280,14 @@ export interface ActiveJob {
   progress?: RenderProgressView | null;
 }
 
+/** W66: why a restored queue does not go on; ``action``: the button's words (null: it goes on by itself), and the
+ * question it asks (null: none, the button only says yes). */
+export interface QueueWait {
+  text: string;
+  action: string | null;
+  question: ModelsOfferLike | null;
+}
+
 export interface StateSnapshot {
   stream: string;
   seq: number;
@@ -296,6 +304,7 @@ export interface StateSnapshot {
   storage_fault?: string | null; // a database write failed: nothing new can start until the app restarts
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;
+  queue_wait?: QueueWait | null; // why a restored queue does not go on, and what to do
   scene_model?: SceneModelView | null; // this scene's GPU bundle (what it is made of)
   gpu?: GpuView | null; // what the GPU lane does ahead (loading the image model early, restarting after a crash)
   segments: SegmentView[]; // every playable segment of the scene, oldest first

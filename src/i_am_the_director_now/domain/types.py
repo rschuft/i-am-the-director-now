@@ -33,6 +33,14 @@ class SeedMode(StrEnum):
     SEEDED_OPENING = "seeded_opening"  # image + seed prompt: A0 = the opening render's last frame
 
 
+class QueueHold(StrEnum):
+    """What of a restored queue waits for the user's answer (W66): every direction in the line, or those that need the
+    director."""
+
+    ALL = "all"
+    DIRECTED = "directed"
+
+
 class RevisionKind(StrEnum):
     LITERAL_ANCHOR = "literal_anchor"  # the upload commits as A0 (published as an anchor-only bundle)
     SEEDED_OPENING = "seeded_opening"  # director -> opening render from the upload -> A0 = its last frame
@@ -523,9 +531,12 @@ class DirectionRetried:
 
 @dataclass(frozen=True)
 class QueueResumed:
-    """The runtime's lanes are up: a queue restored at startup starts moving (nothing else changes)."""
+    """A queue restored at startup goes on (nothing else changes): the runtime's lanes are up, and the user answered
+    what its models asked (W66). ``directed`` False: only the directions typed as-is do; the first that needs the
+    director waits, with everything behind it."""
 
     at: float | None = None
+    directed: bool = True
 
 
 @dataclass(frozen=True)
@@ -969,6 +980,10 @@ class SceneSnapshot:
     # and the last time this launch cleared the queue: {"count", "reason", "revisions", "seq"} or None.
     held_revision: int | None = None
     queue_cleared: dict[str, Any] | None = None
+    # W66: what of the restored line waits for the user's answer (None: nothing), and the cut-off directions made again
+    # first when it goes on (not in the line until then).
+    queue_hold: QueueHold | None = None
+    reruns: tuple[SessionRecord, ...] = ()
 
     def record(self, revision: int) -> SessionRecord | None:
         return next((r for r in self.records if r.revision == revision), None)

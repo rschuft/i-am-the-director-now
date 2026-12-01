@@ -261,6 +261,8 @@ export function statusFor(model: Model): Status {
     const what = held.interrupted ? "was interrupted" : "failed";
     return status("Queue waiting", "error", `Direction #${held.revision} ${what}: retry it or remove it to go on.`);
   }
+  // W66: a restored queue waits for the user (the queue says what for); a redo may still be made meanwhile.
+  if (s.queue_wait && r.active === null && !r.director_busy) return status("Queue waiting", "neutral");
   if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
     return status("Rendering next segment", "busy"); // W6: the progress beside it says how many wait
   }

@@ -37,6 +37,7 @@ import {
   type KeyframeView,
   type QueueClearReason,
   type QueueView,
+  type QueueWait,
   type SceneDetail,
   type StateSnapshot,
   type StorageReport,
@@ -165,10 +166,10 @@ export function App() {
     const epoch = model.snapshot?.epoch ?? null;
     if (!lengthQuestion || epoch === null || askedLength.current === epoch) return;
     askedLength.current = epoch;
-    void askModels({ models_needed: lengthQuestion }, async (download) => {
+    askModels({ models_needed: lengthQuestion }, async (download) => {
       await answerLengthQuestion(download);
       dispatch({ type: "resync" });
-    });
+    }).catch((err: unknown) => setQueueError(message(err))); // refused (a job holds the GPU): the queue asks again
   }, [lengthQuestion, model.snapshot?.epoch, askModels, dispatch]);
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
@@ -283,6 +284,7 @@ export function App() {
   // says how many were cleared. Only Stop - playing from a segment, Replay and watching another scene are
   // playback and never touch generation, so they leave the queue alone.
   const [queueError, setQueueError] = useState<string | null>(null);
+  const [sent, setSent] = useState(0); // what this page sent to the queue (the queue shows why it waits, when it does)
   const clearWaiting = useCallback(
     async (reason: QueueClearReason) => {
       if (!queueHasWork(snapshot?.queue)) return;
@@ -449,9 +451,10 @@ export function App() {
             onDirector={chooseDirector}
             draft={draft}
             onDraft={setDraft}
-            onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
-              dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
-            }
+            onSubmitted={(revision, epoch, recordStatus, instruction, direct) => {
+              dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct });
+              setSent((n) => n + 1);
+            }}
             boardOpen={boardOpen && hasScene && !viewing}
             onToggleBoard={() => setBoardOpen((open) => !open)}
           />
@@ -464,7 +467,10 @@ export function App() {
             directorOn={directorOn}
             segments={snapshot?.segments ?? []}
             onClose={() => setBoardOpen(false)}
-            onSent={() => dispatch({ type: "resync" })}
+            onSent={() => {
+              dispatch({ type: "resync" });
+              setSent((n) => n + 1);
+            }}
             progress={progress}
             snapshot={snapshot}
             stopped={stops}
@@ -484,6 +490,8 @@ export function App() {
         {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
+          wait={snapshot?.queue_wait ?? null}
+          sent={sent}
           scene={sceneMark(snapshot?.epoch, snapshot?.current?.revision)}
           error={queueError}
           onStop={() => {
@@ -707,12 +715,16 @@ function PartsStrip({ view }: { view: PartsView | null }) {
  * moves on). */
 function QueueStrip({
   view,
+  wait,
+  sent,
   scene,
   error,
   onStop,
   onChanged,
 }: {
   view: QueueView | null;
+  wait: QueueWait | null; // W66: what a restored queue waits for
+  sent: number; // grows with each thing this page sends to the queue
   scene: string; // sceneMark: the scene and its newest segment
   error: string | null;
   onStop: () => void;
@@ -756,16 +768,38 @@ function QueueStrip({
       onChanged();
     }
   };
+  // W66: what was just sent waits with the queue: why, and what to do, comes into view (it may be below the fold).
+  const waitLine = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (sent > 0) waitLine.current?.scrollIntoView({ block: "nearest" });
+  }, [sent]);
+  // W66: answer what a restored queue waits for (the same question as at the launch; none when it only needs a yes).
+  const ask = useModelsAsk();
+  const answer = async (waiting: QueueWait) => {
+    setBusy(0);
+    setFailure(null);
+    try {
+      if (waiting.question) await ask({ models_needed: waiting.question }, answerLengthQuestion);
+      else await answerLengthQuestion(true);
+    } catch (err) {
+      setFailure(message(err));
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
   const notice = cleared && clearedCurrent(cleared, view, shown, scene) ? clearedText(cleared) : null;
-  if (!queueHasWork(view) && !notice && !error && !failure) return null;
+  if (!queueHasWork(view) && !wait && !notice && !error && !failure) return null;
   return (
     <section className="queue" data-testid="queue" aria-label="Waiting directions">
-      {view && queueHasWork(view) && (
+      {view && (queueHasWork(view) || wait) && (
         <div className="queue-head">
           <span className="queue-title">Queue</span>
-          <span className="queue-count muted" data-testid="queue-count">
-            {countText(view)}
-          </span>
+          {queueHasWork(view) && (
+            <span className="queue-count muted" data-testid="queue-count">
+              {countText(view)}
+            </span>
+          )}
           <button
             type="button"
             className="secondary small"
@@ -776,6 +810,22 @@ function QueueStrip({
             Stop
           </button>
         </div>
+      )}
+      {wait && (
+        <p ref={waitLine} className="queue-wait" role="status" data-testid="queue-wait">
+          <span>{wait.text}</span>
+          {wait.action && (
+            <button
+              type="button"
+              className="secondary small"
+              data-testid="queue-wait-action"
+              disabled={busy !== null}
+              onClick={() => void answer(wait)}
+            >
+              {wait.action}
+            </button>
+          )}
+        </p>
       )}
       {view?.held && (
         <p className="queue-held field-error" data-testid="queue-held" data-revision={view.held.revision}>
@@ -916,6 +966,7 @@ function DirectionBar({
   // go (it was made at the earlier scene's size, from its frames).
   const [keyframe, setKeyframe] = useState<KeyframeView | null>(null);
   const epoch = model.snapshot?.epoch ?? 0;
+  const queueWaits = Boolean(model.snapshot?.queue_wait); // W66: what is sent now waits with the queue
   const keyframeEpoch = useRef(epoch);
   useEffect(() => {
     if (keyframeEpoch.current === epoch) return;
@@ -957,10 +1008,10 @@ function DirectionBar({
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
         // Its place in the queue (first in, first out).
-        text: submittedNote(accepted.queue_place, initializing, (accepted.queue?.held ?? null) !== null),
+        text: submittedNote(accepted.queue_place, initializing, (accepted.queue?.held ?? null) !== null, queueWaits),
         error: false,
         revision: accepted.revision,
-        queued: queuedNote(accepted.queue_place, (accepted.queue?.held ?? null) !== null),
+        queued: queuedNote(accepted.queue_place, (accepted.queue?.held ?? null) !== null, queueWaits),
       });
     } catch (err) {
       setNote({ text: message(err), error: true, revision: null }); // the words stay in the box (a full queue too)

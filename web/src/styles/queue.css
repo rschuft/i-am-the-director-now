@@ -137,6 +137,19 @@
   flex: none;
 }
 
+.queue-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0 0;
+  scroll-margin-block: 12px; /* what was just sent brings it into view */
+}
+
+.queue-wait > span {
+  flex: 1 1 260px;
+}
+
 .queue-held {
   display: flex;
   align-items: baseline;

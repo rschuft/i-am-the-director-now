@@ -33,6 +33,7 @@ from i_am_the_director_now.domain.types import (
     QueuedDirection,
     QueuedDirectionEdited,
     QueuedDirectionRemoved,
+    QueueHold,
     QueueResumed,
     QueueState,
     ReferenceImage,
@@ -40,6 +41,7 @@ from i_am_the_director_now.domain.types import (
     RevisionKind,
     SeedMode,
     SeedSubmitted,
+    SessionRecord,
     StopRender,
     UploadRef,
 )
@@ -205,10 +207,14 @@ class DirectionsMixin:
                                "revisions": list(revisions), "seq": self._seq + 1}  # fmt: skip
         self._emit("queue.changed", None, change="cleared", reason=reason, count=count, revisions=list(revisions))
 
-    def _clear_line(self, reason: str) -> int:
-        """Every waiting revision leaves the queue (superseded, with why) and a failed direction no longer holds it;
-        returns how many directions (and redos) were waiting."""
+    def _clear_line(self, reason: str) -> None:
+        """Every waiting revision leaves the queue (superseded, with why), a failed direction no longer holds it, and
+        a cut-off direction is not made again (W66: its record says why, also for the next start)."""
         line = self._line()
+        reruns, self._restored_reruns = self._restored_reruns, []
+        for waiting in reruns:
+            source = self._rerun_source(waiting.record)
+            source.queue = {**(source.queue or {}), "cleared": reason}
         label = CLEAR_REASONS.get(reason, reason)
         for revision in line:
             rec = self._revisions[revision]
@@ -216,10 +222,25 @@ class DirectionsMixin:
             self._set_phase(rec, Phase.SUPERSEDED, reason=f"cleared from the queue ({label})")
         self._stop_director_for(set(line))
         held, self._held = self._held, None
-        self._pending, self._queue = None, []
-        if line or held is not None:
-            self._queue_cleared_now(reason, line)
-        return self._queue_cleared["count"] if line and self._queue_cleared else 0
+        self._pending, self._queue, self._queue_hold = None, [], None
+        if line or reruns or held is not None:
+            self._queue_cleared_now(reason, [*(w.record.revision for w in reruns), *line])
+
+    def _rerun_source(self, record: SessionRecord) -> _Revision:
+        """The cut-off direction ``record`` a re-run is made from, changed in this step."""
+        source = self._revisions.get(record.revision)
+        if source is None:
+            source = self._revisions[record.revision] = _Revision.restored(record)
+        self._changed[record.revision] = None
+        return source
+
+    def _waits(self, what: str, then: str) -> str:
+        """Why ``then``, which needs an empty line, cannot be done: ``what``, or (W66) the line waits for the user and
+        does not end by itself (the page says there what for)."""
+        if self._queue_hold is None or self._active is not None:
+            return what
+        return ("the directions in the queue wait for you (the queue says what for): let them go on there, or press "
+                f"Stop to clear them, then {then}")  # fmt: skip
 
     def _queue_state(self) -> QueueState:
         epoch = self._epoch if self._status is not EpochStatus.NONE else 0
@@ -331,22 +352,20 @@ class DirectionsMixin:
         self._clear_line(ev.reason)
 
     def _on_queue_resumed(self, ev: QueueResumed) -> None:
-        """The lanes are up: a restored queue starts moving (the step's scheduling). A direction whose
-        render the stop interrupted runs again first, as a fresh render (a new revision; recovery kept the interrupted
-        one failed, never resumed)."""
+        """A restored queue starts moving (the step's scheduling), or (W66) only its directions typed as-is. A
+        direction whose render the stop interrupted runs again first, as a fresh render (a new revision; recovery kept
+        the interrupted one failed, never resumed)."""
+        self._queue_hold = None if ev.directed else QueueHold.DIRECTED
         reruns, self._restored_reruns = self._restored_reruns, []
         for waiting in reversed(reruns):  # each goes first in line: the earliest ends up first
             record = waiting.record
             if self._status is not EpochStatus.READY or record.epoch != self._epoch:
                 continue
-            source = self._revisions.get(record.revision)
-            if source is None:
-                source = self._revisions[record.revision] = _Revision.restored(record)
+            source = self._rerun_source(record)
             again = self._again(record.instruction, record.direction_mode is DirectionMode.DIRECT, record.keyframe,
                                 record.part, waiting.entry.references, {"rerun_of": record.revision, "auto": "restart"},
                                 ev.at)  # fmt: skip
             source.queue = {**(source.queue or {}), "interrupted": "restart", "rerun_by": again.revision}
-            self._changed[record.revision] = None
             self._emit("queue.changed", again.revision, change="rerun", cause="restart", of=record.revision)
 
     # -- interrupted renders and Retry -------------------------------------------------------
@@ -415,8 +434,8 @@ class DirectionsMixin:
         if self._held is not None and self._held != src.revision:
             raise SubmissionRejected("another direction holds the queue: retry or remove that one first")
         if self._held is None and self._directions():
-            raise SubmissionRejected("directions are waiting: a failed direction can be retried once nothing waits "
-                                     "(or when it holds the queue)")  # fmt: skip
+            raise SubmissionRejected(self._waits("directions are waiting: a failed direction can be retried once "
+                                                 "nothing waits (or when it holds the queue)", "retry it"))  # fmt: skip
         if self._held == src.revision:
             self._held = None
         if source is None:
@@ -425,6 +444,8 @@ class DirectionsMixin:
                             ev.references, {"retry_of": src.revision}, ev.at)  # fmt: skip
         source.queue = {**(source.queue or {}), "retried_by": again.revision}
         self._changed[src.revision] = None
+        # W66: a cut-off direction whose re-run still waited: this Retry is it.
+        self._restored_reruns = [w for w in self._restored_reruns if w.record.revision != src.revision]
         self._emit("queue.changed", again.revision, change="retried", of=src.revision)
         return again.revision
 

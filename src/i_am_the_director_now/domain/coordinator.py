@@ -33,6 +33,11 @@ What it owns:
   the queue does not advance past it until the user removes it (a later slice adds Retry). A latest redo runs before
   the waiting directions (they continue from its take). The queue (order, held direction, each waiting direction's
   reference set) is persisted per scene, so a restart restores it.
+* **A restored queue waits** (W66) until :class:`QueueResumed`: from the restore on, nothing in the line starts, whatever
+  event schedules (``_queue_hold``, read in one place: :meth:`Coordinator._startable`). It goes on whole, or only its
+  directions typed as-is up to the first that needs the director. New directions and Retries take their place in the
+  line and wait with it; a redo is not in the line and runs. The hold ends when nothing of the line is left (removed,
+  Stop, a new scene); Stop, a new scene and a Retry of its direction take a cut-off direction's re-run back too.
 * **Interrupted renders and Retry**. A render cut off by a GPU worker crash (:class:`JobFailed`
   ``crashed``) or an app stop (recovery: ``RestoredScene.reruns``) has not failed: the revision ends failed (its job
   and media are never resumed or published) and a fresh render of the same direction - a NEW revision with the same
@@ -184,6 +189,7 @@ from i_am_the_director_now.domain.types import (
     QueueCleared,
     QueuedDirectionEdited,
     QueuedDirectionRemoved,
+    QueueHold,
     QueueResumed,
     QueueState,
     RedoSubmitted,
@@ -243,6 +249,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         self._queue_saved: QueueState | None = None  # the queue as last persisted
         self._ref_sets_step: list[tuple[int, tuple[ReferenceImage, ...]]] = []  # per step
         self._restored_reruns: list[Any] = []  # interrupted directions to re-run when the queue resumes
+        self._queue_hold: QueueHold | None = None  # what of the restored line waits for the user's answer (W66)
         self._director: _DirectorCall | None = None
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
@@ -335,6 +342,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         )  # fmt: skip
         self._queue_saved = self._queue_state()  # recovery persisted the restored queue
         self._restored_reruns = list(r.reruns) if r.status is EpochStatus.READY else []
+        self._queue_hold = QueueHold.ALL if line or self._restored_reruns else None
 
     # -- public ------------------------------------------------------------------------
 
@@ -426,6 +434,8 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
             queued_revisions=tuple(self._queue),
             held_revision=self._held,
             queue_cleared=None if self._queue_cleared is None else dict(self._queue_cleared),
+            queue_hold=self._queue_hold,
+            reruns=tuple(w.record for w in self._restored_reruns),
         )
 
     # -- bookkeeping -------------------------------------------------------------------
@@ -526,8 +536,19 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
 
     # -- scheduling --------------------------------------------------------------------
 
+    def _startable(self) -> _Revision | None:
+        """The first in line when it may start now (be split, directed or rendered): the one place that holds a
+        restored queue (W66), whatever event scheduled. A redo is the user's own work, made before the line and not
+        part of it."""
+        rec = self._rev(self._pending)
+        if rec is None or rec.redo is not None or self._queue_hold is None:
+            return rec
+        return rec if self._queue_hold is QueueHold.DIRECTED and rec.direct else None
+
     def _advance(self) -> None:
         """Start whatever the free lanes can do now (GPU first, then the director)."""
+        if self._queue_hold is not None and not self._restored_reruns and not self._directions():
+            self._queue_hold = None  # nothing of the line is left to wait
         while True:
             progressed = self._dispatch_gpu()
             progressed = self._dispatch_director() or progressed

@@ -164,6 +164,21 @@ describe("model reducer", () => {
     });
   });
 
+  it("says that a restored queue waits for the user, not that something renders (a redo meanwhile still does)", () => {
+    const waits = snapshot({
+      seq: 9,
+      epoch: 1,
+      epoch_status: "ready",
+      revisions: [revision(1, "literal_anchor", "published", null), revision(2, "continuation", "queued", "x")],
+      rendering: { active: null, pending_revision: 2, director_busy: false },
+      queue_wait: { text: "The direction waits for your answer.", action: "Answer", question: null },
+    });
+    const label = (s: StateSnapshot) => statusFor(apply(initialModel, { type: "snapshot", snapshot: s })).label;
+    expect(label(waits)).toBe("Queue waiting");
+    expect(label({ ...waits, queue_wait: null })).toBe("Rendering next segment");
+    expect(label({ ...waits, rendering: { ...waits.rendering, director_busy: true } })).toBe("Rendering next segment");
+  });
+
   it("a failure shows plain words: no exception class, job id, exit code or worker log tail", () => {
     const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });

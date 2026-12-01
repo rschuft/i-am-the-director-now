@@ -70,6 +70,7 @@ class DirectionsMixin:
         it was the failed direction holding the queue, which now goes on). Raises SubmissionRejected."""
         self._check_open()
         step = self._deliver(QueuedDirectionRemoved(int(revision), self._clock()))
+        self._release_length_hold()  # W66: what is left of a restored queue may need no answer any more
         for event in step.events:
             if event.kind == "queue.changed" and event.data.get("change") in ("removed", "released"):
                 return list(event.data.get("revisions") or [])
@@ -87,6 +88,7 @@ class DirectionsMixin:
             step = self._deliver(QueuedDirectionEdited(int(revision), text, self._clock(), bool(direct), request))
         assert step.revision is not None
         self._sent(request)
+        self._release_length_hold()  # W66: as above
         return step.revision
 
     def clear_queue(self, reason: str) -> int:
@@ -99,11 +101,12 @@ class DirectionsMixin:
                 return int(event.data.get("count") or 0)
         return 0
 
-    def resume_queue(self) -> None:
+    def resume_queue(self, *, directed: bool = True) -> None:
         """Start a queue restored at startup (the launch calls it once everything the renders need is wired), and
-        also the re-run of a direction whose render the stop cut off."""
+        also the re-run of a direction whose render the stop cut off. Not ``directed`` (W66): only its directions typed
+        as-is, up to the first that needs the director."""
         if not self._closed:
-            self._deliver(QueueResumed(self._clock()))
+            self._deliver(QueueResumed(self._clock(), directed))
 
     # -- Retry -------------------------------------------------------------------------------
 

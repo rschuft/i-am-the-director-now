@@ -531,8 +531,10 @@ def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tm
         assert ("server:head", f"bundle:{b2}") in holders and ("server:scene", f"bundle:{a0}") in holders
         assert not any(asset.startswith("staging:") for _, asset in holders)  # the previous launch's job is gone
         # The head still serves and work continues with fresh ids (never a reclaimed one).
-        r4 = _published(rt, rt.submit_instruction("light the candles"))
+        rt.resume_queue()  # as the launch does: the cut-off direction is made again
+        r4 = _published(rt, rt.snapshot().records[-1].revision)
         assert r4.revision > 99 and r4.boundary_anchor_sha256 == _sha(media / "published" / b2 / "anchor.png")
+        assert r4.queue == {"rerun_of": r3, "auto": "restart"}
     finally:
         rt.close()
     assert rt.faults == []

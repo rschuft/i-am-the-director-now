@@ -218,7 +218,7 @@ class DirectorLaneMixin:
                                       self._prompt_sha, _described(opening), opening.keyframe)  # fmt: skip
             )
             return True
-        rec = self._rev(self._pending)
+        rec = self._startable()
         if rec is not None and rec.phase is Phase.QUEUED and rec.split_wanted:
             # The split reads the words only, so it runs while a render is in progress.
             assert rec.instruction is not None

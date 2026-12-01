@@ -539,7 +539,7 @@ def test_a_render_skipped_by_the_close_is_saved_as_one_the_close_cut_off(tmp_pat
 def _unanswered(root):  # noqa: ANN001, ANN202
     rig, _ = _cut_off(root, "it rendered")
     rt = rig.start()
-    rt._length_held = True  # noqa: SLF001 - as resume_restored_queue leaves it without the length model
+    assert rt.snapshot().queue_hold is not None  # from the restore on, until it goes on
     return rig, rt
 
 
@@ -553,13 +553,13 @@ def test_the_answer_for_a_restored_direction_is_refused_while_a_job_holds_the_gp
                        lambda: rt.decline_length(epoch)):  # fmt: skip
             with pytest.raises(SubmissionRejected, match=REFUSED):
                 answer()
-        assert rt._declined_epochs() == set() and rt._length_held  # noqa: SLF001
+        assert rt._declined_epochs() == set() and rt.snapshot().queue_hold is not None  # noqa: SLF001
         assert rt.snapshot().pending_revision is None and rig.renderer.requests == []
         rt.resume_renders(hold)
-        assert rt._length_held and rig.renderer.requests == []  # noqa: SLF001 - giving the GPU back answers nothing
+        assert rt.snapshot().queue_hold is not None and rig.renderer.requests == []  # giving it back answers nothing
         gate = rig.renderer.gates["continuation"] = threading.Event()
         rt.decline_length(epoch)
-        assert rt._declined_epochs() == {epoch} and not rt._length_held  # noqa: SLF001
+        assert rt._declined_epochs() == {epoch} and rt.snapshot().queue_hold is None  # noqa: SLF001
         with pytest.raises(SubmissionRejected, match=f"^{BUSY_SEGMENT}$"):  # accepted: no job takes the GPU now
             rt.pause_renders(HELD_BY)
         gate.set()
@@ -578,7 +578,7 @@ def test_a_restored_queue_that_goes_on_by_itself_waits_for_the_gpu_and_goes_on_o
         for _ in range(3):
             assert rt.length_question() is None  # the page's poll
             rt._release_length_hold()  # noqa: SLF001 - a download's end
-        assert resumed == [] and rt._length_held and rig.renderer.requests == []  # noqa: SLF001
+        assert resumed == [] and rt.snapshot().queue_hold is not None and rig.renderer.requests == []
         rt.resume_renders(hold)
         rt.resume_renders(hold)
         rt._release_length_hold()  # noqa: SLF001
@@ -605,7 +605,8 @@ def test_a_request_that_would_let_a_restored_queue_go_on_is_refused_and_a_downlo
         ended = threading.Thread(target=later[0], daemon=True)
         ended.start()
         ended.join(TIMEOUT)
-        assert acted == ["after the download"] and rt._length_release_due and rt._length_held  # noqa: SLF001
+        assert acted == ["after the download"] and rt._length_release_due  # noqa: SLF001
+        assert rt.snapshot().queue_hold is not None
         assert rig.renderer.requests == []
         rt.resume_renders(hold)
         rt.wait_until(lambda _: len(rig.renderer.requests) == 1 and rt.training_busy_reason() is None, TIMEOUT)
@@ -620,7 +621,7 @@ def test_a_restored_queue_stays_as_it_is_stored_when_the_app_closes_first(tmp_pa
     rt._release_length_hold()  # noqa: SLF001
     rt._gpu.begin_close()  # noqa: SLF001
     rt.resume_renders(hold)
-    assert rt._length_held  # noqa: SLF001
+    assert rt.snapshot().queue_hold is not None
     rt.close()
     assert rig.renderer.requests == []
 

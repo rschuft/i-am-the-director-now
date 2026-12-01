@@ -234,6 +234,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "download": rt.download_view(),
                 # W16b: a restored queue held for the length question (the question), or None.
                 "length_question": rt.length_question(),
+                # W66: why a restored queue does not go on and what to do, or None.
+                "queue_wait": rt.queue_wait(),
                 "gpu": gpu_view(rt),  # switching early, loading the image model early, restarting after a crash
                 # Why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": rt.renders_paused,

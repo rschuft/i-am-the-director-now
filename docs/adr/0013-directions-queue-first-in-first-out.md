@@ -42,10 +42,29 @@ restored at startup. A redo of the latest segment runs before the waiting direct
   new starting picture stops the segment being made for the scene it replaces, ADR 0024; Stop, Remove and the queue's
   other actions still never interrupt it).
 
+### Amendment: a restored queue that waits for an answer (W66, 2026-12-01)
+
+A queue restored at a launch without the length model (its scene never answered), or without the director's, waited only
+because its start was not sent: any other event's scheduling started it. Amended decision, the smallest rule that holds:
+
+* **The line waits, in one place.** The coordinator's scheduling (`_startable`) starts nothing of the line until
+  `QueueResumed`. New directions and Retries take their usual place in the line and wait with it, so its order never
+  changes. Starting them alone would put them before what was typed first.
+* **A redo of the latest segment runs.** It is not in the line, it is made before it anyway, and its own models were
+  asked for. What needs an empty line is refused and names the way on.
+* **The director holds only what needs it.** Until it is answered, the question holds the whole line. After a no, the
+  directions typed as-is go on up to the first that needs the director (`QueueHold.DIRECTED`). A line of only such
+  directions is not held for it, so a missing director leaves no dead end: download it, start it again, remove or edit
+  the direction, or Stop.
+* **A re-run still comes first** when the line goes on, and is not in it until then, so it keeps no job from the GPU
+  (ADR 0023). Stop, a new scene, deleting it and a Retry of its direction end it. An app closed while it waits restores
+  it again from its record (`interrupted`, never made again) while no segment was made after it.
+* The page shows what the queue waits for with the button to go on, also after a no or a question that was refused.
+
 ### Confirmation
 
-`tests/unit/test_direction_queue.py`, `tests/unit/test_interrupted_retry.py`, `tests/contract/test_browser_queue.py`,
-`web/src/queueRules.test.ts`.
+`tests/unit/test_direction_queue.py`, `tests/unit/test_interrupted_retry.py`, `tests/unit/test_queue_hold.py`,
+`tests/contract/test_browser_queue.py`, `tests/contract/test_browser_queue_hold.py`, `web/src/queueRules.test.ts`.
 
 ## More Information
 

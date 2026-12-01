@@ -278,7 +278,7 @@ def _reruns(store: SqliteSceneStore, session: SessionRow | None, queue: QueueSta
     out = []
     for record in interrupted:
         if (record.epoch != session.epoch or record.kind is not RevisionKind.CONTINUATION or record.redo is not None
-                or record.status not in _RENDER_PHASES or (record.queue or {}).get("auto")
+                or record.status not in (*_RENDER_PHASES, Phase.FAILED) or (record.queue or {}).get("auto")
                 or record.instruction is None):  # fmt: skip
             continue
         references = store.reference_set(record.revision)
@@ -287,6 +287,19 @@ def _reruns(store: SqliteSceneStore, session: SessionRow | None, queue: QueueSta
         if references is not None:
             out.append((record, references))
     return out
+
+
+def _rerun_waits(store: SqliteSceneStore, session: SessionRow | None, queue: QueueState | None) -> list[SessionRecord]:
+    """The directions an earlier launch marked to run again that still wait (W66: that launch closed before its queue
+    went on, as it waited for the user's answer): not made again, retried or cleared since, and no segment was made
+    after them."""
+    if session is None or queue is None or session.status is not EpochStatus.READY or session.head_revision is None:
+        return []
+    head = store.load_record(session.head_revision)
+    return [r for r in store.records(epoch=session.epoch)
+            if r.status is Phase.FAILED and (note := r.queue or {}).get("interrupted") == "restart"
+            and not any(note.get(k) for k in ("rerun_by", "retried_by", "cleared"))
+            and head is not None and r.revision > head.slot_id]  # fmt: skip
 
 
 def _waiting_again(record: SessionRecord) -> SessionRecord:
@@ -411,7 +424,8 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
     unfinished = [r for r in unfinished if r.revision not in kept]
     # A direction whose render the stop cut off has not failed: it runs again first in line as a fresh
     # render (a new revision, when the queue resumes); this one is marked interrupted like every other, never resumed.
-    rerun = _reruns(store, session, queue, unfinished)
+    still = _rerun_waits(store, session, queue)  # an earlier launch's that were never made again
+    rerun = _reruns(store, session, queue, [*still, *unfinished])
     rerun_ids = {record.revision for record, _ in rerun}
     held = _held_revision(store, session, queue, [r for r in unfinished if r.revision not in rerun_ids]) if keep else None
     interrupted = tuple(r.revision for r in unfinished)
@@ -423,7 +437,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
 
         marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR, queue=note(r))
                        for r in unfinished)  # fmt: skip
-        rerun = [(next(m for m in marked if m.revision == r.revision), refs) for r, refs in rerun]
+        rerun = [(next((m for m in marked if m.revision == r.revision), r), refs) for r, refs in rerun]
         status = None
         if session is not None and session.status is EpochStatus.INITIALIZING:
             status = (session.epoch, EpochStatus.FAILED)  # its opening never committed

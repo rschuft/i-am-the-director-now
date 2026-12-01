@@ -728,8 +728,8 @@ def test_a_published_bundle_that_does_not_verify_is_reported_not_adopted(tmp_pat
         assert snap.head_bundle_id == a0.result.bundle_id and snap.record(r2).status is Phase.FAILED
         assert not (site.media.published_root / A1).exists()  # reported, then reclaimed (S12)
         assert next(a for a in rt.store.assets() if a["id"] == f"bundle:{A1}")["state"] == "deleted"
-        r3 = rt.submit_instruction("set the table")
-        assert r3 == r2 + 1 and _published(rt, r3).job_id == f"e0001-r{r3:06d}-action"  # never reuses A1
+        rt.resume_queue()  # as the launch does: the cut-off direction is made again, as a fresh render
+        assert _published(rt, r2 + 1).job_id == f"e0001-r{r2 + 1:06d}-action"  # never reuses A1
     finally:
         rt.close()
 

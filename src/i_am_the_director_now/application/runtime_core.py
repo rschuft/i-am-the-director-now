@@ -184,8 +184,9 @@ class SceneRuntime(
         self.start_director: Callable[[], Any] | None = None
         self.models_context: ModelsContextPort | None = None
         self._length_next: int | None = None  # W16: a No to the length model given for the next scene (its first epoch)
-        self._length_held = False  # a restored queue waits for the length question (W16b)
-        self._length_release_due = False  # ... no longer, but for an exclusive job to give the GPU back
+        # W16b, W66: a restored queue that waits for the user's answer (the coordinator's ``queue_hold``) could go on,
+        # but for an exclusive job to give the GPU back.
+        self._length_release_due = False
         # W16c: this launch started without the LTX-2.5 video model (a scene start asks to download it).
         self.video_model_missing = False
         # W17: this launch started without the director's model (the first operation that needs it asks to download

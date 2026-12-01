@@ -10,6 +10,7 @@ import {
   freshCleared,
   fullText,
   heldText,
+  queuedNote,
   queueHasWork,
   sceneMark,
   submittedNote,
@@ -97,5 +98,12 @@ describe("the direction queue", () => {
     expect(submittedNote(4, false, false)).toBe("Queued #4: it is made after the 3 directions before it.");
     expect(submittedNote(2, false, true)).toBe("Queued #2: it waits until the failed direction is retried or removed.");
     expect(submittedNote(null, false, false)).toBe("Directing: it joins the scene as soon as it is ready.");
+  });
+
+  it("says of a direction sent while a restored queue waits that it waits too, also when it is alone in line", () => {
+    expect(submittedNote(1, false, false, true)).toBe("Queued #1: it waits with the queue, which says what for.");
+    expect(submittedNote(3, false, true, true)).toBe("Queued #3: it waits until the failed direction is retried or removed.");
+    expect(queuedNote(1, false, true)).toBe(true);
+    expect(queuedNote(1, false, false)).toBe(false);
   });
 });

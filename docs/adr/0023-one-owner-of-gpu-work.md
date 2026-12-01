@@ -107,8 +107,8 @@ are not kept. Instead, accepted work does not wait across a training:
 * **A restored queue** that its scene's unanswered length or director question holds. A direction that waits in it keeps
   a job from the GPU, as any waiting direction does. The reason is then the queue's, not a segment's, as nothing is being
   made (corrected with the code on 2026-12-01: this record said that such a queue keeps no job away, and the refusal that
-  a segment was being made). The queue's *Stop* clears it there too. *Remove* takes one direction out, but with others
-  behind it they then go on, so the reason names *Stop*. Only a direction whose render was cut off and that waits for its
+  a segment was being made). The queue's *Stop* clears it there too. *Remove* takes one direction out, but others may
+  still wait behind it, so the reason names *Stop* (W66: until then the others went on). Only a direction whose render was cut off and that waits for its
   re-run keeps no job away, as the re-run exists once the queue goes on. Instead, an answer that would let a held queue
   go on is refused while the GPU is held, before anything of it is kept, so it can be given afterwards. A queue that goes
   on by itself (its models arrived) does so once, after the give-back.

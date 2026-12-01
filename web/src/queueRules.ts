@@ -113,12 +113,14 @@ export function freshCleared(view: QueueView | null | undefined, seen: number | 
 
 /** The acknowledgement under the direction bar once a direction is accepted. */
 /** W6b: whether the acknowledgement only says the direction's place in the queue (the queue strip shows that). */
-export function queuedNote(place: number | null | undefined, held: boolean): boolean {
-  return Boolean(place && (place > 1 || held));
+export function queuedNote(place: number | null | undefined, held: boolean, waits = false): boolean {
+  return Boolean(place && (place > 1 || held || waits));
 }
 
-export function submittedNote(place: number | null | undefined, initializing: boolean, held: boolean): string {
+/** ``waits`` (W66): a restored queue waits for the user's answer (the queue strip says what for). */
+export function submittedNote(place: number | null | undefined, initializing: boolean, held: boolean, waits = false): string {
   if (held && place) return `Queued #${place}: it waits until the failed direction is retried or removed.`;
+  if (waits && place) return `Queued #${place}: it waits with the queue, which says what for.`;
   if (!place || place <= 1) {
     return initializing ? "Queued: it starts as soon as the opening is ready." : "Directing: it joins the scene as soon as it is ready.";
   }

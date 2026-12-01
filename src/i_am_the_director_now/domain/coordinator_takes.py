@@ -77,8 +77,8 @@ class TakesMixin:
             if spec.end_anchor is None or spec.tail_path is None:
                 raise SubmissionRejected("an earlier segment's redo needs its pinned end")
             if self._busy():
-                raise SubmissionRejected("a direction is queued or being made: redo an earlier segment after it is "
-                                         "published")  # fmt: skip
+                raise SubmissionRejected(self._waits("a direction is queued or being made: redo an earlier segment "
+                                                     "after it is published", "redo an earlier segment"))  # fmt: skip
         revision = self._take_revision()
         kind = RevisionKind.SEEDED_OPENING if spec.base is None else RevisionKind.CONTINUATION
         rec = _Revision(revision, self._epoch, kind, text, Phase.RECEIVED, self._profile, ev.at)
@@ -101,7 +101,8 @@ class TakesMixin:
         """Switch a segment's active take; a step without a revision."""
         self._check_scene_ready("switch takes")
         if self._busy():
-            raise SubmissionRejected("a direction is queued or being made: switch takes after it is published")
+            raise SubmissionRejected(self._waits("a direction is queued or being made: switch takes after it is "
+                                                 "published", "switch takes"))  # fmt: skip
         current = self._active_take(ev.slot)
         if ev.replaces != current:
             raise SubmissionRejected("that segment's active take changed; reload and try again")
@@ -189,8 +190,8 @@ class TakesMixin:
                 raise SubmissionRejected("something of this scene is being made: delete it after it is published or "
                                          "has failed (the waiting directions are cleared with the scene)")  # fmt: skip
             if whole and not ends_live and self._scene_busy():
-                raise SubmissionRejected("something of this scene is queued or being made: delete it after it is "
-                                         "published or has failed")  # fmt: skip
+                raise SubmissionRejected(self._waits("something of this scene is queued or being made: delete it "
+                                                     "after it is published or has failed", "delete it"))  # fmt: skip
             live = {self._opening, self._pending, *self._queue} - waiting
             if self._head_slot not in d.slots:  # the head goes only with its whole segment (the head falls back)
                 live.add(self._head_revision)
@@ -211,6 +212,7 @@ class TakesMixin:
             self._clear_line("delete")  # the page says how many waiting directions went with the scene
         for revision in gone:
             self._revisions.pop(revision, None)
+        self._restored_reruns = [w for w in self._restored_reruns if w.record.revision not in gone]
         if self._last_error is not None and any(self._last_error.startswith(f"revision {r} ") for r in gone):
             self._last_error = None
         commit_context = None
