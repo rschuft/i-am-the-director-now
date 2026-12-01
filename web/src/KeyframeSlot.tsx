@@ -20,6 +20,7 @@ import {
   type SceneToBe,
   uploadKeyframe,
 } from "./apiKeyframes";
+import { previewError } from "./crashRules";
 import { isWaiting } from "./downloadRules";
 import {
   editBases,
@@ -462,7 +463,7 @@ function FramePanel({
   const [frame, setFrame] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
   const [job, setJob] = useJob((done) => {
-    if (done.state === "failed") onError(done.error);
+    if (done.state === "failed") onError(previewError(done.error));
     else if (done.result) {
       setPreview(done.result as unknown as PreviewResult);
       setPicked("preview");

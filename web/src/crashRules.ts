@@ -11,6 +11,15 @@ export const CRASH_TEXT = "The video worker stopped unexpectedly.";
 export const RESTARTING_TEXT = "The video worker stopped unexpectedly. Restarting it…";
 export const RUNS_AGAIN_TEXT = "Your direction will run again.";
 export const STOPPED_TEXT = "The app stopped before it was finished.";
+export const OUT_OF_MEMORY_TEXT = "The GPU ran out of memory.";
+// What may help when a video render ran out of the card's memory. Never promised: it also depends on what else uses the
+// card, and at 768x448 on a 12 GiB cap the peak was in encoding the words, where 20 s took no more than 5 s (W64).
+const CLOSE_PROGRAMS = "Close other programs that use the GPU";
+const SEGMENT_HELP =
+  "A lower Longest segment, or a smaller Render size for a new scene, may also help (Settings > General).";
+const OPENING_HELP =
+  "In Settings > General, a lower Longest segment may also help. So may a smaller Render size, if you choose the " +
+  "image again: Start again keeps this scene's size.";
 
 const JOB_ID = /\be\d{4,}-r\d{6,}-[a-z_]+\b/g;
 const EXIT = /\s*\((?:[^()]|\([^()]*\))*\bexit\b(?:[^()]|\([^()]*\))*\)/g; // "(…, exit 15 (0x0000000F))"
@@ -25,12 +34,42 @@ export function plainError(error: string | null | undefined): string | null {
   if (/^WorkerTimeout\b|exceeded \d/i.test(first)) return "The video worker took too long and was stopped.";
   if (/^WorkerUnavailable\b/i.test(first)) return "The video worker could not start.";
   const bare = first.replace(CLASS_PREFIX, "");
-  if (/^OOM\b/.test(bare)) return "The GPU ran out of memory.";
+  if (/^OOM\b/.test(bare)) return OUT_OF_MEMORY_TEXT;
   // The worker's error code ("INTERNAL:", "BAD_REQUEST:") is for the log, not the page.
   const text = bare.replace(/^[A-Z][A-Z_]{2,}\s*:\s*/, "").replace(JOB_ID, "this segment").replace(EXIT, "").trim();
   const sentence = text.charAt(0).toUpperCase() + text.slice(1);
   const short = sentence.length > 200 ? `${sentence.slice(0, 199)}…` : sentence;
   return /[.!?…]$/.test(short) ? short : `${short}.`;
+}
+
+/** What a failed video render was: ``segment`` (a direction, a redo of the latest segment, a preview), ``opening`` (a
+ * scene's, which Start again makes again at its own size), or ``fixed`` (a redo of an earlier segment, which keeps its
+ * length and size, so no setting can help). */
+export type FailedVideo = "segment" | "opening" | "fixed";
+
+/** Whether a video render's error says that it ran out of the card's memory (the worker's own code for it; the image
+ * model's failures never carry it). */
+export function outOfMemory(error: string | null | undefined): boolean {
+  return plainError(error) === OUT_OF_MEMORY_TEXT;
+}
+
+/** That a video render ran out of the card's memory, and what the user can try. ``again``: not on a storyboard's card,
+ * whose Try again makes the end picture. */
+export function outOfMemoryHelp(what: FailedVideo, again = true): string {
+  const help = { segment: [SEGMENT_HELP], opening: [OPENING_HELP], fixed: [] }[what];
+  return [OUT_OF_MEMORY_TEXT, `${CLOSE_PROGRAMS}${again ? " and try again" : ""}.`, ...help].join(" ");
+}
+
+/** A failed revision's error in plain words, with what can be tried (only ``live``, in the current scene, and only when
+ * it was not already tried again). */
+export function revisionError(r: RevisionView, live: boolean): string | null {
+  if (!live || r.queue?.retried_by || !outOfMemory(r.error)) return plainError(r.error);
+  return outOfMemoryHelp(r.redo?.mode === "body" ? "fixed" : r.redo || r.kind === "continuation" ? "segment" : "opening");
+}
+
+/** A failed preview's error: as the app reports it, but in plain words when it ran out of the card's memory. */
+export function previewError(error: string | null): string | null {
+  return outOfMemory(error) ? outOfMemoryHelp("segment") : error;
 }
 
 /** What the history says about a direction a crash or a stop cut off (null: it was not cut off). */

@@ -46,15 +46,23 @@
   background: var(--error);
 }
 
-.tone-error .status-detail {
-  color: var(--error);
-}
-
 .status-detail {
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* What went wrong and what to do about it is never cut off: it takes the lines it needs, below the short state when
+   they do not fit beside it. */
+.status.tone-error {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.tone-error .status-detail {
+  color: var(--error);
+  white-space: normal;
 }
 
 /* Render progress of the current direction (one bar): the fill is the finished share of the

@@ -7,6 +7,7 @@
 
 import type { SlotView } from "./apiState";
 import type { BeatView, StoryboardView } from "./apiStoryboard";
+import { outOfMemory, outOfMemoryHelp } from "./crashRules";
 import { jobWords, SWAP_NOTE } from "./keyframeRules";
 
 export const STORYBOARD_TITLE = "Storyboard";
@@ -93,7 +94,13 @@ export function beatLine(beat: BeatView, view: Pick<StoryboardView, "pictures_av
   }
   if (beat.state === "queued") return { text: "In the video queue.", tone: "busy" };
   if (beat.state === "done") return { text: "Video made.", tone: "note" };
-  if (beat.state === "failed") return { text: `The video failed: ${beat.note ?? "no reason given"}. Retry it in the queue, or change the beat and make the video again.`, tone: "error" };
+  if (beat.state === "failed") {
+    const next = "Retry it in the queue, or change the beat and make the video again.";
+    const text = !outOfMemory(beat.note) ? `: ${beat.note ?? "no reason given"}. ${next}`
+      : beat.opening ? `. ${outOfMemoryHelp("opening", false)}`
+      : `. ${outOfMemoryHelp("segment", false)} ${next}`;
+    return { text: `The video failed${text}`, tone: "error" };
+  }
   const picture = beat.picture;
   if (picture && picture.state === "waiting" && picture.after !== null) return { text: `Waits for beat ${picture.after}'s end picture.`, tone: "busy" };
   if (picture && picture.state === "describing") return { text: "The director is writing how this beat ends…", tone: "busy" };

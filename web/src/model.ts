@@ -2,7 +2,7 @@
 
 import type { RevisionView, SegmentView, ServerEvent, StateSnapshot } from "./api";
 import type { PlaybackInput, PlaybackSegment } from "./playback/machine";
-import { plainError, recoveryStatus } from "./crashRules";
+import { recoveryStatus, revisionError } from "./crashRules";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "stopped";
 
@@ -266,7 +266,7 @@ export function statusFor(model: Model): Status {
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
   // Plain words (no exception class, job id or exit code), and the label says what happened.
-  if (last?.status === "failed") return status("The last direction failed", "error", plainError(last.error) ?? "Unknown error.");
+  if (last?.status === "failed") return status("The last direction failed", "error", revisionError(last, true) ?? "Unknown error.");
   if (s.scene_media?.over_ceiling) {
     const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
     return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);

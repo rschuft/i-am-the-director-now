@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { GpuRecovery, QueueView, RevisionView, StateSnapshot } from "./api";
-import { canRetry, elapsedText, interruptedNote, plainError, recoveryStatus } from "./crashRules";
+import { canRetry, elapsedText, interruptedNote, plainError, previewError, recoveryStatus, revisionError } from "./crashRules";
+import { initialModel, type Model, statusFor } from "./model";
 import { progressFor } from "./progress";
+import { failedOpening } from "./screenRules";
+import { beatLine } from "./storyboardRules";
+import type { BeatView } from "./apiStoryboard";
 
 const CRASH = "WorkerCrashed: GPU worker failed during e0006-r000017-action (worker exited, exit 15 (0x0000000F))";
 
@@ -69,6 +73,61 @@ describe("crash wording", () => {
       "The app stopped while this was being made; it will run again.",
     );
     expect(interruptedNote(rec(5, "failed"))).toBeNull();
+  });
+});
+
+describe("a render that ran out of the card's memory", () => {
+  const OOM = "WorkerJobError: OOM: CUDA out of memory. Tried to allocate 2.00 GiB";
+  const CLOSE = "The GPU ran out of memory. Close other programs that use the GPU and try again.";
+  const SEGMENT = `${CLOSE} A lower Longest segment, or a smaller Render size for a new scene, may also help (Settings > General).`;
+  const OPENING =
+    `${CLOSE} In Settings > General, a lower Longest segment may also help. So may a smaller Render size, if you ` +
+    "choose the image again: Start again keeps this scene's size.";
+  const redo = (mode: "latest" | "body") => ({ mode, slot: 5, position: 1 }) as unknown as RevisionView["redo"];
+  const failed = (patch: Partial<RevisionView> = {}) => rec(5, "failed", { error: OOM, ...patch });
+
+  it("says what may help with a segment, and the status line says it too", () => {
+    expect(revisionError(failed(), true)).toBe(SEGMENT);
+    expect(revisionError(failed({ redo: redo("latest") }), true)).toBe(SEGMENT);
+    const model: Model = { ...initialModel, connection: "live", snapshot: snap([failed()]) };
+    expect(statusFor(model)).toEqual({ label: "The last direction failed", tone: "error", detail: SEGMENT });
+  });
+
+  it("says for an opening that Start again keeps the scene's size", () => {
+    const opening = failed({ kind: "seeded_opening" });
+    expect(revisionError(opening, true)).toBe(OPENING);
+    expect(failedOpening(snap([opening], { epoch_status: "failed" }))).toEqual({ revision: 5, reason: OPENING });
+    expect(revisionError(failed({ kind: "seeded_opening", redo: redo("latest") }), true)).toBe(SEGMENT); // a redo of it
+  });
+
+  it("names neither setting for a redo of an earlier segment, whose length and size are fixed", () => {
+    expect(revisionError(failed({ redo: redo("body") }), true)).toBe(CLOSE);
+  });
+
+  it("keeps the short words where nothing can be tried again: an earlier scene, a direction already retried", () => {
+    expect(revisionError(failed(), false)).toBe("The GPU ran out of memory.");
+    expect(revisionError(failed({ queue: { retried_by: 8 } }), true)).toBe("The GPU ran out of memory.");
+  });
+
+  it("says it on a storyboard's card and for a preview; every other error there stays as it was", () => {
+    const beat = (note: string, opening = false) => ({ state: "failed", note, opening }) as unknown as BeatView;
+    const view = { pictures_available: null, video_estimate: null };
+    const retry = "Retry it in the queue, or change the beat and make the video again.";
+    const card = (text: string) => text.replace(" and try again", ""); // the card's Try again makes its end picture
+    expect(beatLine(beat(OOM), view)?.text).toBe(`The video failed. ${card(SEGMENT)} ${retry}`);
+    expect(beatLine(beat(OOM, true), view)?.text).toBe(`The video failed. ${card(OPENING)}`); // the queue cannot retry it
+    expect(beatLine(beat("boom"), view)?.text).toBe(`The video failed: boom. ${retry}`);
+    expect(previewError(OOM)).toBe(SEGMENT);
+    expect(previewError("RuntimeError: boom")).toBe("RuntimeError: boom");
+    expect(previewError(null)).toBeNull();
+  });
+
+  it("never shows a video hint for the image model's failures", () => {
+    const picture = { state: "failed", error: "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", after: null };
+    const beat = { state: "draft", text: "She waves.", picture } as unknown as BeatView;
+    expect(beatLine(beat, { pictures_available: null, video_estimate: null })?.text).toBe(
+      "The end picture failed: OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB.",
+    );
   });
 });
 

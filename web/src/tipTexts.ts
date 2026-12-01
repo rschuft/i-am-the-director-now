@@ -73,9 +73,10 @@ export const TIPS: Record<TipId, Tip> = {
     // Basis: I4: at most five references; W30 / W34: Face & hair
   },
   "length-cost": {
-    text: "Longer segments take more than proportionally longer to make.",
+    text: "Longer segments take more than proportionally longer to make, and may need more GPU memory.",
     where: "Settings > General > Segment length",
-    // Basis: W38: render time grows faster than the length
+    // Basis: W38: render time grows faster than the length. Memory: "may", as W64's 20 s did not raise the peak at
+    // 768x448 on a 12 GiB cap (the words' encoding did), and lengths were not compared at larger sizes
   },
   "length-continuation": {
     text: "A segment that continues the one before is at most 19 s: it carries 1 s of the one before.",
@@ -98,9 +99,10 @@ export const TIPS: Record<TipId, Tip> = {
     // Basis: W38c: plain LoRAs changed the opening; clean with them off
   },
   "size-speed": {
-    text: "Larger sizes are slower; the estimate beside each size says about how long a segment takes.",
+    text: "Larger sizes are slower and need more GPU memory; the estimate beside each size says about how long a segment takes.",
     where: "Settings > General > Render size",
-    // Basis: D5d: the measured render times per size
+    // Basis: D5d: the measured render times per size. Memory: W64's 20 s openings took 8.62 GiB of the card at 768x448
+    // and 15.78 at 1536x896
   },
 };
 

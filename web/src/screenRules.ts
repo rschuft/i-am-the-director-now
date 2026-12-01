@@ -5,7 +5,7 @@
 // and offers "Start again" (a new scene from the same image, words and settings; the failed scene stays failed).
 
 import type { StateSnapshot } from "./api";
-import { plainError } from "./crashRules";
+import { plainError, revisionError } from "./crashRules";
 
 export const START_AGAIN_TEXT = "Start again";
 export const START_AGAIN_HINT = "A new scene from the same image, words and settings.";
@@ -32,6 +32,6 @@ export interface FailedOpeningView {
 export function failedOpening(s: StateSnapshot | null | undefined): FailedOpeningView | null {
   if (!s || s.epoch_status !== "failed") return null;
   const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
-  const reason = plainError(opening?.error ?? s.last_error) ?? "It could not be made.";
+  const reason = (opening?.error ? revisionError(opening, true) : plainError(s.last_error)) ?? "It could not be made.";
   return { revision: opening?.revision ?? null, reason };
 }

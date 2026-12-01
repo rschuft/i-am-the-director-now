@@ -20,7 +20,7 @@ import {
   type SlotView,
   type StateSnapshot,
 } from "./api";
-import { canRetry, interruptedNote, plainError } from "./crashRules";
+import { canRetry, interruptedNote, revisionError } from "./crashRules";
 import { DeleteButton } from "./Delete";
 import { directorNow, useDirectorOn } from "./directorSwitch";
 import { around, focusLost, handOff, takeHandOff, testId, useFocusAfter } from "./focusAfter";
@@ -724,7 +724,7 @@ function HistoryItem({
       ) : (
         r.error && (
           <p className="field-error" data-testid="history-error">
-            {plainError(r.error)}
+            {revisionError(r, live)}
           </p>
         )
       )}
