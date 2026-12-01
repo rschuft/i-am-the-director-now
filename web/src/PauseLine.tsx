@@ -5,7 +5,7 @@
 // or ends. Only when it would cover something the user needs does the page scroll then, by just that: first the field or
 // control they are in, and then the controls it explains, as far as none of them leaves the window for another.
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { type MouseEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { uncoverBy } from "./castRules";
 import type { Span } from "./revealRules";
 import { pausedNext } from "./storyboardRules";
@@ -37,7 +37,7 @@ export function PauseLine({ paused }: { paused: string | null }) {
     if (!text || !line.current) return;
     const at = document.activeElement;
     const own = at instanceof HTMLElement && at.closest("main") ? at.getBoundingClientRect() : null;
-    const explained = [...document.querySelectorAll<HTMLButtonElement>("main button:disabled")]
+    const explained = [...document.querySelectorAll<HTMLButtonElement>("main button")]
       .filter((b) => b.title === text && b.checkVisibility())
       .map((b) => b.getBoundingClientRect());
     const by = makeRoom(line.current.getBoundingClientRect(), explained, own);
@@ -49,6 +49,21 @@ export function PauseLine({ paused }: { paused: string | null }) {
       {text}
     </p>
   );
+}
+
+/** What greys out a button the app would refuse while rendering is paused. It is not ``disabled``, as the browser would
+ * take the keyboard's focus away from it: the focus stays there through the pause, and its title says why. The page
+ * ignores it (:func:`ignoreGreyedOut`). */
+export function greyedOut(paused: string | null): { "aria-disabled"?: true; title?: string } {
+  return paused === null ? {} : { "aria-disabled": true, title: pausedNext(paused) };
+}
+
+/** The page's own click handler, before any other: a greyed-out button does nothing (Enter and Space click it too, and
+ * so does Enter in a field of its form). */
+export function ignoreGreyedOut(event: MouseEvent): void {
+  if (!(event.target instanceof Element) || !event.target.closest('button[aria-disabled="true"]')) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /** An error that only says rendering is paused (the app refused something before this page knew): it goes when the page

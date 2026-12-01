@@ -26,7 +26,7 @@ import {
 } from "./startRules";
 import { isWaiting, WAITING_PICTURE } from "./downloadRules";
 import { useReveal } from "./Failure";
-import { pausedNext } from "./storyboardRules";
+import { greyedOut } from "./PauseLine";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 const POLL_MS = 400;
@@ -185,7 +185,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
 
   // Why the app would refuse to make it now: its image model needs the GPU a job has (blurred sides need no model, and
   // without its model it only asks to download that first).
-  const waits = paused !== null && current?.available && !(mode === "fit" && fitMode === "blurred") ? pausedNext(paused) : undefined;
+  const waits = current?.available && !(mode === "fit" && fitMode === "blurred") ? paused : null;
   const ownPause = useRef<string | null>(null); // the pause of a starting image, as the server names it
   if (view?.paused_note) ownPause.current = view.paused_note;
 
@@ -193,10 +193,10 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
   // training, it is not started by itself at all (the button starts it); after a starting image, it starts as before.
   useEffect(() => {
     if (!active || mode !== "fit" || !file || !view || running || shown || !current?.available || auto.current === key) return;
-    if (waits !== undefined && paused === ownPause.current) return;
+    if (waits !== null && waits === ownPause.current) return;
     auto.current = key;
-    if (waits === undefined) void make(null);
-  }, [active, mode, file, view, running, shown, current, key, make, waits, paused]);
+    if (waits === null) void make(null);
+  }, [active, mode, file, view, running, shown, current, key, make, waits]);
 
   const cancel = async () => {
     try {
@@ -217,7 +217,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
   const status = useReveal<HTMLParagraphElement>(failed ? ended.job_id : null, makeButton);
   const refusal = useReveal<HTMLParagraphElement>(error, makeButton);
   // A mode whose model is not installed can be pressed: the server asks to download it first.
-  const canMake = !running && waits === undefined && (current?.available || current?.download) && (mode === "fit" ? file !== null : text.trim() !== "");
+  const canMake = !running && (current?.available || current?.download) && (mode === "fit" ? file !== null : text.trim() !== "");
   return (
     <div className="start-image" data-testid="start-image" data-mode={mode} data-state={running?.state ?? (shown ? "done" : "none")}>
       {mode === "generate" && (
@@ -262,7 +262,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
             className="secondary"
             data-testid="start-make"
             disabled={!canMake}
-            title={waits}
+            {...greyedOut(waits)}
             onClick={() => void make(shown)}
           >
             {label}
@@ -276,7 +276,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
         {current?.model && <span className="field-note">{current.model.id}</span>}
       </div>
       {line && (
-        <p ref={status} className={failed ? "field-error" : "field-note"} role={failed ? "alert" : "status"} data-testid="start-status">
+        <p ref={status} className={failed ? "field-error" : "field-note"} role="status" data-testid="start-status">
           {failed && paused !== null ? withoutTryAgain(line) : line}
         </p>
       )}

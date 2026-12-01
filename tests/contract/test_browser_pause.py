@@ -325,6 +325,7 @@ def paused_there(page, control, reason: str, what: str) -> None:  # noqa: ANN001
     expect(control).to_be_disabled()
     expect(line).to_have_text(f"{reason} {NEXT}")
     expect(control).to_have_attribute("title", f"{reason} {NEXT}")
+    expect(control).to_have_css("opacity", "0.45")  # it looks greyed out
     base.settle(page)
     assert base.uncovered(line) and base.uncovered(control), (what, control.bounding_box(), line.bounding_box())
     assert len(page.evaluate(SAYS, [reason])) == 1, (what, page.evaluate(SAYS, [reason]))
@@ -332,9 +333,34 @@ def paused_there(page, control, reason: str, what: str) -> None:  # noqa: ANN001
     no_refused_step(page)
 
 
+# These were greyed out before as ``disabled``, which takes the focus away. Every other control keeps it.
+LOSE_FOCUS = {"redo", "make the video", "try again", "make the video from here"}
+
+
+def does_nothing(page, control, focused: bool) -> None:  # noqa: ANN001
+    """The greyed-out control sends nothing, with the keyboard (``focused``) and with the mouse."""
+    sent: list[str] = []
+
+    def note(request) -> None:  # noqa: ANN001
+        if request.method != "GET" and not request.url.endswith("/api/playback"):
+            sent.append(request.url)
+
+    page.on("request", note)
+    if focused:
+        page.keyboard.press("Enter")
+        page.keyboard.press("Space")
+        expect(control).to_be_focused()
+    box = control.bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    base.settle(page)
+    page.remove_listener("request", note)
+    assert sent == []
+
+
 def through_pauses(app: App, page, controls: dict, what: str, kinds: Iterator[str], *, at_it: bool = True) -> None:  # noqa: ANN001
     """Each control through a pause at each place in the window, as it is before and after. ``at_it``: the user is at
-    the control (the focus is on it); with others at both edges of the window there is no room for all of them."""
+    the control (the focus is on it, and stays there); with others at both edges of the window there is no room for all
+    of them."""
     for (name, control), where in itertools.product(controls.items(), base.EDGES):
         expect(control).to_be_enabled(timeout=UI_MS)
         base.put(page, control, where)
@@ -349,8 +375,14 @@ def through_pauses(app: App, page, controls: dict, what: str, kinds: Iterator[st
             moved = at - control.bounding_box()["y"]  # what is on screen: at most what the line covers, and its gap
             assert -1 <= moved <= page.get_by_test_id("renders-paused").bounding_box()["height"] + 10, (name, where, moved)
             player._shot(page, f"b-{what}-{name}-{where}-{kind}".replace(" ", "-"))
+            stays = at_it and name not in LOSE_FOCUS
+            if stays:
+                expect(control).to_be_focused()
+            does_nothing(page, control, stays)
         expect(control).to_be_enabled(timeout=UI_MS)
         expect(page.get_by_test_id("renders-paused")).to_have_count(0)
+        if stays:
+            expect(control).to_be_focused()
         assert page.evaluate("window.__same") is True  # the same page
         assert page.evaluate(SAYS, [REASONS[kind]]) == []
 
@@ -506,6 +538,8 @@ def test_another_training_waits_for_the_starting_image_in_the_cast(edge, clips, 
         expect(note).to_have_text(f"{reason} {NEXT}")
         assert base.uncovered(train) and base.uncovered(note)
         refused("a training", PICTURE, reason, requests_training(app, page))
+        train.focus()  # (the window takes the focus itself whenever the page reads the state again)
+        does_nothing(page, train, True)
         board._settle(page)
         player._shot(page, f"b-cast-{size[0]}-paused")
         end_job(app, PICTURE)
@@ -911,6 +945,44 @@ def test_a_refusal_the_page_did_not_expect_goes_with_the_pause(edge, clips, tmp_
         with held(app, PICTURE):
             expect(message).to_have_text("made-up failure: the lamp went out. Switch it on", timeout=UI_MS)
         expect(message).to_contain_text("then try again", timeout=UI_MS)
+        page.close()
+
+
+@base.SIZES
+def test_the_keyboard_reaches_everything_during_a_pause_and_the_line_hides_none_of_it(edge, clips, tmp_path, size) -> None:  # noqa: ANN001
+    """With Tab, from the top of the page to the new scene's Start scene, at its end: the greyed-out controls are still
+    reached, and what has the focus is never behind the line."""
+    with App(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        base.open_scene(app, page)
+        page.get_by_test_id("direction").fill("she looks up")
+        base.buttons(app, page, "keyframe", "edit")
+        page.get_by_test_id("storyboard-toggle").click()
+        board._write(page, "she waves")
+        board._picture_made(page, 0)
+        page.get_by_test_id("seed-toggle").click()
+        page.get_by_test_id("seed-file").set_input_files(str(player.IMAGE))
+        expect(page.get_by_test_id("seed-start")).to_be_enabled(timeout=UI_MS)
+        page.evaluate("() => { document.activeElement.blur(); window.scrollTo(0, 0); }")
+        reached: list[str] = []
+        with held(app, TRAINING):
+            expect(page.get_by_test_id("renders-paused")).to_be_visible(timeout=UI_MS)
+            page.get_by_test_id("cast-open").focus()
+            for _ in range(80):
+                page.keyboard.press("Tab")
+                at = page.evaluate("""() => {
+                  const el = document.activeElement, line = document.querySelector('.pause-line').getBoundingClientRect();
+                  if (el === document.body) return null;
+                  const r = el.getBoundingClientRect();
+                  return [el.dataset.testid ?? el.textContent.slice(0, 20), r.bottom <= line.top + 1 || r.height > line.top];
+                }""")
+                if at is None:
+                    break
+                assert at[1], at
+                reached.append(at[0])
+        assert {"direct-submit", "keyframe-edit-go", "seed-start"} <= set(reached), reached
+        assert {"direction", "keyframe-description", "beat-new-input", "beat-upload", "seed-prompt"} <= set(reached), reached
         page.close()
 
 

@@ -31,6 +31,8 @@ import {
   trainState,
 } from "./castRules";
 import { ModelsQuestion } from "./ModelsQuestion";
+import { greyedOut } from "./PauseLine";
+import { pausedNext } from "./storyboardRules";
 
 // --- training ----------------------------------------------------------------------
 
@@ -49,7 +51,9 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
   const last = !mine ? training?.last?.[actor.actor_id] ?? null : null;
   const set = actor.training_set;
   const download = training?.download ?? null;
-  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available), download, paused);
+  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available), download);
+  const waits = gate.enabled ? paused : null; // another job has the whole GPU (its own training says so itself)
+  const reason = waits === null ? gate.reason : pausedNext(waits);
   const fraction = mine ? trainingFraction(mine) : null;
   // The download of the models this actor's training needs: running, or how it ended (failed / cancelled).
   const myDownload = download && download.actor_id === actor.actor_id ? download : null;
@@ -88,6 +92,7 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
           data-testid="actor-train"
           disabled={busy || !gate.enabled || Boolean(downloading)}
           title="Train an identity LoRA from this actor's cropped, captioned photos, here on this PC"
+          {...greyedOut(waits)}
           onClick={() => void train(false)}
         >
           {actor.lora_id && (actor.training_result || actor.lora_id.startsWith(`${actor.actor_id}-`)) ? "Train again" : "Train LoRA"}
@@ -134,12 +139,12 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
           {ended.message}
         </p>
       )}
-      {gate.reason && !mine && (
+      {reason && !mine && (
         <p className={set && !set.can_train ? "field-note" : "ref-warning"} data-testid="actor-train-note">
-          {gate.reason}
+          {reason}
         </p>
       )}
-      {!gate.reason && set?.note && !mine && (
+      {!reason && set?.note && !mine && (
         <p className="ref-warning" data-testid="actor-train-note">
           {set.note}
         </p>

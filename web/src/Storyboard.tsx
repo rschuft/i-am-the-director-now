@@ -40,7 +40,7 @@ import { isWaiting } from "./downloadRules";
 import type { FrameSourceLike } from "./keyframeRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
-import { usePauseRefusal } from "./PauseLine";
+import { greyedOut, usePauseRefusal } from "./PauseLine";
 import { focusLost, testId, useFocusAfter } from "./focusAfter";
 import { RedoForm } from "./Scenes";
 import {
@@ -686,7 +686,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
                 aria-label={`What beat ${beat.index}'s end picture shows`}
                 data-testid="beat-end-input"
               />
-              <button type="button" className="primary small" disabled={paused !== null} title={noPicture} onClick={saveEnd} data-testid="beat-end-save">
+              <button type="button" className="primary small" {...greyedOut(paused)} onClick={saveEnd} data-testid="beat-end-save">
                 {MAKE_PICTURE}
               </button>
             </>

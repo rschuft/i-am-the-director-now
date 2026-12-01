@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { plainError, TRY_AGAIN, withoutTryAgain } from "./errorWords";
 import { outOfMemoryHelp } from "./crashRules";
-import { makeRoom } from "./PauseLine";
+import { greyedOut, makeRoom } from "./PauseLine";
 
 const LINE = { top: 840, bottom: 900 };
 
@@ -23,6 +23,16 @@ describe("the pause line at the bottom of the window", () => {
     for (const top of [-0.1, 0.4]) expect(makeRoom(LINE, [covered, { top, bottom: 60 }], null)).toBe(0);
     expect(makeRoom(LINE, [covered], { top: -300, bottom: -260 })).toBe(68); // it is not in the window
     expect(makeRoom(LINE, [{ top: 0, bottom: 30 }], covered)).toBe(68);
+  });
+});
+
+describe("a button the app would refuse during a pause", () => {
+  it("is greyed out with the reason, and stays in the keyboard's order", () => {
+    expect(greyedOut(null)).toEqual({});
+    expect(greyedOut("The starting image is made.")).toEqual({
+      "aria-disabled": true,
+      title: "The starting image is made. Wait for it to finish first.",
+    });
   });
 });
 

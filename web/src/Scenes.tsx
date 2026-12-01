@@ -32,8 +32,7 @@ import { historyReferencesText } from "./referenceRules";
 import { lengthText, partLabel } from "./partRules";
 import { isWaiting, WAITING_DIRECTION } from "./downloadRules";
 import { useModelsGate } from "./ModelsGate";
-import { usePauseRefusal } from "./PauseLine";
-import { pausedNext } from "./storyboardRules";
+import { greyedOut, usePauseRefusal } from "./PauseLine";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeLocked, takeOf } from "./takeRules";
 import {
   exportActive,
@@ -434,8 +433,8 @@ export function RedoForm({
           type="submit"
           className="primary small"
           data-testid="redo-submit"
-          disabled={sending || !text.trim() || directorOn === null || paused !== null}
-          title={paused === null ? undefined : pausedNext(paused)}
+          disabled={sending || !text.trim() || directorOn === null}
+          {...greyedOut(paused)}
         >
           {sending ? "Sending…" : "Make a new take"}
         </button>
@@ -748,8 +747,9 @@ function HistoryItem({
           type="button"
           className="secondary small"
           data-testid="history-retry"
-          disabled={retrying || paused !== null}
-          title={paused === null ? "Make this direction again: the same words, first in line" : pausedNext(paused)}
+          disabled={retrying}
+          title="Make this direction again: the same words, first in line"
+          {...greyedOut(paused)}
           onClick={() => void retry()}
         >
           Retry

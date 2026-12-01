@@ -227,6 +227,7 @@ def seen(page, button, message, said: str, what: str, spare: float = 0) -> None:
     assert line["y"] + line["height"] <= height + 0.6 and uncovered(message), (what, line, height, moved)
     assert uncovered(button), (what, button.bounding_box())
     assert moved >= 0, (what, moved)
+    assert message.get_attribute("role") in ("alert", "status"), what  # a screen reader says it
     if moved > 0:  # then it was cut off, and it ends where the window does
         assert height - (line["y"] + line["height"]) <= 1.6 + spare, (what, line, height, moved)
     assert page.evaluate("window.__focused") == [], what
@@ -240,6 +241,8 @@ class Button:
                  spare: float = 0) -> None:  # fmt: skip
         self.name, self.button, self.message, self.script = name, button, message, script
         self.chooses_a_file, self.spare = chooses_a_file, spare
+        # Refused at once, the button is never greyed out, so the focus is still on it (Remove's slot is, meanwhile).
+        self.keeps_focus = "refused" in name or name.startswith("use")
 
     def press(self, page) -> None:  # noqa: ANN001
         if not self.chooses_a_file:
@@ -309,6 +312,9 @@ def check(app: App, page, button: Button, what: str) -> None:  # noqa: ANN001
         button.script(said)
         put(page, button.button, where)
         button.press(page)
+        expect(button.message).to_contain_text(said, timeout=TIMEOUT * 1000)
+        if button.keeps_focus:
+            expect(button.button).to_be_focused()
         seen(page, button.button, button.message, said, f"{what}, {button.name}, {where}", button.spare)
         if before is not None:
             expect(button.message).not_to_contain_text(before)

@@ -64,7 +64,7 @@ import { touchedScenes } from "./deleteRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { discardKeyframe } from "./apiKeyframes";
 import { fetchTips } from "./apiStoryboard";
-import { PauseLine, usePauseRefusal } from "./PauseLine";
+import { greyedOut, ignoreGreyedOut, PauseLine, usePauseRefusal } from "./PauseLine";
 import { StoryboardPanel } from "./Storyboard";
 import { pausedNext, storyboardRefreshKey } from "./storyboardRules";
 import { TipsContext } from "./Tip";
@@ -405,7 +405,7 @@ export function App() {
   return (
     <TipsContext.Provider value={tips}>
     <DeleteContext.Provider value={setDeleting}>
-    <div className="app">
+    <div className="app" onClickCapture={ignoreGreyedOut}>
       <StatusBar
         status={status}
         progress={progress}
@@ -757,7 +757,6 @@ function QueueStrip({
   onStop: () => void;
   onChanged: () => void;
 }) {
-  const waits = paused === null ? undefined : pausedNext(paused);
   // A clear is announced once: the page's first snapshot is the baseline (clears before it are not news).
   const [seen, setSeen] = useState<number | null>(null);
   useEffect(() => {
@@ -849,8 +848,8 @@ function QueueStrip({
               type="button"
               className="secondary small"
               data-testid="queue-wait-action"
-              disabled={busy !== null || paused !== null}
-              title={waits}
+              disabled={busy !== null}
+              {...greyedOut(paused)}
               onClick={() => void answer(wait)}
             >
               {wait.action}
@@ -865,8 +864,8 @@ function QueueStrip({
             type="button"
             className="link"
             data-testid="queue-held-retry"
-            disabled={busy !== null || paused !== null}
-            title={waits}
+            disabled={busy !== null}
+            {...greyedOut(paused)}
             onClick={() => void retry(view.held!.revision)}
           >
             Retry
@@ -1131,8 +1130,8 @@ function DirectionBar({
           type="submit"
           className="primary"
           data-testid="direct-submit"
-          disabled={!enabled || sending || !text.trim() || paused !== null}
-          title={paused === null ? undefined : pausedNext(paused)}
+          disabled={!enabled || sending || !text.trim()}
+          {...greyedOut(paused)}
         >
           Direct →
         </button>
@@ -1525,8 +1524,8 @@ function SeedPanel({
           <button
             type="submit"
             className="primary"
-            disabled={!ready || sending || draftProblem !== null || paused !== null}
-            title={paused === null ? undefined : pausedNext(paused)}
+            disabled={!ready || sending || draftProblem !== null}
+            {...greyedOut(paused)}
             data-testid="seed-start"
           >
             {sending ? "Uploading…" : "Start scene"}

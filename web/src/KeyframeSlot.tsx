@@ -39,7 +39,7 @@ import {
   timeOf,
 } from "./keyframeRules";
 import type { EditSource, PreviewFrom } from "./apiStoryboard";
-import { pausedNext } from "./storyboardRules";
+import { greyedOut } from "./PauseLine";
 import { useModelsGate } from "./ModelsGate";
 import { StartImage, useStartView } from "./StartImage";
 import { Tip } from "./Tip";
@@ -256,21 +256,21 @@ function JobLine({ job, testId }: { job: KeyframeJob; testId: string }) {
   );
 }
 
-/** A Use button: ``get`` makes the picture ready, then it is set. */
-function useUse(failures: Failures, onUse: (k: KeyframeView) => Promise<void>): [boolean, (button: HTMLElement, get: () => Promise<KeyframeView>) => Promise<void>] {
-  const [using, setUsing] = useState(false);
-  const use = async (button: HTMLElement, get: () => Promise<KeyframeView>) => {
+/** A Use button: ``get`` makes the picture ready, then it is set. One press at a time; the button keeps the focus. */
+function useUse(failures: Failures, onUse: (k: KeyframeView) => Promise<void>): (button: HTMLElement, get: () => Promise<KeyframeView>) => Promise<void> {
+  const using = useRef(false);
+  return async (button: HTMLElement, get: () => Promise<KeyframeView>) => {
+    if (using.current) return;
+    using.current = true;
     const attempt = failures.begin("use", button);
-    setUsing(true);
     try {
       await onUse(await get());
     } catch (err) {
       attempt.fail(errorText(err));
     } finally {
-      setUsing(false);
+      using.current = false;
     }
   };
-  return [using, use];
 }
 
 function EditPanel({
@@ -315,8 +315,8 @@ function EditPanel({
   });
   const running = job !== null && !jobFinished(job.state);
   // Without its model, an edit only asks to download it: the app does that during a pause too.
-  const waits = paused !== null && view?.edit.available !== false ? pausedNext(paused) : undefined;
-  const [using, use] = useUse(failures, onUse);
+  const waits = view?.edit.available !== false ? paused : null;
+  const use = useUse(failures, onUse);
   const edit = async (from: "edit" | "redo", button: HTMLElement) => {
     const mine = failures.begin(from, button);
     attempt.current = mine;
@@ -360,8 +360,8 @@ function EditPanel({
         <button
           type="button"
           className="secondary"
-          disabled={running || !description.trim() || waits !== undefined}
-          title={waits}
+          disabled={running || !description.trim()}
+          {...greyedOut(waits)}
           onClick={(e) => void edit("edit", e.currentTarget)}
           data-testid={`${testId}-edit-go`}
         >
@@ -402,8 +402,8 @@ function EditPanel({
             <button
               type="button"
               className="secondary"
-              disabled={running || using || waits !== undefined}
-              title={waits}
+              disabled={running}
+              {...greyedOut(waits)}
               onClick={(e) => void edit("redo", e.currentTarget)}
               data-testid={`${testId}-redo`}
             >
@@ -412,7 +412,7 @@ function EditPanel({
             <button
               type="button"
               className="primary small"
-              disabled={running || using}
+              disabled={running}
               onClick={(e) => void use(e.currentTarget, async () => shown)}
               data-testid={`${testId}-use`}
             >
@@ -431,7 +431,7 @@ function EditPanel({
 function GeneratePanel({ opening, onUse, failures, testId, paused }: PanelProps) {
   const [view, setView] = useStartView(paused);
   const [made, setMade] = useState<StartResultView | null>(null);
-  const [using, use] = useUse(failures, onUse);
+  const use = useUse(failures, onUse);
   const onResult = useCallback((r: StartResultView | null) => setMade(r), []);
   const { clear } = failures;
   useEffect(() => clear(), [made?.job_id, clear]); // a message about another picture
@@ -442,7 +442,6 @@ function GeneratePanel({ opening, onUse, failures, testId, paused }: PanelProps)
         <button
           type="button"
           className="primary small"
-          disabled={using}
           onClick={(e) => void use(e.currentTarget, () => postKeyframeGenerated(made.job_id, opening !== null))}
           data-testid={`${testId}-use`}
         >
@@ -522,7 +521,7 @@ function FramePanel({
   const [frame, setFrame] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
   const attempt = useRef<Attempt | null>(null);
-  const [using, use] = useUse(failures, onUse);
+  const use = useUse(failures, onUse);
   const [job, setJob] = useJob((done) => {
     if (done.state === "failed") attempt.current?.fail(previewError(done));
     else if (done.result) {
@@ -580,8 +579,9 @@ function FramePanel({
         <button
           type="button"
           className="secondary"
-          disabled={running || !text.trim() || view?.preview.available === false || paused !== null}
-          title={paused !== null ? pausedNext(paused) : text.trim() ? undefined : "Type the action first"}
+          disabled={running || !text.trim() || view?.preview.available === false}
+          title={text.trim() ? undefined : "Type the action first"}
+          {...greyedOut(paused)}
           onClick={(e) => void startPreview(e.currentTarget)}
           data-testid={`${testId}-preview-go`}
         >
@@ -634,7 +634,6 @@ function FramePanel({
             <button
               type="button"
               className="primary small"
-              disabled={using}
               onClick={(e) =>
                 void use(e.currentTarget, () =>
                   postKeyframeFrame(current.id === "preview" ? { previewId: preview?.id } : { bundleId: current.id }, frame),
