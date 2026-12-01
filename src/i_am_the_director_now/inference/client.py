@@ -373,7 +373,6 @@ class GpuWorkerClient:
                         self._restarts += 1
                     self._starts.append(now)
                 generation = self._generation + 1
-                self._state, self._message = "starting", f"starting GPU worker generation {generation}"
                 env = worker_environment(self.cfg)
                 env.update(dict(self._variants.get(bundle_id, ())))
                 retention = self._retention_next
@@ -388,6 +387,7 @@ class GpuWorkerClient:
                 )
                 reader = _Reader(child.stdout)
                 self._child, self._reader = child, reader
+                self._state, self._message = "starting", f"starting GPU worker generation {generation}"
             try:
                 ready = self._wait_ready(child, reader, generation, bundle_id)
             except BaseException as exc:

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.application.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.application.runtime_support import (
     LENGTH_LONGEST,
@@ -130,6 +131,8 @@ class JobsMixin:
                 result = self.director.resolve_direction(
                     anchor, effect.instruction, effect.context, effect.prompt_sha256, **extra
                 )
+        except AppStopping:
+            return  # the app closes and starts no director: left as work the close cuts off
         except Exception as exc:  # noqa: BLE001 - reported as the revision's failure
             self._deliver(DirectionFailed(effect.effect_id, director_failure(exc)[:500], self._clock()))
             return
@@ -148,6 +151,8 @@ class JobsMixin:
             except Unsupported:
                 result = SplitResult((effect.text,), "this director cannot split directions", 0.0,
                                      self.director.bundle_id, None)  # fmt: skip
+        except AppStopping:
+            return  # as above
         except Exception as exc:  # noqa: BLE001 - the direction stays whole
             self._deliver(DirectionFailed(effect.effect_id, f"split: {director_failure(exc)}"[:500], self._clock()))
             return
@@ -282,6 +287,8 @@ class JobsMixin:
         crashed = False
         try:
             event = self._gpu_step(effect, started)
+        except AppStopping:
+            return  # past the check above, but no model process starts any more: left in the same way
         except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
             crashed = isinstance(exc, WorkerCrashed)  # cut off, not failed
             event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock(),

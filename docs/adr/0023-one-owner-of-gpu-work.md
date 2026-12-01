@@ -113,8 +113,9 @@ are not kept. Instead, accepted work does not wait across a training:
   go on is refused while the GPU is held, before anything of it is kept, so it can be given afterwards. A queue that goes
   on by itself (its models arrived) does so once, after the give-back.
 
-**Closing.** `GpuOwner.begin_close` comes after the downloads are closed and before either runner is, whose give-back
-would let the lane go on. From then on takes, claims and other new work are refused, a hold that waits or is granted no
+**Closing.** The close's first step is `ModelProcesses.close` (`application/model_processes.py`): no model process starts
+after it, also for work past every check, and that work is left as work the close cut off. `GpuOwner.begin_close` comes
+after the downloads are closed and before either runner is, whose give-back would let the lane go on. From then on takes, claims and other new work are refused, a hold that waits or is granted no
 longer occupies the lane, and what still waits there loads no model: a render, a worker's restart, a preload, an end
 picture or a preview (their claims are released). A skipped render is stored as one the close cut off, so the next start
 recovers it in the same way. What was already loading ends as before. Packaging and an image-only opening load no model

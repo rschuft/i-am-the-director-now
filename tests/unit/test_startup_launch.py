@@ -45,7 +45,7 @@ class RecordingClient:
     made: list["RecordingClient"] = []
     predicts_length = True  # as the real client (W46a: the renderer port's flag)
 
-    def __init__(self, cfg, *, bundle_probe, variants=None) -> None:  # noqa: ANN001
+    def __init__(self, cfg, *, bundle_probe, variants=None, spawn=None) -> None:  # noqa: ANN001
         self.cfg, self.probe, self.variants = cfg, bundle_probe, variants
         self.starts: list[str] = []
         self.selected: list[str] = []

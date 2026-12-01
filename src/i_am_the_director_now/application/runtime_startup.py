@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now import host_memory
 from i_am_the_director_now.application import runtime_support as support
+from i_am_the_director_now.application.model_processes import ModelProcesses
 from i_am_the_director_now.application.runtime_bundles import (
     GpuSelection,
     actor_lora_pairs,
@@ -170,8 +172,10 @@ def start_scene_runtime(
     from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
     from i_am_the_director_now.models.resolver import select_bundle
     from i_am_the_director_now.steering.director import start_director_service
+    from i_am_the_director_now.steering.llama_server import LlamaServer
     from i_am_the_director_now.steering.prompts import DIRECTOR_SYSTEM, PromptCatalog
 
+    processes = ModelProcesses()  # every model process of this launch starts there (none once the app closes)
     # Model overrides are read here, once per launch (S11): every worker generation of this launch
     # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
     # IATDN_DISABLE_OVERRIDES is parsed once too (an unknown value raises OverrideSettingError) and
@@ -227,11 +231,12 @@ def start_scene_runtime(
         worker_config = dataclasses.replace(worker_config, extra_env=(
             *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
         probe = pinned_bundle_probe(gpu.bundle_id) if gpu is not None else no_video_probe
-        client = GpuWorkerClient(worker_config, bundle_probe=probe, variants=options.variants)
+        client = GpuWorkerClient(worker_config, bundle_probe=probe, variants=options.variants, spawn=processes.start)
 
         def start_director() -> Any:  # at launch, or after its model was downloaded (W17): the same start
             return start_director_service(settings, disabled=disabled, catalog=prompts,
-                                          picks=picks_subset(launch_picks, "director"))  # fmt: skip
+                                          picks=picks_subset(launch_picks, "director"),
+                                          server_factory=functools.partial(LlamaServer, spawn=processes.start))
 
         service = planned = None
         if launch_director_missing(settings):  # W17: the first operation that needs the director asks for it
@@ -272,11 +277,11 @@ def start_scene_runtime(
         from i_am_the_director_now.imagegen.still import KleinStills
 
         # Keyframe edits (W41, on the end-frame hold's machinery), with klein's LoRAs as switched for stills.
-        stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
+        stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()), spawn=processes.start)
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
             store=store, owned=(director.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, reselect=reselect, stills=stills, **options.runtime_kwargs(),
+            cast=cast, reselect=reselect, stills=stills, processes=processes, **options.runtime_kwargs(),
         )  # fmt: skip
         media.model_notes = runtime.render_model_notes  # recorded with each render
         from i_am_the_director_now.models.downloads import ModelDownloads
@@ -289,7 +294,7 @@ def start_scene_runtime(
         downloads = ModelDownloads(settings, access=hub_account.check_access)
         from i_am_the_director_now.training.jobs import TrainingRunner
 
-        training = TrainingRunner(settings, store, cast, runtime, downloads=downloads)
+        training = TrainingRunner(settings, store, cast, runtime, downloads=downloads, spawn=processes.start)
         from i_am_the_director_now.imagegen.sources import ActorPhotos
 
         orphans = cast.orphan_loras()
@@ -300,7 +305,7 @@ def start_scene_runtime(
         # Generate takes the actors' photos (or a LoRA's reference image without photos).
         actors = ActorPhotos(cast.root, store, cast.lora_refs)
         start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
-                                        actors=actors, store=store)  # Fit and Generate
+                                        actors=actors, store=store, spawn=processes.start)  # Fit and Generate
         # W46a: the one typed wiring step (the runners take the runtime as their host).
         runtime.wire(training=training, start_images=start_images, downloads=downloads, hub_account=hub_account,
                      models_context=models, start_director=start_director, video_model_missing=gpu is None,

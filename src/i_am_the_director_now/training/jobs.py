@@ -441,7 +441,7 @@ class TrainingRunner:
                                                                                plan["used"])  # fmt: skip
                 else:
                     record["images"] = self._check_prepared(request, stills)
-            except _Cancelled:
+            except (_Cancelled, AppStopping):
                 raise
             except Exception as exc:  # noqa: BLE001 - the backgrounds are optional: kept, with the reason
                 if live.cancel.is_set():
@@ -924,7 +924,7 @@ class TrainingRunner:
             outcome = ("done", message)
         except _Cancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
-        except AppStopping:  # the close refuses the GPU just before it cancels the job
+        except AppStopping:  # the close refuses the GPU and every process start just before it cancels the job
             outcome = ("cancelled", live.message or INTERRUPTED)
         except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
             if live.cancel.is_set():

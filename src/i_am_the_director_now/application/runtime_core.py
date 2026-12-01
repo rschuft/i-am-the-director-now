@@ -11,6 +11,7 @@ from typing import Any
 
 import i_am_the_director_now.application.runtime_support as support
 import i_am_the_director_now.application.scene_model as scene_models
+from i_am_the_director_now.application.model_processes import ModelProcesses
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
 from i_am_the_director_now.application.runtime_bundles import GpuSelection
 from i_am_the_director_now.application.runtime_directions import DirectionsMixin
@@ -155,7 +156,10 @@ class SceneRuntime(
         stills: StillsPort | None = None,
         fixed_length: int | None = None,
         cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None,
+        processes: ModelProcesses | None = None,
     ) -> None:
+        # Where this runtime's model processes start: the owners built around it start theirs through it.
+        self._processes = processes if processes is not None else ModelProcesses()
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
         self.director: DirectorPort = director
@@ -373,6 +377,8 @@ class SceneRuntime(
 
     def close(self, timeout_s: float = 60.0) -> None:
         """Stop accepting work, let each lane finish its current effect, close owned services."""
+        if not self._processes.close():  # first: no model process starts from now on, whatever asks for it
+            support._log.warning("the director may still be there: its exit was not confirmed")
         if self.downloads is not None:
             self.downloads.close()  # a model download is stopped (nothing installed half-way, nothing runs after it)
         # Before an exclusive job is cancelled: its give-back would let a waiting render start loading.

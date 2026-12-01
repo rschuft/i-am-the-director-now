@@ -717,7 +717,7 @@ class StartImageRunner:
                 outcome = ("done", f"{outcome[1]} The actors' original photos were used: {plan.get('reason')}.")
         except jobs.JobCancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
-        except AppStopping:  # the close refuses the GPU just before it cancels the job
+        except AppStopping:  # the close refuses the GPU and every process start just before it cancels the job
             outcome = ("cancelled", live.message or INTERRUPTED)
         except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
             if live.cancel.is_set():

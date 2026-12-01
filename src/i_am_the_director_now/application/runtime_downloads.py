@@ -45,7 +45,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
+from i_am_the_director_now.application.model_processes import APP_STOPPING
 from i_am_the_director_now.application.runtime_ports import Unsupported
 from i_am_the_director_now.application.runtime_support import _log, writes_uploads
 from i_am_the_director_now.domain.types import TERMINAL_PHASES, DirectionMode, QueueHold, SceneSnapshot, SessionRecord
@@ -478,7 +479,12 @@ class DownloadsMixin:
         _log.info("the director was loaded at its first use (%s)", service.director.bundle_id)
 
     def _start_director_service(self) -> Any:
-        """Start the director service and direct with it from now on (the caller holds ``_director_start``)."""
+        """Start the director service and direct with it from now on (the caller holds ``_director_start``). Until it is
+        attached, the app's close ends its process and this raises ``AppStopping``."""
+        with self._processes.loading():
+            return self._load_director()
+
+    def _load_director(self) -> Any:
         from i_am_the_director_now.domain.types import DirectorAdopted
 
         starter = self.start_director
@@ -491,7 +497,7 @@ class DownloadsMixin:
             raise SubmissionRejected(f"the director's server reported: {first}") from None
         if self.closed:  # the app closed while it started (its close found no service to stop)
             service.close()
-            raise SubmissionRejected("the app is closing")
+            raise AppStopping(APP_STOPPING)
         # The coordinator first: a direction waiting on the director lane resolves as soon as the port has it.
         self._deliver(DirectorAdopted(service.director.bundle_id, self._clock()))
         self.director.attach(service)

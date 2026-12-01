@@ -26,7 +26,7 @@ from i_am_the_director_now import doctor, host_memory
 from i_am_the_director_now.application import models_in_use as miu
 from i_am_the_director_now.application import runtime_startup, runtime_support
 from i_am_the_director_now.application.runtime_ports import DirectorNotDownloaded, PlannedDirector, ServiceDirector
-from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.host_memory import FP8, LEAN, NVFP4, Memory
 from i_am_the_director_now.models import layout, resolver
 from i_am_the_director_now.server import page_rules
@@ -300,7 +300,7 @@ def _launch(tmp_path: Path, monkeypatch, memory: Memory | None):  # noqa: ANN001
 def test_a_larger_pc_starts_the_director_at_launch_as_before(tmp_path, monkeypatch, total) -> None:  # noqa: ANN001
     runtime, starts, selected = _launch(tmp_path, monkeypatch, None if total is None else mem(total))
     try:
-        assert len(starts) == 1 and set(starts[0]) == {"disabled", "catalog", "picks"}
+        assert len(starts) == 1 and set(starts[0]) == {"disabled", "catalog", "picks", "server_factory"}
         assert selected == []  # the service selects its own bundle, as before
         assert not runtime.director_deferred and not runtime.director_missing and runtime.director.running
         assert runtime.cast.captioner is runtime.director
@@ -322,7 +322,7 @@ def test_a_small_pc_selects_the_director_and_loads_it_at_its_first_use(tmp_path,
         assert runtime.director_gate().names == ()  # its model is there: nothing is asked for
         assert runtime.director.caption_key()[0] == "director@planned" and starts == []  # a kept caption loads nothing
         runtime.director.caption_image(Path("crop.png"))
-        assert len(starts) == 1 and set(starts[0]) == {"disabled", "catalog", "picks"}
+        assert len(starts) == 1 and set(starts[0]) == {"disabled", "catalog", "picks", "server_factory"}
         assert runtime.director.running and not runtime.director_deferred
         director_id = runtime.director.bundle_id
         assert director_id != "director@planned" and runtime.snapshot().director_id == director_id  # what really runs
@@ -457,7 +457,7 @@ def test_closing_starts_no_director_and_stops_one_that_was_starting(tmp_path) ->
     runtime.close()
     rig.gate.set()
     started.join(TIMEOUT)
-    assert [type(e) for e in errors] == [SubmissionRejected] and "closing" in str(errors[0])
+    assert [(type(e), str(e)) for e in errors] == [(AppStopping, "the app is stopping")]
     assert rig.services[0].closed and not rig.director.running
     with pytest.raises(DirectorNotDownloaded, match="the app is closing"):
         rig.director.caption_image(Path("x.png"))

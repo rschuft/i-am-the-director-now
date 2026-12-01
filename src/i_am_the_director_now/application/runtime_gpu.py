@@ -47,6 +47,7 @@ import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.childproc import ProcessStuckError
 from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
+from i_am_the_director_now.application.model_processes import APP_STOPPING as STOPPING
 from i_am_the_director_now.application.runtime_ports import (
     ExclusiveGpuJobs,
     RendererPort,
@@ -104,7 +105,6 @@ EXCLUSIVE = frozenset({GpuWork.START_IMAGE, GpuWork.TRAINING})
 # The plain reasons (user-facing).
 GPU_IN_USE = "The GPU is in use: {reason} Make the end picture or the preview again when it is done."
 HELD = "another GPU job holds the GPU: {reason}"
-STOPPING = "the app is stopping"
 BUSY_SEGMENT = "a segment is being made; start this when it is published"
 BUSY_QUEUE = ("directions are waiting in the queue; start this when they are made, or press Stop in the queue to clear "
               "them")  # fmt: skip

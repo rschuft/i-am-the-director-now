@@ -48,7 +48,8 @@ Nothing renders in the cloud, and the server is reachable from this PC only
 
 Children start windowless in a kill-on-close job object with bounded output (`childproc.py`), so none outlives the
 app ([ADR 0005](docs/adr/0005-inference-in-child-processes.md)). A child is the venv's launcher and the interpreter it
-runs: it has gone only when the job object has no process left (`ManagedChild.gone`).
+runs: it has gone only when the job object has no process left (`ManagedChild.gone`). Every model process starts
+through `application/model_processes.py` `ModelProcesses`.
 
 Threads in the app process: the event loop; worker threads for routes and for each open event stream; two lane
 threads, `scene-director` and `scene-gpu` (`application/runtime_support.py` `_Lane`), one item at a time each; the media
@@ -82,8 +83,12 @@ before that, so that `take` is refused meanwhile. The planned models are adopted
 that would let a restored queue go on is refused while the GPU is held, before anything of it is kept; one that goes
 on by itself does so once, after the give-back (`runtime_downloads.py` `_release_length_hold`).
 
-At the app's close, before an exclusive job is cancelled, `GpuOwner.begin_close` ends every hold's place on the lane
-and refuses anything new; a render, a worker restart, a preload, an edit or a preview that still waits there loads
+The app's close begins with `ModelProcesses.close`. A start of a model process and that call exclude each other, so from
+then on none starts, whatever asks for one and whatever it checked before (a render, a length request, a restart, a
+bundle switch, a preload, a picture, a starting image, a training's step or check, the director); what is refused is
+left as work the close cut off. A process that started before is its owner's to end; one that has no owner yet (the
+director while it loads) is ended there. Then, before an exclusive job is cancelled, `GpuOwner.begin_close` ends every
+hold's place on the lane and refuses anything new; a render, a worker restart, a preload, an edit or a preview that still waits there loads
 nothing (its claim is released; a skipped render is stored as one the close cut off). Packaging and an image-only
 opening load no model and run as before.
 
@@ -105,7 +110,7 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | Package | Responsibility | Imports today (other packages) |
 |---|---|---|
 | `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
-| `application/`: `runtime` (the public entry), `runtime_*`, `models_in_use`, `storage`, `scene_model` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
+| `application/`: `runtime` (the public entry), `runtime_*`, `model_processes`, `models_in_use`, `storage`, `scene_model` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
 | `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only); the measurement-only VRAM cap (`vram_cap.py`, stdlib; torch only in the worker) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
 | `media/` | FFmpeg tools, packaging, anchors, the atomic bundle publish, motion prefix, stream remux, leases, the reclaimer, keyframe files, export | `inference` (protocol, recipe), `settings`, `childproc`; `steering.director` (one type, in `package.py`) |
@@ -265,7 +270,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | The director runs on the CPU; the GPU is for video; the image model shares it only on a card that is not small (ADR 0031) and when the room check passes | `steering/llama_server.py`, `imagegen/still.py`, `application/runtime_gpu.py` | Arch "CPU isolation, model context, and performance", "Resident inference services and GPU memory custody"; [0004](docs/adr/0004-cpu-only-director-gpu-reserved-for-video.md) |
 | The app process never imports torch; requests carry paths, never bytes | the tests named in ADR 0005; `inference/protocol.py` | Arch "Worker protocol (newline-delimited JSON, one persistent child)"; [0005](docs/adr/0005-inference-in-child-processes.md) |
 | One coordinator, pure, handled under one lock, in arrival order; one GPU transaction and one director call at a time | `domain/coordinator.py`, `application/runtime_core.py` | Arch "Render transactions and concurrency"; [0006](docs/adr/0006-pure-single-writer-scene-coordinator.md) |
-| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU, also in the locked step that accepts them; those need the GPU free of everything else (a scene start being prepared too) and hold the lane itself, by their own token, from its grant until they give the GPU back. Once the app closes, nothing that waits on the lane loads a model | `application/runtime_gpu.py` `GpuOwner.refusal`, `take`, `claim`, `hand_over`, `give_back`, `begin_close`; `tests/unit/test_gpu_hold.py`, `tests/unit/test_gpu_hold_rules.py` | Arch "Declared ports and one owner of GPU work"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
+| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU, also in the locked step that accepts them; those need the GPU free of everything else (a scene start being prepared too) and hold the lane itself, by their own token, from its grant until they give the GPU back. Once the app closes, nothing that waits on the lane loads a model, and no model process starts, the director's and those past their own checks included | `application/runtime_gpu.py` `GpuOwner.refusal`, `take`, `claim`, `hand_over`, `give_back`, `begin_close`, `application/model_processes.py` `ModelProcesses`; `tests/unit/test_gpu_hold.py`, `tests/unit/test_gpu_hold_rules.py`, `tests/unit/test_close_starts.py` | Arch "Declared ports and one owner of GPU work"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
 | Every collaborator the runtime calls is a declared port, called directly; an optional capability answers "cannot" explicitly (`Unsupported`, or a declared flag); nothing probes a collaborator or the runtime with `getattr` | `application/runtime_ports.py`; `tests/unit/test_ports.py` | Arch "Declared ports and one owner of GPU work" |
 | Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
 | Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
