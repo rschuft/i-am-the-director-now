@@ -57,6 +57,7 @@ from i_am_the_director_now.domain.types import (
     SceneSnapshot,
     SessionRecord,
 )
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
 
@@ -193,9 +194,9 @@ class DownloadsMixin:
         try:
             view = self.downloads.start(offer["operation"], act, names=names, key=key, who=who)
         except dl.DownloadBusy as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         except dl.DownloadRefused as exc:  # installed meanwhile, or the space went
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         return Downloading(view)
 
     # -- automatic segment lengths ----------------------------------------------------------------

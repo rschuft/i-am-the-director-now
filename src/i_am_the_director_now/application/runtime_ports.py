@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, LengthRequest, LengthResult, Progress, RenderRequest
 from i_am_the_director_now.media.prefix import PrefixChoice
@@ -595,10 +596,8 @@ class MediaPort(Protocol):
 # --- real adapters -----------------------------------------------------------------------
 
 
-class DirectorNotDownloaded(RuntimeError):
+class DirectorNotDownloaded(UserError, RuntimeError):
     """W17: this launch started without the director's model; the operation that needs it asks to download it."""
-
-    for_page = True
 
 
 # W17: the director id the coordinator holds while the launch has no director (its model is not downloaded yet).

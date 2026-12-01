@@ -19,6 +19,7 @@ from i_am_the_director_now.domain.types import (
     ReferencesChanged,
     RenderProgress,
 )
+from i_am_the_director_now.domain.user_error import words_or_raise
 
 
 class ObservedMixin:
@@ -47,7 +48,7 @@ class ObservedMixin:
         try:
             references = refs.check_set(ev.references)
         except refs.ReferenceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         self._references = references
         self._references_step = (self._epoch, references)
         # Ids and hashes only: labels are the user's words and stay out of the event log.

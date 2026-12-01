@@ -13,6 +13,7 @@ import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import NotFound, RuntimeClosed, SessionRecord
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.export import ExportBusy, ExportError, ExportJobs
 from i_am_the_director_now.server.bodies import DeleteBody
 from i_am_the_director_now.server.routes_common import NO_STORE, RouteContext, _json
@@ -99,9 +100,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             job = exports().start(epoch, clips, missing)
         except ExportBusy as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except ExportError as exc:
-            return _json({"detail": str(exc)}, 422)
+            return _json({"detail": words_or_raise(exc)}, 422)
         return _json(job.view(), 202)
 
     @app.get("/api/exports/{export_id}")
@@ -128,9 +129,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             return _json(change(), status)
         except NotFound as exc:
-            return _json({"detail": str(exc)}, 404)
+            return _json({"detail": words_or_raise(exc)}, 404)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
 

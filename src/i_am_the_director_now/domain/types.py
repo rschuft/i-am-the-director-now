@@ -25,13 +25,12 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any, ClassVar
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.steering.scene_context import SceneContext
 
 
-class NotFound(KeyError):
+class NotFound(UserError, KeyError):
     """What a request names is not there (any more); the message is user-facing."""
-
-    for_page = True
 
     def __str__(self) -> str:  # a KeyError would quote it
         return str(self.args[0]) if self.args else ""

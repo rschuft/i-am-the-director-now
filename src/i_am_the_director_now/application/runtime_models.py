@@ -14,6 +14,7 @@ from i_am_the_director_now.application.runtime_bundles import GpuSelection, pick
 from i_am_the_director_now.application.runtime_ports import or_cannot
 from i_am_the_director_now.application.runtime_support import _startup_log
 from i_am_the_director_now.domain.types import ActorLorasObserved, GpuBundleRequested
+from i_am_the_director_now.domain.user_error import words_or_raise
 
 
 class ModelsMixin:
@@ -295,7 +296,7 @@ class ModelsMixin:
         try:
             _, applies = miu.set_strength(ctx, key, value)
         except miu.PickRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         if applies == miu.NEXT_SEGMENT:
             self._apply_strengths(f"LoRA strength {key} " + ("reset" if value is None else "set"))
         return self.models_in_use()
@@ -323,7 +324,7 @@ class ModelsMixin:
         try:
             miu.set_pick(ctx, key, choice)
         except miu.PickRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         if miu.is_video_key(key) and ctx.reselect is not None:
             if ctx.dirty:
                 try:

@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.domain.types import NotFound, RuntimeClosed
 from i_am_the_director_now.media.anchors import PictureRejected
@@ -63,9 +64,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         except NotFound:
             return _json({"detail": "no such actor or photo in the cast"}, 404)
         except PictureRejected as exc:
-            return _json({"detail": f"unusable image: {exc}"}, 422)
+            return _json({"detail": f"unusable image: {words_or_raise(exc)}"}, 422)
         except CastRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         follow = runtime().cast_loras_changed  # W12: an actor's strength follows their LoRA
@@ -121,9 +122,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         except NotFound:
             return _json({"detail": "no such actor in the cast"}, 404)
         except ModelsNeeded as exc:
-            return _json({"detail": str(exc), "models_needed": exc.offer, **cast_body()}, 409)
+            return _json({"detail": words_or_raise(exc), "models_needed": exc.offer, **cast_body()}, 409)
         except TrainingRejected as exc:
-            return _json({"detail": str(exc), **cast_body()}, 409)
+            return _json({"detail": words_or_raise(exc), **cast_body()}, 409)
         return _json(cast_body(), 202)
 
     @app.post("/api/cast/training/cancel")
@@ -153,7 +154,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             runner.set_photos_mode(body.mode)
         except StartRejected as exc:
-            return _json({"detail": str(exc), **cast_body()}, 422)
+            return _json({"detail": words_or_raise(exc), **cast_body()}, 422)
         return _json(cast_body())
 
     @app.post("/api/cast/actors/{actor_id}/photos")

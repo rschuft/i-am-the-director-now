@@ -21,6 +21,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from i_am_the_director_now.domain.user_error import UserError
+
 DEFAULT_TTL_S = 30.0
 MAX_TTL_S = 300.0
 MAX_HOLDERS = 64
@@ -48,10 +50,8 @@ def from_iso_utc(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
-class LeaseRefused(ValueError):
+class LeaseRefused(UserError, ValueError):
     """A player cannot hold more media; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

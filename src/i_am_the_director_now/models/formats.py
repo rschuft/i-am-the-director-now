@@ -1,4 +1,4 @@
-"""Header-only readers for the two model file formats the resolver validates (stdlib only).
+"""Header-only readers for the two model file formats the resolver validates (stdlib and the words of errors only).
 
 * **safetensors** (the LTX components): an 8-byte little-endian header length, a JSON header
   mapping tensor names to ``dtype`` / ``shape`` / ``data_offsets`` (plus optional
@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from i_am_the_director_now.domain.user_error import UserError, words_or_none
+
 GGUF_MAGIC = b"GGUF"
 SAFETENSORS_MAX_HEADER = 100 * 1024 * 1024  # the safetensors format limit
 _MAX_STRING = 16 * 1024 * 1024
@@ -38,25 +40,24 @@ UNREADABLE = "its files could not be read"  # user-facing
 
 
 def refusal(exc: BaseException) -> str:
-    """Why a model file is refused, for the page: the app's own words; the computer's error is for the log."""
-    if not isinstance(exc, OSError):
-        return str(exc)
-    _log.warning("a model file was not read: %s", exc)
-    return UNREADABLE
+    """Why a model file is refused, for the page: the error's words for the user; any other error is for the log."""
+    words = words_or_none(exc)
+    if words is None:
+        _log.warning("a model file was not read: %s", exc)
+    return words or UNREADABLE
 
 
 def toml_refusal(name: str, exc: Exception) -> str:
     """Why the TOML file ``name`` is refused, for the page: where its text is wrong, or that it cannot be read."""
     if isinstance(exc, tomllib.TOMLDecodeError):
+        # What is wrong and where are only in the parser's message: on Python 3.12 its error has no other data.
         return f"{name} is not valid TOML: {exc}"
     _log.warning("%s was not read: %s", name, exc)
     return f"{name} could not be read; save it as UTF-8 text and close other programs that use it"
 
 
-class FormatError(ValueError):
+class FormatError(UserError, ValueError):
     """The file is not a well-formed, complete instance of the expected format."""
-
-    for_page = True
 
 
 def sniff(path: Path) -> str:

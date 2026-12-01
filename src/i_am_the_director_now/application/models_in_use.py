@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
 from i_am_the_director_now.models.weight_formats import plain_words
@@ -76,10 +77,8 @@ PLAIN_ROLE = "video"
 CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's cast)"
 
 
-class PickRejected(ValueError):
+class PickRejected(UserError, ValueError):
     """A pick names no picker or no current candidate; the message is user-facing."""
-
-    for_page = True
 
 
 LTX_SWITCH = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model (L6)
@@ -336,7 +335,7 @@ def set_strength(ctx: ModelsContext, key: str, value: Any) -> tuple[dict[str, st
         try:
             value = picks_module.checked_strength(value)
         except picks_module.StrengthRejected as exc:
-            raise PickRejected(str(exc)) from None
+            raise PickRejected(words_or_raise(exc)) from None
     actor_lora = None
     if key.startswith(picks_module.ACTOR_STRENGTH_PREFIX):
         actor = key[len(picks_module.ACTOR_STRENGTH_PREFIX):]
@@ -1259,7 +1258,7 @@ def helper_group(ctx: ModelsContext) -> dict[str, Any]:
         path = face_detector.verified_model(face_dir)
         state, notes = "in use", []
     except face_detector.DetectorUnavailable as exc:
-        path, state, notes = face_detector.model_path(face_dir), "not installed", [str(exc)]
+        path, state, notes = face_detector.model_path(face_dir), "not installed", [words_or_raise(exc)]
     components.append(_component("face-detector", "Face detector (YuNet)", layout.shown(path, models), "default",
                                  state=state, notes=notes))  # fmt: skip
     return {"id": "helpers", "title": "Helper models", "applies_to": None, "components": components, "bundle": None}

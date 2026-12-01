@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now import page_errors
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, run_tool
 from i_am_the_director_now.media.package import AAC_BITRATE, ENCODE_CRF, ENCODE_PRESET
 
@@ -61,10 +62,8 @@ _ENCODE_TIMEOUT_PER_SECOND_S = 3.0
 _PROBE_TIMEOUT_S = 60.0
 
 
-class ExportError(RuntimeError):
+class ExportError(UserError, RuntimeError):
     """The scene could not be exported (the message is plain text for the page)."""
-
-    for_page = True
 
 
 class ExportBusy(ExportError):

@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.models.downloads import DownloadBusy, DownloadRefused, ModelsNeeded, NothingToRetry
 from i_am_the_director_now.server.bodies import AnswerBody, OptionalModelBody
 from i_am_the_director_now.server.routes_common import RouteContext, _json, gated
@@ -53,11 +54,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = downloads.retry()
         except ModelsNeeded as exc:  # W16c: sign in or accept a license first (nothing staged)
-            return _json({"detail": str(exc), "models_needed": exc.offer, "download": downloads.view()}, 409)
+            return _json({"detail": words_or_raise(exc), "models_needed": exc.offer, "download": downloads.view()}, 409)
         except NothingToRetry:
             return _json({"detail": "no download failed", "download": downloads.view()}, 409)
         except (DownloadBusy, DownloadRefused) as exc:
-            return _json({"detail": str(exc), "download": downloads.view()}, 409)
+            return _json({"detail": words_or_raise(exc), "download": downloads.view()}, 409)
         return _json({"download": view}, 202)
 
     # -- the Hugging Face sign-in (W16c) ----------------------------------------------------------
@@ -94,7 +95,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = await run_in_threadpool(hub.sign_in, token)
         except SignInRejected as exc:
-            return _json({"detail": str(exc), "signed_in": False}, 422)
+            return _json({"detail": words_or_raise(exc), "signed_in": False}, 422)
         finally:
             token = body = None  # noqa: F841 - dropped at once
         return _json({"available": True, **view})
@@ -118,7 +119,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                                    lambda _view: (200, {"models": rt.models_in_use()}),
                                    extra=lambda: {"download": rt.download_view()})  # fmt: skip
         except NotFound as exc:
-            return _json({"detail": str(exc)}, 404)
+            return _json({"detail": words_or_raise(exc)}, 404)
         return _json(result, status)
 
     @app.post("/api/downloads/length")
@@ -132,9 +133,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = rt.answer_length_question(body.download)
         except ModelsNeeded as exc:  # W16c: sign in or accept a license first (nothing staged)
-            return _json({"detail": str(exc), "models_needed": exc.offer, "download": rt.download_view()}, 409)
+            return _json({"detail": words_or_raise(exc), "models_needed": exc.offer, "download": rt.download_view()}, 409)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "download": rt.download_view()}, 409)
+            return _json({"detail": words_or_raise(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)
 
     @app.post("/api/downloads/director")
@@ -147,7 +148,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = rt.download_director(body.download)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "download": rt.download_view()}, 409)
+            return _json({"detail": words_or_raise(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)
 
     @app.post("/api/downloads/detection")
@@ -160,5 +161,5 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = rt.download_detector(body.download)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "download": rt.download_view()}, 409)
+            return _json({"detail": words_or_raise(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)

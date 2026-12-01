@@ -46,6 +46,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.formats import (
     FormatError,
@@ -75,10 +76,8 @@ LANGUAGE_PARTS = (MODEL_PART, MMPROJ_PART)
 OVERLAY_OFF = "overrides-lora"  # the disable name of the LoRAs under overrides\ (models.overrides.DISABLE_NAMES)
 
 
-class ModelRefused(ValueError):
+class ModelRefused(UserError, ValueError):
     """A model folder the app cannot use; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)
@@ -286,7 +285,7 @@ def scan_video(models: Path, lock: Mapping[str, Path] | None = None, disabled: I
                 for key, value in read_video_manifest(folder / layout.VIDEO_MANIFEST).items():
                     own.manifest.setdefault(key, value)  # the override's first
             except ModelRefused as exc:
-                own.error = own.error or str(exc)
+                own.error = own.error or refusal(exc)
         for slot in layout.VIDEO_PARTS:
             layers: list[tuple[str, Path, str | None]] = []  # (source, part folder, move_to)
             if layout.OVERRIDE in sources:
@@ -547,7 +546,7 @@ def scan_language(models: Path, lock: Mapping[str, Path] | None = None, disabled
                 else:
                     roles, how = classify_gguf(files)
             except ModelRefused as exc:
-                refused = refused or f"{show(folder)}: {exc}"
+                refused = refused or f"{show(folder)}: {refusal(exc)}"
                 continue
             for role, path in roles.items():
                 if role in parts:

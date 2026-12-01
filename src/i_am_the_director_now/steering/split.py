@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import page_errors
+
 MAX_DIRECTION_PARTS = 4
 SPLIT_PROMPT_FILE = "director.split.default.md"  # under config/
 SPLIT_USER_LABEL = "Direction (the user's exact words)"
@@ -144,5 +146,5 @@ def split_with(transport: Any, director_id: str, request: SplitRequest, directio
     except SplitRejected as exc:
         failure = f"guard: {exc}"
     except errors as exc:  # the director's own request errors (timeout, server error)
-        failure = f"{type(exc).__name__}: {exc}"[:300]
+        failure = page_errors.recorded(exc)[:300]
     return SplitResult((direction,), failure, (clock() - started) * 1000.0, director_id, request.sha256)

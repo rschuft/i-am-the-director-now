@@ -21,16 +21,16 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
+from i_am_the_director_now.domain.user_error import UserError
+
 _CONSONANTS = "bcdfghjklmnpqrstvwxz"
 TRIGGER_RE = re.compile(r"^[a-z][a-z0-9]{3,23}$")
 BASE_LETTERS = 5
 SUFFIX_LETTERS = 3
 
 
-class TriggerRejected(ValueError):
+class TriggerRejected(UserError, ValueError):
     """A trigger the user typed cannot be used; the message is user-facing."""
-
-    for_page = True
 
 
 def _letters(name: str) -> str:

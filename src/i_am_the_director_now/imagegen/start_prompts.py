@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.steering.guidance import OVERRIDE, START_FIT, START_GENERATE, TASKS_DIR, GuideLibrary
 
 _log = logging.getLogger("i_am_the_director_now.imagegen.start")
@@ -55,16 +56,12 @@ def library_for(settings: Any) -> GuideLibrary:
     return GuideLibrary(Path(shipped), getattr(settings, "guidance_override_dir", None))
 
 
-class StartPromptError(RuntimeError):
+class StartPromptError(UserError, RuntimeError):
     """No usable template (the shipped file is missing too); the message is user-facing."""
 
-    for_page = True
 
-
-class TextRejected(ValueError):
+class TextRejected(UserError, ValueError):
     """The Generate text cannot be used; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

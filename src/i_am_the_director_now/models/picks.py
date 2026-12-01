@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
+from i_am_the_director_now.domain.user_error import UserError
+
 PICKS_ENV = "IATDN_MODEL_PICKS"
 PREFERENCE_KEY = "model_picks"
 ORDER_RULE = "case-insensitive name order"
@@ -159,10 +161,8 @@ def is_strength_key(key: str) -> bool:
     return key.startswith((STRENGTH_PREFIX, ACTOR_STRENGTH_PREFIX))
 
 
-class StrengthRejected(ValueError):
+class StrengthRejected(UserError, ValueError):
     """A LoRA strength the app does not take; the message is user-facing."""
-
-    for_page = True
 
 
 def checked_strength(value: Any) -> float:
@@ -260,7 +260,7 @@ class Outcome(Generic[T]):
 def run_chain(
     candidates: Sequence[str], picked: str | None, attempt: Callable[[str], T],
     refused: tuple[type[BaseException], ...], *, default: str = "the shipped default (no override)",
-    reason: Callable[[BaseException], str] = str, keep_order: bool = False,
+    reason: Callable[[BaseException], str], keep_order: bool = False,
 ) -> Outcome[T]:
     """Try ``picked`` (when it is a candidate), then every other candidate in :func:`order` (``keep_order``:
     in the given order, e.g. override files before system files); the first ``attempt`` that does not raise one of

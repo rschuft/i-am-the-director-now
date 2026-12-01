@@ -91,6 +91,7 @@ from dataclasses import replace
 from typing import Any
 
 from i_am_the_director_now.domain.types import IdentityLora, NotFound, ReferenceImage, ReferencePerson
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.steering.scene_context import reference_key, reference_set_sha256
 
 MAX_REFERENCES = 5
@@ -133,10 +134,8 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 
 
-class ReferenceRejected(ValueError):
+class ReferenceRejected(UserError, ValueError):
     """A reference change cannot be accepted (nothing changed)."""
-
-    for_page = True
 
 
 def is_lora_id(value: object) -> bool:

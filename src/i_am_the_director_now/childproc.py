@@ -28,6 +28,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any
 
+from i_am_the_director_now.domain.user_error import UserError
+
 _log = logging.getLogger("i_am_the_director_now.childproc")
 _JOB_POLL_S = 0.01  # how often a killed tree's job is asked whether its processes are gone (bounded by its timeout)
 
@@ -484,11 +486,9 @@ class ManagedChild:
         return self._proc.poll() is not None and not self._job.active()
 
 
-class ProcessStuckError(RuntimeError):
+class ProcessStuckError(UserError, RuntimeError):
     """A model's process may still be there (its end could not be confirmed), so nothing was loaded beside it. The
     message is user-facing (plain words)."""
-
-    for_page = True
 
 
 def end_confirmed(child: Any) -> bool:

@@ -28,6 +28,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
+
 HEADROOM = 0.5  # of a face's height above YuNet's box (brow to chin): the hair (cast/geometry.py uses the same)
 CHIN = 0.3  # below the box: the chin and the neck
 SIDE = 0.25  # of the face width either side: the ears
@@ -36,10 +38,8 @@ REASON_FACES, REASON_CENTER, REASON_USER = "faces", "center", "user"
 REASONS = (REASON_FACES, REASON_CENTER, REASON_USER)
 
 
-class FramingRejected(ValueError):
+class FramingRejected(UserError, ValueError):
     """A dragged window that cannot be used (nothing is cropped)."""
-
-    for_page = True
 
 
 def cover(src_w: int, src_h: int, width: int, height: int) -> tuple[float, int, int]:

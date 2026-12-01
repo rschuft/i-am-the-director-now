@@ -38,6 +38,7 @@ from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import (
@@ -81,11 +82,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             return 200, call()
         except SubmissionRejected as exc:
-            return 409, {"detail": str(exc)}
+            return 409, {"detail": words_or_raise(exc)}
         except PictureRejected as exc:
-            return 422, {"detail": f"unusable picture: {exc}"}
+            return 422, {"detail": f"unusable picture: {words_or_raise(exc)}"}
         except NotFound as exc:
-            return 404, {"detail": str(exc)}
+            return 404, {"detail": words_or_raise(exc)}
 
     @app.get("/api/keyframes")
     def keyframes_state() -> JSONResponse:

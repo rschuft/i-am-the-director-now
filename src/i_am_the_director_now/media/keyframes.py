@@ -33,6 +33,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.media.anchors import normalize_upload, sha256_file
 from i_am_the_director_now.media.trees import remove_tree
 from i_am_the_director_now.safe_paths import inside
@@ -59,10 +60,8 @@ _JOB_RE = re.compile(r"e\d{4,}-r\d{6,}-[A-Za-z0-9_-]{1,40}", re.ASCII)
 GONE = "that end picture is gone: set it again"
 
 
-class KeyframeMissing(Exception):
+class KeyframeMissing(UserError):
     """A keyframe file is gone or no longer matches its SHA-256."""
-
-    for_page = True
 
 
 def new_id(prefix: str) -> str:

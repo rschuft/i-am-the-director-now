@@ -1,24 +1,25 @@
 """The words the page shows for an error: one rule for every place where an error reaches it.
 
-An error's class says what the page may show of it:
+What the page may show of an error is data of its own, never the error's text:
 
-* ``for_page = True``: its message is written for the user, and the page shows it;
-* ``page_words``: what happened in fixed words (the message itself is technical); ``None`` when there are none for it.
+* a ``UserError`` (``domain/user_error.py``) has the words it was given when it was made;
+* ``page_words`` of a technical error's class: what happened in fixed words; ``None`` when there are none for it.
 
-Every other error is technical. The page then says what failed and what the user can do next, which only the place that
-reports it knows (``otherwise``). The class, its message, codes, paths and tracebacks go to the log
+Every other error has nothing to show. The page then says what failed and what the user can do next, which only the
+place that reports it knows (``otherwise``). The class, its message, codes, paths and tracebacks go to the log
 (:func:`log_failure`), and a revision's record keeps its ``error``, which the History's Details show.
 
-That ``error`` is text: ``Class: message`` (the worker's own errors ``WorkerJobError: CODE: message``, a check of the
-coordinator's own ``Unexpected: message``), the app's own words without a class, or :data:`INTERRUPTED` and why.
-:func:`words` and :func:`out_of_memory` take it as they take an error, so a record from any build reads by the same
-rule."""
+That ``error`` is text (:func:`recorded`): ``Class: message`` (the worker's own errors ``WorkerJobError: CODE:
+message``, a check of the coordinator's own ``Unexpected: message``), the app's own words without a class, or
+:data:`INTERRUPTED` and why. :func:`words` and :func:`out_of_memory` take it as they take an error, so a record from
+any build reads by the same rule: the message of the few user errors :func:`_classes` names is their words."""
 
 from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+
+from i_am_the_director_now.domain.user_error import UserError, words_or_none
 
 TRY_AGAIN = "Try again; if it fails again, restart the app."
 INTERRUPTED = "interrupted"  # how a revision's error starts when the app stopped before it was finished
@@ -39,6 +40,11 @@ def _classes() -> dict[str, type[BaseException]]:
 
     return {c.__name__: c for c in (DirectorNotDownloaded, ProcessStuckError, HostMemoryError, client.WorkerMemoryError,
                                     client.WorkerCrashed, client.WorkerTimeout, client.WorkerUnavailable)}  # fmt: skip
+
+
+def _says_its_words(name: str) -> bool:
+    """Whether a stored error's message is its words for the user: its class ``name`` is a user error's."""
+    return issubclass(_classes().get(name, BaseException), UserError)
 
 
 def _said(text: str) -> str | None:
@@ -64,8 +70,7 @@ def words(error: BaseException | str | None, again: str = "") -> str | None:
     if error is None:
         return None
     if isinstance(error, BaseException):
-        kind: Any = error
-        message = str(error)
+        fixed, said = getattr(error, "page_words", None), words_or_none(error)
     elif _first_line(error).startswith(INTERRUPTED):
         return STOPPED
     else:
@@ -75,10 +80,20 @@ def words(error: BaseException | str | None, again: str = "") -> str | None:
         if out_of_memory(error):
             return f"{OUT_OF_MEMORY_WORDS} {again}".strip()
         kind = _classes().get(name)
-    fixed = getattr(kind, "page_words", None)
+        fixed, said = getattr(kind, "page_words", None), message if _says_its_words(name) else None
     if fixed:
         return f"{fixed} {again}".strip()
-    return _said(message) if getattr(kind, "for_page", False) else None
+    return None if said is None else _said(said)
+
+
+def recorded(error: BaseException) -> str:
+    """``error`` as a record keeps it: its class, and its words for the user or else its technical text. After a class
+    whose stored message is shown (:func:`words`) comes nothing but words, also when this error has none."""
+    name = type(error).__name__
+    said = words_or_none(error)
+    if said is None and _says_its_words(name):
+        return f"{name}:"
+    return f"{name}: {error if said is None else said}"
 
 
 def page_text(error: BaseException | str | None, otherwise: str, again: str = "") -> str:

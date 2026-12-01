@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime import UPLOAD_ID_RE
 from i_am_the_director_now.domain.types import NotFound, RuntimeClosed
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.server.bodies import (
     ActorReferenceBody,
@@ -48,9 +49,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         except NotFound:
             return _json({"detail": "no such reference in the current scene"}, 404)
         except PictureRejected as exc:
-            return _json({"detail": f"unusable image: {exc}"}, 422)
+            return _json({"detail": f"unusable image: {words_or_raise(exc)}"}, 422)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except RuntimeClosed:  # closed between the check and the call
             raise HTTPException(503, "the scene runtime is not running") from None
         offer = rt.detection_offer() if ask else None

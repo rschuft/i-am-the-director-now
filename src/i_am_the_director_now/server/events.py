@@ -32,6 +32,7 @@ import anyio
 import anyio.to_thread
 
 from i_am_the_director_now.domain.types import StateEvent
+from i_am_the_director_now.domain.user_error import UserError
 
 HEARTBEAT_S = 15.0
 RETRY_MS = 2000
@@ -46,10 +47,8 @@ class EventSource(Protocol):
     def snapshot(self) -> Any: ...
 
 
-class InvalidResumePoint(ValueError):
+class InvalidResumePoint(UserError, ValueError):
     """A resume point that is none; the message is user-facing."""
-
-    for_page = True
 
     def __init__(self) -> None:
         super().__init__("invalid event id; reload the page")

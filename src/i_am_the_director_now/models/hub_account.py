@@ -22,6 +22,8 @@ import logging
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from i_am_the_director_now.domain.user_error import UserError
+
 _log = logging.getLogger("i_am_the_director_now.models.hub_account")
 
 TOKENS_URL = "https://huggingface.co/settings/tokens"
@@ -37,10 +39,8 @@ def license_url(repo: str) -> str:
     return f"https://huggingface.co/{repo}"
 
 
-class SignInRejected(ValueError):
+class SignInRejected(UserError, ValueError):
     """The token could not be used (the message is fixed words: never the token, never the library's text)."""
-
-    for_page = True
 
 
 class HubLike(Protocol):

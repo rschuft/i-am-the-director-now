@@ -68,6 +68,7 @@ from PIL import Image
 from i_am_the_director_now import page_errors
 from i_am_the_director_now.childproc import ManagedChild, StepProcess
 from i_am_the_director_now.domain.coordinator import AppStopping
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.host_memory import ran_out
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
@@ -178,10 +179,8 @@ def out_of_memory_text(mode: str, total_gib: float) -> str:
     return f"{card}ran out of memory while the image model made the picture. Upload a starting image instead."
 
 
-class StartRejected(ValueError):
+class StartRejected(UserError, ValueError):
     """A starting-image job cannot start, or a result cannot be used (nothing changed); the message is user-facing."""
-
-    for_page = True
 
 
 def seed_for(mode: str, attempt: int = 0) -> int:
@@ -590,7 +589,7 @@ class StartImageRunner:
             try:
                 text = start_prompts.text_of(text)
             except start_prompts.TextRejected as exc:
-                raise StartRejected(str(exc)) from None
+                raise StartRejected(words_or_raise(exc)) from None
             if len(set(actors)) != len(actors):
                 raise StartRejected("an actor appears once")
             if len(actors) > MAX_ACTORS:
@@ -636,7 +635,7 @@ class StartImageRunner:
         try:
             decoded = start_compose.decoded(image)
         except PictureRejected as exc:
-            raise StartRejected(f"unusable image: {exc}") from None
+            raise StartRejected(f"unusable image: {words_or_raise(exc)}") from None
         live.source_sha256 = _sha(image)
         live.fit = start_compose.fitted(decoded, *live.size)
         start_compose.save_png(decoded, live.folder / SOURCE_FILE)

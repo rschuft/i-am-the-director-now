@@ -42,6 +42,7 @@ from i_am_the_director_now.childproc import (
     describe_exit_code,
     end_confirmed,
 )
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.host_memory import FILL_FAILED, FULL, LEAN, RETENTIONS
 from i_am_the_director_now.inference import protocol, recipe
 from i_am_the_director_now.page_errors import OUT_OF_MEMORY, OUT_OF_MEMORY_WORDS
@@ -116,15 +117,13 @@ class WorkerJobError(WorkerError):
         self.page_words = OUT_OF_MEMORY_WORDS if message.code == OUT_OF_MEMORY else None
 
 
-class WorkerMemoryError(WorkerJobError):
+class WorkerMemoryError(WorkerJobError, UserError):
     """W56: the worker's ``HOST_MEMORY`` error: the computer's memory ran short while it filled a model's weights, and
     it exited. The message is the plain words (``host_memory.FILL_FAILED``); ``detail`` keeps the worker's own."""
 
-    for_page = True
-
     def __init__(self, message: ErrorMessage) -> None:
         super().__init__(message)
-        self.args = (FILL_FAILED,)
+        UserError.__init__(self, FILL_FAILED)
 
     def __str__(self) -> str:
         return str(self.args[0])

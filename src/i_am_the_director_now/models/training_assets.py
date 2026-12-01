@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
+
 REPOSITORY = "Lightricks/LTX-2.5"
 STAMP_FILE = "training-assets.json"
 
@@ -57,10 +59,8 @@ DEV_TRANSFORMER = TrainingAsset(
 )
 
 
-class TrainingAssetUnavailable(RuntimeError):
+class TrainingAssetUnavailable(UserError, RuntimeError):
     """A training asset is missing or does not match its pin; the message is user-facing."""
-
-    for_page = True
 
 
 def asset_path(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER) -> Path:

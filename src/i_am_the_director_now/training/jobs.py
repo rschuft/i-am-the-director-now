@@ -67,6 +67,7 @@ from i_am_the_director_now.childproc import (
 from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
@@ -119,10 +120,8 @@ def exception_line(lines: list[str]) -> str | None:
     return None
 
 
-class TrainingRejected(ValueError):
+class TrainingRejected(UserError, ValueError):
     """A training cannot start (nothing changed); the message is user-facing."""
-
-    for_page = True
 
 
 class ModelsNeeded(TrainingRejected):
@@ -134,16 +133,15 @@ class ModelsNeeded(TrainingRejected):
         self.offer = offer
 
 
-class TrainingFailed(RuntimeError):
+class TrainingFailed(UserError, RuntimeError):
     """A step of the job failed; the message is user-facing."""
-
-    for_page = True
 
 
 class StepStopped(TrainingFailed):
     """A step's process ended without its result; the message is technical (its exit code and its last error)."""
 
-    for_page = False
+    def __init__(self, detail: str) -> None:
+        super().__init__(None, detail)
 
 
 class _Cancelled(Exception):
@@ -904,7 +902,7 @@ class TrainingRunner:
             try:
                 summary = dataset.write_dataset(stills, job_dir)
             except dataset.DatasetRejected as exc:
-                raise TrainingFailed(str(exc)) from None
+                raise TrainingFailed(words_or_raise(exc)) from None
             self.rows.update(live.job_id, {"dataset_json": summary})
             plan = self._background_plan(mode)  # kept, or replaced after the hand-off
             if mode == backgrounds.FACE:  # never trained unmasked: no model, no training (before the pause)
@@ -998,7 +996,7 @@ class TrainingRunner:
         try:
             released = self.host.stop_renderer(hold)
         except ProcessStuckError as exc:  # ADR 0031: the video or the image model may still be there
-            raise TrainingFailed(str(exc)) from None
+            raise TrainingFailed(words_or_raise(exc)) from None
         after = self._measure()
         live.handoff = {"before": before, "after": after, "freed": handoff.freed(before, after),
                         "released": released, "need": {"vram_free_gib": recipe.HANDOFF_VRAM_FREE_GIB,

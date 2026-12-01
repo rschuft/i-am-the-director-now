@@ -36,6 +36,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from i_am_the_director_now.domain.types import NotFound, Phase
+from i_am_the_director_now.domain.user_error import UserError
 
 NEW = "new"  # the next new scene's storyboard
 SCOPES = ("new", "scene")  # what the API names: the next new scene's, or the current scene's
@@ -57,10 +58,8 @@ _MAKING = frozenset({Phase.RENDERING, Phase.PACKAGED, Phase.VALIDATED})
 _BEAT_RE = re.compile(r"^b_[0-9a-f]{10}$")
 
 
-class StoryboardRejected(ValueError):
+class StoryboardRejected(UserError, ValueError):
     """A storyboard change that cannot be made (the page shows why; nothing changed)."""
-
-    for_page = True
 
 
 def scene_scope(epoch: int) -> str:

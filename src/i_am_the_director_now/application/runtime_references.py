@@ -21,6 +21,7 @@ from i_am_the_director_now.domain.types import (
     ReferencesChanged,
     SessionRecord,
 )
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.anchors import AnchorError, PictureRejected
 
 NO_DETECTOR = "no face detector is installed"
@@ -84,7 +85,7 @@ class ReferencesMixin:
             box, _, _, subject = geo.choose_box(faces, picture.width, picture.height, framing=geo.BODY, face=face,
                                                 drawn=drawn)  # fmt: skip
         except geo.BoxRejected as exc:
-            raise refs.ReferenceRejected(str(exc)) from None
+            raise refs.ReferenceRejected(words_or_raise(exc)) from None
         made: list[ReferenceCrop] = []
         try:
             made.append(self._crop(picture, box))
@@ -163,7 +164,7 @@ class ReferencesMixin:
                 try:
                     updated = tuple(compute(current))
                 except refs.ReferenceRejected as exc:
-                    raise SubmissionRejected(str(exc)) from None
+                    raise SubmissionRejected(words_or_raise(exc)) from None
                 self._deliver(ReferencesChanged(updated, change, self._clock()))
                 return updated
         except BaseException:
@@ -179,7 +180,7 @@ class ReferencesMixin:
         try:
             refs.checked_label(label, blank=True), refs.checked_role(role), refs.checked_face_only(face_only, role)
         except refs.ReferenceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         if len(self.references()) >= refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         new = self._normalized_reference(source, label, role)
@@ -204,7 +205,7 @@ class ReferencesMixin:
             material = self.cast.scene_material(actor_id)
             refs.checked_label(material.name)
         except (CastRejected, refs.ReferenceRejected) as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         image = self._normalized_reference(material.primary, material.name, refs.ROLE_SUBJECT)
         try:
             image = self._actor_face(image, getattr(material, "face", None))  # the actor's face, for Face only
@@ -314,9 +315,9 @@ class ReferencesMixin:
         try:
             person = self._picked(picture, found, face=face, drawn=drawn, origin=refs.ORIGIN_USER)
         except refs.ReferenceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         except PictureRejected as exc:
-            raise SubmissionRejected(f"this picture cannot be cut: {exc}") from None
+            raise SubmissionRejected(f"this picture cannot be cut: {words_or_raise(exc)}") from None
 
         def compute(now: tuple[ReferenceImage, ...]) -> tuple[ReferenceImage, ...]:
             same = next((r for r in now if r.ref_id == ref_id), None)

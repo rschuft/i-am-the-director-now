@@ -53,6 +53,7 @@ from i_am_the_director_now.cast.lora_references import (
     name_from_id,
 )
 from i_am_the_director_now.domain.types import NotFound, ReferenceView, RuntimeClosed
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.media import anchors, cache_policy
 from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.training import dataset as training_set
@@ -78,10 +79,8 @@ NO_DIRECTOR = ("captions are drafted by the director, whose model is not downloa
 _STOP = object()
 
 
-class CastRejected(ValueError):
+class CastRejected(UserError, ValueError):
     """A cast change cannot be accepted (nothing changed); the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)
@@ -225,7 +224,7 @@ class CastLibrary:
         try:
             text = refs.checked_label(name)
         except refs.ReferenceRejected as exc:
-            raise CastRejected(str(exc).replace("a reference label", "an actor's name").replace(
+            raise CastRejected(words_or_raise(exc).replace("a reference label", "an actor's name").replace(
                 "a reference needs", "an actor needs")) from None  # fmt: skip
         if any(a["name"].casefold() == text.casefold() and a["actor_id"] != exclude for a in self.rows.actors()):
             raise CastRejected(f"there is already an actor called {text!r}; names tell actors apart in a scene")
@@ -258,7 +257,7 @@ class CastLibrary:
                 try:
                     token = triggers.checked(trigger, self.rows.triggers(exclude=[actor_id]))
                 except triggers.TriggerRejected as exc:
-                    raise CastRejected(str(exc)) from None
+                    raise CastRejected(words_or_raise(exc)) from None
                 if token != row["trigger"]:
                     changes.update(trigger=token, trigger_origin="edited")
             if lora is not ...:
@@ -367,7 +366,7 @@ class CastLibrary:
                 self.lora_refs.save_reference(actor["lora_id"], row, self.root / actor_id, self._view_kind(row),
                                               ORIGIN_CHOSEN, actor=self._sidecar_actor(actor), fill_actor=True)  # fmt: skip
             except geo.BoxRejected as exc:
-                raise CastRejected(str(exc)) from None
+                raise CastRejected(words_or_raise(exc)) from None
             return self.actor_view(actor_id)
 
     @staticmethod
@@ -506,7 +505,7 @@ class CastLibrary:
                 faces, width, height, framing=framing, orientation=orientation, face=face, drawn=drawn,
                 current=current, current_orientation=row["orientation"])  # fmt: skip
         except geo.BoxRejected as exc:
-            raise CastRejected(str(exc)) from None
+            raise CastRejected(words_or_raise(exc)) from None
         plan = geo.crop_plan(chosen, kind)
         crop_name, crop_sha = self._write_crop(row, chosen, plan.size)
         changes: dict[str, Any] = {

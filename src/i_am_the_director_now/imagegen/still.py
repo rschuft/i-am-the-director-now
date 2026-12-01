@@ -88,6 +88,7 @@ from typing import Any
 
 from i_am_the_director_now import device_memory, host_memory, page_errors
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code, end_confirmed
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.imagegen import detect, recipe
 from i_am_the_director_now.imagegen.jobs import NOT_LOADED_AGAIN
 from i_am_the_director_now.inference import vram_cap
@@ -315,14 +316,12 @@ def stop_no_help_text(have_gib: float, need_gib: float, *, card: bool) -> str:
 CARD_UNREADABLE_TEXT = "the graphics card's free memory could not be read"
 
 
-class StillUnavailable(Exception):
+class StillUnavailable(UserError):
     """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL`, :data:`MEMORY`
     or :data:`CARD_TOO_SMALL`. The message is user-facing (plain words); the figures go to the log and the record.
     ``host_short_gib`` (W57): how much host RAM a load beside the video worker lacked (its need minus what was
     available), else None: the worker may then give that back by releasing its optional parts instead of stopping
     (``GpuOwner.make_picture``)."""
-
-    for_page = True
 
     def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None, *,
                  host_short_gib: float | None = None) -> None:  # fmt: skip
@@ -336,10 +335,8 @@ class StillFailed(RuntimeError):
     """The still job ran and failed."""
 
 
-class StillStopped(StillFailed):
+class StillStopped(UserError, StillFailed):
     """The still job failed for a reason that is known; the message is user-facing."""
-
-    for_page = True
 
 
 CARD, HOST = "card", "host"  # which memory ran out while the image model worked (its child's RESULT ``ran_out``)

@@ -24,6 +24,8 @@ Upstream facts this recipe relies on (pinned LTX-2 f0f2f860, ltx-pipelines 1.6.2
 
 from __future__ import annotations
 
+from i_am_the_director_now.domain.user_error import UserError
+
 RECIPE_ID = "distilled-2.5-two-stage"
 PIPELINE = "ltx_pipelines.distilled.DistilledPipeline"
 
@@ -104,10 +106,8 @@ def check_segment_frames(frames: int) -> int:
     return frames
 
 
-class ChoiceRejected(ValueError):
+class ChoiceRejected(UserError, ValueError):
     """A size or length the user cannot choose; the message is user-facing."""
-
-    for_page = True
 
 
 def check_longest_s(seconds: int) -> int:

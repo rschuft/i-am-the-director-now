@@ -344,7 +344,8 @@ def test_a_full_worker_releases_its_parts_for_the_image_model_instead_of_stoppin
         done = rt.wait_keyframe_job(job["id"], TIMEOUT)
         assert done["state"] == "done", done
         assert calls.count("use_retention lean") == releases and calls.count("stop") == stops, calls
-        worker = done["result"]["made"]["video_worker"]
+        assert "video_worker" not in done["result"]["made"]  # the record keeps it; no answer has it
+        worker = rt._keyframes.draft(done["result"]["id"])["made"]["video_worker"]  # noqa: SLF001
         if releases:
             assert worker["released"]["short_gib"] == 3.0 and worker["released"]["freed_gib"] == 8.49
         assert worker.get("stopped", False) is bool(stops)

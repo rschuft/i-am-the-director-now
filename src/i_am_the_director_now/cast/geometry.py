@@ -37,6 +37,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
+
 LANDSCAPE, PORTRAIT = "landscape", "portrait"
 BUCKETS = {LANDSCAPE: (768, 448), PORTRAIT: (448, 768)}
 ORIENTATIONS = (LANDSCAPE, PORTRAIT)
@@ -266,10 +268,8 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
     return Proposal(box, kind, framing, fits)
 
 
-class BoxRejected(ValueError):
+class BoxRejected(UserError, ValueError):
     """A box cannot be chosen (the message is user-facing)."""
-
-    for_page = True
 
 
 def size_text(orientation: str) -> str:

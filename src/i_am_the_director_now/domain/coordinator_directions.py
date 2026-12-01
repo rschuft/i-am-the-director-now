@@ -45,6 +45,7 @@ from i_am_the_director_now.domain.types import (
     StopRender,
     UploadRef,
 )
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.steering.scene_context import SceneContext
 from i_am_the_director_now.steering.typed_words import as_sent
 
@@ -71,7 +72,7 @@ class DirectionsMixin:
         try:
             references = refs.check_set(ev.references)
         except refs.ReferenceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         if ev.keyframe is not None and seed is None:
             raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is the "
                                      "scene and nothing is rendered")  # fmt: skip

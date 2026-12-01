@@ -22,7 +22,8 @@ parts or runs lean, W57, ADR 0028) and its release of a full worker's optional p
 (``GpuOwner.release_parts``), its check that stopping the worker can make room for the image model
 (``GpuOwner.make_picture``, ADR 0031), the image model's host-RAM checks and its choice to keep its text encoder or not (``imagegen/still.py``, whose names alias
 the figures here, W58, ADR 0029) and the doctor's ``ram`` and ``commit`` checks.
-The table is stdlib-only: the app process, the doctor and the worker client import it.
+Beside the standard library it imports only the user errors' base class: the app process, the doctor and the
+worker client import it.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
+
+from i_am_the_director_now.domain.user_error import UserError
 
 GIB = float(1 << 30)
 
@@ -272,12 +275,10 @@ PAGE_FILE_PLACE = ("System Properties > Advanced > Performance Settings > Advanc
                    "manage paging file size for all drives\"")  # fmt: skip
 
 
-class HostMemoryError(RuntimeError):
+class HostMemoryError(UserError, RuntimeError):
     """The video model was not loaded: the computer's memory is short (``short`` :data:`RAM` or :data:`COMMIT`). The
     message is user-facing (plain words, the specific figures and what to do); ``figures`` go to the log and the
     render's record."""
-
-    for_page = True
 
     def __init__(self, message: str, short: str, figures: dict[str, object]) -> None:
         super().__init__(message)

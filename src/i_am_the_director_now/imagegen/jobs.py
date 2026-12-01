@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ProcessStuckError, child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.host_memory import exit_ran_out
 from i_am_the_director_now.imagegen import recipe
 
@@ -31,16 +32,15 @@ NOT_LOADED_AGAIN = "the image model could not be unloaded, so it was not loaded 
 EXTRA_LORA_STRENGTH = recipe.EXTRA_LORA_STRENGTH
 
 
-class JobFailed(RuntimeError):
+class JobFailed(UserError, RuntimeError):
     """A step of an image job failed; the message is user-facing."""
-
-    for_page = True
 
 
 class StepStopped(JobFailed):
     """A step's process ended without its result; the message is technical (its exit code and its last error)."""
 
-    for_page = False
+    def __init__(self, detail: str) -> None:
+        super().__init__(None, detail)
 
 
 class JobCancelled(Exception):

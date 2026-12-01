@@ -51,6 +51,7 @@ from i_am_the_director_now.application.runtime_support import (
     director_references,
 )
 from i_am_the_director_now.domain.types import EpochStatus, JobSpec, NotFound, Phase, RedoMode, RevisionKind
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import RenderCancelled
 from i_am_the_director_now.inference.protocol import RenderRequest
@@ -143,11 +144,12 @@ def job_url(job_id: str, sha256: str) -> str:
 
 
 def draft_view(record: Mapping[str, Any]) -> dict[str, Any]:
-    """What the page shows of a draft (no paths)."""
+    """What the page shows of a draft (no paths, nor what its edit did to the video worker)."""
     source = record.get("source")
+    made = {k: v for k, v in (record.get("made") or {}).items() if k != "video_worker"}
     return {"id": record["id"], "source": source, "source_label": kf.SOURCE_LABELS.get(str(source), source),
             "sha256": record["sha256"], "width": record.get("width"), "height": record.get("height"),
-            "made": dict(record.get("made") or {}), "url": draft_url(record)}  # fmt: skip
+            "made": made, "url": draft_url(record)}  # fmt: skip
 
 
 def record_view(record: Mapping[str, Any] | None, job_id: str | None) -> dict[str, Any] | None:
@@ -293,7 +295,7 @@ class KeyframesMixin:
             try:
                 return recipe.check_size(*size)
             except recipe.ChoiceRejected as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
         profile = self._keyframe_scene().profile
         return profile.width, profile.height
 
@@ -301,7 +303,7 @@ class KeyframesMixin:
         try:
             record = self._keyframes.store_draft(picture, width, height, made, source=source)
         except PictureRejected as exc:
-            raise SubmissionRejected(f"unusable picture: {exc}") from None
+            raise SubmissionRejected(f"unusable picture: {words_or_raise(exc)}") from None
         with self._lock:
             self._unsent_keyframes.add(record["id"])
         self._keyframes.adopted(record["id"])
@@ -320,7 +322,7 @@ class KeyframesMixin:
             try:
                 made, _ = runner.take(start_image, (width, height))
             except StartRejected as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
             image = Path(made)
             framing = None
         else:
@@ -332,7 +334,7 @@ class KeyframesMixin:
         try:
             self.media.normalize_upload(Path(image), dest, width=width, height=height, **extra)
         except PictureRejected as exc:
-            raise SubmissionRejected(f"unusable image: {exc}") from None
+            raise SubmissionRejected(f"unusable image: {words_or_raise(exc)}") from None
         return dest
 
     # -- the four sources -----------------------------------------------------------------------------
@@ -357,7 +359,7 @@ class KeyframesMixin:
         try:
             made, record = runner.take(job_id, (width, height))
         except StartRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         view = self._new_draft(Path(made), width, height, kf.GENERATE,
                                {k: record.get(k) for k in ("mode", "text", "actors", "seed", "model", "attempt")
                                 if isinstance(record, Mapping) and record.get(k) is not None})  # fmt: skip
@@ -425,13 +427,13 @@ class KeyframesMixin:
         try:
             return self._keyframes.discard_draft(draft_id)
         except kf.KeyframeMissing as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
 
     def keyframe(self, draft_id: str) -> dict[str, Any]:
         try:
             return draft_view(self._keyframes.draft(draft_id))
         except kf.KeyframeMissing as exc:
-            raise NotFound(str(exc)) from None
+            raise NotFound(words_or_raise(exc)) from None
 
     def keyframe_file(self, draft_id: str) -> Path | None:
         try:
@@ -511,7 +513,7 @@ class KeyframesMixin:
                 try:
                     record = self._keyframes.draft(keyframe)
                 except kf.KeyframeMissing as exc:
-                    raise SubmissionRejected(str(exc)) from None
+                    raise SubmissionRejected(words_or_raise(exc)) from None
                 if (record.get("width"), record.get("height")) != (width, height):
                     raise SubmissionRejected("that end picture is for another size")
                 job.base_path, job.base_sha256 = str(self._keyframes.path(record["file"])), record["sha256"]
@@ -657,7 +659,7 @@ class KeyframesMixin:
             try:
                 source = self._keyframes.draft(from_keyframe)
             except kf.KeyframeMissing as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
             if (source.get("width"), source.get("height")) != (width, height):
                 raise SubmissionRejected("that end picture is for another size")
         preview_id = kf.new_id("p")
@@ -847,7 +849,7 @@ class KeyframesMixin:
         try:
             return self._keyframes.discard_preview(preview_id)
         except kf.KeyframeMissing as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
 
     # -- jobs ------------------------------------------------------------------------------------------
 
@@ -906,7 +908,7 @@ class KeyframesMixin:
         try:
             record = self._keyframes.draft(draft_id)
         except kf.KeyframeMissing as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         if (record.get("width"), record.get("height")) != (width, height):
             raise SubmissionRejected(f"the end picture is {record.get('width')}x{record.get('height')}, not the scene's "
                                      f"{width}x{height}: set it again")  # fmt: skip

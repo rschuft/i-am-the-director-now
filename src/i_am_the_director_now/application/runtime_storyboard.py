@@ -40,6 +40,7 @@ from i_am_the_director_now.application.runtime_keyframes import KEYFRAME_TIMEOUT
 from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.application.runtime_support import _log, clip_error
 from i_am_the_director_now.domain.types import EpochStatus, InstructionSubmitted, Phase, RevisionKind, Step
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.media.anchors import PictureRejected
@@ -114,10 +115,8 @@ class BoardStart:
         return {"from": self.scope, "to": sb.scene_scope(start.epoch), "board": self.board}
 
 
-class _PictureFailed(Exception):
+class _PictureFailed(UserError):
     """A beat's end picture was not made; the message is user-facing."""
-
-    for_page = True
 
 
 class _Superseded(Exception):
@@ -387,7 +386,7 @@ class StoryboardMixin:
             try:
                 change(board, self._states(board))
             except sb.StoryboardRejected as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
             self._save_board(key, epoch, board)
             view = self._view(scope, key, epoch, board, size)
         if deleted is not None and "deleted" not in board:
@@ -410,7 +409,7 @@ class StoryboardMixin:
         try:
             self._keyframes.draft(keyframe)
         except kf.KeyframeMissing as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         with self._lock:
             self._unsent_keyframes.discard(keyframe)  # the storyboard holds it now
         return keyframe
@@ -457,7 +456,7 @@ class StoryboardMixin:
                     b["revision"] = self.edit_queued(rec.revision, new_text, direct=bool(b.get("direct")),
                                                      keyframe=new_keyframe)  # fmt: skip
                 except SubmissionRejected as exc:
-                    raise sb.StoryboardRejected(str(exc)) from None
+                    raise sb.StoryboardRejected(words_or_raise(exc)) from None
             elif state == sb.FAILED or b.get("revision") is not None:
                 b["revision"] = None  # changed after it failed or left the queue: a draft again
             if new_keyframe != b.get("keyframe"):
@@ -504,7 +503,7 @@ class StoryboardMixin:
                 try:
                     self.remove_queued(rec.revision)
                 except SubmissionRejected as exc:
-                    raise sb.StoryboardRejected(str(exc)) from None
+                    raise sb.StoryboardRejected(words_or_raise(exc)) from None
             gone = board["beats"].pop(i)
             if state != sb.DONE:  # a made beat stays in History: put back, it would be a second copy of the plan
                 kept = {**gone, "revision": None, "note": None} if state == sb.QUEUED else dict(gone)
@@ -575,7 +574,7 @@ class StoryboardMixin:
         try:
             width, height = recipe.check_size(*size)
         except recipe.ChoiceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         work_id = kf.new_id("w")
         work = self._keyframes.work_dir(work_id)
         try:
@@ -590,7 +589,7 @@ class StoryboardMixin:
                 try:
                     made, record = runner.take(start_image, (width, height))
                 except StartRejected as exc:
-                    raise SubmissionRejected(str(exc)) from None
+                    raise SubmissionRejected(words_or_raise(exc)) from None
                 picture = Path(made)
                 how = {"start_record": dict(record) if isinstance(record, Mapping) else None}
             else:
@@ -603,12 +602,12 @@ class StoryboardMixin:
                 try:
                     self.media.normalize_upload(Path(image), picture, width=width, height=height, **extra)
                 except PictureRejected as exc:
-                    raise SubmissionRejected(f"unusable image: {exc}") from None
+                    raise SubmissionRejected(f"unusable image: {words_or_raise(exc)}") from None
                 how = {"framing": None if framing is None else framing.record()}
             try:
                 record = self._keyframes.store_draft(picture, width, height, how, source=kf.START)
             except PictureRejected as exc:
-                raise SubmissionRejected(f"unusable picture: {exc}") from None
+                raise SubmissionRejected(f"unusable picture: {words_or_raise(exc)}") from None
         finally:
             self._keyframes.discard_work(work_id)
         if start_image is not None:
@@ -647,7 +646,7 @@ class StoryboardMixin:
             try:
                 revision = self.submit_instruction(b["text"], direct=direct, keyframe=b.get("keyframe"), split=False)
             except SubmissionRejected as exc:
-                b["note"] = f"not sent: {exc}"
+                b["note"] = f"not sent: {words_or_raise(exc)}"
                 self._save_board(key, epoch, board)
                 break
             b["revision"], b["direct"], b["note"] = revision, bool(direct), None

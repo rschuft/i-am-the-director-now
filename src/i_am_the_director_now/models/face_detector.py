@@ -21,6 +21,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from i_am_the_director_now.domain.user_error import UserError
+
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo"
 BUNDLE = "face-detector"  # the fetch CLI's --bundle name
 
@@ -55,10 +57,8 @@ YUNET = DetectorModel(
 )
 
 
-class DetectorUnavailable(RuntimeError):
+class DetectorUnavailable(UserError, RuntimeError):
     """The face-detector model is missing or does not match its pin; the message is user-facing."""
-
-    for_page = True
 
 
 # What a page-facing reason says (W16: the app downloads it, after asking, when an operation needs it; the doctor keeps

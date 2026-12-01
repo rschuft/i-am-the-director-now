@@ -20,6 +20,7 @@ from i_am_the_director_now.domain.types import (
     RevisionResult,
     SessionRecord,
 )
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 
 
@@ -58,10 +59,8 @@ def _reference_basis(anchor: AnchorInfo, context: SceneContext | None, *, openin
 reference_basis = _reference_basis  # the runtime names a redo's reference frame the same way
 
 
-class SubmissionRejected(ValueError):
+class SubmissionRejected(UserError, ValueError):
     """A submission cannot be accepted in the current state (nothing changed)."""
-
-    for_page = True
 
 
 class AppStopping(SubmissionRejected):

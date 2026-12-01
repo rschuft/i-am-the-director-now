@@ -50,7 +50,7 @@ def queue_view(snap: SceneSnapshot) -> dict[str, Any]:
     held = None
     record = None if snap.held_revision is None else snap.record(snap.held_revision)
     if record is not None:
-        held = {"revision": record.revision, "instruction": record.instruction, "error": record.error,
+        held = {"revision": record.revision, "instruction": record.instruction,
                 "interrupted": (record.error or "").startswith(page_errors.INTERRUPTED)}  # fmt: skip
     count = len({(w["part"] or {}).get("direction") or w["revision"] for w in waiting if w["redo"] is None})
     return {"max": MAX_WAITING_DIRECTIONS, "count": count, "full": count >= MAX_WAITING_DIRECTIONS,

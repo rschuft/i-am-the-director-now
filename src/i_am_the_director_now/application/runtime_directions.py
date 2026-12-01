@@ -35,6 +35,7 @@ from i_am_the_director_now.domain.types import (
     SessionRecord,
     TakeSelected,
 )
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS
@@ -168,7 +169,7 @@ class DirectionsMixin:
             try:
                 recipe.check_longest_s(longest_s)
             except recipe.ChoiceRejected as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
         if predict is not None and not isinstance(predict, bool):
             raise SubmissionRejected("predicting the length is on or off")
         with self._lock:

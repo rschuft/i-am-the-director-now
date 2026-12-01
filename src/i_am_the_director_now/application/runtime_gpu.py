@@ -84,6 +84,8 @@ NO_JOB = "this did not start"
 KLEIN_STUCK = "the image model could not be unloaded, so {what}; restart the app"
 WORKER_STUCK = "the video model could not be unloaded, so {what}; restart the app"
 TRAINING_STUCK = "the training could not be ended, so {what}; restart the app"
+NOT_PRELOADED = "the image model was not loaded early"
+NOT_RELEASED = "the video worker could not release its optional parts"
 
 
 class GpuWork(enum.Enum):
@@ -716,7 +718,7 @@ class GpuOwner:
         except Exception as exc:  # noqa: BLE001 - the worker goes, and its memory back that way, or nothing loads
             _startup_log.warning("the video worker's release failed: %s: %s", type(exc).__name__, exc)
             self._stop_worker(NO_IMAGE)
-            row.update(failed=clip_error(f"{type(exc).__name__}: {exc}"), stopped=True)
+            row.update(failed=page_errors.page_text(exc, NOT_RELEASED), stopped=True)
         row["wall_ms"] = round((self._clock() - started) * 1000.0, 1)
         _startup_log.info("%s is %.1f GiB short: the video worker released its optional parts instead of stopping (%s)",
                           what, short_gib, row)  # fmt: skip
@@ -830,10 +832,10 @@ class GpuOwner:
             row.update(residency=made.residency, load_s=made.load_s, figures=made.figures,
                        ms=round((self._clock() - started) * 1000.0, 1))  # fmt: skip
         except StillUnavailable as exc:
-            row.update(released=exc.code, detail=str(exc), figures=exc.figures)
+            row.update(released=exc.code, detail=page_errors.page_text(exc, NOT_PRELOADED), figures=exc.figures)
         except Exception as exc:  # noqa: BLE001 - the held direction loads it itself (or releases the hold)
             page_errors.log_failure(_startup_log, "early image-model load", exc)
-            row["error"] = page_errors.page_text(exc, "the image model was not loaded early")
+            row["error"] = page_errors.page_text(exc, NOT_PRELOADED)
         finally:
             self._discard_work(job_id)
             self.set_activity(None)

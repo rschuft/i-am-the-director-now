@@ -38,6 +38,7 @@ from PIL import Image
 
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import UserError
 
 FACE_ROLE = "face"
 CLOSE = "close"
@@ -53,10 +54,8 @@ PREFER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the face photo'
 ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
 
 
-class SourceRejected(ValueError):
+class SourceRejected(UserError, ValueError):
     """An actor's photo cannot be used; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

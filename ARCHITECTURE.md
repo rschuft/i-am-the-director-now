@@ -110,7 +110,7 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 
 | Package | Responsibility | Imports today (other packages) |
 |---|---|---|
-| `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
+| `domain/`: `coordinator`, `coordinator_*`, `types`, `references`, `lora_bindings`, `storyboard`, `takes`, `user_error` | The pure core: the scene's state machine (events in, effects and records out) and the pure rules beside it. No I/O, no clock, no threads. `user_error`, the base of the errors written for the user, is for every package | `domain.*`, `steering.scene_context`, `steering.typed_words` only, every module of the package (tested: `tests/unit/test_scene_runtime.py::test_domain_is_pure`) |
 | `application/`: `runtime` (the public entry), `runtime_*`, `model_processes`, `models_in_use`, `storage`, `scene_model` | The application layer (W46b). `SceneRuntime`, the single writer: runs effects on the lanes, persists each step, holds and reclaims media; `runtime_ports` declares every collaborator it calls (one `Protocol` each, the explicit "cannot" of optional capabilities); `runtime_gpu` is the one owner of GPU work; `runtime_startup` composes the launch and wires the runtime in one typed step (`SceneRuntime.wire`) | every package; never torch (tested: `tests/unit/test_scene_runtime.py::test_domain_never_imports_torch`); imported only by `server/` |
 | `steering/` | The director: the llama.cpp child, requests and reply parsers, editable prompts and guides, the bounded scene context | `models`, `settings`, `childproc` |
 | `inference/` | The worker protocol and its server-side client (no torch); the worker child, the LTX adapter, the recipe, LoRA fusing, NVFP4 (torch, child only); the measurement-only VRAM cap (`vram_cap.py`, stdlib; torch only in the worker) | `models`, `media`, `settings`, `childproc`; `domain.references` (limits, in `protocol.py`) |
@@ -123,10 +123,10 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | `training/` | Actor LoRA training: environment, dataset, driver child, results, backgrounds | `models`, `cast`, `domain`, `inference` (recipe), `media`, `persistence`, `steering`, `childproc`, `vendored` |
 | `vendored/` | A reviewed copy of BiRefNet's inference code (MIT) | nothing of the app |
 | `settings.py`, `childproc.py`, `doctor.py`, `ops.py`, `__main__.py` | Paths and ports; child processes; diagnosis; the web stamp; the entry point | `settings.py` reads `models.layout` |
-| `host_memory.py` | The one table of what each part of the app needs of the computer's memory (RAM available and commit, measured), the reading of what the computer has, and the plain words when it is short (W56) | nothing of the app (stdlib only) |
+| `host_memory.py` | The one table of what each part of the app needs of the computer's memory (RAM available and commit, measured), the reading of what the computer has, and the plain words when it is short (W56) | `domain.user_error` only |
 | `device_memory.py` | The graphics card's free memory now, device-wide (nvidia-smi's `memory.free`, matched to CUDA's device 0), read by the app and by its model children (W61); the doctor uses the match | nothing of the app (stdlib only) |
 | `safe_paths.py` | The paths made from names that come from a request or from a file the app reads: a plain name, and strictly inside its folder | nothing of the app (stdlib only) |
-| `page_errors.py` | The words the page shows for an error, live or stored: what its class lets the page say, else what the place that reports it says | the few classes a stored error can name, when asked |
+| `page_errors.py` | The words the page shows for an error, live or stored: the words it was given for the user, else what the place that reports it says | `domain.user_error`; the few classes a stored error can name, when asked |
 
 The two tested import rules are the hard ones: the app process never imports torch, and `domain/` imports nothing
 outside itself but the two steering modules. Since W46b `domain` imports no other package, so `persistence`,
@@ -325,12 +325,16 @@ Working rules for a change:
 * What the page checks before sending comes from the code that enforces it (`GET /api/page-rules`).
 * No user-facing text names a slice, a bundle id or an exception class (`tests/unit/test_plain_words.py`).
 * An error reaches the page through `page_errors.py` (in the page, `errorWords.ts`): the app's own words, else what
-  failed and what to do next. A class whose message is written for the user says `for_page = True`. The technical error
-  goes to the log and, for a direction, under the History's Details.
-* A route or another error repeats an error's message only when it catches a class that says `for_page = True` (a
-  missing thing is `domain/types.py` `NotFound`), never a broad class such as `ValueError` or `KeyError`. Any other
-  error is left to `server/refusals.py`, which answers it, and a request that does not fit its route, in fixed words,
-  without the request's values, and logs the details.
+  failed and what to do next. An error written for the user is a `UserError` (`domain/user_error.py`), made with its
+  words for the user. Answers, other errors and whatever is kept to be shown later use only those words, never an
+  error's own text (`str()`, its arguments, notes, cause or traceback), so a technical error has nothing to show,
+  whatever catches it. The technical error goes to the log and, for a direction, under the History's Details
+  (`page_errors.recorded`). One more text is a library's: where the user's own TOML file is wrong, which its parser
+  says only in its error's message (`models/formats.py` `toml_refusal`).
+* A route or another error repeats an error's words (`words_or_raise`) only when it catches a `UserError` (a missing
+  thing is `domain/types.py` `NotFound`), never a broad class such as `ValueError` or `KeyError`. Any other error, and
+  one that has no words, is left to `server/refusals.py`, which answers it, and a request that does not fit its route,
+  in fixed words, without the request's values, and logs the details.
 * A path made from a name that comes from a request or from a file the app reads is checked by `safe_paths.py` where it
   is made, before anything opens, lists or stats it. Only `domain/references.py` `is_lora_id` says what a LoRA's id may
   be. The page's own files are served by `server/api.py` `PageFiles`, which checks the path the same way.

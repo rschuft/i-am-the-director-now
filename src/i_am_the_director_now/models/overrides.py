@@ -93,6 +93,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import (
     FormatError,
@@ -193,10 +194,8 @@ _DIRECTOR_MANIFEST_KEYS = {"family", "base_model", "model_format", "modalities",
 DIRECTOR_FAMILY = "gemma4-e2b"
 
 
-class SlotRejected(ValueError):
+class SlotRejected(UserError, ValueError):
     """An override slot cannot be adopted; the message is the user-facing reason."""
-
-    for_page = True
 
 
 class OverrideSettingError(ValueError):
@@ -569,12 +568,12 @@ def validate_ltx_file(
     try:
         header = read_safetensors_header(path)
     except FormatError as exc:
-        raise SlotRejected(f"{path.name}: {exc}") from None
+        raise SlotRejected(f"{path.name}: {refusal(exc)}") from None
     want = defaults[slot]().structure()
     try:
         fmt = detect_file(path, want, header)
     except UnsupportedFormat as exc:
-        raise SlotRejected(f"{path.name} uses an unsupported weight format: {exc}") from None
+        raise SlotRejected(f"{path.name} uses an unsupported weight format: {refusal(exc)}") from None
     borrow = slot == "text_encoder" and GEMMA_CONFIG_KEY in defaults[slot]().metadata and GEMMA_CONFIG_KEY not in header.metadata
     if borrow:
         packed = packed_asset_names(want)
@@ -835,7 +834,7 @@ def validate_director_pair(
         try:
             headers[path] = read_gguf_header(path)
         except FormatError as exc:
-            raise SlotRejected(f"{path.name}: {exc}") from None
+            raise SlotRejected(f"{path.name}: {refusal(exc)}") from None
     m, p = headers[model], headers[mmproj]
     dm, dp = default_model(), default_mmproj()
     arch = m.get("general.architecture")

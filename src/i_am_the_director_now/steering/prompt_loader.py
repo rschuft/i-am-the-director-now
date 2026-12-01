@@ -37,6 +37,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
+from i_am_the_director_now.domain.user_error import UserError
+
 _log = logging.getLogger("i_am_the_director_now.prompts")
 
 MAX_PROMPT_CHARS = 12_000  # well inside the 8K-token context next to image + scene context
@@ -64,10 +66,8 @@ class StalePromptRevision(LookupError):
     """A request named a prompt revision that is no longer being served."""
 
 
-class PromptRejected(ValueError):
+class PromptRejected(UserError, ValueError):
     """A proposed edit is not a usable prompt (nothing was changed)."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

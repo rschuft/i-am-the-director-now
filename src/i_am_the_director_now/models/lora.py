@@ -68,12 +68,14 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.references import is_lora_id
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import (
     FormatError,
     SafetensorsHeader,
     UNREADABLE,
     read_safetensors_header,
+    refusal,
     sniff,
     toml_refusal,
 )
@@ -166,10 +168,8 @@ _REFUSED: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-class LoraRejected(ValueError):
+class LoraRejected(UserError, ValueError):
     """A LoRA folder cannot be loaded; the message is the user-facing reason."""
-
-    for_page = True
 
 
 def normalize_key(name: str) -> str:
@@ -558,7 +558,7 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
     try:
         header = read_safetensors_header(path)
     except FormatError as exc:
-        raise LoraRejected(f"{path.name}: {exc}") from None
+        raise LoraRejected(f"{path.name}: {refusal(exc)}") from None
     mismatch = foreign(header) if foreign is not None else None
     if mismatch:
         raise LoraRejected(f"{path.name} {mismatch}")
@@ -566,7 +566,7 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
         found = detect(header, manifest)
         fmt = inspect_file(header, model(), found.kind)
     except LoraRejected as exc:
-        raise LoraRejected(f"{path.name} {exc}") from None
+        raise LoraRejected(f"{path.name} {words_or_raise(exc)}") from None
     return LoraIdentity(
         id=lora_id, ref=ref, path=path, bytes=os.stat(path).st_size, sha256=sha256(path), strength=found.strength,
         kind=found.kind, base_model=found.base_model, trigger=found.trigger, format=fmt,
@@ -654,7 +654,7 @@ def collect_loras(
             lora = _validate_file(entry, model, sha256, ref_root, folders, foreign) if loose else \
                 _validate_folder(entry, model, sha256, ref_root, foreign, extra_ok)  # fmt: skip
         except LoraRejected as exc:
-            found.append(LoraCandidate(entry.name, names, None, str(exc), group))
+            found.append(LoraCandidate(entry.name, names, None, refusal(exc), group))
             continue
         except OSError as exc:
             _log.warning("%s not read: %s", entry.name, exc)

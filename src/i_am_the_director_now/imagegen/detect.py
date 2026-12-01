@@ -48,6 +48,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header, refusal, toml_refusal
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import FLUX2_KLEIN
@@ -148,10 +149,8 @@ def lora_family_of_modules(modules: Iterable[str]) -> str | None:
     return None
 
 
-class ImageModelRejected(ValueError):
+class ImageModelRejected(UserError, ValueError):
     """A folder in the image slot the app cannot use; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)
@@ -582,7 +581,7 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
     try:
         header = read_safetensors_header(file)
     except FormatError as exc:
-        raise ImageModelRejected(f"{file.name} is not a complete safetensors file: {exc}") from None
+        raise ImageModelRejected(f"{file.name} is not a complete safetensors file: {refusal(exc)}") from None
     except OSError as exc:
         raise ImageModelRejected(f"{file.name}: {refusal(exc)}") from None
     keys = set(header.tensors)
@@ -871,7 +870,8 @@ def _merge_model(name: str, stack: list[_Entry]) -> ImageModel | None:
     try:
         model = diffusers_model(top.name, index, parts, manifest, hint=hint)
     except ImageModelRejected as exc:
-        raise ImageModelRejected(f"incomplete: {exc}" if hint else str(exc)) from None
+        words = words_or_raise(exc)
+        raise ImageModelRejected(f"incomplete: {words}" if hint else words) from None
     move_to = next((e.move_to for e in diffusers if e.move_to), None)
     return replace(model, where=top.where, move_to=move_to)
 

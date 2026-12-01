@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.childproc import ManagedChild, end_confirmed
+from i_am_the_director_now.domain.user_error import UserError
 
 REQUIREMENTS = Path(__file__).with_name("requirements.txt")
 STAMP = "iatdn-training-env.json"
@@ -83,17 +84,13 @@ class TrainingEnvironmentError(RuntimeError):
     """The training environment cannot be built or used; the message says which step failed and how (for the log)."""
 
 
-class InUse(TrainingEnvironmentError):
+class InUse(UserError, TrainingEnvironmentError):
     """The folder cannot be removed for a new build; the message is user-facing."""
 
-    for_page = True
 
-
-class CheckStopped(TrainingEnvironmentError):
+class CheckStopped(UserError, TrainingEnvironmentError):
     """The probe took longer than :data:`CHECK_TIMEOUT_S`; ``gone``: its exit is confirmed. The message is
     user-facing."""
-
-    for_page = True
 
     def __init__(self, gone: bool) -> None:
         super().__init__((CHECK_TOO_LONG if gone else CHECK_STUCK).format(minutes=round(CHECK_TIMEOUT_S / 60)))
@@ -271,11 +268,9 @@ def probe_args(python: Path) -> list[str]:
     return [str(python), "-I", "-m", "i_am_the_director_now.training.driver", "probe"]
 
 
-class BuildNeeded(TrainingEnvironmentError):
+class BuildNeeded(UserError, TrainingEnvironmentError):
     """The environment must be built first, and this caller may not build it (the training asks first, W17). The
     message is user-facing."""
-
-    for_page = True
 
 
 def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: None, *, run: Runner | None = None,

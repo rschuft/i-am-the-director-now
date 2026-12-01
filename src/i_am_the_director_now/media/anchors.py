@@ -44,6 +44,7 @@ from typing import Any
 
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import framing as framings
 from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S, FFmpegTools, ffmpeg_args, probe, run_tool
@@ -69,10 +70,8 @@ class AnchorError(ValueError):
     """An anchor could not be derived (a picture that cannot be used, wrong frame, write-once violation)."""
 
 
-class PictureRejected(AnchorError):
+class PictureRejected(UserError, AnchorError):
     """A picture the user gave cannot be used; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

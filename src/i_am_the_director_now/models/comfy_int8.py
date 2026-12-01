@@ -68,6 +68,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from i_am_the_director_now.domain.user_error import UserError
+
 if TYPE_CHECKING:  # torch is imported lazily: detection runs in processes without torch
     import torch
 
@@ -86,10 +88,8 @@ WRITER_ONLY_KEYS = frozenset({"orig_dtype", "per_row"})  # written by ComfyUI's 
 _CHUNK_ELEMENTS = 16 << 20  # float32 working set per dequantization step: 64 MiB
 
 
-class ComfyQuantRefused(ValueError):
+class ComfyQuantRefused(UserError, ValueError):
     """The checkpoint uses a ComfyUI quantization this module does not (or cannot) dequantize."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

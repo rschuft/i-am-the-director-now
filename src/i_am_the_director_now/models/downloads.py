@@ -47,6 +47,7 @@ from typing import Any
 
 from i_am_the_director_now import page_errors
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.models import downloader
 from i_am_the_director_now.models.manifest import (
     BIREFNET,
@@ -405,28 +406,20 @@ def failure_text(kind: str, label: str, repo: str, op: str = TRAINING, host: str
     return FAILURES.get(kind, FAILURES["failed"]).format(label=label, repo=repo, host=host) + operation(op).nothing
 
 
-class DownloadBusy(RuntimeError):
+class DownloadBusy(UserError, RuntimeError):
     """A download runs already (one at a time); the message is user-facing."""
 
-    for_page = True
 
-
-class DownloadRefused(ValueError):
+class DownloadRefused(UserError, ValueError):
     """There is nothing to download, or no room for it; the message is user-facing."""
 
-    for_page = True
 
-
-class NothingToRetry(LookupError):
+class NothingToRetry(UserError, LookupError):
     """Retry without a failed download; the message is user-facing."""
 
-    for_page = True
 
-
-class ModelsNeeded(Exception):
+class ModelsNeeded(UserError):
     """An operation needs models that are not downloaded: ``offer`` is the question to ask; nothing was done."""
-
-    for_page = True
 
     def __init__(self, offer: dict[str, Any]) -> None:
         super().__init__(offer["text"] if offer["enough_space"] else f"{offer['text']} {offer['space_text']}")
@@ -440,7 +433,7 @@ class AccessNeeded(ModelsNeeded):
 
     def __init__(self, offer: dict[str, Any]) -> None:
         super().__init__(offer)
-        self.args = (offer["access"]["text"],)
+        UserError.__init__(self, offer["access"]["text"])
 
 
 def access_text(result: dict[str, Any]) -> str:

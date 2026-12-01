@@ -76,6 +76,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.models import comfy_int8
 from i_am_the_director_now.models.formats import SafeTensor, SafetensorsHeader, read_safetensors_header
 
@@ -102,10 +103,8 @@ _QUANT_METADATA = "_quantization_metadata"
 _QUANT_METADATA_VERSION = "1.0"
 
 
-class UnsupportedFormat(ValueError):
+class UnsupportedFormat(UserError, ValueError):
     """The file's weight format is not one this decoder table reads; the message names it."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)
@@ -288,7 +287,7 @@ def detect(
                     f"{', '.join(COMFY_FP8)})"
                 )
         except comfy_int8.ComfyQuantRefused as exc:
-            raise UnsupportedFormat(str(exc)) from None
+            raise UnsupportedFormat(words_or_raise(exc)) from None
         if has_blob:
             auxiliary.add(config)
         if spec is None:

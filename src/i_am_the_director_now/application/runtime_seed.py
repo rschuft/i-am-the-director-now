@@ -22,6 +22,7 @@ from i_am_the_director_now.domain.types import (
     SeedSubmitted,
     Step,
 )
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import AnchorError, PictureRejected
 
@@ -96,7 +97,7 @@ class SeedMixin:
                 refs.checked_label(item.label, blank=True), refs.checked_role(item.role)
                 refs.checked_face_only(item.face_only, item.role)
             except refs.ReferenceRejected as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
         if any(actor_id not in actors for actor_id in face_only_actors):
             raise SubmissionRejected(f"{refs.FACE_HAIR} can be set only for an actor the scene starts with")
         if size is None:
@@ -104,7 +105,7 @@ class SeedMixin:
         try:
             width, height = recipe.check_size(*size)
         except recipe.ChoiceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
         if start is not None or exact:
             if frame is not None:
@@ -134,7 +135,7 @@ class SeedMixin:
             try:
                 images = list(refs.check_set(refs.labelled(images)))  # blank names filled, persons
             except refs.ReferenceRejected as exc:
-                raise SubmissionRejected(str(exc)) from None
+                raise SubmissionRejected(words_or_raise(exc)) from None
             request = dict(keyframe_request) if keyframe_request is not None else self._keyframe_request(
                 keyframe, width=width, height=height)
             if request is not None and not (isinstance(seed_prompt, str) and seed_prompt.strip()):
@@ -215,7 +216,7 @@ class SeedMixin:
             framing, _ = frame_upload(image, width, height, detector=None if frame is not None else self._face_detector(),
                                       frame=None if frame is None else dict(frame))  # fmt: skip
         except FramingRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         return framing
 
     def propose_frame(self, image: Path, size: tuple[int, int] | None = None) -> dict[str, Any]:
@@ -229,7 +230,7 @@ class SeedMixin:
         try:
             width, height = recipe.check_size(*size)
         except recipe.ChoiceRejected as exc:
-            raise SubmissionRejected(str(exc)) from None
+            raise SubmissionRejected(words_or_raise(exc)) from None
         framing, faces = frame_upload(Path(image), width, height, detector=self._face_detector())
         return {**framing.record(), "faces": [{"x": round(f.x, 1), "y": round(f.y, 1), "w": round(f.w, 1),
                                                "h": round(f.h, 1)} for f in faces]}  # fmt: skip
@@ -259,7 +260,7 @@ class SeedMixin:
                                         carried=self.store.references(session.epoch), board=board,
                                         replaces=session.epoch)  # fmt: skip
             except PictureRejected as exc:
-                raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None
+                raise SubmissionRejected(f"its starting image cannot be used again: {words_or_raise(exc)}") from None
 
     def _size_of(self, session: Any) -> tuple[int, int]:
         return session.size or (self._coordinator.config.profile.width, self._coordinator.config.profile.height)

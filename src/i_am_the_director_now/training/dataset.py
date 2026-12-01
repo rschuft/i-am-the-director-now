@@ -17,15 +17,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now.domain.user_error import UserError
 from i_am_the_director_now.training import recipe
 
 STILLS_DIR = "stills"
 
 
-class DatasetRejected(ValueError):
+class DatasetRejected(UserError, ValueError):
     """The actor cannot be trained yet; the message is user-facing."""
-
-    for_page = True
 
 
 @dataclass(frozen=True)

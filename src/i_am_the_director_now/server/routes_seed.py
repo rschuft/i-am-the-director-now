@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime import ReferenceUpload
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE, PictureRejected
 from i_am_the_director_now.server.bodies import FitModeBody, StartDiscardBody
 from i_am_the_director_now.server.forms import (
@@ -55,7 +56,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             try:
                 prompt = rt.storyboard_opening(next_size())["text"]
             except SubmissionRejected as exc:
-                return 409, {"detail": str(exc)}
+                return 409, {"detail": words_or_raise(exc)}
         # The crop is placed by face (Fill without a dragged window) and reference pictures get their faces found:
         # both need the face detector (W16b; one answer per launch with the Cast's photos). A storyboard's
         # starting picture is cut already.
@@ -66,7 +67,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True),
                      rt.detection_gate(faces)]  # fmt: skip
         except SubmissionRejected as exc:
-            return 409, {"detail": str(exc)}
+            return 409, {"detail": words_or_raise(exc)}
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.DIRECTOR in ops:  # W17: its opening is directed: without the director it does not start
@@ -91,7 +92,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             try:
                 rt.models_gate(gates, None, lambda: None)
             except SubmissionRejected as exc:
-                return 409, {"detail": str(exc)}
+                return 409, {"detail": words_or_raise(exc)}
         return start_seed(image, prompt, direct, references, actors, keyframe, frame, start_image, face_only_actors,
                           storyboard)
 
@@ -113,7 +114,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             try:
                 rt.storyboard_opening(size)
             except SubmissionRejected as exc:
-                return 409, {"detail": str(exc)}
+                return 409, {"detail": words_or_raise(exc)}
         if start_image is not None:  # a Fit or Generate result is the first frame
             from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
@@ -123,7 +124,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             try:
                 made, start_record = runner.take(start_image, size)
             except StartRejected as exc:
-                return 409, {"detail": str(exc)}
+                return 409, {"detail": words_or_raise(exc)}
             image = made.read_bytes()
         incoming = _incoming(rt)
         received = [(_incoming(rt), ref) for ref in references]
@@ -152,9 +153,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
             if start_image is not None:
                 rt.start_images.discard(start_image)  # the scene's upload holds it now
         except PictureRejected as exc:
-            return 422, {"detail": f"unusable image: {exc}"}
+            return 422, {"detail": f"unusable image: {words_or_raise(exc)}"}
         except SubmissionRejected as exc:
-            return 422, {"detail": str(exc)}
+            return 422, {"detail": words_or_raise(exc)}
         except NotFound:
             return 422, {"detail": "no such actor in the cast"}
         finally:
@@ -214,9 +215,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
             offer = rt.detection_offer() if proposal.get("note") == NO_DETECTOR_NOTE else None
             return 200, {**proposal, **({"models_needed": offer} if offer is not None else {})}
         except PictureRejected as exc:
-            return 422, {"detail": f"unusable image: {exc}"}
+            return 422, {"detail": f"unusable image: {words_or_raise(exc)}"}
         except SubmissionRejected as exc:
-            return 422, {"detail": str(exc)}
+            return 422, {"detail": words_or_raise(exc)}
         finally:
             incoming.unlink(missing_ok=True)
 
@@ -300,7 +301,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         except NotFound:
             return 422, {"detail": "no such actor in the cast"}
         except StartRejected as exc:
-            return 409, {"detail": str(exc), **runner.view()}
+            return 409, {"detail": words_or_raise(exc), **runner.view()}
         return 202, runner.view()
 
     @app.post("/api/seed/start-image")

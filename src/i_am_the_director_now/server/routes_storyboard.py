@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import (
@@ -69,11 +70,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             return _json(call(), status)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except PictureRejected as exc:
-            return _json({"detail": f"unusable picture: {exc}"}, 422)
+            return _json({"detail": f"unusable picture: {words_or_raise(exc)}"}, 422)
         except NotFound as exc:
-            return _json({"detail": str(exc)}, 404)
+            return _json({"detail": words_or_raise(exc)}, 404)
 
     def beat_id(value: str) -> str:
         import re
@@ -199,7 +200,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             gates = direction_gates(rt, body.download, body.direct)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
 
         def send() -> dict[str, Any]:
             return rt.render_storyboard(start=None if body.start is None else beat_id(body.start), direct=body.direct)
@@ -208,7 +209,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             status, result = gated(lambda: rt.models_gate(gates, body.download, send) if gates else send(),
                                    lambda view: (202, view))  # fmt: skip
         except NotFound as exc:
-            return _json({"detail": str(exc)}, 404)
+            return _json({"detail": words_or_raise(exc)}, 404)
         if status == 202 and "beats" in result:
             result = {**result, "queue": queue_view(rt.snapshot())}
         return _json(result, status)

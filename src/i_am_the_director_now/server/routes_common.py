@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import JSONResponse
 
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.server.idempotency import Idempotency
 from i_am_the_director_now.server.media_library import MediaLibrary
@@ -60,9 +61,9 @@ def gated(call: Callable[[], Any], done: Callable[[Any], tuple[int, dict[str, An
     try:
         result = call()
     except ModelsNeeded as exc:
-        return 409, {"detail": str(exc), "models_needed": exc.offer, **more()}
+        return 409, {"detail": words_or_raise(exc), "models_needed": exc.offer, **more()}
     except SubmissionRejected as exc:
-        return refused(str(exc)) if refused is not None else (409, {"detail": str(exc), **more()})
+        return refused(words_or_raise(exc)) if refused is not None else (409, {"detail": words_or_raise(exc), **more()})
     if isinstance(result, Downloading):
         return 202, {"download": result.view, "waiting": True, **more()}
     return done(result)

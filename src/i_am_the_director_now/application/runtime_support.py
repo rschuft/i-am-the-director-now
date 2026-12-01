@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import i_am_the_director_now.domain.references as refs
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.types import (
     Effect,
     Proposal,
     ReferenceImage,
     SessionRecord,
 )
+from i_am_the_director_now.domain.user_error import words_or_none
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
 from i_am_the_director_now.media.leases import UPLOAD_ID_RE
@@ -259,7 +261,8 @@ def director_failure(exc: Exception) -> str:
     use as they are, anything else with its class. The page shows ``page_errors.words`` of it."""
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
 
-    return str(exc) if isinstance(exc, SubmissionRejected) else f"{type(exc).__name__}: {exc}"
+    words = words_or_none(exc) if isinstance(exc, SubmissionRejected) else None
+    return words or page_errors.recorded(exc)
 
 
 def host_memory_now() -> Any:

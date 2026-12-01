@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import RuntimeClosed
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.server.bodies import (
     LoraStrengthBody,
@@ -98,7 +99,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = rt.set_model_pick(body.key, body.choice)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"models": view})
@@ -113,11 +114,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
             try:
                 value = model_picks.checked_strength(value)
             except model_picks.StrengthRejected as exc:
-                return _json({"detail": str(exc)}, 422)
+                return _json({"detail": words_or_raise(exc)}, 422)
         try:
             view = setter(body.key, value)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"models": view})
@@ -128,7 +129,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = rt.set_split_directions(body.enabled)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "split": split_view(rt)}, 409)
+            return _json({"detail": words_or_raise(exc), "split": split_view(rt)}, 409)
         except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"split": view})
@@ -143,7 +144,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             view = setter(longest_s=body.longest_s, predict=body.predict)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "segment_length": segment_length_view(rt)}, 409)
+            return _json({"detail": words_or_raise(exc), "segment_length": segment_length_view(rt)}, 409)
         except RuntimeClosed:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"segment_length": view, "split": split_view(rt)})
@@ -157,7 +158,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             change(loader)
         except PromptRejected as exc:
-            return _json({"detail": str(exc)}, 422)
+            return _json({"detail": words_or_raise(exc)}, 422)
         rt.refresh_prompts()  # the runtime observes the new revision now (it applies at the next direction)
         return _json(prompt_view(prompt_id))
 

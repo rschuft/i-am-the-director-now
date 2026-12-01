@@ -294,7 +294,7 @@ class JobsMixin:
             return  # past the check above, but no model process starts any more: left in the same way
         except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
             crashed = isinstance(exc, WorkerCrashed)  # cut off, not failed
-            event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock(),
+            event = JobFailed(effect.effect_id, stage, clip_error(page_errors.recorded(exc)), self._clock(),
                               crashed)  # fmt: skip
         if crashed:
             self._crashed(effect.job.revision)
@@ -453,7 +453,7 @@ class JobsMixin:
         try:
             done = self.media.publish(self._staging_dir(effect.job.job_id), effect.bundle_id)
         except Exception as exc:  # noqa: BLE001 - nothing was published; the head is kept
-            return JobFailed(effect.effect_id, "publish", f"{type(exc).__name__}: {exc}"[:1000], self._clock())
+            return JobFailed(effect.effect_id, "publish", page_errors.recorded(exc)[:1000], self._clock())
         return BundlePublished(effect.effect_id, effect.bundle_id, done.kind, str(done.anchor_path),
                                done.anchor_sha256, self._elapsed(started), self._clock())  # fmt: skip
 

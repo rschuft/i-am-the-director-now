@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import NotFound
+from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import QueueClearBody, QueueRemoveBody, RetryBody
 from i_am_the_director_now.server.routes_common import RouteContext, _json, gated
@@ -25,7 +26,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             removed = rt.remove_queued(body.revision)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         return _json({"removed": removed, "queue": queue_view(rt.snapshot())})
 
     @app.post("/api/scene/queue/clear")
@@ -34,7 +35,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         try:
             cleared = rt.clear_queue(body.reason)
         except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+            return _json({"detail": words_or_raise(exc)}, 409)
         return _json({"cleared": cleared, "reason": body.reason, "queue": queue_view(rt.snapshot())})
 
     @app.post("/api/scene/retry")
