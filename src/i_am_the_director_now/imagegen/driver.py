@@ -493,7 +493,7 @@ def host_choice(job: dict[str, Any]) -> tuple[str, dict[str, float] | None]:
     need = offload_host_need_gib(loras, retention)
     if now is None or now.avail_gib >= need:
         return retention, None
-    return retention, {"avail_gib": round(now.avail_gib, 2), "need_gib": need}
+    return retention, {"avail_gib": host_memory.short_reading(now.avail_gib, need), "need_gib": need}
 
 
 def prepare_view(view: dict[str, Any]) -> dict[str, Any]:

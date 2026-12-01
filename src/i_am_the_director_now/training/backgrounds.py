@@ -81,6 +81,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import host_memory
+
 KEEP = "keep"
 GREY = "grey"
 VARIED = "varied"
@@ -620,6 +622,12 @@ def _save_png(array: Any, dest: Path) -> None:
     tmp.replace(dest)
 
 
+def short_card_text(free_gib: float, need_gib: float) -> str:
+    """Why the background step does not start on a card with too little free."""
+    free, need = host_memory.short_figures(free_gib, need_gib, "{:.1f}".format, "{:.0f}".format)
+    return f"the GPU has {free} GiB free; the background step needs {need} GiB"
+
+
 def run_request(request_path: Path, events: Any) -> None:
     """The driver's ``backgrounds`` command: every item's prepared image (see the module); ``mask`` / ``face``:
     every item's loss mask and its overlay (and its person cut out, for the describer; :func:`mask_item`). Runs in its
@@ -644,7 +652,7 @@ def run_request(request_path: Path, events: Any) -> None:
         raise RuntimeError("the graphics card's free memory could not be read, so the background step does not start; "
                            "restart the computer or update the NVIDIA driver, then try again")  # fmt: skip
     if card.free_gib < need:
-        raise RuntimeError(f"the GPU has {card.free_gib:.1f} GiB free; the background step needs {need:.0f} GiB")
+        raise RuntimeError(short_card_text(card.free_gib, need))
     started = time.perf_counter()
     model = birefnet.load_model(Path(request["model"]), "cuda", torch.float16)
     events.emit("backgrounds_loaded", s=round(time.perf_counter() - started, 2), items=len(request["items"]))

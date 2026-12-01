@@ -1,10 +1,15 @@
-"""The GPU hand-off to a training: what is measured, and what must be free, before the trainer loads.
+"""What a training needs of this PC: the card itself, when Train is pressed, and what must be free at the GPU hand-off,
+before the trainer loads.
 
-The Owner's rule (2026-11-24): "before training, we should be unloading vram where possible". Once the GPU lane grants
-its hold, the job releases klein and stops the LTX worker (and refuses to start beside a process that is left of a
-model or of another job's step, ADR 0031); this module measures
-host RAM and VRAM before and after that stop, and checks what is left against what the trainer needs. The driver checks
-the same needs again inside the trainer's own process, before each phase loads anything (``driver.check_handoff``).
+**Train** (:func:`card_refusal`, asked before any model is downloaded or unloaded, and again when the download that Train
+started has ended): a card whose whole memory is below the need can never hold the trainer, and one that cannot be read
+may not. The doctor says the same from the same place (:func:`card_too_small`).
+
+**The hand-off.** The Owner's rule (2026-11-24): "before training, we should be unloading vram where possible". Once the
+GPU lane grants its hold, the job releases klein and stops the LTX worker (and refuses to start beside a process that is
+left of a model or of another job's step, ADR 0031); this module measures host RAM and VRAM before and after that stop,
+and checks what is left against what the trainer needs. The driver checks the same needs again inside the trainer's own
+process, before each phase loads anything (``driver.check_handoff``).
 
 * Host RAM: ``GlobalMemoryStatusEx`` available physical memory (Windows; None elsewhere).
 * VRAM: the card's free memory device-wide (``device_memory.read``, ADR 0031; "used" is everything that is not free,
@@ -21,12 +26,34 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from i_am_the_director_now import device_memory
+from i_am_the_director_now import device_memory, host_memory
+from i_am_the_director_now.training import recipe
 
 GIB = float(1 << 30)
 # ADR 0031: a training needs to know what is free, so a card that cannot be read refuses it (user-facing).
 UNREADABLE_CARD = ("the graphics card's free memory could not be read, and training needs to know it; restart the "
                    "computer or update the NVIDIA driver, then try again")  # fmt: skip
+
+
+CLOSE_GPU_PROGRAMS = " (close other programs that use the GPU)"
+
+
+def read_card() -> device_memory.Card | None:
+    """This PC's card now, read as the hand-off reads it. It can take 15 s: never with a lock held."""
+    return device_memory.read()
+
+
+def card_too_small(total_gib: float) -> str | None:
+    """Why no training runs on a card with ``total_gib`` of memory (user-facing; the doctor says it too), or None."""
+    if total_gib >= recipe.HANDOFF_VRAM_FREE_GIB:
+        return None
+    return (f"training an actor needs {host_memory.gb(recipe.HANDOFF_VRAM_FREE_GIB)} GB of free video memory, so it "
+            "cannot run on this card")  # fmt: skip
+
+
+def card_refusal(card: device_memory.Card | None) -> str | None:
+    """Why no training runs on this PC's card, whatever is free on it now (user-facing), or None."""
+    return UNREADABLE_CARD if card is None else card_too_small(card.total_gib)
 
 
 class _MemoryStatus(ctypes.Structure):
@@ -74,11 +101,23 @@ def shortfall(after: dict[str, Any], need_vram_gib: float, need_host_gib: float)
     if free is None:
         problems.append(UNREADABLE_CARD)
     elif free < need_vram_gib:
-        problems.append(f"the GPU has {free:.1f} GiB free of {after.get('vram_total_gib') or 0:.1f} GiB after the "
-                        f"video model stopped; training needs {need_vram_gib:.0f} GiB (close other programs that use "
-                        "the GPU)")  # fmt: skip
+        problems.append(card_short_text(free, after.get("vram_total_gib") or 0.0, need_vram_gib,
+                                        " after the video model stopped"))  # fmt: skip
     host = after.get("host_avail_gib")
     if host is not None and host < need_host_gib:
-        problems.append(f"{host:.1f} GiB of RAM is available; training needs {need_host_gib:.0f} GiB (close other "
-                        "programs)")  # fmt: skip
+        problems.append(host_short_text(host, need_host_gib))
     return "; ".join(problems) or None
+
+
+def card_short_text(free_gib: float, total_gib: float, need_gib: float, when: str = "") -> str:
+    """Too little of the card is free for the trainer (here and in the driver). Closing other programs is no advice on a
+    card whose whole memory is below the need."""
+    free, need = host_memory.short_figures(free_gib, need_gib, "{:.1f}".format, "{:.0f}".format)
+    advice = "" if 0.0 < total_gib < need_gib else CLOSE_GPU_PROGRAMS
+    return f"the GPU has {free} GiB free of {total_gib:.1f} GiB{when}; training needs {need} GiB{advice}"
+
+
+def host_short_text(avail_gib: float, need_gib: float) -> str:
+    """Too little RAM is available for the trainer (here and in the driver)."""
+    avail, need = host_memory.short_figures(avail_gib, need_gib, "{:.1f}".format, "{:.0f}".format)
+    return f"{avail} GiB of RAM is available; training needs {need} GiB (close other programs)"

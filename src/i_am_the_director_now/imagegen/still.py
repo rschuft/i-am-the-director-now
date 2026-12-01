@@ -191,6 +191,12 @@ SMALL_CARD_GIB = round(KLEIN_LOAD_PEAK_GIB + LTX_WORKER_GIB + HEADROOM_GIB, 1)  
 
 
 gb = host_memory.gb  # a memory figure for the page: whole GB at 10 and above, one decimal below (the app counts GiB)
+short_figures = host_memory.short_figures  # both figures of a refusal
+
+
+def _whole_gb(need_gib: float) -> str:
+    """What the image model needs of the card, for the page ("about 6 GB"): rounded up."""
+    return str(math.ceil(need_gib))
 
 
 def whole_need_gib() -> float:
@@ -273,34 +279,37 @@ def card_too_small(total_gib: Any) -> bool:
 
 def card_too_small_text(total_gib: float) -> str:
     """The plain refusal for a card too small for the image model (no figure the user cannot act on)."""
-    need = math.ceil(offload_need_gib())
-    return (f"this graphics card has {gb(total_gib)} GB of memory, and changing a picture with the image model needs "
+    have, need = short_figures(total_gib, offload_need_gib(), need_as=_whole_gb)
+    return (f"this graphics card has {have} GB of memory, and changing a picture with the image model needs "
             f"about {need} GB; upload a picture instead")  # fmt: skip
 
 
 def vram_busy_text(free_gib: Any) -> str:
     """The plain refusal when too little of the card is free now, even for klein offloaded (what it needs at least)."""
-    need = math.ceil(offload_need_gib())
-    have = f"has {gb(float(free_gib))} GB free" if isinstance(free_gib, int | float) else "has too little memory free"
+    have, need = "has too little memory free", _whole_gb(offload_need_gib())
+    if isinstance(free_gib, int | float):
+        free, need = short_figures(float(free_gib), offload_need_gib(), need_as=_whole_gb)
+        have = f"has {free} GB free"
     return (f"the graphics card {have}, and changing a picture with the image model needs about {need} GB free; "
             "close other programs that use the graphics card, then try again")  # fmt: skip
 
 
 def host_busy_text(avail_gib: float, need_gib: float) -> str:
     """The plain refusal when the computer's memory (RAM) available is below the image model's load need."""
-    return (f"the computer has {gb(avail_gib)} GB of memory available, and loading the image model needs "
-            f"{gb(need_gib)} GB; close other programs, then try again")  # fmt: skip
+    have, need = short_figures(avail_gib, need_gib)
+    return (f"the computer has {have} GB of memory available, and loading the image model needs "
+            f"{need} GB; close other programs, then try again")  # fmt: skip
 
 
 def stop_no_help_text(have_gib: float, need_gib: float, *, card: bool) -> str:
     """The plain refusal when unloading the video model could not make room either, so it stays loaded (ADR 0031):
     ``have_gib`` is what would then be there at most, on the ``card`` or in the computer's memory."""
+    have, need = short_figures(have_gib, need_gib, need_as=_whole_gb if card else gb)
     if card:
-        return (f"even with the video model unloaded, the graphics card would have about {gb(have_gib)} GB free, and the "
-                f"image model needs about {math.ceil(need_gib)} GB; close other programs that use the card, then try "
-                "again")  # fmt: skip
-    return (f"even with the video model unloaded, the computer would have about {gb(have_gib)} GB of memory available, "
-            f"and the image model needs {gb(need_gib)} GB; close other programs, then try again")  # fmt: skip
+        return (f"even with the video model unloaded, the graphics card would have about {have} GB free, and the "
+                f"image model needs about {need} GB; close other programs that use the card, then try again")
+    return (f"even with the video model unloaded, the computer would have about {have} GB of memory available, "
+            f"and the image model needs {need} GB; close other programs, then try again")  # fmt: skip
 
 
 CARD_UNREADABLE_TEXT = "the graphics card's free memory could not be read"

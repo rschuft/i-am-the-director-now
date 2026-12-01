@@ -695,7 +695,7 @@ def test_a_training_refuses_when_the_card_cannot_be_read(tmp_path) -> None:
 
     events = driver.Events(tmp_path / "e.jsonl")
     for gpu, words in ((lambda: None, handoff.UNREADABLE_CARD),
-                       (lambda: device_memory.Card(27.99, 31.84), "the GPU has 28.0 GiB free of 31.8 GiB")):
+                       (lambda: device_memory.Card(27.99, 31.84), "the GPU has 27.9 GiB free of 31.8 GiB")):
         with pytest.raises(driver.HandoffRefused) as refused:
             driver.check_handoff("train", events, gpu=gpu, host=lambda: 41.0)
         assert str(refused.value).startswith(words)

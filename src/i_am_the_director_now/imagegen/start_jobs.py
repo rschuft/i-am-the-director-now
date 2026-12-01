@@ -32,11 +32,11 @@ result becomes the scene's normalized upload, its first frame, and its record is
 
 **The GPU** (the image job's mechanism, ``imagegen/jobs.py``): one job at a time, never beside a training (the
 runtime's ``training_busy_reason`` covers both); new renders are refused and the LTX worker stopped (the GPU hand-off,
-``SceneRuntime.stop_renderer``: early work drained, klein released) while the image driver's windowless child runs
-(``imagegen/driver.py render``, torch limited to leave the headroom free), then rendering resumed, whatever the
-outcome; the worker is not started again (the next video job starts it, W18). Cancel kills
-the child. The keyframe edits' resident klein (``imagegen/still.py``) is not used: it is kept for the
-edits that follow, and a starting image's job holds the GPU alone. Both load klein by the same rule when nothing else
+``SceneRuntime.stop_renderer``: whatever was on the GPU lane before has ended, then klein is released and the worker
+stopped) while the image driver's windowless child runs (``imagegen/driver.py render``, torch limited to leave the
+headroom free), then rendering resumed, whatever the outcome; the worker is not started again (the next video job starts
+it, W18). Cancel kills the child. The keyframe edits' resident klein (``imagegen/still.py``) is not used: it is kept for
+the edits that follow, and a starting image's job holds the GPU alone. Both load klein by the same rule when nothing else
 is on the card (``still.exclusive_mode``, ADR 0031).
 
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the user's image-model pick when it

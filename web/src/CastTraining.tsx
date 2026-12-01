@@ -184,9 +184,11 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
               <span style={{ width: `${Math.round(fraction * 100)}%` }} />
             </span>
           )}
-          <span className="field-note" data-testid="actor-train-paused">
-            {training?.paused_note ?? "Rendering is paused while training."}
-          </span>
+          {training?.paused_note && (
+            <span className="field-note" data-testid="actor-train-paused">
+              {training.paused_note}
+            </span>
+          )}
         </div>
       )}
       {mine?.prepared && <PreparedView prepared={mine.prepared} when="now" />}

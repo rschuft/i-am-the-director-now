@@ -30,7 +30,9 @@ from __future__ import annotations
 import ctypes
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import ROUND_FLOOR, Decimal
 
 GIB = float(1 << 30)
 
@@ -84,8 +86,11 @@ VIDEO_RETAINED_GIB = {FP8: 26.60, NVFP4: 20.00}
 # Before W56 the worker's start also mapped the transformer and the text encoder copy-on-write for an instant (78.4 GiB of
 # commit; ``inference/ltx_adapter.py`` ``install_windows_metadata_shim`` reads their headers instead); W56 new caught it
 # in one sample, which is why its commit rise (42.64) is not used.
-# A larger or longer render reserves more card memory, which is commit too; these figures do not cover that (the margin
-# and the floor are what is left for it).
+# A larger or longer render can reserve more card memory, which is commit too; these figures do not cover that (the margin
+# and the floor are what is left for it). W64 measured one, once: a 20 s opening at 1536x896 (FP8, official files, no
+# LoRA, the director not loaded, under a 30.3 GiB VRAM cap). Available RAM fell 29.96 GiB, within this table's 32.7;
+# commit rose 46.69, above its 42.7 and under the 48.7 the check requires, so it would use 4.0 of that check's 6 GiB
+# floor. The figures and the check are deliberately unchanged.
 VIDEO_WORKER = {
     FP8: Need(ram_gib=with_margin(31.92), commit_gib=with_margin(41.94)),  # 32.7, 42.7
     NVFP4: Need(ram_gib=with_margin(23.52), commit_gib=with_margin(32.46)),  # 24.3, 33.2
@@ -234,6 +239,28 @@ def gb(value: float) -> str:
     return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
 
 
+def _rounded_down(value: float, places: int) -> Decimal:
+    return Decimal(str(value)).quantize(Decimal(1).scaleb(-places), ROUND_FLOOR)
+
+
+def short_figures(have: float, need: float, have_as: Callable[[float], str] = gb,
+                  need_as: Callable[[float], str] = gb) -> tuple[str, str]:  # fmt: skip
+    """The two figures of every refusal that says what memory there is and what is needed (RAM, commit, the graphics
+    card): ``have`` is short of ``need``, so they must not read as the same, nor the first as enough. As usual
+    (``have_as``, ``need_as``) when that shows it, else with as many decimals as that takes, ``have`` rounded down."""
+    texts, places = (have_as(have), need_as(need)), 0
+    while have < need and float(texts[0]) >= float(texts[1]):
+        places += 1
+        texts = f"{_rounded_down(have, places)}", f"{need:.{places}f}"
+    return texts
+
+
+def short_reading(have: float, need: float) -> float:
+    """``have`` (short of ``need``) with the two decimals it is reported with, never rounded up to ``need``."""
+    near = round(have, 2)
+    return near if near < need else float(_rounded_down(have, 2))
+
+
 # --- the check before the video worker fills its weights ------------------------------------------------------------
 
 RAM, COMMIT = "ram", "commit"  # which of the two is short (:class:`HostMemoryError` ``short``)
@@ -329,7 +356,8 @@ def _four_bit_fits(mode: str, avail: float, commit_avail: float, extra_gib: floa
 
 def ram_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | None = None) -> str:
     """The plain refusal when too little RAM is available to load the video model."""
-    text = f"The computer has {gb(avail_gib)} GB of memory available; loading the video model needs {gb(need_gib)} GB."
+    have, need = short_figures(avail_gib, need_gib)
+    text = f"The computer has {have} GB of memory available; loading the video model needs {need} GB."
     if four_bit_gib is not None:
         return (f"{text} Close other programs, or pick the 4-bit model file (it needs {gb(four_bit_gib)} GB) in "
                 f"{FOUR_BIT_PLACE}.")  # fmt: skip
@@ -339,12 +367,12 @@ def ram_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | N
 def commit_short_text(avail_gib: float, need_gib: float, *, four_bit_gib: float | None = None) -> str:
     """The plain refusal when Windows cannot commit enough memory (RAM plus the page file) to load the video model. When
     it names the 4-bit file there is no room for the page file's place (the doctor's ``commit`` check names it)."""
+    have, need = short_figures(max(0.0, avail_gib), need_gib)
     if four_bit_gib is not None:
-        return (f"Windows can give {gb(max(0.0, avail_gib))} GB more (RAM plus page file); the video model needs "
-                f"{gb(need_gib)} GB. Close programs, enlarge the page file, or pick the 4-bit model "
-                f"({gb(four_bit_gib)} GB) in {FOUR_BIT_PLACE}.")  # fmt: skip
-    return (f"Windows can give the app {gb(max(0.0, avail_gib))} GB more memory (RAM plus page file); the video model "
-            f"needs {gb(need_gib)} GB. Close other programs, or let Windows size the page file ({PAGE_FILE_SHORT}).")
+        return (f"Windows can give {have} GB more (RAM plus page file); the video model needs {need} GB. Close programs, "
+                f"enlarge the page file, or pick the 4-bit model ({gb(four_bit_gib)} GB) in {FOUR_BIT_PLACE}.")
+    return (f"Windows can give the app {have} GB more memory (RAM plus page file); the video model needs {need} GB. Close "
+            f"other programs, or let Windows size the page file ({PAGE_FILE_SHORT}).")  # fmt: skip
 
 
 # --- W59 (ADR 0030): what a PC with little memory is told -------------------------------------------------------------

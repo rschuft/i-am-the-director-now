@@ -205,7 +205,7 @@ def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = No
     :class:`HandoffRefused` when either is short or the card cannot be read."""
     from i_am_the_director_now import device_memory
     from i_am_the_director_now.training import recipe
-    from i_am_the_director_now.training.handoff import UNREADABLE_CARD
+    from i_am_the_director_now.training.handoff import UNREADABLE_CARD, card_short_text, host_short_text
 
     card = (gpu or device_memory.read)()
     host_avail = (host or (lambda: memory().get("host_avail_gib")))()
@@ -217,11 +217,9 @@ def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = No
     if card is None:
         problems.append(UNREADABLE_CARD)
     elif card.free_gib < recipe.HANDOFF_VRAM_FREE_GIB:
-        problems.append(f"the GPU has {card.free_gib:.1f} GiB free of {card.total_gib:.1f} GiB; training "
-                        f"needs {recipe.HANDOFF_VRAM_FREE_GIB:.0f} GiB (close other programs that use the GPU)")  # fmt: skip
+        problems.append(card_short_text(card.free_gib, card.total_gib, recipe.HANDOFF_VRAM_FREE_GIB))
     if host_avail is not None and host_avail < recipe.HANDOFF_HOST_FREE_GIB:
-        problems.append(f"{host_avail:.1f} GiB of RAM is available; training needs "
-                        f"{recipe.HANDOFF_HOST_FREE_GIB:.0f} GiB (close other programs)")  # fmt: skip
+        problems.append(host_short_text(host_avail, recipe.HANDOFF_HOST_FREE_GIB))
     row["ok"] = not problems
     if problems:
         row["reason"] = "; ".join(problems)

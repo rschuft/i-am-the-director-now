@@ -243,7 +243,7 @@ export interface TrainingView {
   last: Record<string, TrainingJob>;
   min_photos: number;
   good_photos: number;
-  paused_note: string | null;
+  paused_note: string | null; // only while the running training holds the GPU (null: rendering goes on)
   backgrounds?: BackgroundsView;
   face_plans?: Record<string, FacePlan> | null; // while the setting is Face and hair only
   download?: TrainingDownload | null;

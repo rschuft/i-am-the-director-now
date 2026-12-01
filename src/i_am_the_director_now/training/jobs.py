@@ -27,7 +27,9 @@ it trained on saved as the LoRA's reference image, ``cast/lora_references.py``) 
 switch or klein load happens while the job runs: renders and the runtime's early GPU work are paused, and since W18 the
 worker is not started again at the end either (the next video job starts it on the new selection).
 ``cancelled`` (the user, or the app stopping) and ``failed`` (with a plain message) end a job from any state;
-rendering is resumed and the worker restarted either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
+a job that had the GPU then selects the models again (except when the app closes) and gives the GPU back, and rendering
+goes on; the next video job starts the worker. A job found unfinished at startup was interrupted by the app stopping and
+is marked failed. The view says that rendering is paused only while the job holds the GPU (``_Live.paused``).
 
 Files: ``<state>\\training\\jobs\\<job id>\\`` holds the crops (``stills``), ``dataset.json``, ``config.json`` and the
 progress events (and ``prepared.json`` with, when backgrounds were replaced, ``prepared\\`` - the images
@@ -149,6 +151,7 @@ class _Live:
     name: str  # the actor's name: shown to the user, never logged
     trigger: str
     state: str = "queued"
+    paused: bool = False  # rendering is paused: the job has the GPU's hold
     step: int | None = None
     total: int | None = None
     loss: float | None = None
@@ -690,27 +693,20 @@ class TrainingRunner:
     def start(self, actor_id: str, *, download: bool = False) -> dict[str, Any]:
         """Start training ``actor_id``'s identity LoRA (raises KeyError / :class:`TrainingRejected`). When the
         training needs models that are not downloaded it raises :class:`ModelsNeeded` (the question), unless
-        ``download`` (the user said yes): then they download and the training starts when they verify."""
+        ``download`` (the user said yes): then they download and the training starts when they verify.
+
+        A card that cannot hold the trainer is refused before that question (``handoff.card_refusal``). It is read with
+        no lock held (the reading can take 15 s), after the cheaper checks, which are then made again in the step that
+        starts the job: another press, a download, a render or the app's close may have come meanwhile."""
+        from i_am_the_director_now.training import handoff
+
         with self._lock:
-            if self._closed:
-                raise TrainingRejected("the app is stopping")
-            if self._live is not None:
-                raise TrainingRejected("a LoRA is training already; one training runs at a time")
-            if self.downloads.running:
-                raise TrainingRejected(self.downloads.busy_text())
-            actor = self.cast.rows.actor(actor_id)
-            if actor is None:
-                raise KeyError(actor_id)
-            ready = dataset.readiness(self.cast.rows.photos(actor_id))
-            if not ready["can_train"]:
-                raise TrainingRejected(ready["note"])
-            if self.background_mode() == backgrounds.FACE:  # too few faces large enough: refused before anything
-                face = self.face_plan(actor_id)
-                if not face["can_train"]:
-                    raise TrainingRejected(face["refusal"])
-            busy = self.host.training_busy_reason()
-            if busy:
-                raise TrainingRejected(busy)
+            self._startable(actor_id)
+        refused = handoff.card_refusal(handoff.read_card())
+        with self._lock:
+            actor = self._startable(actor_id)
+            if refused:
+                raise TrainingRejected(refused)
             mode = self.background_mode()
             offer = self.models_offer(mode)
             if offer is not None:
@@ -731,12 +727,37 @@ class TrainingRunner:
             _log.info("training job %s started", job_id)
             return self.job_view(live)
 
+    def _startable(self, actor_id: str) -> dict[str, Any]:
+        """The actor, when their training may start by what is known without reading the card (call with the lock held);
+        otherwise raises as :meth:`start`."""
+        if self._closed:
+            raise TrainingRejected("the app is stopping")
+        if self._live is not None:
+            raise TrainingRejected("a LoRA is training already; one training runs at a time")
+        if self.downloads.running:
+            raise TrainingRejected(self.downloads.busy_text())
+        actor = self.cast.rows.actor(actor_id)
+        if actor is None:
+            raise KeyError(actor_id)
+        ready = dataset.readiness(self.cast.rows.photos(actor_id))
+        if not ready["can_train"]:
+            raise TrainingRejected(ready["note"])
+        if self.background_mode() == backgrounds.FACE:  # too few faces large enough: refused before anything
+            face = self.face_plan(actor_id)
+            if not face["can_train"]:
+                raise TrainingRejected(face["refusal"])
+        busy = self.host.training_busy_reason()
+        if busy:
+            raise TrainingRejected(busy)
+        return actor
+
     def models_offer(self, mode: str) -> dict[str, Any] | None:
         """The question Train asks when a training with background setting ``mode`` needs models (None: none)."""
         return self.downloads.offer(TRAINING_OP, mode=mode)
 
     def _downloaded(self, actor_id: str) -> None:
-        """Every model the training needed verified: start it as Train would have (raises TrainingRejected). W17: a
+        """Every model the training needed verified: start it as Train would have, its checks and the card's made again
+        (raises TrainingRejected, which the page shows with the download). W17: a
         director model downloaded for its descriptions starts the director first."""
         adopt = getattr(self.host, "adopt_director", None)
         if callable(adopt):
@@ -793,7 +814,7 @@ class TrainingRunner:
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
                 "step": step, "total": total, "loss": live.loss, "health": training_health(live), "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
-                "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued",
+                "running": live.state in ACTIVE, "rendering_paused": live.paused,
                 "prepared": live.prepared}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
@@ -812,8 +833,8 @@ class TrainingRunner:
                 "backgrounds": self.backgrounds_view(), "face_plans": self._face_plans(),
                 "download": self.downloads.view(),
                 "min_photos": recipe.MIN_PHOTOS, "good_photos": recipe.GOOD_PHOTOS,
-                "paused_note": None if current is None else PAUSED_NOTE.format(name=current_name(live),
-                                                                              minutes=minutes(self.steps))}  # fmt: skip
+                "paused_note": None if current is None or not current["rendering_paused"] else PAUSED_NOTE.format(
+                    name=current_name(live), minutes=minutes(self.steps))}  # fmt: skip
 
     # -- the job -------------------------------------------------------------------------------
 
@@ -876,6 +897,7 @@ class TrainingRunner:
             self._check(live)
             self._set(live, "pausing")
             hold = self.host.pause_renders(PAUSED_NOTE.format(name=live.name, minutes=minutes(self.steps)))
+            live.paused = True
             self._hand_off(live, hold)
             self._check(live)
             self._set(live, "preprocessing", step=None)
@@ -924,6 +946,7 @@ class TrainingRunner:
                     self.host.resume_renders(hold)
                 except Exception as exc:  # noqa: BLE001 - the job still ends
                     _log.warning("training job %s: giving the GPU back: %s", live.job_id, str(exc)[:300])
+                live.paused = False
             self._cleanup(live.job_id)
             self._finish(live, *outcome)  # after rendering resumed: an ended job means rendering is back
             with self._lock:

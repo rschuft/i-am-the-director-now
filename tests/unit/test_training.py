@@ -475,6 +475,40 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     assert rig.settings.trained_lora_dir == rig.settings.state_root / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
 
 
+def test_the_view_says_rendering_is_paused_only_while_the_job_holds_the_gpu(job_rig) -> None:
+    """Until it takes the GPU a training only prepares and scenes render as usual; a take that is refused pauses
+    nothing, and once it gave the GPU back nothing is paused either."""
+    rig = job_rig
+    aid = rig.actor()
+    seen: list[tuple[str, bool, bool]] = []
+
+    def note(when: str) -> None:
+        view = rig.runner.view()
+        assert view["running"]["running"] is True, when
+        seen.append((when, view["running"]["rendering_paused"], view["paused_note"] is not None))
+
+    real = {name: getattr(rig.runner, name) for name in ("_assets", "_hand_off", "_cleanup")}
+    rig.runner._assets = lambda s: (note("preparing"), real["_assets"](s))[1]
+    rig.runner._hand_off = lambda live, hold: (note("held"), real["_hand_off"](live, hold))[1]
+    rig.runner._cleanup = lambda job_id: (note("given back"), real["_cleanup"](job_id))[1]
+    pause = rig.host.pause_renders
+    rig.host.pause_renders = lambda reason: (note("taking"), pause(reason))[1]
+    rig.runner.start(aid)
+    assert rig.wait()["state"] == "done"
+    assert seen == [("preparing", False, False), ("taking", False, False), ("held", True, True),
+                    ("given back", False, False)]  # fmt: skip
+    assert rig.runner.view()["paused_note"] is None
+
+    def refused(reason: str):  # noqa: ANN202
+        raise SubmissionRejected("a scene is being started; start this when it is ready")
+
+    seen.clear()
+    rig.host.pause_renders = refused
+    rig.runner.start(aid)
+    assert rig.wait()["state"] == "failed"
+    assert seen == [("preparing", False, False), ("given back", False, False)]
+
+
 def test_a_lora_not_loaded_is_said_plainly_and_the_job_starts_no_worker(job_rig) -> None:
     rig = job_rig
     aid = rig.actor()

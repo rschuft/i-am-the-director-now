@@ -17,9 +17,10 @@ import threading
 import time
 from pathlib import Path
 
+from i_am_the_director_now.device_memory import Card
 from i_am_the_director_now.models import training_assets as assets
 from i_am_the_director_now.persistence.training import TrainingRows
-from i_am_the_director_now.training import export, jobs
+from i_am_the_director_now.training import export, handoff, jobs
 
 HERE = Path(__file__).resolve().parent
 
@@ -93,10 +94,24 @@ def test_a_training_asks_before_it_downloads_its_models(edge, clips, tmp_path, m
             confirm = page.get_by_test_id("actor-train-confirm")
             training = page.get_by_test_id("actor-training")
 
+            # A card that cannot hold the trainer: refused where the Cast shows its refusals, without the question.
+            roomy = handoff.read_card
+            monkeypatch.setattr(handoff, "read_card", lambda: Card(23.0, 24.0))
+            train.click()
+            refused = page.get_by_test_id("cast-error")
+            expect(refused).to_have_text("training an actor needs 28 GB of free video memory, so it cannot run on this card")
+            refused.scroll_into_view_if_needed()
+            expect(refused).to_be_in_viewport(ratio=0.99)
+            shots(page, "w65-train-refused-small-card")
+            expect(confirm).to_have_count(0)
+            assert hub.requests == [] and TrainingRows(app.runtime.store).jobs() == []
+            monkeypatch.setattr(handoff, "read_card", roomy)
+
             # Not enough free space: no Download, the space needed and Settings → Storage.
             app.free = 5 * 10**6
             train.click()
             expect(confirm).to_have_attribute("data-enough", "false")
+            expect(refused).to_have_count(0)
             # W16: the same question component every other operation shows (ModelsQuestion), here inline.
             expect(confirm).to_have_class("models-question cast-train-confirm")
             expect(confirm).to_have_attribute("data-operation", "training")

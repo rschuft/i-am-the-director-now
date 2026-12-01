@@ -202,9 +202,16 @@ def test_train_an_actor_lora(edge, clips, tmp_path, monkeypatch) -> None:
         app.trainer.hold.clear()
         app.trainer.nan_at = 4
         app.trainer.hold_nan.clear()
+        # While it only prepares, nothing is paused, and nothing says so.
+        prepared = threading.Event()
+        app.runtime.training._assets = lambda s: (prepared.wait(player.TIMEOUT), Path("dev.safetensors"))[1]
         train.click()
-        assert app.trainer.at_step.wait(player.TIMEOUT)
         status = page.get_by_test_id("actor-train-status")
+        expect(status).to_contain_text("Preparing the training set")
+        expect(page.get_by_test_id("actor-train-paused")).to_have_count(0)
+        assert app.runtime.renders_paused is None
+        prepared.set()
+        assert app.trainer.at_step.wait(player.TIMEOUT)
         expect(status).to_contain_text("Training · step 3 of 6 · Early stage training · about ")
         expect(status).not_to_contain_text("loss")
         expect(status).to_have_attribute("data-health", "early")
