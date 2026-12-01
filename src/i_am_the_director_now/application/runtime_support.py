@@ -220,25 +220,24 @@ class _PrepareGpu:
 
 # What the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
 GPU_LOADING_IMAGE = "loading_image_model"
+GPU_UNLOADING_VIDEO = "unloading_video_model"  # ADR 0031: the worker stops so the image model can load
 GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
 GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a klein load)
 GPU_LABELS = {
     GPU_LOADING_IMAGE: "The image model is making an end picture…",
+    GPU_UNLOADING_VIDEO: "Unloading the video model for the end picture; it loads again for the next segment…",
     GPU_RESTARTING: "Restarting the video worker…",
 }
 
 
 def device_free_gib() -> float | None:
-    """The GPU's free VRAM now (GiB) as the NVIDIA driver counts it (nvidia-smi, as the training's hand-off measures
-    it), or None when it cannot be read. The GPU lane's room check (``runtime_gpu._make_room``) uses it. Under the
-    measurement-only VRAM cap (``inference/vram_cap.py``) it is the capped card's free memory."""
+    """The card's free memory now (GiB), device-wide (``device_memory.read``, ADR 0031), or None when it cannot be read.
+    The GPU owner's hand-overs use it. Under the measurement-only VRAM cap (``inference/vram_cap.py``) it is the capped
+    card's free memory."""
     from i_am_the_director_now.inference import vram_cap
-    from i_am_the_director_now.training.handoff import gpu_memory_gib
 
-    vram = gpu_memory_gib()
-    if vram is None:
-        return None
-    return vram_cap.capped_free(round(vram[1] - vram[0], 2), vram[1], vram_cap.cap_gib())[0]
+    card = vram_cap.read_card(vram_cap.cap_gib())
+    return None if card is None else card.free_gib
 
 
 def director_failure(exc: Exception) -> str:

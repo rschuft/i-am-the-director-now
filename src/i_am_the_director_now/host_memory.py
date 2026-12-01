@@ -19,8 +19,8 @@ also keeps :data:`HOST_FLOOR_GIB` free on both quantities.
 Who uses the table: the GPU owner's check before the video worker fills its weights
 (``application/runtime_gpu.py`` ``GpuOwner.check_video_memory``, which also chooses whether the worker keeps all its
 parts or runs lean, W57, ADR 0028) and its release of a full worker's optional parts before a stop
-(``GpuOwner.release_parts``), its hand-over to a render beside an offloaded image model (``GpuOwner.make_room``), the
-image model's host-RAM checks and its choice to keep its text encoder or not (``imagegen/still.py``, whose names alias
+(``GpuOwner.release_parts``), its check that stopping the worker can make room for the image model
+(``GpuOwner.make_picture``, ADR 0031), the image model's host-RAM checks and its choice to keep its text encoder or not (``imagegen/still.py``, whose names alias
 the figures here, W58, ADR 0029) and the doctor's ``ram`` and ``commit`` checks.
 The table is stdlib-only: the app process, the doctor and the worker client import it.
 """
@@ -111,12 +111,6 @@ VIDEO_WORKER_LEAN = {
 # measured while Windows' Disk Cleanup ran).
 LEAN_RENDER_S = 1
 LEAN_PROMPT_S = 6
-# What a render takes of the RAM available for a moment while the worker it runs on is warm (its text-encoder pass, for
-# new words; the same words take under 0.1): the lowest available RAM during the render minus the value before it, full
-# or lean alike, 1.50-2.47 GiB over eleven renders (W57 full1, full2, lean1, lean2, nvfp4lean1, release1; 2.22 twice beside
-# a resident lean image model, W58 e2e-c20). W58: an offloaded image model may stay beside a render only when that fits
-# too (``GpuOwner.make_room``).
-VIDEO_RENDER_GIB = with_margin(2.47)  # 3.2
 # What a full worker gives back when it drops those parts (the release before a stop, ``GpuOwner.release_parts``).
 VIDEO_PARTS_GIB = {mode: round(VIDEO_RETAINED_GIB[mode] - VIDEO_RETAINED_LEAN_GIB[mode], 2) for mode in VIDEO_MODES}
 

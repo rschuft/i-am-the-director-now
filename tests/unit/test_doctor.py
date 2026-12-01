@@ -326,7 +326,10 @@ def test_gpu_memory_says_what_the_app_does_on_the_card(tmp_path) -> None:
 
     root = _clone(tmp_path)
     whole, parts, training = still.whole_need_gib(), still.offload_need_gib(), recipe.HANDOFF_VRAM_FREE_GIB
-    assert parts < whole < training  # the tiers below assume this order
+    one = still.SMALL_CARD_GIB  # below it one model at a time (ADR 0031)
+    assert parts < whole < one < training  # the tiers below assume this order
+    turns = ("the video model and the image model take turns on this card: the video model is unloaded for a new picture "
+             "and loads again for the next segment")  # fmt: skip
     large = _card(root, training)
     assert large == Check("gpu", OK, f"NVIDIA GeForce RTX 5090, driver 600.1, {math.ceil(training * 1024)} MiB")
     no_training = _card(root, training - 0.01)
@@ -336,8 +339,12 @@ def test_gpu_memory_says_what_the_app_does_on_the_card(tmp_path) -> None:
     assert "README 'Smaller cards'" in no_training.fix
     in_parts = _card(root, whole - 0.01)
     assert in_parts.status == WARN
-    assert ": the image model loads in parts on this card, so its pictures take longer; training an actor" in in_parts.detail
-    assert _card(root, whole).detail.split(": ", 1)[1] == no_training.detail.split(": ", 1)[1]  # whole at its need
+    assert (f": the image model loads in parts on this card, so its pictures take longer; {turns}; training an actor"
+            in in_parts.detail)  # fmt: skip
+    # Whole at its need, but still one model at a time up to the small card's limit (a 24 GB card); then neither.
+    for size in (whole, 24.0, one - 0.01):
+        assert _card(root, size).detail.split(": ", 1)[1] == f"{turns}; {no_training.detail.split(': ', 1)[1]}"
+    assert _card(root, one).detail.split(": ", 1)[1] == no_training.detail.split(": ", 1)[1]
     refused = _card(root, parts - 0.01)
     assert refused.status == WARN
     assert (": changing a picture with the image model needs about 6 GB, so it is refused on this card: upload a "

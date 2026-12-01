@@ -67,7 +67,7 @@ class FakeEditor(StillsCannot):
     def model(self):  # noqa: ANN201
         return object(), "FLUX.2 [klein] (test) makes the keyframe edits."
 
-    def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
+    def make(self, job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN201
         self.jobs.append(job)
         job.work_dir.mkdir(parents=True, exist_ok=True)
         out = job.work_dir / "edit.png"

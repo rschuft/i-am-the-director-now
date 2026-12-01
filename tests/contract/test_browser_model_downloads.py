@@ -86,7 +86,7 @@ class Stills(StillsCannot):
     def release(self, reason: str) -> None:
         pass
 
-    def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
+    def make(self, job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN201
         from PIL import Image
 
         from i_am_the_director_now.imagegen import still

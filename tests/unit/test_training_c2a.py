@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from i_am_the_director_now.device_memory import Card
 from i_am_the_director_now.training import driver, environment, export, handoff, jobs, recipe
 
 from .test_training import JobRig, TrainRig, _clone, _client, _ready_actor, _wait_job
@@ -137,22 +138,19 @@ def test_the_handoff_measures_frees_and_checks_with_numbers() -> None:
     assert handoff.shortfall(after, 28.0, 9.0) is None
     assert "the GPU has 22.4 GiB free of 31.8 GiB" in handoff.shortfall(before, 28.0, 9.0)
     assert "4.0 GiB of RAM is available" in handoff.shortfall({**after, "host_avail_gib": 4.0}, 28.0, 9.0)
-    assert handoff.shortfall({"host_avail_gib": None, "vram_free_gib": None}, 28.0, 9.0) is None  # unmeasured
-    measured = handoff.measure(host=lambda: 40.0, gpu=lambda: (1.25, 31.84))
+    # ADR 0031: a card that cannot be read refuses the training (before, it passed here); unmeasured RAM still passes
+    assert handoff.shortfall({"host_avail_gib": None, "vram_free_gib": None}, 28.0, 9.0) == handoff.UNREADABLE_CARD
+    measured = handoff.measure(host=lambda: 40.0, gpu=lambda: Card(30.59, 31.84))
     assert measured == {"host_avail_gib": 40.0, "vram_used_gib": 1.25, "vram_total_gib": 31.84, "vram_free_gib": 30.59}
     assert handoff.measure(host=lambda: None, gpu=lambda: None)["vram_free_gib"] is None
-    smi = type("Done", (), {"stdout": "1234, 32607\n"})()
-    assert handoff.gpu_memory_gib(run=lambda *a, **k: smi) == (1.21, 31.84)
-    assert handoff.gpu_memory_gib(run=lambda *a, **k: type("Done", (), {"stdout": ""})()) is None
 
 
 def test_the_driver_checks_the_handoff_before_loading(tmp_path) -> None:
     events = driver.Events(tmp_path / "e.jsonl")
-    row = driver.check_handoff("preprocess", events, mem_get_info=lambda: (int(30.5 * 2**30), int(31.84 * 2**30)),
-                               host=lambda: 41.0)  # fmt: skip
+    row = driver.check_handoff("preprocess", events, gpu=lambda: Card(30.5, 31.84), host=lambda: 41.0)
     assert row["ok"] and row["vram_free_gib"] == 30.5 and row["need_vram_gib"] == recipe.HANDOFF_VRAM_FREE_GIB
     with pytest.raises(driver.HandoffRefused, match="the GPU has 12.0 GiB free"):
-        driver.check_handoff("train", events, mem_get_info=lambda: (12 * 2**30, int(31.84 * 2**30)), host=lambda: 41.0)
+        driver.check_handoff("train", events, gpu=lambda: Card(12.0, 31.84), host=lambda: 41.0)
     lines = [json.loads(x) for x in (tmp_path / "e.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(x["event"], x["phase"], x["ok"]) for x in lines] == [("handoff", "preprocess", True),
                                                                    ("handoff", "train", False)]  # fmt: skip

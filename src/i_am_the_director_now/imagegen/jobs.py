@@ -22,7 +22,6 @@ from i_am_the_director_now.childproc import child_environment, crash_excerpt, de
 from i_am_the_director_now.imagegen import recipe
 
 LOG_NAME = "imagegen.log"
-HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
 # A LoRA of no known role that is on (an override one by default, a system one when
 # switched on) is fused at full strength (its image-model.toml strength when it gives one); the FLUX.2 [klein] driver
 # fuses it into its BF16 transformer.

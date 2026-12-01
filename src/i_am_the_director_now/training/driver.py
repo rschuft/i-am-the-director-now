@@ -198,24 +198,26 @@ class HandoffRefused(RuntimeError):
     """What the trainer needs is not free on this machine; the message is user-facing."""
 
 
-def check_handoff(phase: str, events: Events, *, mem_get_info: Any = None, host: Any = None) -> dict[str, Any]:
-    """Before a phase loads anything: free VRAM (this process's CUDA view) and available host RAM against the
-    recipe's needs (the Owner's rule); emits a ``handoff`` event with the numbers, raises
-    :class:`HandoffRefused` when either is short."""
+def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = None) -> dict[str, Any]:
+    """Before a phase loads anything, and before this process's CUDA context exists: the card's free memory,
+    device-wide (``device_memory.read``, ADR 0031: torch's own view leaves other processes out), and available host RAM
+    against the recipe's needs (the Owner's rule); emits a ``handoff`` event with the numbers, raises
+    :class:`HandoffRefused` when either is short or the card cannot be read."""
+    from i_am_the_director_now import device_memory
     from i_am_the_director_now.training import recipe
+    from i_am_the_director_now.training.handoff import UNREADABLE_CARD
 
-    if mem_get_info is None:
-        import torch
-
-        mem_get_info = torch.cuda.mem_get_info
-    free, total = mem_get_info()
+    card = (gpu or device_memory.read)()
     host_avail = (host or (lambda: memory().get("host_avail_gib")))()
-    row = {"phase": phase, "vram_free_gib": round(free / 2**30, 2), "vram_total_gib": round(total / 2**30, 2),
+    row = {"phase": phase, "vram_free_gib": None if card is None else round(card.free_gib, 2),
+           "vram_total_gib": None if card is None else round(card.total_gib, 2),
            "host_avail_gib": host_avail, "need_vram_gib": recipe.HANDOFF_VRAM_FREE_GIB,
            "need_host_gib": recipe.HANDOFF_HOST_FREE_GIB}  # fmt: skip
     problems = []
-    if row["vram_free_gib"] < recipe.HANDOFF_VRAM_FREE_GIB:
-        problems.append(f"the GPU has {row['vram_free_gib']:.1f} GiB free of {row['vram_total_gib']:.1f} GiB; training "
+    if card is None:
+        problems.append(UNREADABLE_CARD)
+    elif card.free_gib < recipe.HANDOFF_VRAM_FREE_GIB:
+        problems.append(f"the GPU has {card.free_gib:.1f} GiB free of {card.total_gib:.1f} GiB; training "
                         f"needs {recipe.HANDOFF_VRAM_FREE_GIB:.0f} GiB (close other programs that use the GPU)")  # fmt: skip
     if host_avail is not None and host_avail < recipe.HANDOFF_HOST_FREE_GIB:
         problems.append(f"{host_avail:.1f} GiB of RAM is available; training needs "

@@ -14,17 +14,19 @@ BiRefNet (``imagegen/cutouts.py``, the training's background step) and ends, bef
 ``... serve`` (the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
 line (``EXIT`` ends it), renders its views as ``render`` does, keeps the model loaded between jobs and answers each
 job with one ``RESULT <json>`` stdout line (everything else it prints goes to stderr, the log). Before the first load
-it checks the real device (``torch.cuda.mem_get_info``) against the job's ``fit`` (the model's measured load peak
-plus the headroom that must stay free), answers ``no_fit`` without loading when it does not fit, and caps torch to
-the free memory minus that headroom; after each job it empties the cache and reports the device's free memory with
-the model idle (the app decides from it whether the model may stay resident beside an LTX render). The
+it reads the card device-wide (``device_memory.read``, before its own CUDA context exists, ADR 0031: torch's own view
+leaves other processes out) and decides how the model loads (``still.exclusive_mode`` when the job's ``fit`` says that
+no video worker runs, else ``still.beside_worker_mode``), answers ``no_fit`` without loading when it does not fit, and
+limits torch to the free memory minus the headroom and its context; after each job it empties the cache and reports the
+device's free memory with the model idle (a record). The
 model is fused with the first job's LoRAs; a later job naming other LoRAs fails (the app loads a new child for it), so
 a resident model never renders with a stale fusion. Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
 ``done``); a view's kind is ``view_kind`` (``kind`` is the event's own name in ``training.driver.Events``).
 
 **Memory.** The RTX 5090's 32 GiB and the target PC's ~61 GiB of RAM decide how the model loads (measured on the
-target PC); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
+target PC); torch is limited to what the whole card has free minus the headroom and this process's CUDA context, so
+that the headroom stays free beside everything else on the card (``still.allocator_limit_gib``, ADR 0031).
 
 **flux2-klein** (4B transformer 7.2 GiB + its 4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU, as the card
 runs it. The transformer and the text encoder are built empty and filled tensor by tensor from their safetensors files
@@ -38,7 +40,8 @@ layout) is mapped to the diffusers module names by diffusers' own FLUX.2 LoRA co
 LoRA weight the transformer does not have fails the job. W52 removed the other image family and its loader.
 
 **Smaller cards** (W51, ADR 0026). klein loads whole when its load peak plus the headroom fits the card's free memory
-(as the measurement-only cap makes it look, ``inference/vram_cap.py``); otherwise it may load **offloaded**: the same
+(as the measurement-only cap makes it look, ``inference/vram_cap.py``); with the card to itself it otherwise loads
+**offloaded** when that fits: the same
 positional fill into host RAM instead of the GPU, its LoRAs summed on the GPU one weight at a time and stored back on the
 CPU, then diffusers' standard ``enable_sequential_cpu_offload`` brings each layer's weights to the GPU while that layer
 runs (no quantization, no conversion). W54 replaced W51's whole-part offload (``enable_model_cpu_offload``), which
@@ -47,10 +50,10 @@ transformer, VAE) and not the order the pipeline runs them in (text encoder, the
 transformer, the VAE decoding): the text encoder (7.6 GiB) stayed on the GPU while the VAE encoded Fit's canvas, and
 even without that the whole transformer (7.3 GiB) plus Fit's denoising (the canvas's tokens beside the picture's) left
 too little of a 12 GiB card; layer by layer the job peaks at about 3 GiB, the same pictures bit for bit, about as fast
-with klein's 4 steps. ``serve`` chooses with ``still.device_mode`` (offloaded only on a
-card too small for it whole, and only when the floor plus the offloaded load's host need is available, else ``no_fit``
-with ``host_short``); ``render`` (Generate and Fit, the GPU theirs alone) loads whole when it fits, else offloaded, and
-fails with a ``host_short`` event when the host RAM is short.
+with klein's 4 steps. ``render`` (Generate and Fit) and an edit with no video worker running (``serve``) choose by the
+same ``still.exclusive_mode`` (ADR 0031); beside the worker klein loads whole or not at all. An offloaded load also needs
+the floor plus its host need (``host_short`` otherwise); ``render`` says why it cannot load with a ``host_short`` or a
+``card_short`` event.
 
 **Lean** (W58, ADR 0029). An offloaded klein keeps its text encoder in host RAM (7.5 GiB) though only a new prompt needs
 it. When the computer is short of memory (``still.offload_retention``, read here right before the load) it runs lean:
@@ -79,13 +82,15 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now import host_memory
+from i_am_the_director_now import device_memory, host_memory
 from i_am_the_director_now.host_memory import FULL, LEAN
 from i_am_the_director_now.imagegen.detect import part_path
 from i_am_the_director_now.imagegen.still import (
     OFFLOAD,
     WHOLE,
-    device_mode,
+    allocator_limit_gib,
+    beside_worker_mode,
+    exclusive_mode,
     offload_host_need_gib,
     offload_retention,
 )
@@ -118,22 +123,16 @@ def _strip(key: str, prefixes: tuple[str, ...]) -> str:
     return key
 
 
-def cap_vram(headroom_gib: float, cap: float | None = None) -> dict[str, float]:
-    """Cap torch's allocator so ``headroom_gib`` stays free: on the whole card; W51 under the measurement-only VRAM cap
-    (``cap`` GiB, ``inference/vram_cap.py``), on what the capped card has free now, and the card's size is the capped
-    one."""
+def limit_vram(card: device_memory.Card | None) -> float:
+    """Limit torch's allocator to what ``card``, read before this process's CUDA context existed, leaves it
+    (``still.allocator_limit_gib``), and return the limit (GiB). Its fraction is of torch's own total of the device."""
     import torch
 
     total = torch.cuda.get_device_properties(0).total_memory
-    if cap is None:
-        fraction = max(0.1, (total - headroom_gib * 2**30) / total)
-        torch.cuda.set_per_process_memory_fraction(fraction, 0)
-        return {"vram_total_gib": round(total / 2**30, 2), "vram_cap_gib": round(total * fraction / 2**30, 2)}
-    card_free, card_total = torch.cuda.mem_get_info()
-    free_g, total_g = vram_cap.capped_free(card_free / 2**30, card_total / 2**30, cap)
-    fraction = max(0.01, min(1.0, (free_g - headroom_gib) * 2**30 / total))
+    limit = allocator_limit_gib(None if card is None else card.free_gib)
+    fraction = min(1.0, limit * 2**30 / total)
     torch.cuda.set_per_process_memory_fraction(fraction, 0)
-    return {"vram_total_gib": total_g, "vram_cap_gib": round(total * fraction / 2**30, 2), "card_cap_gib": cap}
+    return round(total * fraction / 2**30, 2)
 
 
 def lora_deltas(path: str, strength: float, alpha: float | None) -> dict[str, tuple[Any, Any, float]]:
@@ -521,12 +520,8 @@ class HostShort(RuntimeError):
     """W51: an offloaded load would take the host's RAM below the floor (the job's plain failure)."""
 
 
-def card_free(cap: float | None) -> tuple[float, float]:
-    """``(free, total)`` GiB of the card now, as the measurement-only cap makes it look."""
-    import torch
-
-    free, total = torch.cuda.mem_get_info()
-    return vram_cap.capped_free(free / 2**30, total / 2**30, cap)
+class CardShort(RuntimeError):
+    """ADR 0031: not even an offloaded load fits on the card (the job's plain failure)."""
 
 
 def render(job_path: Path, events: Events) -> None:
@@ -535,26 +530,32 @@ def render(job_path: Path, events: Events) -> None:
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     started = time.perf_counter()
     cap = job.get("vram_cap_gib")  # W51: the measurement-only VRAM cap (inference/vram_cap.py), as serve has it
-    headroom = float(job.get("headroom_gib", 2.0))
-    card = cap_vram(headroom) if cap is None else cap_vram(headroom, cap)
-    # W51: Generate and Fit hold the whole GPU (the video worker stopped): whole when the load peak plus the headroom
-    # fits the card's free memory now, else offloaded (``still.device_mode`` exclusive).
-    extra: dict[str, Any] = {}
-    free_g, total_g = card_free(cap)
-    mode = device_mode(free_g, total_g, exclusive=True) or WHOLE
+    # Generate and Fit hold the whole GPU (the video worker stopped): THE exclusive rule on the device-wide reading,
+    # taken before this process's CUDA context exists (ADR 0031).
+    card = vram_cap.read_card(cap)
+    free_g = None if card is None else card.free_gib
+    total = 0.0 if card is None else round(card.total_gib, 2)  # 0: unknown (the plain failure then names no size)
+    figures: dict[str, Any] = {"vram_total_gib": None if card is None else total,
+                               **({"card_unreadable": True} if card is None else {}),
+                               **({} if cap is None else {"card_cap_gib": cap})}  # fmt: skip
+    mode = exclusive_mode(free_g)
+    if mode is None:
+        events.emit("card_short", free_gib=round(free_g, 2), **figures, **memory())  # type: ignore[arg-type]
+        raise CardShort(f"{free_g:.2f} GiB free on the card")
     retention = FULL
+    extra: dict[str, Any] = {"free_gib_before": None if free_g is None else round(free_g, 2)}
     if mode == OFFLOAD:
         retention, short = host_choice(job)
-        extra = {"mode": mode, "retention": retention, "free_gib_before": round(free_g, 2)}
+        extra.update(mode=mode, retention=retention)
         if short is not None:
             events.emit("host_short", **short, **memory())
             raise HostShort(f"host RAM {short['avail_gib']} GiB available, an offloaded load needs "
                             f"{short['need_gib']} GiB")  # fmt: skip
-    events.emit("phase", phase="loading", **card, **extra, **memory())
+    events.emit("phase", phase="loading", vram_cap_gib=limit_vram(card), **figures, **extra, **memory())
     try:
         _render_job(job, events, started, mode, retention)
     except torch.cuda.OutOfMemoryError:  # W48b2: named for the job's plain failure; the traceback goes to the log
-        events.emit("out_of_memory", vram_total_gib=card["vram_total_gib"], **memory())
+        events.emit("out_of_memory", vram_total_gib=total, **memory())
         raise
 
 
@@ -631,17 +632,19 @@ def serve(lines: Any, protocol: Any) -> int:
             started = time.perf_counter()
             load_s = 0.0
             if runner is None:
-                card_free, total = torch.cuda.mem_get_info()
+                # The device-wide reading, before this process's CUDA context exists (ADR 0031), so nothing of its own
+                # is counted (a refused child is stopped, so nothing was loaded before either).
                 fit = job["fit"]
                 cap = fit.get("vram_cap_gib")  # W48b: the measurement-only VRAM cap (inference/vram_cap.py)
-                free_g, total_g = vram_cap.capped_free(card_free / gib, total / gib, cap)
-                free = free_g * gib
-                out.update(free_gib_before=round(free_g, 2), total_gib=round(total_g, 2))
+                card = vram_cap.read_card(cap)
+                if card is None:
+                    out["card_unreadable"] = True
+                else:
+                    out.update(free_gib_before=round(card.free_gib, 2), total_gib=round(card.total_gib, 2))
                 if cap is not None:
-                    out.update(vram_cap_gib=cap, card_free_gib=round(card_free / gib, 2))
-                # W51: whole when it fits (unchanged); on a card too small for that, offloaded when its peak fits
-                mode = device_mode(free_g, total_g, load_peak_gib=float(fit["load_peak_gib"]),
-                                   headroom_gib=float(fit["headroom_gib"]))  # fmt: skip
+                    out["vram_cap_gib"] = cap
+                free_g = None if card is None else card.free_gib
+                mode = exclusive_mode(free_g) if fit.get("exclusive") else beside_worker_mode(free_g)
                 retention = FULL
                 if mode == OFFLOAD:
                     retention, short = host_choice(job)
@@ -655,9 +658,7 @@ def serve(lines: Any, protocol: Any) -> int:
                     protocol.write(RESULT_MARK + json.dumps(out) + "\n")
                     protocol.flush()
                     continue
-                fraction = max(0.1, (free - float(fit["headroom_gib"]) * gib) / total)
-                torch.cuda.set_per_process_memory_fraction(fraction, 0)
-                out["cap_gib"] = round(total * fraction / gib, 2)
+                out["cap_gib"] = limit_vram(card)
                 events.emit("phase", phase="loading", **out, **memory())
                 runner = runner_for(job, events, mode, retention)
                 fused = lora_set(job)
@@ -669,11 +670,10 @@ def serve(lines: Any, protocol: Any) -> int:
             events.emit("phase", phase="rendering", load_s=load_s, **memory())
             seconds = _render_views(runner, job, events)
             torch.cuda.empty_cache()
-            free_after, card_total = torch.cuda.mem_get_info()
-            free_after = vram_cap.capped_free(free_after / gib, card_total / gib,
-                                              job.get("fit", {}).get("vram_cap_gib"))[0] * gib  # fmt: skip
+            after = vram_cap.read_card(job.get("fit", {}).get("vram_cap_gib"))
             idle = {"allocated_gib": round(torch.cuda.memory_allocated() / gib, 2),
-                    "reserved_gib": round(torch.cuda.memory_reserved() / gib, 2), "free_gib": round(free_after / gib, 2)}
+                    "reserved_gib": round(torch.cuda.memory_reserved() / gib, 2),
+                    "free_gib": None if after is None else round(after.free_gib, 2)}  # device-wide
             out.update(ok=True, load_s=load_s, seconds=next(iter(seconds.values()), None), view_s=seconds, idle=idle,
                        total_s=round(time.perf_counter() - started, 2), peak=memory())  # fmt: skip
             events.emit("done", **{k: v for k, v in out.items() if k != "ok"})

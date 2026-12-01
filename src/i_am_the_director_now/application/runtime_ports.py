@@ -136,11 +136,12 @@ class RendererPort(Protocol):
 @runtime_checkable
 class StillsPort(Protocol):
     """The image model for keyframe edits (``imagegen.still.KleinStills``). Optional: ``resident``, ``preload``,
-    ``offloaded`` and ``small_card`` (W51: none, False)."""
+    ``offloaded``, ``small_card`` (ADR 0031: one model at a time on this card), ``loads_in_parts`` (W51) and
+    ``shortfall`` (none, False)."""
 
     def model(self) -> tuple[Any, str]: ...
 
-    def make(self, job: Any, *, keep_resident: bool) -> Any: ...
+    def make(self, job: Any, *, keep_resident: bool, exclusive: bool = False) -> Any: ...
 
     def preload(self, width: int, height: int, work_dir: Path) -> Any: ...
 
@@ -151,6 +152,12 @@ class StillsPort(Protocol):
     def offloaded(self) -> bool: ...
 
     def small_card(self) -> bool: ...
+
+    def loads_in_parts(self) -> bool: ...
+
+    def shortfall(self, free_gib: float | None, avail_gib: float | None) -> Any:
+        """Why the image model could not load by itself with that much free (card, RAM; None: unreadable), or None."""
+        ...
 
 
 @runtime_checkable
@@ -437,6 +444,12 @@ class StillsCannot:
 
     def small_card(self) -> bool:
         raise Unsupported("this image model does not know the card's size")
+
+    def loads_in_parts(self) -> bool:
+        raise Unsupported("this image model does not know the card's size")
+
+    def shortfall(self, free_gib: float | None, avail_gib: float | None) -> Any:
+        raise Unsupported("this image model does not know what it needs")
 
 
 class CastCannot:

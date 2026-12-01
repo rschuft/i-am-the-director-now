@@ -10,6 +10,10 @@ describe("GPU lane indicator", () => {
     expect(gpuIndicator(idle)).toBeNull();
     expect(gpuIndicator(null)).toBeNull();
     expect(gpuIndicator(undefined)).toBeNull();
+    expect(gpuIndicator({ ...idle, indicator: "unloading_video_model", label: null })).toEqual({
+      kind: "unloading_video_model",
+      text: "Unloading the video model for the end picture; it loads again for the next segment…",
+    });
     expect(gpuIndicator({ ...idle, indicator: "loading_image_model", label: null })).toEqual({
       kind: "loading_image_model",
       text: "The image model is making an end picture…",

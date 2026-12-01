@@ -60,10 +60,11 @@ export interface PreviewResult {
 export interface KeyframeJob {
   id: string;
   kind: "edit" | "preview";
-  state: "waiting" | "directing" | "editing" | "rendering" | "done" | "failed";
+  state: "waiting" | "directing" | "unloading" | "editing" | "rendering" | "done" | "failed";
   error: string | null;
   error_code?: string | null; // W48b2: "card_too_small" (the graphics card is too small for the image model)
   slow?: boolean; // W51: the edit loads the image model offloaded (a small card): it takes longer
+  swapped?: boolean; // ADR 0031: the video model is unloaded for this edit and loads again for the next segment
   result: (KeyframeView & Partial<PreviewResult>) | null;
   seed: number | null;
 }

@@ -33,10 +33,11 @@ result becomes the scene's normalized upload, its first frame, and its record is
 **The GPU** (the image job's mechanism, ``imagegen/jobs.py``): one job at a time, never beside a training (the
 runtime's ``training_busy_reason`` covers both); new renders are refused and the LTX worker stopped (the GPU hand-off,
 ``SceneRuntime.stop_renderer``: early work drained, klein released) while the image driver's windowless child runs
-(``imagegen/driver.py render``, torch capped to leave ``jobs.HEADROOM_GIB`` free), then rendering resumed, whatever the
+(``imagegen/driver.py render``, torch limited to leave the headroom free), then rendering resumed, whatever the
 outcome; the worker is not started again (the next video job starts it, W18). Cancel kills
-the child. The keyframe edits' resident klein (``imagegen/still.py``) is not used: it lives beside an idle LTX worker
-during a held scene, and a starting image's job holds the GPU alone.
+the child. The keyframe edits' resident klein (``imagegen/still.py``) is not used: it is kept for the
+edits that follow, and a starting image's job holds the GPU alone. Both load klein by the same rule when nothing else
+is on the card (``still.exclusive_mode``, ADR 0031).
 
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the user's image-model pick when it
 is installed, else the first found (``detect.ImageModels.ranked_models``). Without a usable model the mode is unavailable, with
@@ -67,7 +68,7 @@ from PIL import Image
 from i_am_the_director_now.childproc import ManagedChild
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
-from i_am_the_director_now.imagegen.still import edit_size, host_busy_text, small_card
+from i_am_the_director_now.imagegen.still import edit_size, host_busy_text, loads_in_parts, vram_busy_text
 from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.fitting import FitBox
@@ -147,7 +148,8 @@ LABELS = {
 # W51: the picture is made with the image model offloaded (W54: its layers brought to the GPU one at a time): slower. The
 # label names the fact: a card too small for the whole model, or (a larger card) too little of it free now.
 SLOW_LABELS = {"small": "Making the picture (this card is small, so it takes longer)",
-               "busy": "Making the picture (other programs use the graphics card's memory, so it takes longer)"}
+               "busy": "Making the picture (other programs use the graphics card's memory, so it takes longer)",
+               "unread": "Making the picture (the graphics card's free memory could not be read, so it takes longer)"}
 PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes when the picture is done."
 INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
 NO_IMAGE_MODEL = (f"No image model is installed: making the picture asks to download one ({detect.KLEIN_LABEL}); your "
@@ -215,9 +217,10 @@ class _Live:
     sources_plan: dict[str, Any] | None = None
     cut_model: Any = None
     out_of_memory: float | None = None  # W48b2: the image model ran out of the card's memory (its GiB; 0.0 unknown)
-    slow: str | None = None  # W51: offloaded on a "small" card or a "busy" one (SLOW_LABELS); None: whole
+    slow: str | None = None  # W51: offloaded on a "small" card, a "busy" or an "unread" one (SLOW_LABELS); None: whole
     retention: str | None = None  # W58: how the offloaded model keeps its text encoder (full | lean); None: whole
     host_short: dict[str, Any] | None = None  # W51: an offloaded load found too little host RAM (its figures)
+    card_short: float | None = None  # ADR 0031: not even an offloaded load fitted the card (its free GiB)
 
 
 @dataclass(frozen=True)
@@ -718,6 +721,9 @@ class StartImageRunner:
                 elif live.host_short is not None:
                     text = host_busy_text(float(live.host_short["avail_gib"]), float(live.host_short["need_gib"]))
                     outcome = ("failed", f"{text[:1].upper()}{text[1:]}.")
+                elif live.card_short is not None:
+                    text = vram_busy_text(live.card_short)
+                    outcome = ("failed", f"{text[:1].upper()}{text[1:]}.")
         finally:
             if paused:
                 self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
@@ -797,7 +803,7 @@ class StartImageRunner:
             live.steps = steps * len(passes)
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
                "scheduler_from": sample["scheduler_from"],
-               "headroom_gib": jobs.HEADROOM_GIB, "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
+               "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
                           "guidance": fam.guidance, "sampling_source": sample["source"]},
                "prompts": None if template is None else template.to_json(), "selection_notes": list(notes)}  # fmt: skip
@@ -919,10 +925,13 @@ class StartImageRunner:
             if key in event:
                 live.memory[f"max_{key}"] = max(live.memory.get(f"max_{key}", 0.0), float(event[key]))
         if kind == "phase" and event.get("phase") == "loading" and event.get("mode") == "offload":
-            live.slow = "small" if small_card(event.get("vram_total_gib")) else "busy"
+            total = event.get("vram_total_gib")
+            live.slow = "unread" if event.get("card_unreadable") else "small" if loads_in_parts(total) else "busy"
             live.retention = event.get("retention")
             _log.info("start image job %s: the image model loads offloaded, %s (host RAM %s GiB available)",
                       live.job_id, live.retention, event.get("host_avail_gib"))  # fmt: skip
+        elif kind == "card_short":
+            live.card_short = float(event.get("free_gib") or 0.0)
         elif kind == "host_short":
             live.host_short = {"avail_gib": event.get("avail_gib"), "need_gib": event.get("need_gib")}
         elif kind == "phase" and event.get("phase") == "rendering":

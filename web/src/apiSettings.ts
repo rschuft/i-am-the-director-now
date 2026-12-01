@@ -103,7 +103,7 @@ export interface SettingsView {
 
 /** The GPU lane's early work: the indicator the status bar shows, the bundle the worker serves, the last action. */
 export interface GpuView {
-  indicator: "loading_image_model" | "restarting" | null;
+  indicator: "loading_image_model" | "unloading_video_model" | "restarting" | null;
   label: string | null;
   serving: string | null;
   outstanding: { klein: boolean };

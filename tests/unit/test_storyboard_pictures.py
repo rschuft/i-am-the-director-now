@@ -55,10 +55,10 @@ class HeldStills(FakeStills):
         self.hold: threading.Event | None = None
         self.loaded = True
 
-    def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
+    def make(self, job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN201
         if self.hold is not None:
             assert self.hold.wait(TIMEOUT)
-        return super().make(job, keep_resident=keep_resident)
+        return super().make(job, keep_resident=keep_resident, exclusive=exclusive)
 
     def resident(self) -> bool:
         return self.loaded
@@ -140,7 +140,7 @@ def test_a_later_beat_waits_for_the_earlier_picture_and_is_made_from_it(prig) ->
             break
         with rt._changed:  # noqa: SLF001 - the runtime's own signal
             rt._changed.wait(0.05)  # noqa: SLF001
-    assert _beat(deadline_view, 1)["picture"] == {"state": "waiting", "after": 1, "loading": False, "slow": False,
+    assert _beat(deadline_view, 1)["picture"] == {"state": "waiting", "after": 1, "loading": False, "slow": False, "swapped": False, "unloading": False,
                                                   "error": None,
                                                        "error_code": None}
     with pytest.raises(SubmissionRejected, match="beat 1's end picture is being made"):
@@ -165,13 +165,13 @@ def test_a_card_too_small_for_the_image_model_says_so_on_the_beat_and_keeps_the_
     prig.renderer.serving = lambda: "ltx@x"
     prig.renderer.stop = lambda: stopped.append(True)
 
-    def small(job, *, keep_resident):  # noqa: ANN001, ANN202
+    def small(job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN202
         raise stills.StillUnavailable(stills.CARD_TOO_SMALL, stills.card_too_small_text(8.0), {"total_gib": 8.0})
 
     prig.stills.make = small
     rt.make_beat_picture("new", a, size=SIZE)
     state = rt.wait_beat_picture(a, TIMEOUT)
-    assert state == {"state": "failed", "after": None, "loading": False, "slow": False,
+    assert state == {"state": "failed", "after": None, "loading": False, "slow": False, "swapped": False, "unloading": False,
                      "error": stills.card_too_small_text(8.0), "error_code": stills.CARD_TOO_SMALL}  # fmt: skip
     assert stopped == []
 

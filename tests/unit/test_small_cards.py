@@ -1,8 +1,8 @@
-"""The image model on smaller graphics cards (post-S13 W51, ADR 0026): loaded whole where it fits, offloaded where only
-that fits (W54: its layers brought to the GPU one at a time, slower, the same picture), refused where even that does not
-fit; the host RAM an offloaded load holds; residency and the GPU hand-off; Generate and Fit; the plain texts. W58 (ADR
-0029): the lean offloaded load (the text encoder read from its files), its choice, and its place in the order of making
-room.
+"""The image model on smaller graphics cards (post-S13 W51, ADR 0026): loaded offloaded where it does not fit whole (W54:
+its layers brought to the GPU one at a time, slower, the same picture); the host RAM an offloaded load holds; residency
+and the GPU hand-off; the edit through the runtime; Generate and Fit; the plain texts. W58 (ADR 0029): the lean offloaded
+load (the text encoder read from its files) and its choice. The card's memory, its rules and the GPU owner's checks (ADR
+0031): ``test_card_memory``.
 
 No GPU and no image model: the driver's CUDA calls are faked, its reading of the computer's memory is injected, the
 image-model child is the scripted fake of ``test_end_hold``, the runtime the fakes of ``test_scene_runtime``."""
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now import host_memory
+from i_am_the_director_now import device_memory, host_memory
 from i_am_the_director_now.host_memory import FULL, LEAN, Memory
 from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.imagegen import start_jobs
@@ -30,43 +30,21 @@ from .test_scene_runtime import GPU, SEED, TIMEOUT
 from .test_start_images import SIZE, _photo, _runner, _wait, paints
 
 OFF = stills.OFFLOAD
-WHOLE_NEED = stills.KLEIN_LOAD_PEAK_GIB + stills.HEADROOM_GIB  # 22.2 GiB free
-OFFLOAD_NEED = stills.KLEIN_OFFLOAD_PEAK_GIB + stills.HEADROOM_GIB  # 11.9 GiB free
 
 
 # --- the rule ------------------------------------------------------------------------------------------------------
 
 
 def test_the_offload_figures_are_the_measured_ones() -> None:
-    """W54 (RTX 5090, nothing else on it, the official files, a 1344x784 edit; Fit and Generate traced under a 12 GiB
-    cap): layer by layer torch reserved at most 3.01 GiB, plus the child's CUDA context (W51 run m1: the card's use rose
-    by 10.36 GiB where torch reserved 9.74); available host RAM fell by at most 17.12 GiB (W51; W54 16.98)."""
-    assert stills.KLEIN_OFFLOAD_PEAK_GIB == math.ceil((3.01 + (10.36 - 9.74)) * 10) / 10 == 3.7
+    """The host RAM an offloaded load needs (the card's figures: test_card_memory
+    ``test_the_constants_are_the_measured_ones``): available RAM fell by at most 17.12 GiB (W51; W54 16.98); lean by
+    9.87 (W58, the largest clean fall over a load and four edits)."""
     assert stills.KLEIN_OFFLOAD_HOST_GIB == math.ceil((17.117 + 0.7) * 10) / 10 == 17.9
-    assert stills.KLEIN_LOAD_PEAK_GIB == 20.7 and stills.HEADROOM_GIB == 1.5  # the whole load's, unchanged
     assert stills.offload_host_need_gib([]) == stills.HOST_FLOOR_GIB + stills.KLEIN_OFFLOAD_HOST_GIB == 23.9
-    # W58, lean: the largest clean fall over a load and four edits (9.87 GiB); a warm render's own RAM (2.47).
     assert stills.KLEIN_LEAN_HOST_GIB == host_memory.IMAGE_OFFLOAD_LEAN_GIB == math.ceil((9.87 + 0.7) * 10) / 10 == 10.6
     assert stills.offload_host_need_gib([], LEAN) == stills.HOST_FLOOR_GIB + stills.KLEIN_LEAN_HOST_GIB == 16.6
-    assert host_memory.VIDEO_RENDER_GIB == 3.2
+    assert stills.host_need_gib(OFF, []) == 16.6 and stills.host_need_gib(stills.WHOLE, []) == 9.0
     assert (host_memory.IMAGE_OFFLOAD_COMMIT_GIB, host_memory.IMAGE_OFFLOAD_LEAN_COMMIT_GIB) == (27.2, 17.2)
-
-
-@pytest.mark.parametrize("free, total, mode", [
-    (30.26, 31.82, stills.WHOLE),  # the 32 GB card beside the idle worker (measured): whole, as before
-    (15.0, 31.84, None),  # whole only without the worker: no fit, the W18 rule stops the worker ...
-    (30.0, 31.84, stills.WHOLE),  # ... then whole alone, as before
-    (22.0, 24.0, None),  # a 24 GiB card busy: large enough for it whole, so never offloaded (W18, then whole)
-    (14.45, 16.0, OFF),  # a 16 GiB card beside the worker: offloaded (measured 14.45 GiB free)
-    (4.5, 16.0, None),  # ... too little free now (other programs use the card): no fit
-    (10.45, 12.0, OFF),  # a 12 GiB card (measured): offloaded (W54, layer by layer; W51's whole parts needed 11.9)
-    (6.45, 8.0, OFF),  # an 8 GiB card: offloaded too
-    (3.0, 4.0, None),  # a 4 GiB card: too small even offloaded
-])  # fmt: skip
-def test_klein_loads_whole_where_it_fits_else_offloaded_on_a_small_card(free, total, mode) -> None:
-    assert stills.device_mode(free, total) == mode
-    assert stills.small_card(total) is (total < WHOLE_NEED)
-    assert stills.card_too_small(total) is (total < OFFLOAD_NEED)
 
 
 @pytest.mark.parametrize("total, avail, retention", [
@@ -92,13 +70,6 @@ def test_the_loras_count_in_the_choice_and_unreadable_memory_keeps_the_full_way(
     assert stills.offload_retention(now, []) == FULL and stills.offload_retention(now, loras) == LEAN
 
 
-def test_generate_and_fit_hold_the_gpu_so_they_load_whole_else_offloaded() -> None:
-    assert stills.device_mode(30.0, 31.84, exclusive=True) == stills.WHOLE
-    assert stills.device_mode(20.0, 31.84, exclusive=True) == OFF  # a busy large card too: never refused here
-    assert stills.device_mode(14.45, 16.0, exclusive=True) == OFF
-    assert stills.device_mode(6.45, 8.0, exclusive=True) == OFF  # tried; running out says so in plain words
-
-
 # --- the driver's fit check ----------------------------------------------------------------------------------------
 
 
@@ -110,7 +81,8 @@ def _memory(host: float | None, total: float = 61.6):  # noqa: ANN202
     return lambda: None if host is None else Memory(total, host, 20.0, 100.6)
 
 
-def _serve(tmp_path, monkeypatch, cap: float | None, host: float | None, total: float = 61.6) -> tuple[dict, list]:  # noqa: ANN001
+def _serve(tmp_path, monkeypatch, cap: float | None, host: float | None, total: float = 61.6,
+           exclusive: bool = True) -> tuple[dict, list]:  # noqa: ANN001
     import torch
 
     from i_am_the_director_now.imagegen import driver
@@ -127,12 +99,12 @@ def _serve(tmp_path, monkeypatch, cap: float | None, host: float | None, total: 
     monkeypatch.setattr(driver, "memory", lambda: {})
     monkeypatch.setattr(host_memory, "read", _memory(host, total))
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (int(29.94 * GIB), int(31.84 * GIB)))
-    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: None)
+    monkeypatch.setattr(device_memory, "read", lambda: device_memory.Card(29.94, 31.84))
+    monkeypatch.setattr(driver, "limit_vram", lambda card: 20.0)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 0)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: 0)
-    fit = {"headroom_gib": 1.5, "load_peak_gib": 20.7, **({} if cap is None else {"vram_cap_gib": cap})}
+    fit = {**({"exclusive": True} if exclusive else {}), **({} if cap is None else {"vram_cap_gib": cap})}
     path = tmp_path / "job.json"
     path.write_text(json.dumps({"family": "flux2-klein", "loras": [], "views": [], "fit": fit}), encoding="utf-8")
     out = io.StringIO()
@@ -142,10 +114,10 @@ def _serve(tmp_path, monkeypatch, cap: float | None, host: float | None, total: 
 
 def test_the_child_loads_offloaded_only_when_the_host_ram_floor_survives_klein_s_weights(tmp_path, monkeypatch) -> None:
     """RAM-limited: an offloaded load holds klein's weights in host RAM, so the fit check needs the floor plus the
-    measured fall available. Beside the resident worker and the director the cap-16 run had 18.86 GiB: W58, lean (the
-    full need, 23.9, is not there); with the worker stopped 48 GiB: full; below the lean need no fit, the computer's
+    measured fall available. 18.86 GiB: W58, lean (the full need, 23.9, is not there); 48 GiB: full; below the lean need no fit, the computer's
     memory named. A small computer loads it lean even where the full need would fit; unreadable memory: full, unchecked
-    (as before). The job file is the same each time: the choice is the child's."""
+    (as before). The job file is the same each time: the choice is the child's. Always with the card to itself (ADR
+    0031); beside the worker it loads whole, whose RAM need is the app's check."""
     lean, built = _serve(tmp_path, monkeypatch, 16.0, 18.86)
     assert lean["ok"] and (lean["mode"], lean["retention"]) == (OFF, LEAN) and built == [f"{OFF}-lean"]
     short, built = _serve(tmp_path, monkeypatch, 16.0, 16.5)
@@ -158,10 +130,9 @@ def test_the_child_loads_offloaded_only_when_the_host_ram_floor_survives_klein_s
     assert small["ok"] and small["retention"] == LEAN and built == [f"{OFF}-lean"]
     unread, built = _serve(tmp_path, monkeypatch, 16.0, None)
     assert unread["ok"] and unread["retention"] == FULL and built == [OFF]
-    whole, built = _serve(tmp_path, monkeypatch, None, 18.86)  # whole: its RAM need is the app's check, as before
+    whole, built = _serve(tmp_path, monkeypatch, None, 18.86, exclusive=False)  # beside the worker: whole, as before
     assert whole["ok"] and "mode" not in whole and "retention" not in whole and built == [stills.WHOLE]
-    # W51b, both short (a 6 GiB card, 4.1 GiB free; RAM as beside the worker): the card's memory decides, no host_short,
-    # so the app refuses without stopping the worker
+    # both short (a 6 GiB card, 4.1 GiB free): the card's memory decides, no host_short
     both, built = _serve(tmp_path, monkeypatch, 6.0, 10.0)
     assert both["no_fit"] is True and "host_short" not in both and "mode" not in both and built == []
 
@@ -177,10 +148,10 @@ def _offloaded(total: float = 16.0, free: float = 14.45, retention: str = FULL) 
 def test_an_offloaded_klein_is_resident_with_its_weights_in_host_ram(tmp_path) -> None:
     rig = KleinRig(tmp_path)
     rig.results.put(_offloaded())
-    made = rig.maker.make(rig.job(1), keep_resident=True)
+    made = rig.maker.make(rig.job(1), keep_resident=True, exclusive=True)
     assert made.residency == stills.RESIDENT and made.figures["mode"] == OFF
     assert rig.maker.resident() and rig.maker.offloaded() and rig.maker.view()["offloaded"] is True
-    assert rig.children[0].jobs[0]["fit"] == {"headroom_gib": 1.5, "load_peak_gib": 20.7}  # the request as before
+    assert rig.children[0].jobs[0]["fit"] == {"exclusive": True}  # (the rule's figures are the child's own code)
     rig.results.put({**_ok(14.22), "load_s": 0.0})  # a Redo on the resident child: no new process
     assert rig.maker.make(rig.job(2), keep_resident=True).figures["was_resident"] and rig.maker.offloaded()
     assert len(rig.children) == 1
@@ -194,20 +165,20 @@ def test_an_offloaded_klein_is_resident_with_its_weights_in_host_ram(tmp_path) -
 @pytest.mark.parametrize("retention", [FULL, LEAN])
 def test_the_way_klein_was_loaded_offloaded_is_recorded_until_it_is_released(tmp_path, retention, caplog) -> None:
     """W58: the choice is the child's (its answer at the load); every still it makes then records it, the view and the
-    log say it; the job file asks nothing (byte for byte the earlier one)."""
+    log say it; the job file asks nothing (only whether klein has the card to itself)."""
     rig = KleinRig(tmp_path)
     rig.results.put(_offloaded(retention=retention))
     with caplog.at_level("INFO", logger="i_am_the_director_now.imagegen.still"):
-        first = rig.maker.make(rig.job(1), keep_resident=True)
+        first = rig.maker.make(rig.job(1), keep_resident=True, exclusive=True)
     assert (first.figures["mode"], first.figures["retention"]) == (OFF, retention)
     assert rig.maker.view()["retention"] == retention and rig.maker.last["retention"] == retention
     assert f"klein loaded offloaded, {retention}" in caplog.text
     rig.results.put({**_ok(14.22), "load_s": 0.0})  # resident: its answer names no load
-    again = rig.maker.make(rig.job(2), keep_resident=True)
+    again = rig.maker.make(rig.job(2), keep_resident=True, exclusive=True)
     assert (again.figures["mode"], again.figures["retention"]) == (OFF, retention)
     for job in rig.children[0].jobs:
         assert set(job) == {"family", "model", "loras", "views", "use", "loras_skipped", "fit", "recipe"}
-        assert job["fit"] == {"headroom_gib": 1.5, "load_peak_gib": 20.7}
+        assert job["fit"] == {"exclusive": True}
     rig.maker.release("the test")
     assert rig.maker.view()["retention"] is None
     rig.results.put(_ok(13.3))  # whole: its figures as before
@@ -216,8 +187,8 @@ def test_the_way_klein_was_loaded_offloaded_is_recorded_until_it_is_released(tmp
 
 @pytest.mark.parametrize("card, need, short", [(12.0, 16.6, 8.1), (31.84, 9.0, 0.5), (None, 9.0, 0.5)])
 def test_too_little_ram_to_start_the_child_states_what_this_card_s_load_needs(tmp_path, card, need, short) -> None:
-    """W58: below the app's own check (9 GiB, no child starts) a small card's refusal and its shortfall are the lean
-    load's, so the worker's release is tried only when it gives enough back; another card's are the whole load's."""
+    """W58: below the app's own check (9 GiB, no child starts) the refusal and its shortfall on a card that always loads
+    klein in parts are the lean load's; another card's are the whole load's."""
     rig = KleinRig(tmp_path, avail=8.5)
     rig.card = card
     with pytest.raises(stills.StillUnavailable) as refused:
@@ -226,76 +197,59 @@ def test_too_little_ram_to_start_the_child_states_what_this_card_s_load_needs(tm
     assert str(refused.value) == stills.host_busy_text(8.5, need) and refused.value.figures["host_need_gib"] == need
 
 
-def test_a_short_host_ram_is_refused_in_plain_words_for_the_w18_rule(tmp_path) -> None:
+def test_a_short_host_ram_of_an_offloaded_load_is_refused_in_plain_words(tmp_path) -> None:
+    """Only a klein with the card to itself loads offloaded (ADR 0031), so no worker runs that could give RAM back."""
     rig = KleinRig(tmp_path)
     rig.results.put({"ok": False, "no_fit": True, "free_gib_before": 14.45, "total_gib": 16.0, "mode": OFF,
                      "host_short": {"avail_gib": 10.86, "need_gib": 16.6}})  # fmt: skip
     with pytest.raises(stills.StillUnavailable) as short:
-        rig.maker.make(rig.job(), keep_resident=True)
-    assert short.value.code == stills.MEMORY and not rig.children[0].alive
-    assert short.value.worker_stop_helps is True  # W51b: the worker's stop frees its RAM
+        rig.maker.make(rig.job(), keep_resident=True, exclusive=True)
+    assert short.value.code == stills.MEMORY and not rig.children[0].alive and short.value.host_short_gib is None
     assert str(short.value) == ("the computer has 11 GB of memory available, and loading the image model needs 17 GB; "
                                 "close other programs, then try again")  # fmt: skip
 
 
-@pytest.mark.parametrize("result, code, helps", [
-    ({"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 16.0}, "memory", False),
-    ({"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 12.0}, "memory", False),
-    ({"ok": False, "no_fit": True, "free_gib_before": 3.0, "total_gib": 4.0}, "card_too_small", True),
-    ({"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}, "memory", True),  # a large card: W18
-])  # fmt: skip
-def test_only_a_refusal_a_worker_stop_can_fix_asks_for_it(tmp_path, result, code, helps) -> None:
-    """W51b: on a small card the card's memory short now is final for this try (the idle worker holds about 0 VRAM);
-    on a large card the W18 stop still makes room for klein whole, as before."""
-    rig = KleinRig(tmp_path)
-    rig.results.put(result)
-    with pytest.raises(stills.StillUnavailable) as refused:
-        rig.maker.make(rig.job(), keep_resident=True)
-    assert refused.value.code == code and (code != stills.MEMORY or refused.value.worker_stop_helps is helps)
-
-
 def test_the_card_s_size_says_whether_pictures_take_longer(tmp_path) -> None:
-    rig = KleinRig(tmp_path)
-    rig.card = 16.0
-    assert rig.maker.small_card() is True
-    rig = KleinRig(tmp_path)
-    rig.card = 31.84
-    assert rig.maker.small_card() is False
-    rig = KleinRig(tmp_path)  # unreadable: nothing said, until a child reads the card itself
-    assert rig.maker.small_card() is False
+    """``loads_in_parts`` (pictures always take longer) and ``small_card`` (one model at a time, ADR 0031) are two
+    rules. Unreadable: nothing is claimed, but one model at a time; then the child's own reading counts."""
+    for card, in_parts, small in ((16.0, True, True), (24.0, False, True), (31.84, False, False), (None, False, True)):
+        rig = KleinRig(tmp_path)
+        rig.card = card
+        assert (rig.maker.loads_in_parts(), rig.maker.small_card()) == (in_parts, small), card
     rig.results.put(_offloaded(total=12.0, free=10.45) | {"ok": False, "no_fit": True})
     with pytest.raises(stills.StillUnavailable):
-        rig.maker.make(rig.job(), keep_resident=True)
-    assert rig.maker.small_card() is True
+        rig.maker.make(rig.job(), keep_resident=True, exclusive=True)
+    assert rig.maker.loads_in_parts() is True
 
 
-# --- the keyframe edit beside the video worker (the W18 rule) ------------------------------------------------------
+def test_a_card_read_late_is_read_again_and_then_kept(tmp_path) -> None:
+    reads: list = [None, 31.84, None]
+    rig = KleinRig(tmp_path)
+    rig.maker._card_total = lambda: reads.pop(0)
+    assert [rig.maker.small_card(), rig.maker.small_card(), rig.maker.small_card()] == [True, False, False]
+    assert reads == [None]
+
+
+# --- the keyframe edit beside the video worker or in its place (ADR 0031) -------------------------------------------
 
 
 OFFLOADED = _offloaded()
-SHORT_RAM = {"ok": False, "no_fit": True, "free_gib_before": 14.45, "total_gib": 16.0, "mode": OFF,
-             "host_short": {"avail_gib": 10.86, "need_gib": 16.6}}  # fmt: skip
-CROWDED_SMALL = {"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 16.0}
-BUSY_12 = {"ok": False, "no_fit": True, "free_gib_before": 4.5, "total_gib": 12.0}
-TOO_SMALL = {"ok": False, "no_fit": True, "free_gib_before": 3.0, "total_gib": 4.0}
 WHOLE_BESIDE = {"ok": True, "load_s": 19.0, "seconds": 1.7, "free_gib_before": 30.26, "total_gib": 31.82,
                 "idle": {"allocated_gib": 14.95, "reserved_gib": 14.96, "free_gib": 15.11}}  # fmt: skip
 CROWDED = {"ok": False, "no_fit": True, "free_gib_before": 15.0, "total_gib": 31.84}
 
 
-@pytest.mark.parametrize("card, results, stops, state, code", [
-    (31.84, [WHOLE_BESIDE], 0, "done", None),  # whole beside the worker (unchanged)
-    (31.84, [CROWDED, WHOLE_BESIDE], 1, "done", None),  # whole alone after the W18 stop (unchanged)
-    (16.0, [OFFLOADED], 0, "done", None),  # offloaded beside the worker: it keeps serving
-    (16.0, [SHORT_RAM, OFFLOADED], 1, "done", None),  # offloaded, the host RAM short beside it: the worker goes first
-    # W51b: on a small card the card's memory short now is refused without stopping the worker (it holds about 0 VRAM
-    # idle, so its stop cannot make room); the page says to close other programs that use the graphics card
-    (16.0, [CROWDED_SMALL], 0, "failed", stills.MEMORY),  # VRAM short (with or without the host RAM short too)
-    (12.0, [BUSY_12], 0, "failed", stills.MEMORY),  # the card holds it, other programs' use now does not
-    (4.0, [TOO_SMALL], 0, "failed", stills.CARD_TOO_SMALL),  # too small even offloaded: the worker keeps serving
+@pytest.mark.parametrize("card, results, stops, modes", [
+    (31.84, [WHOLE_BESIDE], 0, [False]),  # whole beside the worker (unchanged)
+    (31.84, [CROWDED, WHOLE_BESIDE], 1, [False, True]),  # the card busy: whole alone after the stop (unchanged)
+    (31.84, [CROWDED, OFFLOADED], 1, [False, True]),  # ... else offloaded alone (ADR 0026 refused a larger card there)
+    (24.0, [WHOLE_BESIDE], 1, [True]),  # a small card: the worker goes first, whatever fits (ADR 0031)
+    (16.0, [OFFLOADED], 1, [True]),  # (ADR 0026 loaded it offloaded beside the worker)
+    (12.0, [OFFLOADED], 1, [True]),
 ])  # fmt: skip
-def test_an_edit_runs_whole_or_offloaded_beside_the_worker_or_after_it_stops(tmp_path, card, results, stops, state,
-                                                                            code) -> None:  # fmt: skip
+def test_an_edit_runs_beside_the_worker_or_in_its_place(tmp_path, card, results, stops, modes) -> None:
+    """Through the runtime's edit: what the image child is told (``exclusive`` only with no worker running), what the
+    page shows, and that the video model was unloaded for it."""
     (tmp_path / "klein").mkdir()
     klein = KleinRig(tmp_path / "klein")
     klein.card = card
@@ -305,75 +259,66 @@ def test_an_edit_runs_whole_or_offloaded_beside_the_worker_or_after_it_stops(tmp
         rt = rig.runtime
         _scene(rig)
         stopped: list[bool] = []
-        rig.renderer.serving = lambda: "ltx@x"  # a worker runs
+        rig.renderer.serving = lambda: None if stopped else "ltx@x"  # a worker runs until its stop
         rig.renderer.stop = lambda: stopped.append(True)
         for result in results:
             klein.results.put(result)
         job = rt.start_keyframe_edit("last", "she stands up")
         done = rt.wait_keyframe_job(job["id"], TIMEOUT)
-        assert done["state"] == state and len(stopped) == stops and done["error_code"] == code, done
-        assert sum(len(c.jobs) for c in klein.children) == len(results)
-        assert done["slow"] is (card < WHOLE_NEED)  # the page says a small card takes longer
-        if state == "done":
-            assert klein.maker.offloaded() is (results[-1].get("mode") == OFF)
-        elif code == stills.MEMORY:
-            assert done["error"] == stills.vram_busy_text(results[-1]["free_gib_before"], card)
-            assert done["error"].endswith("close other programs that use the graphics card, then try again")
+        assert done["state"] == "done" and len(stopped) == stops, done
+        assert [c.jobs[0]["fit"].get("exclusive", False) for c in klein.children] == modes
+        assert done["slow"] is (card < 22.5) and done["swapped"] is bool(stops)
+        assert klein.maker.offloaded() is (results[-1].get("mode") == OFF)
+        again = rt.start_keyframe_edit("last", "she waves")  # changes in a row: klein is loaded, one swap
+        klein.results.put({**results[-1], "load_s": 0.0})
+        assert rt.wait_keyframe_job(again["id"], TIMEOUT)["swapped"] is False and len(stopped) == stops
+        assert len(klein.children) == len(results)
     finally:
         rt.close()
     assert rt.faults == []
 
 
-@pytest.mark.parametrize("results, releases, retention", [
-    ([_offloaded(retention=LEAN)], 0, LEAN),  # lean alone: the full worker keeps every part
-    ([SHORT_RAM, _offloaded(retention=FULL)], 1, FULL),  # the release, and the full need fits then
-    ([SHORT_RAM, _offloaded(retention=LEAN)], 1, LEAN),  # both
+def test_an_edit_that_could_not_load_after_a_stop_keeps_the_worker(tmp_path) -> None:
+    """No pointless stop (ADR 0031) through the runtime's edit, with its code and words; a card too small even for klein
+    offloaded is refused the same way."""
+    for i, (card, free, code, words) in enumerate([
+            (12.0, 2.5, stills.MEMORY, "even with the video model unloaded, the graphics card would have about 5.0 GB"),
+            (4.0, 3.0, stills.CARD_TOO_SMALL, "this graphics card has 4.0 GB of memory")]):
+        root = tmp_path / str(i)
+        root.mkdir()
+        klein = KleinRig(root)
+        klein.card = card
+        rig = KeyframeRig(root / "rig", stills_=klein.maker)
+        rig.start()
+        try:
+            rt = rig.runtime
+            _scene(rig)
+            rt.device_free_gib = lambda free=free: free
+            rig.renderer.serving = lambda: "ltx@x"
+            stopped: list[bool] = []
+            rig.renderer.stop = lambda stopped=stopped: stopped.append(True)  # (the app's close stops it too, later)
+            job = rt.start_keyframe_edit("last", "she stands up")
+            done = rt.wait_keyframe_job(job["id"], TIMEOUT)
+            assert done["state"] == "failed" and done["error_code"] == code and done["error"].startswith(words), done
+            assert done["swapped"] is False and klein.children == [] and stopped == []
+        finally:
+            rt.close()
+        assert rt.faults == []
+
+
+@pytest.mark.parametrize("available, retention, releases, stops", [
+    ([6.0, 14.49], "full", 1, 0),  # W57: 3.0 GiB short, the parts give back 8.49: released, not stopped
+    ([6.0, 6.0, 45.0], "full", 1, 1),  # still short after the release: the worker stops
+    ([6.0, 45.0], "lean", 0, 1),  # a lean worker has nothing more to give
 ])  # fmt: skip
-def test_an_edit_makes_room_the_cheapest_way_that_keeps_the_worker(tmp_path, results, releases, retention) -> None:
-    """W58 (ADR 0029): klein lean, then the worker's release (klein full or lean in what is there), then both; the
-    worker stops only after them (the cases below). The draft records the way klein was loaded and any release."""
-    (tmp_path / "klein").mkdir()
-    klein = KleinRig(tmp_path / "klein")
-    klein.card = 12.0
-    rig = KeyframeRig(tmp_path / "rig", stills_=klein.maker)
-    rig.start()
-    try:
-        rt = rig.runtime
-        _scene(rig)
-        calls: list[str] = []
-        rig.renderer.serving = lambda: "ltx@x"
-        rig.renderer.retention = lambda: "lean" if "lean" in calls else "full"
-        rig.renderer.use_retention = lambda wanted: (calls.append(wanted), {"freed_gib": 8.49})[1]
-        rig.renderer.stop = lambda: calls.append("stop")
-        for result in results:
-            klein.results.put(result)
-        job = rt.start_keyframe_edit("last", "she stands up")
-        done = rt.wait_keyframe_job(job["id"], TIMEOUT)
-        assert done["state"] == "done" and calls == ["lean"] * releases, (done, calls)
-        made = done["result"]["made"]
-        assert made["retention"] == retention and ("video_worker" in made) is bool(releases)
-        assert len(klein.children) == len(results) and klein.maker.offloaded()
-    finally:
-        rt.close()
-    assert rt.faults == []
-
-
-SHORT_A_LOT = {**SHORT_RAM, "host_short": {"avail_gib": 7.6, "need_gib": 16.6}}  # 9.0 GiB short: more than the parts
-
-
-@pytest.mark.parametrize("results, retention, releases, stops", [
-    ([SHORT_RAM, OFFLOADED], "full", 1, 0),  # W57: 5.74 GiB short, the parts give back 8.49: released, not stopped
-    ([SHORT_RAM, SHORT_RAM, OFFLOADED], "full", 1, 1),  # still short after the release: the worker stops as before
-    ([SHORT_A_LOT, OFFLOADED], "full", 0, 1),  # more than the parts give back: stopped at once
-    ([SHORT_RAM, OFFLOADED], "lean", 0, 1),  # a lean worker has nothing more to give
-])  # fmt: skip
-def test_a_full_worker_releases_its_parts_for_the_image_model_instead_of_stopping(tmp_path, results, retention,
+def test_a_full_worker_releases_its_parts_for_the_image_model_instead_of_stopping(tmp_path, available, retention,
                                                                                    releases, stops) -> None:  # fmt: skip
-    """W57 (ADR 0028): host RAM short for the image model by no more than the worker's optional parts: the worker
-    releases them and keeps serving (the next segment needs no cold reload); the edit's draft records what happened."""
+    """W57 (ADR 0028), on a card that is not small (ADR 0031: a small one stops the worker first): host RAM short for
+    klein whole beside the worker by no more than the worker's optional parts: the worker releases them and keeps
+    serving (the next segment needs no cold reload); the edit's draft records what happened."""
     (tmp_path / "klein").mkdir()
     klein = KleinRig(tmp_path / "klein")
-    klein.card = 16.0
+    klein.maker._host_available = lambda: available.pop(0) if len(available) > 1 else available[0]
     rig = KeyframeRig(tmp_path / "rig", stills_=klein.maker)
     rig.start()
     try:
@@ -389,19 +334,18 @@ def test_a_full_worker_releases_its_parts_for_the_image_model_instead_of_stoppin
                 return {"freed_gib": 8.49, "retained_gib": 18.11, "ms": 1000.0}
             return None
 
-        rig.renderer.serving = lambda: "ltx@x"  # a worker runs (it rendered: no generation to tell otherwise)
+        rig.renderer.serving = lambda: None if "stop" in calls else "ltx@x"  # (it rendered: no generation to tell otherwise)
         rig.renderer.retention = lambda: kept["retention"]
         rig.renderer.use_retention = use_retention
         rig.renderer.stop = lambda: calls.append("stop")
-        for result in results:
-            klein.results.put(result)
+        klein.results.put(WHOLE_BESIDE)
         job = rt.start_keyframe_edit("last", "she stands up")
         done = rt.wait_keyframe_job(job["id"], TIMEOUT)
         assert done["state"] == "done", done
         assert calls.count("use_retention lean") == releases and calls.count("stop") == stops, calls
         worker = done["result"]["made"]["video_worker"]
         if releases:
-            assert worker["released"]["short_gib"] == 5.74 and worker["released"]["freed_gib"] == 8.49
+            assert worker["released"]["short_gib"] == 3.0 and worker["released"]["freed_gib"] == 8.49
         assert worker.get("stopped", False) is bool(stops)
     finally:
         rt.close()
@@ -458,26 +402,6 @@ def test_an_offloaded_klein_goes_before_a_worker_starts_its_ram_is_the_worker_s(
     assert room["klein"] == "released" and room["klein_offloaded"] is True and room["worker_running"] is False
     assert room["free_gib"] >= room["need_gib"] and not resident
     assert "video model's start" in next(e[1] for e in log if e[0] == "klein-released")
-
-
-def test_an_offloaded_klein_stays_beside_a_running_worker_when_the_render_has_room(tmp_path) -> None:
-    log, recipe_rec, resident = _held_opening_offloaded(tmp_path, worker_running=True)
-    assert _until_render(log) == ["still", "render"]
-    room = recipe_rec["gpu_room"]
-    assert room["klein"] == "kept" and room["klein_offloaded"] is True and room["worker_running"] is True and resident
-    assert (room["host_avail_gib"], room["host_need_gib"]) == (46.0, 9.2)
-
-
-@pytest.mark.parametrize("avail, kept", [(9.2, True), (9.1, False)])
-def test_an_offloaded_klein_goes_when_the_render_would_take_the_host_ram_below_the_floor(tmp_path, avail, kept) -> None:
-    """W58: the card has room for both, but klein's weights are in host RAM and a warm render with new words takes up
-    to 2.47 GiB of its own for a moment: klein stays only when the 6 GiB floor survives that (measured under a 20 GiB
-    cap: 9.36 GiB available, klein kept, 7.07 at the lowest)."""
-    log, recipe_rec, resident = _held_opening_offloaded(tmp_path, worker_running=True, avail=avail)
-    room = recipe_rec["gpu_room"]
-    assert room["free_gib"] >= room["need_gib"] and (room["host_avail_gib"], room["host_need_gib"]) == (avail, 9.2)
-    assert room["klein"] == ("kept" if kept else "released") and resident is kept
-    assert _until_render(log) == (["still", "render"] if kept else ["still", "klein-released", "render"])
 
 
 def test_a_whole_klein_s_room_record_is_as_before(tmp_path) -> None:
@@ -578,6 +502,42 @@ def test_an_offloaded_render_short_of_host_ram_says_so_in_plain_words(tmp_path, 
     assert host.calls[-1] == "resume"
 
 
+def test_a_card_too_busy_even_offloaded_says_so_in_plain_words_and_resumes_rendering(tmp_path) -> None:
+    def short(proc) -> None:  # noqa: ANN001
+        proc.emit("card_short", free_gib=5.3, vram_total_gib=24.0)
+        proc.exit(1)
+
+    runner, host = _runner(tmp_path, script=short)
+    runner.start(start_jobs.GENERATE, size=SIZE, text="A lighthouse on a cliff at dusk.")
+    _wait(runner)
+    last = runner.view()["last"]
+    assert last["state"] == "failed" and last["message"] == (
+        "The graphics card has 5.3 GB free, and changing a picture with the image model needs about 6 GB free; close "
+        "other programs that use the graphics card, then try again.")  # fmt: skip
+    assert host.calls[-1] == "resume"
+
+
+def test_an_offloaded_picture_on_an_unreadable_card_claims_nothing_about_the_card(tmp_path) -> None:
+    gate = threading.Event()
+
+    def script(proc) -> None:  # noqa: ANN001
+        proc.emit("phase", phase="loading", vram_total_gib=None, vram_cap_gib=3.28, mode=OFF, retention=LEAN,
+                  free_gib_before=None, card_unreadable=True, host_avail_gib=20.0)  # fmt: skip
+        proc.emit("phase", phase="rendering", load_s=19.4)
+        gate.wait(10)
+        if not proc.killed:
+            paints_rest(proc)
+
+    runner, _ = _runner(tmp_path, script=script)
+    runner.start(start_jobs.GENERATE, size=SIZE, text="A lighthouse on a cliff at dusk.")
+    try:
+        assert _rendering(runner)["label"] == (
+            "Making the picture (the graphics card's free memory could not be read, so it takes longer)")
+    finally:
+        gate.set()
+    _wait(runner)
+
+
 def test_the_measurement_cap_reaches_generate_and_fit_only_when_set(tmp_path, monkeypatch) -> None:
     seen: list = []
     monkeypatch.delenv(stills.vram_cap.VRAM_CAP_ENV, raising=False)
@@ -604,14 +564,14 @@ def _render(tmp_path, monkeypatch, free: float, total: float, host: float | None
             built.append((OFF if offload else stills.WHOLE) + ("-lean" if lean else ""))
 
     caps: list = []
+    asked: list = []
     monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
     monkeypatch.setattr(host_memory, "read", _memory(host, ram))
-    monkeypatch.setattr(driver, "cap_vram", lambda *a: (caps.append(a), {"vram_total_gib": total,
-                                                                          "vram_cap_gib": total - 2.0})[1])
-    monkeypatch.setattr(driver, "card_free", lambda c: (caps.append(("free", c)), (free, total))[1])
+    monkeypatch.setattr(driver.vram_cap, "read_card", lambda c: (asked.append(c), device_memory.Card(free, total))[1])
+    monkeypatch.setattr(driver, "limit_vram", lambda card: (caps.append((asked[0], card.free_gib)), total - 2.0)[1])
     job = tmp_path / "job.json"
-    job.write_text(json.dumps({"family": "flux2-klein", "views": [], "headroom_gib": 2.0,
+    job.write_text(json.dumps({"family": "flux2-klein", "views": [],
                                **({} if cap is None else {"vram_cap_gib": cap})}), encoding="utf-8")  # fmt: skip
     events = tmp_path / "events.jsonl"
     if events.exists():
@@ -626,12 +586,14 @@ def _render(tmp_path, monkeypatch, free: float, total: float, host: float | None
 
 
 def test_the_driver_s_render_loads_whole_when_it_fits_else_offloaded(tmp_path, monkeypatch) -> None:
+    """The card's boundaries: test_card_memory. Here what the job and its events say, and the host RAM."""
     built, kinds, caps, error = _render(tmp_path, monkeypatch, 29.8, 31.84, 45.0)
-    assert built == [stills.WHOLE] and error is None and caps[0] == (2.0,)  # the allocator cap as before
-    assert "mode" not in kinds[0] and kinds[0]["phase"] == "loading"
+    assert built == [stills.WHOLE] and error is None and caps == [(None, 29.8)]
+    assert "mode" not in kinds[0] and kinds[0]["phase"] == "loading" and kinds[0]["vram_total_gib"] == 31.84
     built, kinds, caps, error = _render(tmp_path, monkeypatch, 14.45, 16.0, 45.0, cap=16.0)
-    assert built == [OFF] and error is None and caps[0] == (2.0, 16.0)  # the measurement cap reaches render
+    assert built == [OFF] and error is None and caps == [(16.0, 14.45)]  # the measurement cap reaches render
     assert kinds[0]["phase"] == "loading" and (kinds[0]["mode"], kinds[0]["retention"]) == (OFF, FULL)
+    assert kinds[0]["card_cap_gib"] == 16.0 and kinds[0]["free_gib_before"] == 14.45
     # W58: with the worker stopped a 32 GB PC makes its pictures lean (the full need, 23.9 GiB, is never there)
     built, kinds, _, error = _render(tmp_path, monkeypatch, 14.45, 16.0, 18.86, cap=16.0, ram=31.7)
     assert built == [f"{OFF}-lean"] and error is None and kinds[0]["retention"] == LEAN
@@ -816,11 +778,12 @@ def test_the_offloaded_lora_sum_is_made_where_it_is_asked_and_is_the_same(tmp_pa
 
 
 def test_the_slow_texts_name_the_fact_in_plain_words() -> None:
-    texts = [*start_jobs.SLOW_LABELS.values(), stills.card_too_small_text(4.0), stills.vram_busy_text(4.5, 12.0),
-             stills.host_busy_text(10.86, 16.6)]  # fmt: skip
+    texts = [*start_jobs.SLOW_LABELS.values(), stills.card_too_small_text(4.0), stills.vram_busy_text(4.5),
+             stills.host_busy_text(10.86, 16.6), stills.stop_no_help_text(5.0, 5.4, card=True),
+             stills.stop_no_help_text(12.0, 16.6, card=False), stills.CARD_UNREADABLE_TEXT]  # fmt: skip
     for text in texts:
         lowered = text.lower()
-        for word in ("klein", "flux", "gib", "vram", "offload", "cpu", "ram", "headroom", "3.7", "5.2", "cuda"):
+        for word in ("klein", "flux", "gib", "vram", "offload", "cpu", "ram", "headroom", "3.9", "5.4", "cuda"):
             assert word not in lowered.replace("program", ""), (word, text)
     assert start_jobs.SLOW_LABELS["small"] == "Making the picture (this card is small, so it takes longer)"
     assert stills.card_too_small_text(4.0).endswith("needs about 6 GB; upload a picture instead")

@@ -195,7 +195,7 @@ class StoryboardMixin:
                                                  "failure": end.get("failure"),
                                                  "current": end.get("words") == (b.get("text") or "")},
                 "pictures": self._pictures_view(b),
-                "picture": None if task is None else task.view(),
+                "picture": None if task is None else self._task_view(task),
                 "starts_from": self._starts_from(scope, start, keyframes[:i]),
                 "stale": self._stale(scope, b, start, keyframes[:i], board["beats"]),
             })  # fmt: skip
@@ -764,12 +764,18 @@ class StoryboardMixin:
         while True:
             task = self._beat_pictures.get(beat_id)
             if task is None or task.state not in _PENDING:
-                return None if task is None else task.view()
+                return None if task is None else self._task_view(task)
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError(f"the end picture of {beat_id} is still {task.state} after {timeout_s:g}s")
             with self._changed:
                 self._changed.wait(min(left, 0.05))
+
+    def _task_view(self, task: _BeatPicture) -> dict[str, Any]:
+        """The request as the page shows it, with whether its edit unloads or unloaded the video model (ADR 0031)."""
+        job = self._keyframe_jobs.get(task.job_id) if task.job_id else None
+        return {**task.view(), "swapped": job is not None and job.swapped,
+                "unloading": job is not None and job.state == "unloading"}  # fmt: skip
 
     def _picture_changed(self) -> None:
         with self._changed:
@@ -805,7 +811,7 @@ class StoryboardMixin:
             task.state = MAKING
             stills = self.stills
             task.loading = stills is not None and not or_cannot(stills.resident, True)
-            task.slow = stills is not None and or_cannot(stills.small_card, False)
+            task.slow = stills is not None and or_cannot(stills.loads_in_parts, False)
             self._picture_changed()
             job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=task.scope == sb.NEW,
                                            size=task.size, scene_epoch=self._board_epoch(task))  # fmt: skip

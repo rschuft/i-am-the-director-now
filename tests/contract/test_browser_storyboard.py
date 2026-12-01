@@ -63,10 +63,10 @@ class HeldEditor(kmod.FakeEditor):
         super().__init__()
         self.hold: threading.Event | None = None
 
-    def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
+    def make(self, job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN201
         if self.hold is not None:
             assert self.hold.wait(TIMEOUT)
-        return super().make(job, keep_resident=keep_resident)
+        return super().make(job, keep_resident=keep_resident, exclusive=exclusive)
 
     def resident(self) -> bool:
         return bool(self.jobs)

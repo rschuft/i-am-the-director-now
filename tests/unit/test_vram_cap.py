@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from i_am_the_director_now import device_memory
 from i_am_the_director_now.application import runtime_support
 from i_am_the_director_now.inference import client as client_module
 from i_am_the_director_now.inference import vram_cap
@@ -31,7 +32,9 @@ def test_the_setting_is_a_positive_number_of_gib_or_nothing() -> None:
 
 def test_the_capped_card_has_the_same_memory_in_use_and_never_more_than_the_real_one() -> None:
     assert vram_cap.capped_free(30.0, 31.84, None) == (30.0, 31.84)  # no cap: the real figures
-    assert vram_cap.capped_free(30.0, 31.84, 24.0) == (22.16, 24.0)  # 1.84 GiB in use (the desktop) on a 24 GiB card
+    free, total = vram_cap.capped_free(30.0, 31.84, 24.0)  # 1.84 GiB in use (the desktop) on a 24 GiB card
+    assert total == 24.0 and free == pytest.approx(22.16)  # not rounded (up): a decision never gets more than was read
+    assert vram_cap.capped_free(20.0, 31.847, 24.0)[0] == 24.0 - (31.847 - 20.0)
     assert vram_cap.capped_free(10.0, 31.84, 16.0) == (0.0, 16.0)  # more in use than the capped card holds
     assert vram_cap.capped_free(30.0, 31.84, 48.0) == (30.0, 31.84)  # a cap above the card is the card
 
@@ -55,14 +58,12 @@ def test_the_client_hands_the_cap_to_the_worker_explicitly_and_only_when_set(tmp
 
 
 def test_the_room_check_reads_the_capped_card(monkeypatch) -> None:
-    from i_am_the_director_now.training import handoff
-
-    monkeypatch.setattr(handoff, "gpu_memory_gib", lambda: (1.84, 31.84))  # (used, total) as nvidia-smi reports them
+    monkeypatch.setattr(device_memory, "read", lambda: device_memory.Card(30.0, 31.84))  # ADR 0031: memory.free
     monkeypatch.delenv(ENV, raising=False)
     assert REAL_DEVICE_FREE_GIB() == 30.0
     monkeypatch.setenv(ENV, "24")
-    assert REAL_DEVICE_FREE_GIB() == 22.16
-    monkeypatch.setattr(handoff, "gpu_memory_gib", lambda: None)
+    assert REAL_DEVICE_FREE_GIB() == pytest.approx(22.16)
+    monkeypatch.setattr(device_memory, "read", lambda: None)
     assert REAL_DEVICE_FREE_GIB() is None  # unreadable stays unreadable
 
 
@@ -70,12 +71,19 @@ def test_the_worker_caps_its_allocator_to_what_the_capped_card_has_free(monkeypa
     import torch
 
     calls: list[tuple[float, object]] = []
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device=None: (int(29.84 * GIB), 32 * GIB))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: pytest.fail("torch's own view decides nothing"))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: type("P", (), {"total_memory": 32 * GIB})())
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: calls.append((f, d)))
-    assert vram_cap.cap_worker("cuda:0", {}) is None and calls == []  # unset: nothing changes
-    figures = vram_cap.cap_worker("cuda:0", {ENV: "16"})
+    # ADR 0031: read before the worker's context (worker_card), device-wide; its own context is then taken off (13.84 -
+    # 0.62; before, torch's view, which left other processes out and the context in). No headroom, as before.
+    monkeypatch.setattr(device_memory, "read", lambda: device_memory.Card(29.84, 32.0))
+    assert vram_cap.worker_card({}) is None and vram_cap.cap_worker("cuda:0", None) is None and calls == []  # unset
+    figures = vram_cap.cap_worker("cuda:0", vram_cap.worker_card({ENV: "16"}))
     assert calls and calls[0][1] == "cuda:0"
-    assert figures["capped_total_gib"] == 16.0 and figures["allocator_limit_gib"] == pytest.approx(13.84, abs=0.01)
+    assert figures["capped_total_gib"] == 16.0 and figures["allocator_limit_gib"] == pytest.approx(13.22, abs=0.01)
+    monkeypatch.setattr(device_memory, "read", lambda: None)
+    with pytest.raises(vram_cap.VramCapError, match="cannot be read"):  # its measurement would mean nothing
+        vram_cap.worker_card({ENV: "16"})
 
 
 def _serve(tmp_path, monkeypatch, fit: dict) -> dict:
@@ -94,7 +102,8 @@ def _serve(tmp_path, monkeypatch, fit: dict) -> dict:
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
     import torch
 
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (30 * GIB, 32 * GIB))
+    monkeypatch.setattr(device_memory, "read", lambda: device_memory.Card(30.0, 32.0))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: type("P", (), {"total_memory": 32 * GIB})())
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: fractions.append(f))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 0)
@@ -109,27 +118,25 @@ def _serve(tmp_path, monkeypatch, fit: dict) -> dict:
 
 
 def test_the_image_model_checks_and_caps_against_the_capped_card(tmp_path, monkeypatch) -> None:
-    fit = {"headroom_gib": 1.5, "load_peak_gib": 20.7}
-    real = _serve(tmp_path, monkeypatch, fit)  # 30 of 32 GiB free: klein loads, capped to free - headroom
+    """ADR 0031: the limit also takes off the process's own CUDA context (0.62), and what a card that is not whole-sized
+    does depends on whether klein has it to itself (``exclusive``)."""
+    real = _serve(tmp_path, monkeypatch, {})  # 30 of 32 GiB free: klein loads, limited to free - headroom - context
     assert real["ok"] and real["free_gib_before"] == 30.0 and real["total_gib"] == 32.0 and "vram_cap_gib" not in real
-    assert real["fractions"] == [pytest.approx(28.5 / 32), "whole"] and real["idle"]["free_gib"] == 30.0
+    assert real["fractions"] == [pytest.approx((28.5 - 0.62) / 32), "whole"] and real["idle"]["free_gib"] == 30.0
     assert "mode" not in real  # the RESULT as before W51
-    big = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 26.0})  # 24 GiB free on a 26 GiB card: it fits
-    assert big["ok"] and big["free_gib_before"] == 24.0 and big["total_gib"] == 26.0 and big["card_free_gib"] == 30.0
-    assert big["fractions"] == [pytest.approx(22.5 / 32), "whole"] and big["idle"]["free_gib"] == 24.0
-    # 22 GiB free on a 24 GiB card: below its 20.7 GiB load peak plus the 1.5 GiB headroom, but the card holds it whole
-    # alone, so no fit (the W18 rule stops the video worker, then it loads whole)
-    busy = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 24.0})
+    big = _serve(tmp_path, monkeypatch, {"vram_cap_gib": 26.0})  # 24 GiB free on a 26 GiB card: it fits
+    assert big["ok"] and big["free_gib_before"] == 24.0 and big["total_gib"] == 26.0
+    assert big["fractions"] == [pytest.approx((22.5 - 0.62) / 32), "whole"] and big["idle"]["free_gib"] == 24.0
+    # 22 GiB free on a 24 GiB card: below the 22.5 klein needs whole. Beside the worker no fit; alone offloaded
+    busy = _serve(tmp_path, monkeypatch, {"vram_cap_gib": 24.0})
     assert busy.get("no_fit") is True and busy["free_gib_before"] == 22.0 and busy["fractions"] == []
     assert "mode" not in busy
-    # W51: 14 GiB free on a 16 GiB card (too small for it whole): offloaded, capped to free - headroom
-    small = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 16.0})
-    assert small["ok"] and small["mode"] == "offload" and small["fractions"] == [pytest.approx(12.5 / 32), "offload"]
-    # W54: 10 GiB free on a 12 GiB card: offloaded too (layer by layer it needs 3.7 + 1.5 GiB)
-    twelve = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 12.0})
-    assert twelve["ok"] and twelve["mode"] == "offload" and twelve["fractions"] == [pytest.approx(8.5 / 32), "offload"]
-    # 4 GiB free on a 6 GiB card: below the offloaded need
-    tiny = _serve(tmp_path, monkeypatch, {**fit, "vram_cap_gib": 6.0})
+    for cap, free in ((24.0, 22.0), (16.0, 14.0), (12.0, 10.0)):
+        alone = _serve(tmp_path, monkeypatch, {"exclusive": True, "vram_cap_gib": cap})
+        assert alone["ok"] and alone["mode"] == "offload"
+        assert alone["fractions"] == [pytest.approx((free - 1.5 - 0.62) / 32), "offload"]
+    # 4 GiB free on a 6 GiB card: below the offloaded need (3.9 + 1.5)
+    tiny = _serve(tmp_path, monkeypatch, {"exclusive": True, "vram_cap_gib": 6.0})
     assert tiny.get("no_fit") is True and "mode" not in tiny and tiny["fractions"] == []
 
 

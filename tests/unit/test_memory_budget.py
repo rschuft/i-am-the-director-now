@@ -8,7 +8,6 @@ machine's."""
 
 from __future__ import annotations
 
-import dataclasses
 import io
 import threading
 from pathlib import Path
@@ -20,7 +19,7 @@ import pytest
 from i_am_the_director_now import host_memory
 from i_am_the_director_now.host_memory import FP8, FULL, LEAN, NVFP4, HostMemoryError, Memory
 from i_am_the_director_now.application.runtime_gpu import GpuOwner
-from i_am_the_director_now.application.runtime_ports import RendererCannot, StillsCannot
+from i_am_the_director_now.application.runtime_ports import RendererCannot
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import still
 from i_am_the_director_now.inference import protocol, worker
@@ -264,76 +263,6 @@ def test_the_lane_refuses_a_fill_that_does_not_fit_and_credits_a_switched_worker
     back = Host(Memory(61.6, 25.2, 45.1, 100.6), serving="nvfp4@1", loaded=True, modes={"nvfp4@1": (NVFP4, 0.0)})
     assert _owner(back).check_video_memory("fp8@1", "this render")["credit_gib"] == 20.0
 
-
-class OffloadedKlein(StillsCannot):
-    """A resident offloaded klein: its host RAM comes back on the host's next memory read once it is released."""
-
-    def __init__(self, host: Host, gives_back: float = host_memory.IMAGE_OFFLOAD_GIB, offloaded: bool = True) -> None:
-        self.host, self.gives_back, self.kind, self.released = host, gives_back, offloaded, []
-        host.stills = self
-
-    def model(self):  # noqa: ANN201
-        return None, "not used here"
-
-    def make(self, job, *, keep_resident: bool):  # noqa: ANN001, ANN201
-        raise AssertionError("no edit is made here")
-
-    def resident(self) -> bool:
-        return not self.released
-
-    def offloaded(self) -> bool:
-        return self.resident() and self.kind
-
-    def release(self, reason: str) -> None:
-        self.released.append(reason)
-        m = self.host.memory
-        assert m is not None
-        self.host.memory = dataclasses.replace(m, avail_gib=m.avail_gib + self.gives_back,
-                                               commit_gib=m.commit_gib - self.gives_back)  # fmt: skip
-
-
-def test_a_fill_takes_the_offloaded_kleins_host_ram_before_it_runs_lean_or_is_refused() -> None:
-    """W59 (read in W58, reproduced here): a worker of this bundle runs but has not filled its weights, so the
-    hand-over keeps the offloaded klein beside it (the card has room), and the first fill is measured with klein's
-    weights still in RAM. The app releases its own klein before it picks the lean way or refuses the load."""
-    # The reference PC with klein (17.9 GiB) in RAM: full fits once klein is gone (28.1 + 17.9 = 46.0 available).
-    host = Host(Memory(61.6, 28.1, 37.9, 100.6), serving="b@1", loaded=False)
-    klein = OffloadedKlein(host)
-    owner = _owner(host)
-    room = owner.make_room("b@1", 768, 448, "this render")
-    assert room is not None and room["klein"] == "kept" and room["worker_running"] is True  # the gap: it stays
-    row = owner.check_video_memory("b@1", "this render")
-    assert row is not None and row["retention"] == FULL and row["klein"] == "released" and row["avail_gib"] == 46.0
-    assert len(klein.released) == 1 and "before the video model loads" in klein.released[0]
-    # Short even for lean with klein in RAM, and fine without it: loaded lean instead of refused.
-    short = Host(Memory(47.6, 20.0, 20.0, 80.0), serving="b@1", loaded=False)
-    OffloadedKlein(short)
-    row = _owner(short).check_video_memory("b@1", "this render")
-    assert row is not None and row["retention"] == LEAN and row["klein"] == "released"
-    # Still short without klein: released, then refused with the figures after the release.
-    dry = Host(Memory(31.7, 4.0, 20.0, 60.0), serving="b@1", loaded=False)
-    OffloadedKlein(dry)
-    with pytest.raises(HostMemoryError) as refused:
-        _owner(dry).check_video_memory("b@1", "this render")
-    assert refused.value.figures["avail_gib"] == 21.9
-
-
-def test_the_klein_stays_when_releasing_it_would_change_nothing() -> None:
-    """Klein stays when the fill has room beside it, when a small PC's lean load fits beside it (releasing it would
-    not make the load full), when it is whole on the card (its host RAM is not the weights), and when nothing fills."""
-    roomy = Host(OWNER, serving="b@1", loaded=False)
-    small = Host(Memory(47.6, 31.0, 20.0, 80.0), serving="b@1", loaded=False)
-    for host in (roomy, small):
-        klein = OffloadedKlein(host)
-        row = _owner(host).check_video_memory("b@1", "this render")
-        assert row is not None and "klein" not in row and klein.released == []
-    whole = Host(Memory(61.6, 34.0, 37.9, 100.6), serving="b@1", loaded=False)
-    klein = OffloadedKlein(whole, offloaded=False)
-    row = _owner(whole).check_video_memory("b@1", "this render")
-    assert row is not None and row["retention"] == LEAN and klein.released == []
-    warm = Host(Memory(31.7, 4.0, 20.0, 60.0), serving="b@1", loaded=True)
-    klein = OffloadedKlein(warm)
-    assert _owner(warm).check_video_memory("b@1", "this render") is None and klein.released == []
 
 def test_an_opening_that_does_not_fit_fails_in_plain_words_before_anything_reaches_the_worker(tmp_path) -> None:
     """The scene start's render is refused on the lane (no length prediction, no request); the page shows the plain

@@ -1,5 +1,5 @@
 """Keyframe edits (post-S13 W41; before it the end-frame hold's end still): one image edit, made beside the idle LTX
-worker.
+worker where both fit, else in its place (on a small card always, ADR 0031).
 
 W41: the user asks for an edit of a picture (the current keyframe, the previous segment's last frame or the starting
 image) from a short description; the edit uses :data:`KEYFRAME_PROMPT` (W40 phase 2's pose-following prompt: the person,
@@ -19,9 +19,10 @@ seeded with the render's own seed. The output is then normalized like an upload 
 **Memory custody** (the Owner's 2026-11-23 approval: the image model may share the RTX 5090 during a held scene when it
 fits safely). Before the model is loaded: host RAM available must exceed the app's 6 GiB floor plus klein's load
 need (:data:`KLEIN_HOST_LOAD_GIB`, klein's measured load transient beside the resident LTX worker and director plus a
-margin), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
-for klein's measured load peak (:data:`KLEIN_LOAD_PEAK_GIB`) plus :data:`HEADROOM_GIB` free, refusing to load
-otherwise, and caps its own allocator to the free memory minus that headroom. After a still the child reports the
+margin), checked here; and the child reads the card device-wide (``device_memory.read``, ADR 0031: torch's own view
+leaves the video worker out) right before it loads and before its own CUDA context exists, for klein's measured load
+peak (:data:`KLEIN_LOAD_PEAK_GIB`) plus :data:`HEADROOM_GIB` free, refusing to load otherwise, and limits its own
+allocator to what was free minus that headroom and its context. After a still the child reports the
 device's free memory with klein loaded and idle; klein **stays resident** (``resident``) while the scene's hold
 switch is on, otherwise the child exits after each still (``unload``). Whether it may stay beside the video work is
 decided where the GPU lane hands over to it (post-S13 W18, the Owner: "just wait if it doesn't have room and run
@@ -31,30 +32,30 @@ worker's own when none runs yet (:data:`LTX_WORKER_GIB`) and the headroom fit. I
 ends, the hold switch goes off, rendering is paused for a starting image or a training, and when the app stops.
 Every still's choice and figures are returned for the render's recipe record.
 
-**Smaller cards** (W51, the project owner, 2026-11-30: "allow for slower processing on small cards"; ADR 0026). The
-child's fit check chooses how klein loads (:func:`device_mode`): **whole** when it fits now (unchanged); on a card
-large enough for it whole when nothing else uses it, no fit beside other work (the keyframe edit's W18 rule stops
-the worker, then it loads whole, as before); on a card too small for that, **offloaded** (diffusers' standard
-sequential CPU offload since W54: its weights kept in host RAM and brought to the GPU layer by layer, the same picture,
-slower) when its offload
-peak (:data:`KLEIN_OFFLOAD_PEAK_GIB`) plus the headroom fits now, beside the idle worker when there is room, else no
-fit, refused in plain words without stopping the worker (W51b: the idle worker holds about 0 VRAM, so its stop cannot
-make room on the card); below even the offload peak a plain refusal (:data:`CARD_TOO_SMALL`). An offloaded load holds
-klein's weights in host RAM, so the child's fit check also needs the floor plus :data:`KLEIN_OFFLOAD_HOST_GIB` available
-(else no fit, the computer's memory named, and the W18 rule stops the worker, whose RAM that frees). Resident offloaded
-means the weights stay in host RAM between edits; the GPU hand-off releases it before a video worker starts (that RAM
-is the worker's) and keeps it beside a running worker when the render's room check passes (W58: the card's memory, and
-the host RAM the render itself takes).
+**One rule when klein has the card to itself** (:func:`exclusive_mode`, ADR 0031; edits with no worker running,
+Generate and Fit): **whole** when it fits now, else **offloaded** (diffusers' standard sequential CPU offload, W54: its
+weights kept in host RAM and brought to the GPU layer by layer, the same picture, slower) when its offload peak
+(:data:`KLEIN_OFFLOAD_PEAK_GIB`) plus the headroom fits now, else no fit, refused in plain words. A card that cannot be
+read loads it offloaded, which needs the least (its allocator limited to the offload's measured need). An offloaded load
+holds klein's weights in host RAM, so the child also needs the floor plus :data:`KLEIN_OFFLOAD_HOST_GIB` available. A
+card too small even for that is refused (:data:`CARD_TOO_SMALL`).
+
+**Beside the video worker** klein loads only whole, and only on a card that is not small (:func:`small_card`, by its
+whole memory: the owner's direction of 2026-11-30, one model on a low-memory card at a time; ADR 0031). On a small card
+an edit stops the worker first; on a larger card only when klein does not fit beside it. Either way the stop comes only
+after a check that it can make room (:meth:`KleinStills.shortfall`; ``runtime_gpu.GpuOwner.make_picture``), with what
+the worker's stop returns on the card by measurement (:data:`WORKER_STOP_GIB`) and in host RAM. Going back to the video,
+klein is released before a worker starts, renders or fills on a small card, and an offloaded one before any worker
+starts (its RAM is the worker's).
 
 **Lean** (W58, the project owner; ADR 0029). Only a new prompt needs the text encoder, 7.5 of an offloaded klein's
 GiB of host RAM. The child chooses right before an offloaded load (:func:`offload_retention`, from the app's one memory
 table): **full** (as before) when the computer's RAM is large enough for the app's whole budget and the full need
 (:data:`KLEIN_OFFLOAD_HOST_GIB`) is available; otherwise **lean**: the text encoder stays in its files and each layer's
 weights are read straight to the GPU while a new prompt is encoded (``imagegen/driver.py``), the same picture bit for
-bit, and the need is :data:`KLEIN_LEAN_HOST_GIB`. No fit is answered only below that. So an edit that is short of host
-RAM beside the video worker tries, cheapest first: klein lean, then the worker's release of its optional parts (W57;
-klein loads full or lean in what is there then), and only then the worker's stop (``runtime_keyframes.py``). A resident
-klein keeps the way it loaded; the choice is made again at its next load.
+bit, and the need is :data:`KLEIN_LEAN_HOST_GIB`. No fit is answered only below that. (Offloaded klein never runs beside
+the worker since ADR 0031; a whole one that is short of host RAM there tries the worker's release of its optional parts,
+W57, before its stop.) A resident klein keeps the way it loaded; the choice is made again at its next load.
 
 **Preload** (:meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
 runtime loads klein early with the same checks and the same residency rule, but no edit (a job without views), so the
@@ -85,7 +86,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now import host_memory
+from i_am_the_director_now import device_memory, host_memory
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
 from i_am_the_director_now.imagegen import detect, recipe
 from i_am_the_director_now.inference import vram_cap
@@ -108,16 +109,19 @@ KEYFRAME_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}
                    "place and background, and the same style as image 1.")  # fmt: skip
 EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
 SIZE_MULTIPLE = 16
-# Memory (GiB). HEADROOM: the project's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
-# worker at 768x448: the device peaked at 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX
-# render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
+# Memory (GiB). HEADROOM: the project's rule. KLEIN_LOAD_PEAK (device): klein whole, load and picture, the card's use
+# minus its use before the child started (NVML every 20 ms), over every size the app allows: at most 20.97 GiB (W60:
+# Generate with four actors at 1280x704, one LoRA; torch reserved 20.35 plus the 0.62 context), rounded up to 0.1. Edits
+# reached 20.74 (a 1536x896 scene), Fit 20.79. The LoRA there was one synthetic rank-128 LoRA on every block's linear
+# weights: fusing adds nothing to the weights, and it changed what torch reserved by -0.51 to +0.46 GiB, so it is not a
+# bound for other LoRAs or for several. Before W61: 20.7 (AM M2, at 768x448 beside the idle worker).
 # HOST_FLOOR and KLEIN_HOST_LOAD (host RAM; W56: stated with their measurements in the app's one memory table,
 # ``host_memory.HOST_FLOOR_GIB`` and ``IMAGE_LOAD_GIB``): the free-RAM floor, and klein's whole load beside the
 # resident worker and the director (3.0 = the largest measured fall + 0.7 GiB).
 HEADROOM_GIB = 1.5
 HOST_FLOOR_GIB = host_memory.HOST_FLOOR_GIB
 KLEIN_HOST_LOAD_GIB = host_memory.IMAGE_LOAD_GIB
-KLEIN_LOAD_PEAK_GIB = 20.7
+KLEIN_LOAD_PEAK_GIB = 21.0
 # Fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
 # klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (arm STILLS, klein alone): with
 # the user's t2gloss LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
@@ -134,10 +138,16 @@ LTX_RENDER_GIB_LARGE = 15.3  # sizes above 768x448, not measured beside klein: R
 # The LTX worker's own device memory, counted when no worker runs yet (its CUDA context and idle allocations; the
 # render figures above were measured beside an idle worker): AM M2 measured the idle worker at ~1.8 GiB beside klein;
 # W18's smoke saw 0.45 GiB right after a cold start and ~2.6 GiB idle after its first render (the desktop excluded).
-# 2.6 = the larger.
+# 2.6 = the larger, and what it holds is at most that in W61 too (2.53, below). This is what a worker takes (a need).
 LTX_WORKER_GIB = 2.6
-# W51 (the project owner, 2026-11-30: "allow for slower processing on small cards"; ADR 0026): on a card whose whole
-# memory is below KLEIN_LOAD_PEAK_GIB + HEADROOM_GIB, klein loads OFFLOADED: its parts are kept in host RAM and placed on
+# What the idle worker's stop gives back on the card, the other way round (a promise, so the smallest, rounded down to
+# 0.1): W61's runs at no cap, 16 and 12 GiB, idle after an opening and after a continuation (768x448, official files),
+# NVML's used minus the same after its process had exited: 2.527-2.533 GiB. Torch's own view of the card in another
+# process changed by nothing, which is why ADR 0026 took the idle worker to hold about 0. Not measured: after a larger
+# render, or a lean worker.
+WORKER_STOP_GIB = 2.5
+# W51 (the project owner, 2026-11-30: "allow for slower processing on small cards"; ADR 0026): where klein does not fit
+# whole it loads OFFLOADED (:func:`exclusive_mode`): its parts are kept in host RAM and placed on
 # the GPU layer by layer while each layer runs (W54: diffusers' standard sequential CPU offload; W51's model CPU offload
 # placed whole parts), the same picture (bit for bit, measured).
 # Measured on the RTX 5090 with nothing else on it (W51 run m1: the product's KleinStills over the real serve child, a
@@ -149,11 +159,13 @@ LTX_WORKER_GIB = 2.6
 # an edit's reference) and the 7.3 GiB transformer whole through the denoising, so Fit ran out of a 12 GiB card; layer by
 # layer torch reserved at most 3.01 GiB (an edit: 3.01, alloc 2.44; Fit 2.97; Generate 3.01: the VAE's decode at
 # about a megapixel is the peak now), which the card's 0.1 s samples (2.32-2.54 GiB) catch only partly.
-# KLEIN_OFFLOAD_PEAK (device) = that torch peak plus the context, 3.01 + 0.62, rounded up to 0.1.
+# KLEIN_OFFLOAD_PEAK (device): W60 measured it over every size the app allows, with and without its synthetic LoRA, the
+# card's use minus its use before the child started (NVML every 20 ms): at most 3.85 GiB, rounded up to 0.1. Before W61:
+# 3.7 (W54's 3.01 plus the 0.62 context).
 # KLEIN_OFFLOAD_HOST (host RAM; W56: in the app's one memory table, ``host_memory.IMAGE_OFFLOAD_GIB``) = the fall in
 # available RAM over an offloaded load and edit (W51, W54) plus the 0.7 GiB margin; the LoRA's own term
 # (LORA_HOST_FACTOR) is still added on top, so the need is conservative.
-KLEIN_OFFLOAD_PEAK_GIB = 3.7
+KLEIN_OFFLOAD_PEAK_GIB = 3.9
 KLEIN_OFFLOAD_HOST_GIB = host_memory.IMAGE_OFFLOAD_GIB
 # W58: the same for a lean offloaded load, the text encoder left in its files (``host_memory.IMAGE_OFFLOAD_LEAN_GIB``).
 KLEIN_LEAN_HOST_GIB = host_memory.IMAGE_OFFLOAD_LEAN_GIB
@@ -168,46 +180,73 @@ NO_KLEIN = f"No image model that can edit keyframes is installed. {detect.KLEIN_
 # Why no edit can be made now (:class:`StillUnavailable` ``code``).
 NO_IMAGE_MODEL = "no_image_model"  # no image model that can make the edit beside the LTX worker is installed
 MEMORY = "memory"  # it does not fit in memory beside the render right now
-# W48b2: the card's whole memory (as the measurement-only cap makes it look) is below klein's load peak plus the
+# W48b2: the card's whole memory (as the measurement-only cap makes it look) is below klein's offload peak plus the
 # headroom: it cannot load even with nothing else on the card, so stopping the video worker would not help.
 CARD_TOO_SMALL = "card_too_small"
+# ADR 0031, the owner's direction: on a card with less than this, one model at a time. The whole need of klein, the
+# worker's own and the headroom; the card's whole memory decides, never what is free, so other programs cannot change it
+# (a card just above still needs the live check, which they can).
+SMALL_CARD_GIB = round(KLEIN_LOAD_PEAK_GIB + LTX_WORKER_GIB + HEADROOM_GIB, 1)  # 25.1
 
 
 gb = host_memory.gb  # a memory figure for the page: whole GB at 10 and above, one decimal below (the app counts GiB)
 
 
-def whole_need_gib(load_peak_gib: float = KLEIN_LOAD_PEAK_GIB, headroom_gib: float = HEADROOM_GIB) -> float:
-    """The free memory klein needs to load whole (its load peak plus the headroom)."""
-    return load_peak_gib + headroom_gib
+def whole_need_gib() -> float:
+    """The free memory klein needs to load whole (its load peak plus the headroom): 22.5."""
+    return round(KLEIN_LOAD_PEAK_GIB + HEADROOM_GIB, 1)
 
 
-def offload_need_gib(headroom_gib: float = HEADROOM_GIB) -> float:
-    """W51: the free memory klein needs to load offloaded (its offload peak plus the headroom)."""
-    return KLEIN_OFFLOAD_PEAK_GIB + headroom_gib
+def offload_need_gib() -> float:
+    """W51: the free memory klein needs to load offloaded (its offload peak plus the headroom): 5.4."""
+    return round(KLEIN_OFFLOAD_PEAK_GIB + HEADROOM_GIB, 1)
 
 
 def small_card(total_gib: Any) -> bool:
-    """W51: whether a card of ``total_gib`` (its whole memory, as the cap makes it look) is too small for klein whole
-    even alone, so it loads offloaded (slower). Not measured (None): False."""
+    """Whether one model at a time is the rule on a card of ``total_gib`` (its whole memory, as the cap makes it look):
+    the video worker and the image model are never on it together (ADR 0031). Unreadable: small, the safe answer."""
+    return not isinstance(total_gib, int | float) or total_gib < SMALL_CARD_GIB
+
+
+def loads_in_parts(total_gib: Any) -> bool:
+    """Whether a card of ``total_gib`` can never hold klein whole, not even alone, so it always loads offloaded (slower):
+    what the status lines and the doctor say. Not :func:`small_card`: a 24 GB card is small, but may hold it whole
+    alone. Not measured: False (nothing is claimed)."""
     return isinstance(total_gib, int | float) and total_gib < whole_need_gib()
 
 
-def device_mode(free_gib: float, total_gib: float, *, load_peak_gib: float = KLEIN_LOAD_PEAK_GIB,
-                headroom_gib: float = HEADROOM_GIB, exclusive: bool = False) -> str | None:  # fmt: skip
-    """W51: how klein loads on a card with ``free_gib`` of ``total_gib`` free now (the cap's figures), or None (no fit).
-
-    :data:`WHOLE` when it fits whole now (unchanged). Otherwise, on a card large enough for it whole when nothing else
-    uses it, None beside other work (``exclusive`` False: the keyframe edit's W18 rule stops the video worker and loads
-    it whole then, as before); on a card too small for that (:func:`small_card`) :data:`OFFLOAD` when the offload peak
-    plus the headroom fits now, else None (W51b: refused without stopping the worker, which holds about 0 VRAM idle).
-    ``exclusive`` (Generate and Fit, which hold the whole GPU): whole, else offloaded."""
-    if free_gib - load_peak_gib >= headroom_gib:
-        return WHOLE
-    if exclusive:
+def exclusive_mode(free_gib: float | None) -> str | None:
+    """THE rule for klein with the card to itself (an edit with no worker running, Generate, Fit; ADR 0031), with
+    ``free_gib`` free device-wide: :data:`WHOLE` when it fits, else :data:`OFFLOAD` when that fits, else None.
+    Unreadable (None): :data:`OFFLOAD`, which needs the least."""
+    if free_gib is None:
         return OFFLOAD
-    if total_gib >= load_peak_gib + headroom_gib:
-        return None
-    return OFFLOAD if free_gib - KLEIN_OFFLOAD_PEAK_GIB >= headroom_gib else None
+    if free_gib >= whole_need_gib():
+        return WHOLE
+    return OFFLOAD if free_gib >= offload_need_gib() else None
+
+
+def beside_worker_mode(free_gib: float | None) -> str | None:
+    """How klein loads beside the running video worker (never on a small card): :data:`WHOLE` when it fits, else None."""
+    return WHOLE if free_gib is not None and free_gib >= whole_need_gib() else None
+
+
+def allocator_limit_gib(free_gib: float | None) -> float:
+    """What torch may reserve in klein's process, whose CUDA context it does not count: what was free before that
+    context, minus the headroom and the context. Unreadable: what klein offloaded was measured to reserve, which
+    needs no reading of the card (it can never take more than that peak; past it torch runs out of memory, a plain
+    failure)."""
+    if free_gib is None:
+        return round(KLEIN_OFFLOAD_PEAK_GIB - device_memory.CUDA_CONTEXT_GIB, 2)
+    return free_gib - HEADROOM_GIB - device_memory.CUDA_CONTEXT_GIB
+
+
+def host_need_gib(mode: str, loras: list[dict[str, Any]]) -> float:
+    """The least host RAM available klein needs to load in ``mode`` (offloaded: lean), the floor and the LoRAs' fusing
+    included."""
+    if mode == OFFLOAD:
+        return offload_host_need_gib(loras, host_memory.LEAN)
+    return round(HOST_FLOOR_GIB + KLEIN_HOST_LOAD_GIB + lora_host_gib(loras), 1)
 
 
 def offload_host_need_gib(loras: list[dict[str, Any]], retention: str = host_memory.FULL) -> float:
@@ -238,10 +277,9 @@ def card_too_small_text(total_gib: float) -> str:
             f"about {need} GB; upload a picture instead")  # fmt: skip
 
 
-def vram_busy_text(free_gib: Any, total_gib: Any = None) -> str:
-    """The plain refusal when the card is large enough but too little of it is free now (W51: on a small card, what
-    the offloaded load needs)."""
-    need = math.ceil(offload_need_gib() if small_card(total_gib) else whole_need_gib())
+def vram_busy_text(free_gib: Any) -> str:
+    """The plain refusal when too little of the card is free now, even for klein offloaded (what it needs at least)."""
+    need = math.ceil(offload_need_gib())
     have = f"has {gb(float(free_gib))} GB free" if isinstance(free_gib, int | float) else "has too little memory free"
     return (f"the graphics card {have}, and changing a picture with the image model needs about {need} GB free; "
             "close other programs that use the graphics card, then try again")  # fmt: skip
@@ -253,20 +291,32 @@ def host_busy_text(avail_gib: float, need_gib: float) -> str:
             f"{gb(need_gib)} GB; close other programs, then try again")  # fmt: skip
 
 
+def stop_no_help_text(have_gib: float, need_gib: float, *, card: bool) -> str:
+    """The plain refusal when unloading the video model could not make room either, so it stays loaded (ADR 0031):
+    ``have_gib`` is what would then be there at most, on the ``card`` or in the computer's memory."""
+    if card:
+        return (f"even with the video model unloaded, the graphics card would have about {gb(have_gib)} GB free, and the "
+                f"image model needs about {math.ceil(need_gib)} GB; close other programs that use the card, then try "
+                "again")  # fmt: skip
+    return (f"even with the video model unloaded, the computer would have about {gb(have_gib)} GB of memory available, "
+            f"and the image model needs {gb(need_gib)} GB; close other programs, then try again")  # fmt: skip
+
+
+CARD_UNREADABLE_TEXT = "the graphics card's free memory could not be read"
+
+
 class StillUnavailable(Exception):
     """No still now (nothing loaded or a model refused to load); ``code`` is :data:`NO_IMAGE_MODEL`, :data:`MEMORY`
     or :data:`CARD_TOO_SMALL`. The message is user-facing (plain words); the figures go to the log and the record.
-    ``worker_stop_helps`` (W51b): whether stopping the video worker can make room for a :data:`MEMORY` refusal (the W18
-    rule); False for the card's memory on a small card (see :meth:`KleinStills._run`). ``host_short_gib`` (W57): how much
-    host RAM the load lacked (its need minus what was available), None when the card's memory is what is short: the video
-    worker may then give that back by releasing its optional parts instead of stopping (``GpuOwner.release_parts``)."""
+    ``host_short_gib`` (W57): how much host RAM a load beside the video worker lacked (its need minus what was
+    available), else None: the worker may then give that back by releasing its optional parts instead of stopping
+    (``GpuOwner.make_picture``)."""
 
     def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None, *,
-                 worker_stop_helps: bool = True, host_short_gib: float | None = None) -> None:  # fmt: skip
+                 host_short_gib: float | None = None) -> None:  # fmt: skip
         super().__init__(message)
         self.code = code
         self.figures = figures or {}
-        self.worker_stop_helps = worker_stop_helps
         self.host_short_gib = host_short_gib
 
 
@@ -358,17 +408,13 @@ def host_available_gib() -> float | None:
 
 def card_total_gib() -> float | None:
     """W51: the card's whole memory (GiB) as nvidia-smi counts it and the measurement-only cap makes it look, or None
-    when it cannot be read (the status lines' "this card is small"; the child's own fit check decides the load)."""
-    from i_am_the_director_now.training.handoff import gpu_memory_gib
-
-    vram = gpu_memory_gib()
-    if vram is None:
-        return None
+    when it cannot be read (:func:`small_card` and the status lines)."""
     try:
         cap = vram_cap.cap_gib()
     except vram_cap.VramCapError:
         cap = None
-    return vram_cap.capped_free(round(vram[1] - vram[0], 2), vram[1], cap)[1]
+    card = vram_cap.read_card(cap)
+    return None if card is None else card.total_gib
 
 
 def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[detect.Chosen | None, str]:
@@ -425,8 +471,7 @@ class KleinStills:
         self._mode: str | None = None  # W51: how the running child loaded klein (WHOLE | OFFLOAD)
         self._retention: str | None = None  # W58: how an offloaded one keeps its text encoder (full | lean)
         self._card_total = card_total
-        self._card: float | None = None  # the card's whole memory, read once (it does not change)
-        self._card_read = False
+        self._card: float | None = None  # the card's whole memory once it has been read (it does not change)
         self._spawn = spawn
         self._scan = scan or detect.installed  # the first klein found (override models first)
         self._python = python
@@ -503,9 +548,12 @@ class KleinStills:
         except Exception:  # noqa: BLE001 - killed below either way
             pass
         try:
-            child.terminate_tree()
-        except Exception:  # noqa: BLE001
-            pass
+            child.terminate_tree()  # and waits for its exit
+        except Exception as exc:  # noqa: BLE001 - whether it has exited is read below
+            _log.warning("the image model's process could not be ended: %s", exc)
+        if child.poll() is None:  # ADR 0031: not gone, so still loaded (``resident``): nothing may load in its place
+            self._child = child
+            return
         self.released = reason
         _log.info("end-still model released: %s", reason)
 
@@ -520,13 +568,40 @@ class KleinStills:
         with self._lock:
             return self._alive() and self._mode == OFFLOAD
 
+    def _card_memory(self) -> float | None:
+        """The card's whole memory, read until it can be (no lock: an edit holds it while it loads and renders)."""
+        if self._card is None:
+            self._card = self._card_total()
+        return self._card
+
     def small_card(self) -> bool:
-        """W51: whether this card is too small for klein whole, so an edit loads it offloaded and takes longer (the
-        status lines say so). The card's memory is read once; unreadable: False."""
-        with self._lock:
-            if not self._card_read:
-                self._card, self._card_read = self._card_total(), True
-            return small_card(self._card)
+        """Whether one model at a time is the rule on this card (:func:`small_card`)."""
+        return small_card(self._card_memory())
+
+    def loads_in_parts(self) -> bool:
+        """W51: whether this card can never hold klein whole, so an edit always takes longer (the status lines)."""
+        return loads_in_parts(self._card_memory())
+
+    def shortfall(self, free_gib: float | None, avail_gib: float | None) -> StillUnavailable | None:
+        """ADR 0031, before the video worker stops for an edit: why klein could not load by :func:`exclusive_mode` even
+        with ``free_gib`` free on the card and ``avail_gib`` of RAM available (what there would be without the worker;
+        None: unreadable, unchecked), or None when it could. Each way counts with its own needs: whole needs less RAM
+        than offloaded."""
+        chosen, note = self.selection()
+        if chosen is None:
+            return StillUnavailable(NO_IMAGE_MODEL, note)
+        total = self._card_memory()
+        if card_too_small(total):
+            return StillUnavailable(CARD_TOO_SMALL, card_too_small_text(float(total)))  # type: ignore[arg-type]
+        figures = {"card_without_worker_gib": free_gib, "ram_without_worker_gib": avail_gib}
+        mode = exclusive_mode(free_gib)
+        if mode is None:
+            assert free_gib is not None
+            return StillUnavailable(MEMORY, stop_no_help_text(free_gib, offload_need_gib(), card=True), figures)
+        need = host_need_gib(mode, recipe.job_loras(chosen))
+        if avail_gib is not None and avail_gib < need:
+            return StillUnavailable(MEMORY, stop_no_help_text(avail_gib, need, card=False), figures)
+        return None
 
     def release(self, reason: str) -> None:
         """Unload klein (scene ended, holds off, the GPU is needed elsewhere, the app stops)."""
@@ -553,8 +628,9 @@ class KleinStills:
 
     # -- one still --------------------------------------------------------------------------------
 
-    def make(self, job: StillJob, *, keep_resident: bool) -> StillOutcome:
-        """Make ``job``'s end still (raises :class:`StillUnavailable` / :class:`StillFailed`)."""
+    def make(self, job: StillJob, *, keep_resident: bool, exclusive: bool = False) -> StillOutcome:
+        """Make ``job``'s end still (raises :class:`StillUnavailable` / :class:`StillFailed`). ``exclusive``: no video
+        worker runs, so a klein that is not loaded yet loads by :func:`exclusive_mode`; else only whole, beside it."""
 
         chosen, note = self.selection()
         if chosen is None:
@@ -563,7 +639,7 @@ class KleinStills:
             output = job.work_dir / "edit.png"
             sample = recipe.sampling(FAMILY)
             view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output), sample, job.template)
-            outcome = self._run(chosen, [view], job.width, job.height, job.work_dir, keep_resident)
+            outcome = self._run(chosen, [view], job.width, job.height, job.work_dir, keep_resident, exclusive)
             outcome.output = output
             if not output.is_file():
                 raise StillFailed("the image model reported a still but wrote none")
@@ -571,8 +647,8 @@ class KleinStills:
 
     def preload(self, width: int, height: int, work_dir: Path) -> StillOutcome:
         """Load klein now without an edit (a scene's Hold switch turned on while the GPU is idle), with
-        the same memory checks and residency rule as a still for a scene of ``width`` x ``height``; it stays resident
-        only when that rule allows. Already resident: nothing to do. Raises :class:`StillUnavailable` /
+        the same memory checks (beside the worker: only whole) and residency rule as a still for a scene of ``width`` x
+        ``height``; it stays resident only when that rule allows. Already resident: nothing to do. Raises :class:`StillUnavailable` /
         :class:`StillFailed`."""
 
         chosen, note = self.selection()
@@ -590,7 +666,7 @@ class KleinStills:
             return outcome
 
     def _run(self, chosen: detect.Chosen, views: list[dict[str, Any]], width: int, height: int, work_dir: Path,
-             keep_resident: bool) -> StillOutcome:  # fmt: skip
+             keep_resident: bool, exclusive: bool = False) -> StillOutcome:  # fmt: skip
         """One driver job (its views; none for a preload) under the memory checks and the residency rule; call with
         the lock held. A resident klein fused with another LoRA set is stopped first and loaded again."""
 
@@ -605,21 +681,23 @@ class KleinStills:
         if loaded and self._fused != signature:
             self._stop("the LoRAs on for keyframe edits changed: klein is loaded again with them")
             loaded = False
+        if not loaded and self._child is not None:
+            raise StillFailed("the image model could not be unloaded, so it was not loaded again; restart the app")
         avail = self._host_available()
         need = round(HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB + lora_host_gib(loras)), 1)
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
                                    "host_need_gib": need, "was_resident": loaded}  # fmt: skip
         if avail is not None and avail < need:
-            if not loaded and self.small_card():
+            if not loaded and self.loads_in_parts():
                 # W58: too little even for the child to start; on this card it would load offloaded, so the refusal
-                # (and the worker's release before a stop) states what that needs at least: lean.
-                figures["host_need_gib"] = need = offload_host_need_gib(loras, host_memory.LEAN)
+                # states what that needs at least: lean.
+                figures["host_need_gib"] = need = host_need_gib(OFFLOAD, loras)
             _log.info("klein not loaded: host RAM %.1f GiB available, %.1f GiB needed", avail, need)
             raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures, host_short_gib=round(need - avail, 2))
         work_dir.mkdir(parents=True, exist_ok=True)
         body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "views": views,
                 "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
-                "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB,
+                "fit": {**({"exclusive": True} if exclusive else {}),
                         **({"vram_cap_gib": cap} if (cap := vram_cap.cap_gib()) is not None else {})},
                 "recipe": recipe_summary()}  # fmt: skip
         path = work_dir / "job.json"
@@ -637,33 +715,30 @@ class KleinStills:
                 raise
             raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
         figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle", "fused_lora_weights",
-                                                   "mode", "retention", "host_short")
+                                                   "mode", "retention", "host_short", "card_unreadable")
                         if result.get(k) is not None})  # fmt: skip
         total = result.get("total_gib")
         if isinstance(total, int | float):
-            self._card, self._card_read = float(total), True  # the child's own reading of the card
+            self._card = float(total)  # the child's own reading of the card
         if result.get("no_fit"):
             short = result.get("host_short")
             if isinstance(short, dict):  # W51: an offloaded load needs klein's weights in host RAM
                 self._stop("it does not fit in the computer's memory")
                 _log.info("klein not loaded offloaded (%s): host RAM %s GiB available, %s GiB needed",
                           result.get("retention"), short.get("avail_gib"), short.get("need_gib"))  # fmt: skip
-                lacking = round(float(short["need_gib"]) - float(short["avail_gib"]), 2)
                 raise StillUnavailable(MEMORY, host_busy_text(float(short["avail_gib"]), float(short["need_gib"])),
-                                       figures, host_short_gib=lacking)  # fmt: skip
+                                       figures)  # fmt: skip
             self._stop("it does not fit on the device")
+            if result.get("card_unreadable"):  # beside the worker: the owner stops it, and klein loads offloaded
+                raise StillUnavailable(MEMORY, CARD_UNREADABLE_TEXT, figures)
             _log.info("klein not loaded: VRAM %s GiB free of %s GiB, klein needs %s + %s GiB headroom (offloaded %s)",
                       result.get("free_gib_before"), total, KLEIN_LOAD_PEAK_GIB, HEADROOM_GIB,
                       KLEIN_OFFLOAD_PEAK_GIB)  # fmt: skip
             if card_too_small(total):  # W48b2: not even on an empty card (W51: not even offloaded)
                 raise StillUnavailable(CARD_TOO_SMALL, card_too_small_text(float(total)), figures)
-            # W51b (the project owner's decision on W51's finding): on a small card klein would load offloaded, and
-            # its card memory is short now. Stopping the video worker cannot give it any: the idle worker streams its
-            # weights from host RAM and holds about 0 VRAM (measured under a 12 GiB cap: 10.45 GiB free beside it and
-            # with it stopped). So the worker keeps serving; only host RAM short (above) is worth its stop. On a card
-            # large enough for klein whole the W18 rule is unchanged.
-            raise StillUnavailable(MEMORY, vram_busy_text(result.get("free_gib_before"), total), figures,
-                                   worker_stop_helps=not small_card(total))  # fmt: skip
+            # Beside the worker (a larger card): whether its stop could make room is the GPU owner's check
+            # (:meth:`shortfall`, ADR 0031). With the card to itself even klein offloaded does not fit: refused.
+            raise StillUnavailable(MEMORY, vram_busy_text(result.get("free_gib_before")), figures)
         if not result.get("ok"):
             self._stop("the still job failed")
             raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])

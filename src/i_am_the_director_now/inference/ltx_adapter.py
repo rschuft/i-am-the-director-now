@@ -628,7 +628,7 @@ def memory_line(device: torch.device | None, registry: ModelRegistry | None = No
                 f"vram_alloc={torch.cuda.memory_allocated(device) / _GiB:.2f}",
                 f"vram_reserved={torch.cuda.memory_reserved(device) / _GiB:.2f}",
                 f"vram_peak={torch.cuda.max_memory_allocated(device) / _GiB:.2f}",
-                f"vram_device_used={(total - free) / _GiB:.2f}",
+                f"vram_own_view_used={(total - free) / _GiB:.2f}",  # torch's view: other processes are left out
             ]
         except Exception as exc:  # noqa: BLE001 - telemetry never fails a job
             parts.append(f"cuda_stats_error={type(exc).__name__}")
@@ -1152,6 +1152,7 @@ class LtxAdapter:
         started = time.perf_counter()
         if not torch.cuda.is_available():
             raise StartupFailure("CUDA is not available to the GPU worker", code="CUDA_UNAVAILABLE")
+        card = vram_cap.worker_card()  # W48b: measurement only (None unset); before this process's CUDA context
         torch.cuda.init()
         log.info("mem at load: %s", memory_line(None))
         patched = install_windows_host_bytes_shim()
@@ -1165,7 +1166,7 @@ class LtxAdapter:
         device = torch.device("cuda", 0)
         props = torch.cuda.get_device_properties(device)
         info = DeviceInfo(props.name, f"{props.major}.{props.minor}", int(props.total_memory))
-        capped = vram_cap.cap_worker(device)  # W48b: measurement only (IATDN_GPU_WORKER_VRAM_CAP_GIB); None unset
+        capped = vram_cap.cap_worker(device, card)  # W48b: measurement only (IATDN_GPU_WORKER_VRAM_CAP_GIB)
         if capped is not None:
             log.info("VRAM cap (measurement only): %s", " ".join(f"{k}={v}" for k, v in capped.items()))
         files = {role: str(bundle.files[role]) for role in (TRANSFORMER, TEXT_ENCODER, VIDEO_VAE, AUDIO_VAE, SPATIAL_UPSCALER)}

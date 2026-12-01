@@ -215,7 +215,8 @@ def test_the_resident_driver_refuses_a_job_whose_loras_differ_from_its_fusion(tm
     monkeypatch.setattr(driver, "_render_views", lambda runner, job, events: {"end_still": 1.0})
     import torch
 
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (30 * gib, 32 * gib))
+    monkeypatch.setattr(driver.vram_cap, "read_card", lambda cap: driver.device_memory.Card(30.0, 32.0))
+    monkeypatch.setattr(driver, "limit_vram", lambda card: 28.0)
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda *a: None)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 0)
@@ -226,7 +227,7 @@ def test_the_resident_driver_refuses_a_job_whose_loras_differ_from_its_fusion(tm
         path = tmp_path / f"j{n}" / "job.json"
         path.parent.mkdir()
         path.write_text(json.dumps({"family": "flux2-klein", "loras": loras, "views": [],
-                                    "fit": {"headroom_gib": 1.5, "load_peak_gib": 20.7}}), encoding="utf-8")  # fmt: skip
+                                    "fit": {}}), encoding="utf-8")  # fmt: skip
         jobs.append(str(path))
     out = io.StringIO()
     assert driver.serve(iter(jobs), out) == 1  # the third job names another set: refused, the child ends

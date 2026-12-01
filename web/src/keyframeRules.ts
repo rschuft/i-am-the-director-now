@@ -79,6 +79,7 @@ export function jobFinished(state: string | null | undefined): boolean {
 export const JOB_WORDS: Record<string, string> = {
   waiting: "Waiting for the GPU…",
   directing: "The director is writing the prompt…",
+  unloading: "Unloading the video model for this picture; it loads again for the next segment…",
   editing: "The image model is editing…",
   rendering: "The video model is rendering the preview…",
 };
@@ -86,8 +87,11 @@ export const JOB_WORDS: Record<string, string> = {
 /** W51: what an edit on a small card says while the image model works (it loads offloaded: slower). */
 export const SLOW_EDITING = "The image model is editing (this card is small, so it takes longer)…";
 
+/** ADR 0031: what a picture says when the video model was unloaded for it: what happens now and next (no times). */
+export const SWAP_NOTE = "The video model is unloaded for it and loads again for the next segment.";
+
 /** The status line of a running edit or preview job. */
-export function jobWords(job: { state: string; slow?: boolean }): string {
-  if (job.state === "editing" && job.slow) return SLOW_EDITING;
-  return JOB_WORDS[job.state] ?? "Working…";
+export function jobWords(job: { state: string; slow?: boolean; swapped?: boolean }): string {
+  const words = job.state === "editing" && job.slow ? SLOW_EDITING : (JOB_WORDS[job.state] ?? "Working…");
+  return job.state === "editing" && job.swapped ? `${words} ${SWAP_NOTE}` : words;
 }

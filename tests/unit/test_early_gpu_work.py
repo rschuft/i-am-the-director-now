@@ -92,9 +92,9 @@ class PreloadStills(FakeStills):
         self.loaded = True
         return stills.StillOutcome(None, stills.RESIDENT, None, 19.5, 19.6, {"id": "klein"}, {"host_avail_gib": 16.0})
 
-    def make(self, job, *, keep_resident):  # noqa: ANN001, ANN201
+    def make(self, job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN201
         self.log.append(("still", job.job_id))
-        return super().make(job, keep_resident=keep_resident)
+        return super().make(job, keep_resident=keep_resident, exclusive=exclusive)
 
     def release(self, reason: str) -> None:
         self.log.append(("release", reason))

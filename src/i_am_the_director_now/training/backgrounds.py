@@ -628,6 +628,7 @@ def run_request(request_path: Path, events: Any) -> None:
     import torch
     from PIL import Image
 
+    from i_am_the_director_now import device_memory
     from i_am_the_director_now.models import birefnet
 
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
@@ -635,12 +636,15 @@ def run_request(request_path: Path, events: Any) -> None:
     masking = mode in MASKING
     if not torch.cuda.is_available():
         raise RuntimeError("no CUDA device for the background step")
-    free, total = torch.cuda.mem_get_info()
+    card = device_memory.read()  # device-wide, before this process's CUDA context exists (ADR 0031)
     need = float(request.get("need_vram_gib") or NEED_VRAM_GIB)
-    events.emit("backgrounds_check", vram_free_gib=round(free / 2**30, 2), vram_total_gib=round(total / 2**30, 2),
-                need_vram_gib=need)  # fmt: skip
-    if free / 2**30 < need:
-        raise RuntimeError(f"the GPU has {free / 2**30:.1f} GiB free; the background step needs {need:.0f} GiB")
+    events.emit("backgrounds_check", vram_free_gib=None if card is None else round(card.free_gib, 2),
+                vram_total_gib=None if card is None else round(card.total_gib, 2), need_vram_gib=need)  # fmt: skip
+    if card is None:
+        raise RuntimeError("the graphics card's free memory could not be read, so the background step does not start; "
+                           "restart the computer or update the NVIDIA driver, then try again")  # fmt: skip
+    if card.free_gib < need:
+        raise RuntimeError(f"the GPU has {card.free_gib:.1f} GiB free; the background step needs {need:.0f} GiB")
     started = time.perf_counter()
     model = birefnet.load_model(Path(request["model"]), "cuda", torch.float16)
     events.emit("backgrounds_loaded", s=round(time.perf_counter() - started, 2), items=len(request["items"]))

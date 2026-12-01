@@ -191,16 +191,16 @@ def test_an_edit_that_does_not_fit_beside_the_video_worker_lets_the_worker_go_fi
     rt = krig.runtime
     _scene(krig)
     stopped: list[bool] = []
-    krig.renderer.serving = lambda: "ltx@x"  # a worker runs
+    krig.renderer.serving = lambda: None if stopped else "ltx@x"  # a worker runs until its stop
     krig.renderer.stop = lambda: stopped.append(True)
     calls = {"n": 0}
     make = krig.stills.make
 
-    def tight(job, *, keep_resident):  # noqa: ANN001, ANN202
+    def tight(job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN202
         calls["n"] += 1
         if calls["n"] == 1:
             raise stills.StillUnavailable("memory", "host RAM: 7.0 GiB available, 9.0 GiB needed")
-        return make(job, keep_resident=keep_resident)
+        return make(job, keep_resident=keep_resident, exclusive=exclusive)
 
     krig.stills.make = tight
     assert _edit(rt, "last")["source"] == "edit" and stopped == [True] and calls["n"] == 2
@@ -233,7 +233,7 @@ def test_the_worker_is_stopped_for_an_edit_only_when_the_edit_then_fits(tmp_path
         rt = rig.runtime
         _scene(rig)
         stopped: list[bool] = []
-        rig.renderer.serving = lambda: "ltx@x"  # a worker runs
+        rig.renderer.serving = lambda: None if stopped else "ltx@x"  # a worker runs until its stop
         rig.renderer.stop = lambda: stopped.append(True)
         for result in results:
             klein.results.put(result)
@@ -257,33 +257,32 @@ def test_the_memory_refusals_name_the_fact_and_the_next_action_never_a_model_cod
     model code name, unit or internal figure; the technical figures go to the log."""
     from i_am_the_director_now.imagegen import start_jobs
 
-    texts = [stills.card_too_small_text(4.0), stills.card_too_small_text(3.6), stills.vram_busy_text(14.45),
-             stills.vram_busy_text(None), stills.vram_busy_text(4.5, 12.0), stills.host_busy_text(7.25, 9.0),
+    texts = [stills.card_too_small_text(4.0), stills.card_too_small_text(3.6), stills.vram_busy_text(4.5),
+             stills.vram_busy_text(None), stills.host_busy_text(7.25, 9.0),
+             stills.stop_no_help_text(5.0, 5.4, card=True), stills.stop_no_help_text(12.0, 16.6, card=False),
              stills.host_busy_text(18.86, 24.6),
              start_jobs.out_of_memory_text(start_jobs.GENERATE, 15.99),
              start_jobs.out_of_memory_text(start_jobs.FIT, 0.0)]  # fmt: skip
     for text in texts:
         lowered = text.lower()
-        for word in ("klein", "flux", "gib", "vram", "headroom", "20.7", "22.2", "3.7", "5.2", "1.5", "memoryerror",
+        for word in ("klein", "flux", "gib", "vram", "headroom", "21.0", "22.5", "3.9", "5.4", "1.5", "memoryerror",
                      "cuda", "offload"):
             assert word not in lowered, (word, text)
         assert " instead" in text or "try again" in text, text  # the next action
     assert stills.card_too_small_text(4.0) == ("this graphics card has 4.0 GB of memory, and changing a picture with "
                                                 "the image model needs about 6 GB; upload a picture instead")
     assert stills.card_too_small_text(3.6).startswith("this graphics card has 3.6 GB of memory")
-    assert stills.vram_busy_text(14.45) == ("the graphics card has 14 GB free, and changing a picture with the image model "
-                                            "needs about 23 GB free; close other programs that use the graphics card, "
-                                            "then try again")  # a card large enough for it whole
-    assert stills.vram_busy_text(4.5, 12.0) == ("the graphics card has 4.5 GB free, and changing a picture with the "
+    # ADR 0031: refused only when not even klein offloaded fits, on any card (a large one said "about 23 GB" before)
+    assert stills.vram_busy_text(4.5) == ("the graphics card has 4.5 GB free, and changing a picture with the "
                                                 "image model needs about 6 GB free; close other programs that use "
-                                                "the graphics card, then try again")  # W51: a small card, offloaded
+                                                "the graphics card, then try again")  # fmt: skip
     assert start_jobs.out_of_memory_text(start_jobs.GENERATE, 15.99) == (
         "The graphics card (16 GB) ran out of memory while the image model made the picture. Upload a starting image "
         "instead.")  # fmt: skip
     assert start_jobs.out_of_memory_text(start_jobs.FIT, 0.0) == (
         "The graphics card ran out of memory while the image model filled the sides. Choose Blurred sides instead.")
-    # W51: too small only below the offloaded need (W54: 3.7 + 1.5 GiB); 8, 12, 16 and 22.1 GiB cards load it offloaded
-    assert stills.card_too_small(4.0) and stills.card_too_small(5.1) and not stills.card_too_small(5.2)
+    # W51: too small only below the offloaded need (3.9 + 1.5 GiB since W61's larger peak; 5.2 before)
+    assert stills.card_too_small(4.0) and stills.card_too_small(5.39) and not stills.card_too_small(5.4)
     assert not stills.card_too_small(8.0) and not stills.card_too_small(12.0)
     assert not stills.card_too_small(16.0) and not stills.card_too_small(22.1)
     assert not stills.card_too_small(None) and not stills.card_too_small(31.84)
@@ -467,12 +466,12 @@ def test_the_collector_never_removes_an_in_flight_image_jobs_work_folder(krig: K
     seen: list[bool] = []
     make = krig.stills.make
 
-    def collect_mid_job(job, *, keep_resident):  # noqa: ANN001, ANN202
+    def collect_mid_job(job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN202
         job.work_dir.mkdir(parents=True, exist_ok=True)
         (job.work_dir / "events.jsonl").write_text("{}\n", encoding="utf-8")
         rt.collect_media("timer")  # the GC timer fires while klein works
         seen.append((job.work_dir / "events.jsonl").is_file())
-        return make(job, keep_resident=keep_resident)
+        return make(job, keep_resident=keep_resident, exclusive=exclusive)
 
     krig.stills.make = collect_mid_job
     _edit(rt, "last")

@@ -107,7 +107,7 @@ def worker_log_numbers(log: str) -> dict:
         out["last_mem"] = values[-1]
         out["max_retained_pinned_gib"] = max(float(v.get("retained_pinned", 0)) for v in values)
         out["max_ws_peak_gib"] = max(float(v.get("ws_peak", 0)) for v in values)
-        out["max_vram_device_used_gib"] = max(float(v.get("vram_device_used", 0)) for v in values)
+        out["max_vram_own_view_used_gib"] = max(float(v.get("vram_own_view_used", 0)) for v in values)
     out["decode_lines"] = [line.split(": ", 1)[-1] for line in log.splitlines() if "weight format of" in line or "decode stage" in line]
     return out
 

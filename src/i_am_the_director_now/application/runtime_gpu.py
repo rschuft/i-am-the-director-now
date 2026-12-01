@@ -10,8 +10,10 @@ everything that decision reads or changes:
   registered from the moment it is accepted until it ends;
 * early work (the image model loaded ahead of a keyframe edit while the GPU is idle);
 * the restart after a worker crash, queued ahead of the re-run's render;
-* the room check at each hand-over to video work (klein released unless the render fits beside it) and the hand-over
-  of the whole GPU to an exclusive job.
+* how a picture's image model finds room beside the video worker, or takes its place (:meth:`GpuOwner.make_picture`;
+  ADR 0031: on a small card one model at a time);
+* the room check at each hand-over to video work (klein released unless the render fits beside it, always on a small
+  card) and the hand-over of the whole GPU to an exclusive job.
 
 It answers one question for every kind of GPU work (:class:`GpuWork`): may it start now, and if not, why
 (:meth:`GpuOwner.refusal`). Renders, end pictures and previews take their turn on the lane, so only an exclusive job's
@@ -29,7 +31,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.application.scene_model as scene_models
@@ -46,6 +48,7 @@ from i_am_the_director_now.application.runtime_support import (
     GPU_LABELS,
     GPU_LOADING_IMAGE,
     GPU_RESTARTING,
+    GPU_UNLOADING_VIDEO,
     _Lane,
     _PrepareGpu,
     _RestartGpu,
@@ -55,6 +58,12 @@ from i_am_the_director_now.application.runtime_support import (
 from i_am_the_director_now.domain.types import SceneSnapshot, Step
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Progress
+
+
+T = TypeVar("T")
+# User-facing. The process of the model named first has not exited, so the other one is not loaded beside it (ADR 0031).
+KLEIN_STUCK = "the image model could not be unloaded, so the video model was not started; restart the app"
+WORKER_STUCK = "the video model could not be unloaded, so the image model was not loaded; restart the app"
 
 
 class GpuWork(enum.Enum):
@@ -343,18 +352,112 @@ class GpuOwner:
             except Exception as exc:  # noqa: BLE001 - a defect is surfaced, never fatal
                 self._fault(f"image model release: {type(exc).__name__}: {exc}"[:1000])
 
+    def clear_stills(self, reason: str) -> None:
+        """Release klein before a worker starts or renders in its place, and go on only when its process has exited."""
+        self.release_stills(reason)
+        if self.resident():
+            raise RuntimeError(KLEIN_STUCK)
+
+    def make_picture(self, make: Callable[[bool], T], what: str,
+                     unloading: Callable[[], None] = lambda: None) -> tuple[T, dict[str, Any] | None]:  # fmt: skip
+        """On the lane, where every worker start is: one picture of the image model (``make``, called with whether it has
+        the card to itself) and what making room did to the video worker (None: nothing). ADR 0031:
+
+        * no worker runs: klein alone (Generate's and Fit's rule, ``still.exclusive_mode``);
+        * a small card, or one whose free memory cannot be read with klein not loaded: the worker stops, then klein alone;
+        * else klein whole beside the worker. Short of host RAM only, the worker first releases its optional parts (W57,
+          :meth:`release_parts`); still short, or the card's memory short, it stops, then klein alone.
+
+        The worker stops only after :meth:`_stop_refusal` finds that klein could load then. The stop returns when its
+        process has exited, and klein's child then reads the card again itself: nothing counts on the expected memory
+        (the driver had it back before either model's exit, W61, so there is nothing to wait for). ``unloading`` is
+        called when the worker goes (before a stop). Raises ``still.StillUnavailable`` when there is no room."""
+        from i_am_the_director_now.imagegen.still import MEMORY, StillUnavailable
+
+        serving = or_cannot(self._host.renderer.serving, None)
+        if serving is None:
+            return make(True), None
+        stills = self._host.stills
+        small = stills is not None and or_cannot(stills.small_card, False)
+        if small or (not self.resident() and self._host.device_free_gib() is None):
+            return self._alone(make, serving, {}, what, unloading)
+        try:
+            return make(False), None
+        except StillUnavailable as exc:
+            if exc.code != MEMORY:
+                raise
+            short = exc.host_short_gib
+        released = self.release_parts(short, what)
+        worker: dict[str, Any] = {}
+        if released is not None:
+            if released.get("stopped"):  # the release failed, and that stopped the worker
+                unloading()
+                return make(True), {"stopped": True, "release_failed": released}
+            worker["released"] = released
+            try:
+                return make(False), worker
+            except StillUnavailable as again:
+                if again.code != MEMORY:
+                    raise
+                worker["still_short"] = again.figures
+        return self._alone(make, serving, worker, what, unloading)
+
+    def _alone(self, make: Callable[[bool], T], serving: str, worker: dict[str, Any], what: str,
+               unloading: Callable[[], None]) -> tuple[T, dict[str, Any]]:  # fmt: skip
+        """Stop the running worker, its process gone, then ``make`` with the card to itself."""
+        refused = self._stop_refusal(serving, what)
+        if refused is not None:
+            raise refused
+        before = self.activity()
+        unloading()
+        self.set_activity(GPU_UNLOADING_VIDEO)
+        try:
+            self._host.renderer.stop()
+        except Exception as exc:  # noqa: BLE001 - it may still run, so nothing loads in its place
+            _startup_log.warning("the video worker's stop failed: %s: %s", type(exc).__name__, exc)
+            raise RuntimeError(WORKER_STUCK) from None
+        finally:
+            self.set_activity(before)
+        if or_cannot(self._host.renderer.serving, None) is not None:
+            raise RuntimeError(WORKER_STUCK)
+        worker["stopped"] = True
+        return make(True), worker
+
+    def _stop_refusal(self, serving: str, what: str) -> Exception | None:
+        """No pointless stop (ADR 0031): None when klein could load once the worker has stopped, else the plain refusal.
+        Counted: what is free on the card now plus what a stop gives back there by measurement
+        (``still.WORKER_STOP_GIB``), and the RAM available plus what this worker holds (the memory table, by its mode
+        and retention; nothing before its first render filled it). What cannot be read does not refuse."""
+        from i_am_the_director_now import host_memory
+        from i_am_the_director_now.imagegen.still import WORKER_STOP_GIB
+
+        free, memory, ram = self._host.device_free_gib(), self._host.host_memory(), 0.0
+        if self._host.worker_loaded():
+            retention = or_cannot(self._host.renderer.retention, None) or host_memory.FULL
+            ram = host_memory.retained_gib(self._host.video_mode(serving)[0], retention)
+        stills = self._host.stills
+        assert stills is not None
+        try:
+            refused = stills.shortfall(None if free is None else free + WORKER_STOP_GIB,
+                                       None if memory is None else memory.avail_gib + ram)  # fmt: skip
+        except Unsupported:
+            refused = None  # an image model that does not know its needs: its own check after the stop decides
+        _startup_log.info("%s needs the video worker's room: card %s GiB free (+%s), RAM %s GiB available (+%s): %s", what,
+                          None if free is None else round(free, 2), WORKER_STOP_GIB,
+                          None if memory is None else round(memory.avail_gib, 2), ram,
+                          f"the worker keeps serving ({refused})" if refused else "the worker stops")  # fmt: skip
+        return refused
+
     def make_room(self, bundle_id: str | None, width: int, height: int, what: str) -> dict[str, Any] | None:
         """The lane's hand-over to video work (a render, a worker's start), the Owner's rule (2026-11-27): "just wait
-        if it doesn't have room and run sequentially". When klein is resident, the device's free VRAM is measured now
-        and compared with what the video work needs: an LTX render at this size (``still.ltx_render_gib``), the
-        worker's own memory when no worker serves ``bundle_id`` yet (``still.LTX_WORKER_GIB``; ``bundle_id`` None: only
+        if it doesn't have room and run sequentially". On a small card a resident klein always goes (ADR 0031: one
+        model at a time), and the video work starts only when its process has exited. Otherwise the card's free memory is
+        measured now, device-wide, and compared with what the video work needs: an LTX render at this size
+        (``still.ltx_render_gib``), the worker's own memory when no worker serves ``bundle_id`` yet (``still.LTX_WORKER_GIB``; ``bundle_id`` None: only
         a worker's start), plus the headroom. Without that room (or when it cannot be measured) klein is released
         first; the video work then runs, strictly after it, on this lane. W51: an offloaded klein (its weights in host
-        RAM) is released before any worker's start, whose RAM that is; beside a running worker the same room check
-        decides, and W58 (ADR 0029) the host RAM too: the render takes some of its own while it encodes new words
-        (``host_memory.VIDEO_RENDER_GIB``), and the floor must survive it with klein's weights still in RAM. Returns the
-        check's record (None: klein was not resident, nothing to decide)."""
-        from i_am_the_director_now import host_memory
+        RAM) is released before any worker's start, whose RAM that is (it only ever loads while no worker runs, so it is
+        never beside a running one). Returns the check's record (None: klein was not resident, nothing to decide)."""
         from i_am_the_director_now.imagegen import still as stills
 
         if not self.resident():
@@ -366,22 +469,19 @@ class GpuOwner:
         free = self._host.device_free_gib()
         # W51: an offloaded klein holds its weights in host RAM, which a worker's start needs: it goes first then
         offloaded = or_cannot(self._host.stills.offloaded, False)
-        released = free is None or free < need or (offloaded and worker > 0.0)
-        host: dict[str, Any] = {}
-        if offloaded and not released and (memory := self._host.host_memory()) is not None:
-            host_need = round(host_memory.HOST_FLOOR_GIB + host_memory.VIDEO_RENDER_GIB, 1)
-            host = {"host_avail_gib": round(memory.avail_gib, 2), "host_need_gib": host_need}
-            released = memory.avail_gib < host_need
+        small = or_cannot(self._host.stills.small_card, False)
+        released = small or free is None or free < need or (offloaded and worker > 0.0)
         if released:
-            why = ("its memory goes to the video model's start" if offloaded and worker > 0.0 else
+            why = ("one model at a time on this card" if small else
+                   "its memory goes to the video model's start" if offloaded and worker > 0.0 else
                    "no room for the video model beside it")  # fmt: skip
-            self.release_stills(f"{why} ({what})")
+            (self.clear_stills if small else self.release_stills)(f"{why} ({what})")
+        free = None if free is None else round(free, 2)
         row = {"what": what, "free_gib": free, "need_gib": need, "worker_running": worker == 0.0,
                "klein": "released" if released else "kept", **({"klein_offloaded": True} if offloaded else {}),
-               **host}  # fmt: skip
-        _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed%s: klein %s", what, free, need,
-                          f"; host RAM {host['host_avail_gib']} GiB available, {host['host_need_gib']} needed"
-                          if host else "", row["klein"])  # fmt: skip
+               **({"small_card": True} if small else {})}  # fmt: skip
+        _startup_log.info("GPU hand-over to %s%s: %s GiB free, %s GiB needed: klein %s", what,
+                          " (a small card: one model at a time)" if small else "", free, need, row["klein"])  # fmt: skip
         return row
 
     def check_video_memory(self, bundle_id: str, what: str) -> dict[str, Any] | None:
@@ -395,10 +495,10 @@ class GpuOwner:
         (plain words) is raised and nothing starts. W57 (ADR 0028): the check also chooses how the worker keeps its
         weights (``host_memory.video_retention``: full on a computer large enough for the app's whole budget when the
         full need fits now, else lean, whose smaller need is then the one checked) and tells the renderer
-        (``use_retention``) before anything fills. W59 (ADR 0030): the hand-over keeps an offloaded image model beside a
-        worker that runs, also one that has not filled its weights yet; when its host RAM would make this fill lean or
-        refused, the image model is released first and the choice is made again. Returns the check's record (None: no
-        fill ahead, or a renderer that cannot say what it serves)."""
+        (``use_retention``) before anything fills. (W59 released an offloaded image model beside a running worker here
+        first; since ADR 0031 there is none: it loads only while no worker runs, and :meth:`make_room` releases it
+        before one starts.) Returns the check's record (None: no fill ahead, or a renderer that cannot say what it
+        serves)."""
         from i_am_the_director_now import host_memory
 
         renderer = self._host.renderer
@@ -423,26 +523,17 @@ class GpuOwner:
                                                      four_bit_extra_gib=four_bit_extra)  # fmt: skip
 
         retention, refused = choose()
-        klein = None
-        short_now = memory is not None and (refused is not None or (
-            retention == host_memory.LEAN and memory.total_gib >= host_memory.RAM_RECOMMENDED_GIB))
-        if short_now and self.resident() and or_cannot(self._host.stills.offloaded, False):
-            self.release_stills(f"its memory is needed before the video model loads ({what})")
-            klein = "released"
-            memory = self._host.host_memory()
-            retention, refused = choose()
         need = host_memory.video_need(mode, extra, retention)
         row: dict[str, Any] = {"what": what, "mode": mode, "retention": retention, "need_ram_gib": need.ram_gib,
                                "need_commit_gib": need.commit_gib, "credit_gib": credit,
                                "total_gib": None if memory is None else round(memory.total_gib, 2),
                                "avail_gib": None if memory is None else round(memory.avail_gib, 2),
                                "commit_avail_gib": None if memory is None else round(memory.commit_avail_gib, 2),
-                               "loaded": "refused" if refused else "checked",
-                               **({"klein": klein} if klein else {})}  # fmt: skip
+                               "loaded": "refused" if refused else "checked"}  # fmt: skip
         _startup_log.info("video model memory check before %s (%s, %s): RAM %s GiB of %s available, %s needed; commit %s "
-                          "GiB left, %s needed (%s GiB from the running worker's stop)%s: %s", what, mode, retention,
+                          "GiB left, %s needed (%s GiB from the running worker's stop): %s", what, mode, retention,
                           row["avail_gib"], row["total_gib"], need.ram_gib, row["commit_avail_gib"], need.commit_gib,
-                          credit, "; the offloaded image model released first" if klein else "", row["loaded"])  # fmt: skip
+                          credit, row["loaded"])  # fmt: skip
         if refused is not None:
             raise refused
         try:
@@ -528,7 +619,7 @@ class GpuOwner:
 
         Never while a GPU transaction runs or other GPU work waits, nor while an exclusive job holds the GPU. klein
         loads only beside a ready worker (so its memory checks see the worker; W41: without one, a keyframe edit loads
-        it itself). Nothing here starts a worker that is not running: the video model is never loaded ahead of need.
+        it itself), so never on a small card (ADR 0031: one model at a time, and a preload stops nothing). Nothing here starts a worker that is not running: the video model is never loaded ahead of need.
         (Post-S13 W37 removed the early bundle switch, which only I8's per-scene official transformer used.)"""
         with self._lock:
             if self._host.closed:
@@ -547,6 +638,8 @@ class GpuOwner:
         serving = or_cannot(renderer.serving, None)
         if serving is None or state == "starting":
             return "no ready worker"
+        if self._host.stills is not None and or_cannot(self._host.stills.small_card, False):
+            return "one model at a time on this card"
         return None
 
     def maybe_prepare(self) -> None:
@@ -671,7 +764,7 @@ class GpuMixin:
             return None  # the same cast LoRAs: the GPU client's own switch
         self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
         started = self._clock()
-        self._gpu.release_stills("the video model is switching")  # klein out before the worker restarts
+        self._gpu.clear_stills("the video model is switching")  # klein out, its process gone, before the worker restarts
         self.renderer.switch_to(job.gpu_bundle_id)
         return {"from": running, "to": job.gpu_bundle_id, "ms": self._elapsed(started)}
 

@@ -779,15 +779,15 @@ def test_the_drivers_render_names_an_out_of_memory_failure(tmp_path, monkeypatch
 
     monkeypatch.setattr(driver, "Flux2Klein", Runner)
     monkeypatch.setattr(driver, "memory", lambda: {})
-    monkeypatch.setattr(driver, "cap_vram", lambda headroom: {"vram_total_gib": 15.99, "vram_cap_gib": 13.99})
-    monkeypatch.setattr(driver, "card_free", lambda cap: (30.0, 31.84))  # W51: room for it whole (no torch call)
+    monkeypatch.setattr(driver.vram_cap, "read_card", lambda cap: driver.device_memory.Card(22.5, 31.84))  # whole
+    monkeypatch.setattr(driver, "limit_vram", lambda card: 20.38)
     job = tmp_path / "job.json"
-    job.write_text(json.dumps({"family": "flux2-klein", "views": [], "headroom_gib": 2.0}), encoding="utf-8")
+    job.write_text(json.dumps({"family": "flux2-klein", "views": []}), encoding="utf-8")
     events = tmp_path / "events.jsonl"
     with pytest.raises(torch.cuda.OutOfMemoryError):
         driver.render(job, Events(events))
     kinds = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
-    assert kinds[-1]["event"] == "out_of_memory" and kinds[-1]["vram_total_gib"] == 15.99
+    assert kinds[-1]["event"] == "out_of_memory" and kinds[-1]["vram_total_gib"] == 31.84  # the card's, as read
 
 
 def test_a_new_launch_removes_old_previews(tmp_path) -> None:

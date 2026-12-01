@@ -75,7 +75,7 @@ class FakeStills(StillsCannot):
             return None, stills.NO_KLEIN
         return detect.ImageModel("klein", stills.FAMILY, detect.DIFFUSERS, "x", "x", "Flux2KleinPipeline", None, 1, "t"), "ok"
 
-    def make(self, job: stills.StillJob, *, keep_resident: bool) -> stills.StillOutcome:
+    def make(self, job: stills.StillJob, *, keep_resident: bool, exclusive=False) -> stills.StillOutcome:
         self.jobs.append((job, keep_resident))
         if self.raise_ is not None:
             raise self.raise_
@@ -282,7 +282,7 @@ class KleinRig:
             self.children.append(child)
             return child
 
-        self.card: float | None = None  # W51: the card's memory as nvidia-smi would read it (None: unreadable)
+        self.card: float | None = 31.84  # the card's memory as nvidia-smi would read it (None: unreadable)
         self.maker = stills.KleinStills(settings, spawn=spawn, scan=lambda s: detect.ImageModels("x", models),
                                         python=Path("python.exe"), host_available=lambda: self.avail, timeout_s=10,
                                         card_total=lambda: self.card)  # fmt: skip
@@ -306,7 +306,7 @@ def test_klein_stays_resident_after_an_edit_and_the_lane_decides_the_room(tmp_pa
     first = rig.maker.make(rig.job(1), keep_resident=True)
     assert first.residency == stills.RESIDENT and first.output.is_file() and len(rig.children) == 1
     job = rig.children[0].jobs[0]
-    assert job["fit"] == {"headroom_gib": stills.HEADROOM_GIB, "load_peak_gib": stills.KLEIN_LOAD_PEAK_GIB}
+    assert job["fit"] == {}  # ADR 0031: the figures the job named are the child's own rule (one place)
     view = job["views"][0]
     assert (view["width"], view["height"], view["steps"], view["guidance"]) == (1344, 784, 4, 1.0)
     assert view["prompt"] == stills.edit_prompt(END_STATE, stills.KEYFRAME_PROMPT)  # W41: the pose follows
@@ -378,7 +378,7 @@ def test_klein_is_not_loaded_without_room_and_without_klein_no_edit_is_made(tmp_
         rig.maker.make(rig.job(), keep_resident=True)
     assert small.value.code == stills.CARD_TOO_SMALL and str(small.value) == stills.card_too_small_text(4.0)
     assert small.value.figures["total_gib"] == 4.0 and not rig.children[1].alive
-    assert "VRAM 3.0 GiB free of 4.0 GiB, klein needs 20.7 + 1.5 GiB headroom (offloaded 3.7)" in caplog.text
+    assert "VRAM 3.0 GiB free of 4.0 GiB, klein needs 21.0 + 1.5 GiB headroom (offloaded 3.9)" in caplog.text
     rig.results.put({"ok": False, "error": "OutOfMemoryError: CUDA out of memory"})
     with pytest.raises(stills.StillFailed, match="out of memory"):
         rig.maker.make(rig.job(), keep_resident=True)

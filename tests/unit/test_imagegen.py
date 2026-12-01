@@ -132,7 +132,7 @@ def test_the_klein_job_files_have_exactly_their_keys(tmp_path) -> None:
     from .test_end_hold import KleinRig, _ok
     from .test_start_images import SIZE, _photo, _runner, _wait
 
-    job_keys = {"family", "model", "loras", "views", "scheduler_from", "headroom_gib", "use", "loras_skipped", "recipe",
+    job_keys = {"family", "model", "loras", "views", "scheduler_from", "use", "loras_skipped", "recipe",
                 "prompts", "selection_notes"}  # fmt: skip
     view_keys = {"kind", "seed", "prompt", "width", "height", "steps", "guidance", "images", "output"}
     lora_keys = {"id", "role", "path", "strength", "alpha", "sha256", "revision", "use"}

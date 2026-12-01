@@ -147,10 +147,16 @@ describe("a beat card's status line", () => {
   it("says what is happening to the beat now, specifically", () => {
     expect(beatLine(beat(2, "draft", { picture: { ...making, state: "waiting", after: 1 } }), view0)?.text).toBe("Waits for beat 1's end picture.");
     expect(beatLine(beat(1, "draft", { picture: { ...making, state: "describing" } }), view0)?.text).toBe("The director is writing how this beat ends…");
-    expect(beatLine(beat(1, "draft", { picture: { ...making, loading: true } }), view0)?.text).toContain("about 20 s");
+    expect(beatLine(beat(1, "draft", { picture: { ...making, loading: true } }), view0)?.text).toBe("Loading the image model: the first end picture takes longer than the next ones.");
     expect(beatLine(beat(1, "draft", { picture: making }), view0)?.text).toBe("Making the end picture…");
     // W51: a small card loads the image model offloaded: the line says it takes longer (not the loading estimate)
     expect(beatLine(beat(1, "draft", { picture: { ...making, slow: true } }), view0)?.text).toBe(SLOW_NOTE);
+    expect(beatLine(beat(1, "draft", { picture: { ...making, slow: true, swapped: true, unloading: true } }), view0)?.text).toBe(
+      "Unloading the video model for this picture; it loads again for the next segment…",
+    );
+    expect(beatLine(beat(1, "draft", { picture: { ...making, loading: true, swapped: true } }), view0)?.text).toBe(
+      "Loading the image model: the first end picture takes longer than the next ones. The video model is unloaded for it and loads again for the next segment.",
+    );
     expect(beatLine(beat(1, "draft", { picture: { ...making, slow: true, loading: true } }), view0)?.text).toBe(
       "Making the end picture (this card is small, so it takes longer)…",
     );

@@ -298,7 +298,8 @@ def check_web(ctx: Context) -> Check:
 
 def gpu_memory_notes(total_gib: float) -> list[str]:
     """What a card with ``total_gib`` of memory means for the app, decided by the rules the app enforces: the image
-    model's (``imagegen/still.py``: whole on a large card, in parts on a smaller one, refused below that) and training's
+    model's (``imagegen/still.py``: whole on a large card, in parts on a smaller one, refused below that, and never
+    together with the video model on a small card, ADR 0031) and training's
     hand-off check (``training/recipe.py``). Empty: nothing the app does is limited by the card's memory. No rule
     refuses videos on a small card, so the check stays a warning."""
     from i_am_the_director_now.imagegen import still
@@ -308,8 +309,12 @@ def gpu_memory_notes(total_gib: float) -> list[str]:
     if still.card_too_small(total_gib):
         notes.append(f"changing a picture with the image model needs about {math.ceil(still.offload_need_gib())} "
                      "GB, so it is refused on this card: upload a picture instead")  # fmt: skip
-    elif still.small_card(total_gib):
-        notes.append("the image model loads in parts on this card, so its pictures take longer")
+    else:
+        if still.loads_in_parts(total_gib):
+            notes.append("the image model loads in parts on this card, so its pictures take longer")
+        if still.small_card(total_gib):
+            notes.append("the video model and the image model take turns on this card: the video model is unloaded for "
+                         "a new picture and loads again for the next segment")  # fmt: skip
     if total_gib < recipe.HANDOFF_VRAM_FREE_GIB:
         notes.append(f"training an actor needs {still.gb(recipe.HANDOFF_VRAM_FREE_GIB)} GB of free video memory, so "
                      "it cannot run on this card")  # fmt: skip

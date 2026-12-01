@@ -12,7 +12,8 @@ A keyframe is set in one of four ways, each giving a picture normalized to the s
 
 * **edit** (:meth:`KeyframesMixin.start_keyframe_edit`): FLUX.2 [klein] edits the current keyframe, the previous
   segment's last frame or the starting image from a short description (``imagegen/still.py`` ``KEYFRAME_PROMPT``),
-  on the GPU lane beside the idle LTX worker; a new seed each time (Redo).
+  on the GPU lane, beside the idle LTX worker or in its place (``GpuOwner.make_picture``, ADR 0031); a new seed each
+  time (Redo).
 * **generate** (:meth:`KeyframesMixin.keyframe_from_start_image`): the starting images' Generate job (its actors and
   cut-out options) made at the scene's size, taken as the keyframe.
 * **upload** (:meth:`KeyframesMixin.keyframe_from_upload`).
@@ -41,7 +42,7 @@ from typing import Any
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
 from i_am_the_director_now.application.runtime_gpu import GpuWork
-from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
+from i_am_the_director_now.application.runtime_ports import or_cannot
 from i_am_the_director_now.application.runtime_support import (
     GPU_LOADING_IMAGE,
     _log,
@@ -95,7 +96,7 @@ class _KeyframeJob:
     opening: bool
     width: int
     height: int
-    state: str = "waiting"  # waiting | directing | editing | rendering | done | failed
+    state: str = "waiting"  # waiting | directing | unloading | editing | rendering | done | failed
     error: str | None = None
     error_code: str | None = None  # W48b2: why it failed when the page acts on it (``still.CARD_TOO_SMALL``)
     slow: bool = False  # W51: the edit loads the image model offloaded (a small card): it takes longer
@@ -115,6 +116,7 @@ class _KeyframeJob:
     approximate: bool = False  # W42: an image-to-video preview from a keyframe, not from the real start
     from_label: str | None = None
     stopped: bool = False  # W47s: a new starting picture replaced the scene it is for (it ends as REPLACED)
+    swapped: bool = False  # ADR 0031: the video model is unloaded for this edit and loads again for the next segment
     # W57: what the edit did to the video worker to make room (released its optional parts, or stopped it); None: nothing
     video_worker: dict[str, Any] | None = None
     started: float = field(default_factory=time.time)
@@ -122,7 +124,7 @@ class _KeyframeJob:
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "kind": self.kind, "state": self.state, "error": self.error,
-                "error_code": self.error_code, "slow": self.slow, "result": self.result,
+                "error_code": self.error_code, "slow": self.slow, "swapped": self.swapped, "result": self.result,
                 "base": self.base, "description": self.description, "seed": self.seed, "opening": self.opening,
                 "size": {"width": self.width, "height": self.height}, "timings": dict(self.timings),
                 "approximate": self.approximate}  # fmt: skip
@@ -556,54 +558,27 @@ class KeyframesMixin:
         return str(still), kf.sha256_file(still)
 
     def _run_keyframe_edit(self, job: _KeyframeJob) -> None:
-        from i_am_the_director_now.imagegen.still import MEMORY, StillJob, StillUnavailable, description_clause
+        from i_am_the_director_now.imagegen.still import StillJob, StillUnavailable, description_clause
 
         work = self._keyframes.root / kf.WORK / job.id
-        job.slow = or_cannot(self.stills.small_card, False)  # W51: offloaded on a small card (the page says so)
+        job.slow = or_cannot(self.stills.loads_in_parts, False)  # W51: always offloaded on it (the page says so)
         job.state = "editing"
         self._set_activity(GPU_LOADING_IMAGE)
         started = self._clock()
         try:
             still = StillJob(job.id, str(job.base_path), description_clause(job.description or ""), int(job.seed or 0),
                              job.width, job.height, work / "edit")  # fmt: skip
-            try:
-                made = self.stills.make(still, keep_resident=True)
-            except StillUnavailable as exc:
-                # The Owner's rule (W18): when it does not fit beside the video worker, the worker goes first and
-                # the next render starts it again (run sequentially). W48b2: not when the card's whole memory is too
-                # little for it (``CARD_TOO_SMALL``, decided from the card's size before anything is stopped): the
-                # worker keeps serving and the edit is refused in plain words. W51: on a small card the image model
-                # loads offloaded; when that does not fit beside the worker either (its VRAM, or the host RAM its
-                # weights take), the same rule: the worker goes first. W51b: only for the host RAM; when the card's
-                # own memory is short on a small card, stopping the worker cannot help (it holds about 0 VRAM idle):
-                # refused, the worker keeps serving (``StillUnavailable.worker_stop_helps``).
-                if exc.code != MEMORY or not exc.worker_stop_helps or or_cannot(self.renderer.serving, None) is None:
-                    raise
-                # W58 (ADR 0029): host RAM is short here only when it is below klein's lean need too (the image child
-                # itself loads lean when the full need does not fit, the cheapest way to keep the worker).
-                # W57 (ADR 0028): short by no more than the worker's optional parts give back: the worker releases
-                # them and keeps serving, lean (the next render needs no cold reload); klein then loads full or lean
-                # in what is there. Otherwise, or when the load is still short after it, the worker stops as before.
-                released = self._gpu.release_parts(exc.host_short_gib, "the image model's load")
-                made = None
-                if released is not None and not released.get("stopped"):
-                    worker = {"released": released}
-                    try:
-                        made = self.stills.make(still, keep_resident=True)
-                    except StillUnavailable as again:
-                        if again.code != MEMORY or not again.worker_stop_helps:
-                            raise
-                        worker["still_short"] = again.figures
-                else:
-                    worker = {"stopped": True, **({"release_failed": released} if released else {})}
-                if made is None:
-                    try:
-                        self.renderer.stop()
-                    except Unsupported:
-                        raise exc from None  # a renderer that cannot stop its worker: the edit fails as it did
-                    worker["stopped"] = True
-                    made = self.stills.make(still, keep_resident=True)
-                job.video_worker = worker
+            def unloading() -> None:
+                job.swapped, job.state = True, "unloading"
+                self._picture_changed()  # a storyboard beat's line says it too
+
+            def make(alone: bool) -> Any:
+                job.state = "editing"
+                return self.stills.make(still, keep_resident=True, exclusive=alone)
+
+            # W18 ("run sequentially") and ADR 0031: the GPU owner decides whether the image model loads beside the
+            # worker, after it released its optional parts, or in its place.
+            made, job.video_worker = self._gpu.make_picture(make, "the image model's load", unloading)
             job.timings["edit_ms"] = self._elapsed(started)
             if job.stopped:  # W47s: its scene was replaced while klein made it: the picture goes with the work folder
                 self._end_keyframe_job(job, FAILED, REPLACED)

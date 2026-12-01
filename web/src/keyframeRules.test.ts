@@ -64,6 +64,16 @@ describe("the history's keyframe", () => {
     expect(jobWords({ state: "editing", slow: false })).toBe("The image model is editing…");
     expect(jobWords({ state: "editing", slow: true })).toBe("The image model is editing (this card is small, so it takes longer)…");
     expect(jobWords({ state: "rendering", slow: true })).toBe("The video model is rendering the preview…");
+    const unloading = "Unloading the video model for this picture; it loads again for the next segment…";
+    expect(jobWords({ state: "unloading", swapped: true })).toBe(unloading); // said once, not also as the note
+    expect(jobWords({ state: "unloading", slow: true, swapped: true })).toBe(unloading);
+    expect(jobWords({ state: "editing", swapped: true })).toBe(
+      "The image model is editing… The video model is unloaded for it and loads again for the next segment.",
+    );
+    expect(jobWords({ state: "editing", slow: true, swapped: true })).toBe(
+      "The image model is editing (this card is small, so it takes longer)… The video model is unloaded for it and loads again for the next segment.",
+    );
+    expect(jobWords({ state: "rendering", swapped: true })).toBe("The video model is rendering the preview…");
     expect(jobWords({ state: "unknown" })).toBe("Working…");
   });
 });

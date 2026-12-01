@@ -7,10 +7,11 @@
 
 import type { GpuView } from "./api";
 
-export type GpuIndicatorKind = "loading_image_model";
+export type GpuIndicatorKind = "loading_image_model" | "unloading_video_model";
 
 const TEXT: Record<GpuIndicatorKind, string> = {
   loading_image_model: "The image model is making an end picture…",
+  unloading_video_model: "Unloading the video model for the end picture; it loads again for the next segment…",
 };
 
 export const INDICATOR_TITLE =
