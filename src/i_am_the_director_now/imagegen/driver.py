@@ -534,13 +534,13 @@ def render(job_path: Path, events: Events) -> None:
     # taken before this process's CUDA context exists (ADR 0031).
     card = vram_cap.read_card(cap)
     free_g = None if card is None else card.free_gib
-    total = 0.0 if card is None else round(card.total_gib, 2)  # 0: unknown (the plain failure then names no size)
+    total = 0.0 if card is None else card.total_gib  # 0: unknown (the plain failure then names no size)
     figures: dict[str, Any] = {"vram_total_gib": None if card is None else total,
                                **({"card_unreadable": True} if card is None else {}),
                                **({} if cap is None else {"card_cap_gib": cap})}  # fmt: skip
     mode = exclusive_mode(free_g)
     if mode is None:
-        events.emit("card_short", free_gib=round(free_g, 2), **figures, **memory())  # type: ignore[arg-type]
+        events.emit("card_short", free_gib=free_g, **figures, **memory())
         raise CardShort(f"{free_g:.2f} GiB free on the card")
     retention = FULL
     extra: dict[str, Any] = {"free_gib_before": None if free_g is None else round(free_g, 2)}
@@ -640,7 +640,7 @@ def serve(lines: Any, protocol: Any) -> int:
                 if card is None:
                     out["card_unreadable"] = True
                 else:
-                    out.update(free_gib_before=round(card.free_gib, 2), total_gib=round(card.total_gib, 2))
+                    out.update(free_gib_before=card.free_gib, total_gib=card.total_gib)
                 if cap is not None:
                     out["vram_cap_gib"] = cap
                 free_g = None if card is None else card.free_gib

@@ -16,7 +16,8 @@ process, before each phase loads anything (``driver.check_handoff``).
   the driver's reserve included); None when it cannot be read, which refuses the training (here and in the driver).
 
 Needs (``recipe.HANDOFF_VRAM_FREE_GIB`` / ``HANDOFF_HOST_FREE_GIB``) come from the trainer's measured peaks; see the
-recipe. Nothing here kills or waits for anything: the job decides.
+recipe. What is measured is compared as it was read; only the words round it. Nothing here kills or waits for anything:
+the job decides.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ def host_available_gib() -> float | None:
     status.dwLength = ctypes.sizeof(_MemoryStatus)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return None
-    return round(status.ullAvailPhys / GIB, 2)
+    return status.ullAvailPhys / GIB
 
 
 def measure(*, host: Callable[[], float | None] = host_available_gib,
@@ -79,8 +80,8 @@ def measure(*, host: Callable[[], float | None] = host_available_gib,
     card = gpu()
     if card is None:
         return {"host_avail_gib": host(), "vram_used_gib": None, "vram_total_gib": None, "vram_free_gib": None}
-    return {"host_avail_gib": host(), "vram_used_gib": round(card.total_gib - card.free_gib, 2),
-            "vram_total_gib": round(card.total_gib, 2), "vram_free_gib": round(card.free_gib, 2)}
+    return {"host_avail_gib": host(), "vram_used_gib": card.total_gib - card.free_gib,
+            "vram_total_gib": card.total_gib, "vram_free_gib": card.free_gib}
 
 
 def freed(before: dict[str, Any], after: dict[str, Any]) -> dict[str, float | None]:

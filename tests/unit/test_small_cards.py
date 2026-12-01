@@ -193,7 +193,8 @@ def test_too_little_ram_to_start_the_child_states_what_this_card_s_load_needs(tm
     rig.card = card
     with pytest.raises(stills.StillUnavailable) as refused:
         rig.maker.make(rig.job(), keep_resident=True)
-    assert refused.value.code == stills.MEMORY and refused.value.host_short_gib == short and not rig.children
+    assert refused.value.code == stills.MEMORY and refused.value.host_short_gib == pytest.approx(short)
+    assert not rig.children
     assert str(refused.value) == stills.host_busy_text(8.5, need) and refused.value.figures["host_need_gib"] == need
 
 

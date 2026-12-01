@@ -706,7 +706,7 @@ class KleinStills:
                 # states what that needs at least: lean.
                 figures["host_need_gib"] = need = host_need_gib(OFFLOAD, loras)
             _log.info("klein not loaded: host RAM %.1f GiB available, %.1f GiB needed", avail, need)
-            raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures, host_short_gib=round(need - avail, 2))
+            raise StillUnavailable(MEMORY, host_busy_text(avail, need), figures, host_short_gib=need - avail)
         work_dir.mkdir(parents=True, exist_ok=True)
         body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "views": views,
                 "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
@@ -730,6 +730,9 @@ class KleinStills:
         figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle", "fused_lora_weights",
                                                    "mode", "retention", "host_short", "card_unreadable")
                         if result.get(k) is not None})  # fmt: skip
+        for key in ("free_gib_before", "total_gib"):  # for the record; what decides below is what the child read
+            if key in figures:
+                figures[key] = round(figures[key], 2)
         total = result.get("total_gib")
         if isinstance(total, int | float):
             self._card = float(total)  # the child's own reading of the card

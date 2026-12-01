@@ -123,6 +123,17 @@ def _gib(n: float) -> str:
     return f"{n / GIB:.1f} GiB"
 
 
+_one_decimal = "{:.1f}".format
+
+
+def _shown(have: float, *needs: tuple[float, Callable[[float], str]]) -> tuple[str, list[str]]:
+    """``have`` and what is needed (each need with its usual form) as one text shows them, all in one unit:
+    ``host_memory.short_figures`` for each need, so ``have`` never reads as a need that it is short of."""
+    pairs = [host_memory.short_figures(have, need, _one_decimal, need_as) for need, need_as in needs]
+    short = [shown for (shown, _), (need, _) in zip(pairs, needs, strict=True) if have < need]
+    return min(short, key=float, default=_one_decimal(have)), [need for _, need in pairs]
+
+
 @dataclass
 class Context:
     settings: Settings
@@ -323,6 +334,8 @@ def gpu_memory_notes(total_gib: float) -> list[str]:
 
 def check_gpu(ctx: Context) -> Check:
     """The card the app uses (with several NVIDIA cards, matched as the app matches it: ``device_memory.device_0``)."""
+    from i_am_the_director_now.training import recipe
+
     query = ["nvidia-smi", "--query-gpu=name,driver_version,memory.total,uuid", "--format=csv,noheader,nounits"]
     result = ctx.run(query, 30.0, None, False)
     if result.code is None:
@@ -345,8 +358,9 @@ def check_gpu(ctx: Context) -> Check:
     detail = f"{name}, driver {driver}, {mib} MiB"
     expected = ctx.components().get("gpu", {}).get("name")
     notes = gpu_memory_notes(mib / 1024)
-    if notes:
-        return Check("gpu", WARN, f"{detail}: {'; '.join(notes)}",
+    if notes:  # they say what is needed, in GB
+        total, _ = _shown(mib / 1024, (recipe.HANDOFF_VRAM_FREE_GIB, host_memory.gb))
+        return Check("gpu", WARN, f"{name}, driver {driver}, {total} GB: {'; '.join(notes)}",
                      "read README 'Smaller cards' for what was measured with less video memory")  # fmt: skip
     if expected and name != expected:
         return Check("gpu", WARN, f"{detail}; verified on {expected}", "expect different speed or memory behavior")
@@ -363,38 +377,43 @@ def check_ram(ctx: Context, memory: Callable[[], host_memory.Memory | None] = ho
     if now is None:
         return Check("ram", WARN, "the computer's memory could not be read", "run the doctor on Windows")
     gb, fp8 = host_memory.gb, host_memory.FP8
-    detail = f"{now.total_gib:.1f} GiB total, {now.avail_gib:.1f} GiB available"
-    full = host_memory.RAM_RECOMMENDED_GIB
-    if now.total_gib >= full:
-        return Check("ram", OK, detail)
+    if now.total_gib >= host_memory.RAM_RECOMMENDED_GIB:
+        return Check("ram", OK, f"{now.total_gib:.1f} GiB total, {now.avail_gib:.1f} GiB available")
+    total, [full] = _shown(now.total_gib, (host_memory.RAM_RECOMMENDED_GIB, gb))
+    detail = f"{total} GB total, {now.avail_gib:.1f} GB available"
     parts = host_memory.VIDEO_PARTS_GIB[fp8]
     if now.total_gib >= host_memory.RAM_LEAN_GIB:
-        return Check("ram", WARN, f"{detail}; below the {gb(full)} GB the app needs to keep the whole video model in "
+        return Check("ram", WARN, f"{detail}; below the {full} GB the app needs to keep the whole video model in "
                      f"memory, so it runs the video model the slower lean way: about {gb(parts)} GB of its weights are "
                      f"read again from disk when they are used (about {host_memory.LEAN_RENDER_S} s more per "
                      f"segment, about {host_memory.LEAN_PROMPT_S} s when its words are new)",
-                     f"add memory (at least {gb(full)} GB in all) for the full speed")  # fmt: skip
+                     f"add memory (at least {full} GB in all) for the full speed")  # fmt: skip
     lean = host_memory.VIDEO_WORKER_LEAN[fp8].ram_gib
     retained = host_memory.VIDEO_RETAINED_LEAN_GIB[fp8]
-    now_need = host_memory.video_need(fp8, retention=host_memory.LEAN).ram_gib
-    four = host_memory.video_need(host_memory.NVFP4, retention=host_memory.LEAN).ram_gib
+    without_director = round(host_memory.RAM_DIRECTOR_GIB - host_memory.DIRECTOR.ram_gib, 1)
+    total, [app, with_director, without] = _shown(
+        now.total_gib, (host_memory.RAM_LEAN_GIB, gb), (host_memory.RAM_DIRECTOR_GIB, "{:g}".format),
+        (without_director, "{:g}".format))  # fmt: skip
+    avail, [four, now_need] = _shown(
+        now.avail_gib, (host_memory.video_need(host_memory.NVFP4, retention=host_memory.LEAN).ram_gib, gb),
+        (host_memory.video_need(fp8, retention=host_memory.LEAN).ram_gib, gb))  # fmt: skip
+    detail = f"{total} GB total, {avail} GB available"
     director = ""
     if host_memory.director_starts_off(now):
-        without = round(host_memory.RAM_DIRECTOR_GIB - host_memory.DIRECTOR.ram_gib, 1)
-        closed = (f"; below {without:g} GB even the 4-bit model without the director needs other programs closed"
-                  if now.total_gib < without else "")  # fmt: skip
-        director = (f". Below the {host_memory.RAM_DIRECTOR_GIB:g} GB that Windows, the 4-bit video model and the "
+        closed = (f"; below {without} GB even the 4-bit model without the director needs other programs closed"
+                  if now.total_gib < without_director else "")  # fmt: skip
+        director = (f". Below the {with_director} GB that Windows, the 4-bit video model and the "
                     "director need together (derived from measurements, not tested on a PC this small), the director "
                     "is off unless you turn it on in the page, and it is loaded only when something needs it (up to "
                     f"{gb(host_memory.DIRECTOR.ram_gib)} GB, until the app closes): off, your words go to the video "
                     f"model as typed{closed}")  # fmt: skip
-    return Check("ram", WARN, f"{detail}; the app needs about {gb(host_memory.RAM_LEAN_GIB)} GB even with the video model "
+    return Check("ram", WARN, f"{detail}; the app needs about {app} GB even with the video model "
                  f"run the slower lean way: it keeps {gb(retained)} GB of weights in memory once loaded and reaches about "
                  f"{gb(lean)} GB, beside the director, Windows and the {host_memory.HOST_FLOOR_GIB:g} GB "
                  f"kept free{director}",
                  "add memory, close other large programs or, unless you use it already, pick the 4-bit video model in "
-                 f"the app ({host_memory.FOUR_BIT_PLACE}, which downloads it first): it needs {gb(four)} GB available to "
-                 f"load instead of {gb(now_need)} GB (more with LoRAs on), but its videos look different and take longer "
+                 f"the app ({host_memory.FOUR_BIT_PLACE}, which downloads it first): it needs {four} GB available to "
+                 f"load instead of {now_need} GB (more with LoRAs on), but its videos look different and take longer "
                  "to make; with too little available the app does not load the video model and says so")  # fmt: skip
 
 
@@ -427,18 +446,20 @@ def check_commit(ctx: Context, memory: Callable[[], host_memory.Memory | None] =
         return Check("commit", WARN, "the computer's memory could not be read", "run the doctor on Windows")
     gb, need = host_memory.gb, host_memory.COMMIT_RECOMMENDED_GIB
     page_file = max(0.0, now.commit_limit_gib - now.total_gib)
-    detail = (f"{now.commit_limit_gib:.1f} GiB can be committed (RAM plus a {page_file:.1f} GiB page file), "
-              f"{now.commit_gib:.1f} GiB in use")  # fmt: skip
     if now.commit_limit_gib >= need:
-        return Check("commit", OK, detail)
-    short = (f"{detail}: below the {gb(need)} GB the app can need (it commits up to "
+        return Check("commit", OK, f"{now.commit_limit_gib:.1f} GiB can be committed (RAM plus a {page_file:.1f} GiB page "
+                                   f"file), {now.commit_gib:.1f} GiB in use")  # fmt: skip
+    size = math.ceil(need - now.total_gib)
+    limit, [needed] = _shown(now.commit_limit_gib, (need, gb))
+    paged, [sized] = _shown(page_file, (size, "{:.0f}".format))
+    short = (f"{limit} GB can be committed (RAM plus a {paged} GB page file), {now.commit_gib:.1f} GB in use: below the "
+             f"{needed} GB the app can need (it commits up to "
              f"{gb(host_memory.APP_PEAK.commit_gib)} GB at its peak, the models' card memory included, beside Windows)")
     if managed():
         return Check("commit", OK, f"{short}; Windows manages the page file size and grows it when needed")
-    size = math.ceil(need - now.total_gib)
     return Check("commit", WARN, short,
                  f"let Windows manage the page file size ({host_memory.PAGE_FILE_PLACE}), or set its size to at least "
-                 f"{size} GB (about {size * 1024} MB)")  # fmt: skip
+                 f"{sized} GB (about {size * 1024} MB)")  # fmt: skip
 
 
 # --- models -----------------------------------------------------------------------------------
@@ -651,12 +672,13 @@ def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
 def check_disk(ctx: Context, missing_model_bytes: int, usage: Callable[[Path], Any] = shutil.disk_usage) -> Check:
     free = usage(ctx.root).free
     drive = ctx.root.anchor or str(ctx.root)
-    detail = f"{_gib(free)} free on {drive}"
+    need = missing_model_bytes + DISK_HEADROOM_BYTES
+    has, [needed] = _shown(free / GIB, (need / GIB, _one_decimal))
+    detail = f"{has} GiB free on {drive}"
     if missing_model_bytes:
         detail += f" ({_gib(missing_model_bytes)} of models still to download)"
-    need = missing_model_bytes + DISK_HEADROOM_BYTES
     if free < need:
-        return Check("disk", FAIL, f"{detail}; {_gib(need)} needed", f"free space on {drive}")
+        return Check("disk", FAIL, f"{detail}; {needed} GiB needed", f"free space on {drive}")
     if free < need + DISK_WARN_BYTES:
         return Check("disk", WARN, f"{detail}; little room to spare", f"free space on {drive}")
     return Check("disk", OK, detail)

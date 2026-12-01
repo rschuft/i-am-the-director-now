@@ -327,7 +327,7 @@ def test_with_several_gpus_the_doctor_describes_the_one_the_app_uses(tmp_path, m
     ours = Check("gpu", OK, "NVIDIA GeForce RTX 5090, driver 616.64, 32607 MiB")
     assert gpu("gpu-BBBBBBBB-0000-0000-0000-000000000000", small, large) == ours
     assert gpu("GPU-aaaaaaaa-0000-0000-0000-000000000000", large, small).detail.startswith(
-        "NVIDIA GeForce RTX 4060, driver 616.64, 8188 MiB: the image model loads in parts")  # fmt: skip
+        "NVIDIA GeForce RTX 4060, driver 616.64, 8.0 GB: the image model loads in parts")  # fmt: skip
     for unmatched in (None, "GPU-cccccccc-0000-0000-0000-000000000000"):
         said = gpu(unmatched, small, large)
         assert said == Check("gpu", WARN, "this PC has 2 NVIDIA graphics cards, and the doctor could not tell which one "
@@ -406,7 +406,7 @@ def test_ram_warns_below_what_the_app_reaches_at_its_peak(tmp_path) -> None:
     assert owner.status == OK and owner.detail == "61.6 GiB total, 40.0 GiB available"
     mid = doctor.check_ram(ctx, lambda: host_memory.Memory(47.6, 36.0, 15.0, 80.0))
     assert mid.status == WARN and mid.detail == (
-        "47.6 GiB total, 36.0 GiB available; below the 52 GB the app needs to keep the whole video model in memory, so "
+        "47.6 GB total, 36.0 GB available; below the 52 GB the app needs to keep the whole video model in memory, so "
         "it runs the video model the slower lean way: about 8.5 GB of its weights are read again from disk when they "
         "are used (about 1 s more per segment, about 6 s when its words are new)")  # fmt: skip
     assert mid.fix == "add memory (at least 52 GB in all) for the full speed"

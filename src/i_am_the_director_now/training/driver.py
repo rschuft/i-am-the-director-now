@@ -205,12 +205,14 @@ def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = No
     :class:`HandoffRefused` when either is short or the card cannot be read."""
     from i_am_the_director_now import device_memory
     from i_am_the_director_now.training import recipe
-    from i_am_the_director_now.training.handoff import UNREADABLE_CARD, card_short_text, host_short_text
+    from i_am_the_director_now.training.handoff import (
+        UNREADABLE_CARD, card_short_text, host_available_gib, host_short_text,
+    )  # fmt: skip
 
     card = (gpu or device_memory.read)()
-    host_avail = (host or (lambda: memory().get("host_avail_gib")))()
-    row = {"phase": phase, "vram_free_gib": None if card is None else round(card.free_gib, 2),
-           "vram_total_gib": None if card is None else round(card.total_gib, 2),
+    host_avail = (host or host_available_gib)()
+    row = {"phase": phase, "vram_free_gib": None if card is None else card.free_gib,
+           "vram_total_gib": None if card is None else card.total_gib,
            "host_avail_gib": host_avail, "need_vram_gib": recipe.HANDOFF_VRAM_FREE_GIB,
            "need_host_gib": recipe.HANDOFF_HOST_FREE_GIB}  # fmt: skip
     problems = []
