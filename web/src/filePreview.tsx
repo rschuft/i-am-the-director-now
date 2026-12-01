@@ -6,7 +6,7 @@
 // file has no preview, and the page says which pictures it takes. What is uploaded stays the file itself.
 
 import { useEffect, useState } from "react";
-import { formatName, PICKER_ACCEPT, sniffType, unsupportedText } from "./uploadSizing";
+import { PICKER_ACCEPT, sniffType, unusableText } from "./uploadSizing";
 
 export const PREVIEW_TYPES = ["image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif"];
 
@@ -23,7 +23,7 @@ export async function previewOf(file: File): Promise<Preview> {
     .catch(() => new ArrayBuffer(0));
   const found = sniffType(new Uint8Array(head));
   const type = PREVIEW_TYPES.find((t) => t === found);
-  if (type === undefined) return { blob: null, problem: unsupportedText(formatName(found, file), PICKER_ACCEPT.split(",")) };
+  if (type === undefined) return { blob: null, problem: unusableText(found, file, PICKER_ACCEPT.split(",")) };
   return { blob: new Blob([file], { type }), problem: null };
 }
 

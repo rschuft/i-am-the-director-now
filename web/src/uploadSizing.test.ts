@@ -110,6 +110,8 @@ const SIGNATURES: Record<string, number[]> = {
   "image/bmp": [0x42, 0x4d],
   "image/gif": [0x47, 0x49, 0x46, 0x38, 0x39, 0x61],
   "image/tiff": [0x49, 0x49, 0x2a, 0x00],
+  "image/heic": [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63],
+  "image/heif": [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31],
 };
 
 /** A file of ``bytes`` bytes starting with ``signature``'s format bytes (default: the one ``type`` names). */
@@ -231,7 +233,53 @@ describe("formats the server does not take", () => {
     expect(uploadNote(out, tiff, false)).toBeNull();
     expect(uploadProblem(out, tiff, false)).toBe(out.error);
     expect(uploadProblem(out, tiff, true)).toBe(`scan.tiff: ${out.error}`);
-    const unknown = await prepareUpload(fileOf(10, "photo.heic", ""), "start", LIMITS, broken);
-    expect(unknown.error).toBe("HEIC images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead.");
+    const heic = await prepareUpload(fileOf(16, "photo.heic", "", "image/heic"), "start", LIMITS, broken);
+    expect(heic.error).toBe("HEIC images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead.");
+  });
+
+  it.each([
+    // [name, type, the format of its bytes ("": none), the format the words name (null: not a picture the app can read)]
+    ["page.png", "image/png", "", null],
+    ["page.png", "", "", null], // only its name says so
+    ["page.jpg", "", "", null],
+    ["page.jpg", "image/avif", "", null],
+    ["page.WEBP", "image/webp", "", null],
+    ["broken.bmp", "image/bmp", "image/bmp", null], // it starts like one, and cannot be read
+    ["broken.gif", "image/gif", "image/gif", null],
+    ["page.html", "text/html", "", null],
+    ["page.xhtml", "application/xhtml+xml", "", null],
+    ["notes.txt", "text/plain", "", null],
+    ["notes.xyz", "", "", null],
+    ["notes.heic", "", "", null],
+    ["made-up", "", "", null],
+    ["made-up", "image/avif", "", null],
+    ["clip.mp4", "video/mp4", "", null],
+    ["phone.heic", "", "image/heic", "HEIC"],
+    ["phone.heic", "image/heic", "image/heic", "HEIC"],
+    ["phone.jpg", "image/jpeg", "image/heic", "HEIC"], // renamed
+    ["phone.heif", "", "image/heif", "HEIF"],
+    ["scan.tiff", "image/tiff", "image/tiff", "TIFF"],
+    ["scan.png", "image/png", "image/tiff", "TIFF"],
+    ["scan.tif", "image/tiff", "", "TIFF"], // a kind of TIFF with other first bytes
+    ["drawing.svg", "image/svg+xml", "", "SVG"],
+    ["photo.avif", "image/avif", "", "AVIF"],
+  ])("says of %s (type %j, the bytes of %j) that its format cannot be used (%j), or that it is not such a picture", async (name, type, bytes, called) => {
+    const broken: ImageCodec = { decode: () => Promise.reject(new Error("no")), encode: () => Promise.reject(new Error("no")) };
+    const out = await prepareUpload(fileOf(16, name, type, bytes || "none"), "start", LIMITS, broken);
+    const what = called === null ? "This file is not a picture the app can read" : `${called} images cannot be used here`;
+    expect(out.error).toBe(`${what}: choose a PNG, JPEG, WebP, BMP or GIF image instead.`);
+  });
+
+  it("does not take a video or an AVIF, whose files start alike, for HEIC", () => {
+    for (const brand of ["isom", "mp42", "avif", "qt  "]) {
+      expect(sniffType(new TextEncoder().encode(`\0\0\0\x18ftyp${brand}\0\0\0\0`))).toBeNull();
+    }
+  });
+
+  it("still converts what the browser can read, whatever its bytes or its name are", async () => {
+    for (const [name, type, bytes] of [["p.heic", "", "image/heic"], ["p.avif", "image/avif", "none"], ["p", "", "none"]]) {
+      const out = await prepareUpload(fileOf(16, name, type, bytes), "start", LIMITS, fakeCodec({ width: 640, height: 480 }));
+      expect([out.error ?? null, out.file.type]).toEqual([null, "image/jpeg"]);
+    }
   });
 });

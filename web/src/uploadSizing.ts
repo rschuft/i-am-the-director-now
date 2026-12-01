@@ -17,7 +17,7 @@
 // server takes (served by the API, ``formats``) and the ones this page converts (:data:`CONVERTED_TYPES`, which every
 // Chromium-based browser decodes). An image whose bytes are not in a format the server takes is converted whatever its
 // size (PNG with transparency, else JPEG), then sized like any other. A file the browser cannot decode in such a
-// format (a TIFF dropped in anyway) is not sent: the page says which formats work.
+// format (a TIFF dropped in anyway) is not sent: the page says which formats work (unusableText).
 
 export type UploadUse = "start" | "reference" | "cast";
 
@@ -41,6 +41,8 @@ const FORMAT_NAMES: Record<string, string> = {
   "image/bmp": "BMP",
   "image/gif": "GIF",
   "image/tiff": "TIFF",
+  "image/heic": "HEIC",
+  "image/heif": "HEIF",
 };
 
 /** The ``accept`` list of every image picker (pickers render before the API answers, so it is written out here):
@@ -53,13 +55,18 @@ export function pickerTypes(formats: string[]): string[] {
   return [...formats, ...CONVERTED_TYPES.filter((t) => !formats.includes(t))];
 }
 
+function formatNames(formats: string[]): string[] {
+  return pickerTypes(formats).map((t) => FORMAT_NAMES[t] ?? t.replace(/^image\//, "").toUpperCase());
+}
+
 /** "PNG, JPEG, WebP, BMP or GIF": the formats a picker takes, in words. */
 export function formatList(formats: string[]): string {
-  const names = pickerTypes(formats).map((t) => FORMAT_NAMES[t] ?? t.replace(/^image\//, "").toUpperCase());
+  const names = formatNames(formats);
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names.join("");
 }
 
-/** The format the server would read from a file's first bytes (its signature, not its name): a MIME type, or null. */
+/** The format of a file's first bytes (its signature, not its name): a MIME type, or null. HEIC and HEIF are known by
+ * them too: Windows may give such a file no type, as it gives none to a file that is no picture. */
 export function sniffType(head: Uint8Array): string | null {
   const starts = (...bytes: number[]) => bytes.every((b, i) => head[i] === b);
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
@@ -70,20 +77,32 @@ export function sniffType(head: Uint8Array): string | null {
   if (starts(0x42, 0x4d)) return "image/bmp";
   if (starts(0x47, 0x49, 0x46, 0x38)) return "image/gif";
   if (starts(0x49, 0x49, 0x2a, 0x00) || starts(0x4d, 0x4d, 0x00, 0x2a)) return "image/tiff";
+  const brand = String.fromCharCode(...head.slice(4, 12));
+  if (/^ftyphe[iv]/.test(brand)) return "image/heic";
+  if (/^ftypm[is]f1/.test(brand)) return "image/heif";
   return null;
 }
 
-/** A file's format in words for the notes ("BMP"), from its bytes, else its type, else its name. */
-export function formatName(sniffed: string | null, file: File): string {
+/** A file's format in words for the notes ("BMP"), from its bytes, else its type, else its name; null: none of them
+ * says. */
+function formatName(sniffed: string | null, file: File): string | null {
   const type = sniffed ?? file.type;
   if (FORMAT_NAMES[type]) return FORMAT_NAMES[type];
-  const ext = /\.([A-Za-z0-9]{1,5})$/.exec(file.name)?.[1];
-  return ext ? ext.toUpperCase() : "this format";
+  const ext = /\.([A-Za-z0-9]{1,5})$/.exec(file.name)?.[1].toUpperCase().replace(/^JPG$/, "JPEG");
+  return ext ?? null;
 }
 
-/** What the page says instead of sending a file it cannot use. */
-export function unsupportedText(name: string, formats: string[]): string {
-  return `${name} images cannot be used here: choose a ${formatList(formats)} image instead.`;
+/** What the page says of a file it cannot use (it is not sent, or has no preview). ``sniffed``: its bytes' format
+ * (:func:`sniffType`). The words name a picture format that the page does not take. They name none when the bytes are
+ * of no known format and the file's type is not a picture's, or when the format is one that the page does take: the file
+ * is not really in it, or is broken. */
+export function unusableText(sniffed: string | null, file: File, formats: string[]): string {
+  const name = (sniffed ?? file.type).startsWith("image/") ? formatName(sniffed, file) : null;
+  const choose = `choose a ${formatList(formats)} image instead.`;
+  if (name === null || formatNames(formats).some((n) => n.toUpperCase() === name.toUpperCase())) {
+    return `This file is not a picture the app can read: ${choose}`;
+  }
+  return `${name} images cannot be used here: ${choose}`;
 }
 
 export interface Size {
@@ -197,7 +216,7 @@ export async function prepareUpload(
     image = await codec.decode(file);
   } catch {
     if (taken) return { file, note: null, from: null, to: null };
-    return { file, note: null, from: null, to: null, error: unsupportedText(formatName(sniffed, file), limits.formats) };
+    return { file, note: null, from: null, to: null, error: unusableText(sniffed, file, limits.formats) };
   }
   try {
     const from = { width: image.width, height: image.height };
@@ -210,7 +229,7 @@ export async function prepareUpload(
       blob = await codec.encode(image, size, mayHaveAlpha);
     }
     const reduced = new File([blob], reducedName(file.name, blob.type), { type: blob.type, lastModified: file.lastModified });
-    const note = taken ? reducedNote(from, size) : convertedNote(formatName(sniffed, file), FORMAT_NAMES[blob.type] ?? blob.type, from, size);
+    const note = taken ? reducedNote(from, size) : convertedNote(formatName(sniffed, file) ?? "this format", FORMAT_NAMES[blob.type] ?? blob.type, from, size);
     return { file: reduced, note, from, to: size };
   } finally {
     image.close();

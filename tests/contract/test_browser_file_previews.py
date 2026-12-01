@@ -84,6 +84,11 @@ def _file(folder: Path, name: str, data: bytes) -> str:
     return str(path)
 
 
+def _unusable(called: str | None) -> str:
+    what = "This file is not a picture the app can read" if called is None else f"{called} images cannot be used here"
+    return f"{what}: choose a PNG, JPEG, WebP, BMP or GIF image instead."
+
+
 def _open(edge, app, *scripts: str, width: int = 1280, height: int = 900):  # noqa: ANN001
     page = edge.new_page()
     page.set_viewport_size({"width": width, "height": height})
@@ -155,14 +160,14 @@ def test_every_place_with_a_preview_shows_it_as_that_picture(edge, clips, tmp_pa
 
 
 @pytest.mark.parametrize(("name", "content", "called"), [
-    ("made-up.svg", DRAWING, "SVG"), ("made-up.html", PAGE, "HTML"), ("made-up.xhtml", DOCUMENT, "XHTML"),
-    ("made-up.png", PAGE, "PNG")], ids=["SVG", "HTML", "XHTML", "PNG"])  # fmt: skip
+    ("made-up.svg", DRAWING, "SVG"), ("made-up.html", PAGE, None), ("made-up.xhtml", DOCUMENT, None),
+    ("made-up.png", PAGE, None)], ids=["SVG", "HTML", "XHTML", "PNG"])  # fmt: skip
 @pytest.mark.parametrize("size", [(1280, 900), (390, 844)])
 def test_a_file_that_is_no_picture_has_no_preview_even_when_it_was_not_prepared(edge, clips, tmp_path, name, content,
                                                                                 called, size) -> None:  # noqa: ANN001
     """Without the upload limits the page hands the file on as it is; the preview still goes by its bytes."""
     path = _file(tmp_path, name, content)
-    said = f"{called} images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead."
+    said = _unusable(called)
     with App(tmp_path / "app", clips) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": size[0], "height": size[1]})
@@ -176,7 +181,45 @@ def test_a_file_that_is_no_picture_has_no_preview_even_when_it_was_not_prepared(
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             expect(page.locator(PREVIEWS[where])).to_have_count(0)
         assert page.evaluate("watched.made") == []
-        player._shot(page, f"no-preview-{called}-{size[0]}")
+        player._shot(page, f"no-preview-{Path(name).suffix[1:]}-{size[0]}")
+        page.close()
+
+
+@pytest.mark.parametrize("size", [(1280, 900), (390, 844)])
+def test_a_file_the_app_cannot_read_is_not_sent_and_the_page_says_what_to_choose(edge, clips, tmp_path, size) -> None:  # noqa: ANN001
+    """The same words as without a preview, in the place where it was chosen and in the window with it."""
+    files = [("made-up.png", PAGE, None), ("made-up.html", PAGE, None), ("made-up.xyz", PAGE, None),
+             ("made-up.svg", DRAWING, "SVG"), ("made-up.heic", b"\0\0\0\x18ftypheic" + PAGE, "HEIC"),
+             ("renamed.jpg", b"\0\0\0\x18ftypheic" + PAGE, "HEIC"), ("made-up.tiff", b"II*\0" + PAGE, "TIFF")]  # fmt: skip
+    with App(tmp_path / "app", clips) as app:
+        page = _open(edge, app, WATCH, width=size[0], height=size[1])
+        picker = page.get_by_test_id("seed-file")
+        expect(_choose(page, "seed-file", _file(tmp_path, "good.png", _picture("PNG")))).to_have_count(1)
+        page.get_by_test_id("seed-prompt").fill("she stands up")
+        page.get_by_test_id("seed-keyframe-add").click()  # it needs a starting image and the action
+        page.get_by_test_id("seed-keyframe-source-upload").click()
+        choose = page.get_by_test_id("seed-keyframe-panel").get_by_role("button", name="Choose a picture")
+        for name, content, called in files:
+            choose.evaluate("(el) => el.scrollIntoView({ block: 'end', behavior: 'instant' })")
+            with page.expect_file_chooser() as chooser:
+                choose.click()
+            chooser.value.set_files(_file(tmp_path, name, content))
+            problem = page.get_by_test_id("seed-keyframe-error")
+            expect(problem).to_have_text(_unusable(called))
+            expect(problem).to_be_in_viewport(ratio=0.99)
+            expect(choose).to_be_in_viewport(ratio=0.99)
+            player._shot(page, f"not-sent-end-{name}-{size[0]}".replace(".", "-"))
+        for name, _content, called in files:
+            picker.evaluate("(el) => el.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' })")
+            picker.set_input_files(str(tmp_path / name))
+            problem = page.get_by_test_id("seed-file-reduced-problem")
+            expect(problem).to_have_text(_unusable(called))
+            expect(problem).to_be_in_viewport(ratio=0.99)
+            expect(page.locator(PREVIEWS["seed-file"])).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            player._shot(page, f"not-sent-start-{name}-{size[0]}".replace(".", "-"))
+        assert set(page.evaluate("watched.sent.map((s) => s.name)")) == {"good.png"}
+        assert page.evaluate("watched.live()") == []
         page.close()
 
 

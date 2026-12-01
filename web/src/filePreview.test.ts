@@ -41,15 +41,18 @@ describe("the preview's type", () => {
   }
 
   it.each([
-    ["page.png", "image/png", "<!doctype html><p>made up</p>", "PNG"],
+    ["page.png", "image/png", "<!doctype html><p>made up</p>", null],
+    ["page.html", "text/html", "<!doctype html><p>made up</p>", null],
     ["drawing.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>", "SVG"],
-    ["picture.webp", "image/webp", "RIFF but not a picture", "WebP"],
-    ["empty.jpg", "image/jpeg", "", "JPEG"],
+    ["picture.webp", "image/webp", "RIFF but not a picture", null],
+    ["empty.jpg", "image/jpeg", "", null],
     ["scan.tiff", "image/tiff", "II*\0made up", "TIFF"],
+    ["phone.heic", "", "\0\0\0\x18ftypheic", "HEIC"],
   ])("a file called %s that is not such a picture has none, and the reason is in words", async (name, type, content, called) => {
     const { blob, problem } = await previewOf(new File([content], name, { type }));
     expect(blob).toBeNull();
-    expect(problem).toBe(`${called} images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead.`);
+    const what = called === null ? "This file is not a picture the app can read" : `${called} images cannot be used here`;
+    expect(problem).toBe(`${what}: choose a PNG, JPEG, WebP, BMP or GIF image instead.`);
   });
 
   it("a file that cannot be read has no preview", async () => {
