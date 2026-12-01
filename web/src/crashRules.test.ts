@@ -133,7 +133,7 @@ describe("Retry", () => {
     expect(canRetry(failed, snap([failed]))).toBe(true);
     const waiting = queue({ count: 1, waiting: [{ revision: 6, place: 1, instruction: "x", status: "queued", direct: false, part: null, redo: null }] });
     expect(canRetry(failed, snap([failed], { queue: waiting }))).toBe(false);
-    const held = queue({ ...waiting, held: { revision: 5, instruction: "direction 5", error: "boom", interrupted: false } });
+    const held = queue({ ...waiting, held: { revision: 5, instruction: "direction 5", interrupted: false } });
     expect(canRetry(failed, snap([failed], { queue: held }))).toBe(true);
     expect(canRetry(rec(4, "failed"), snap([rec(4, "failed")], { queue: held }))).toBe(false);
     expect(canRetry(rec(5, "failed", { queue: { retried_by: 8 } }), snap([]))).toBe(false);

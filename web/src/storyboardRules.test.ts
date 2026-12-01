@@ -244,7 +244,7 @@ describe("a beat whose video failed", () => {
         count: queue.count ?? 0,
         full: queue.count === 8,
         waiting: Array.from({ length: queue.count ?? 0 }, (_, i) => ({ revision: 100 + i })),
-        held: queue.held === undefined ? null : { revision: queue.held, instruction: "x", error: "boom", interrupted: false },
+        held: queue.held === undefined ? null : { revision: queue.held, instruction: "x", interrupted: false },
         cleared: null,
       },
     }) as unknown as StateSnapshot;

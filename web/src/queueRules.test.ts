@@ -41,7 +41,7 @@ describe("the direction queue", () => {
     expect(queueHasWork(null)).toBe(false);
     expect(queueHasWork(view())).toBe(false);
     expect(queueHasWork(view({ waiting: [entry(1)], count: 1 }))).toBe(true);
-    expect(queueHasWork(view({ held: { revision: 9, instruction: "x", error: "boom", interrupted: false } }))).toBe(true);
+    expect(queueHasWork(view({ held: { revision: 9, instruction: "x", interrupted: false } }))).toBe(true);
   });
 
   it("explains a full queue and keeps the words", () => {
@@ -50,7 +50,7 @@ describe("the direction queue", () => {
   });
 
   it("says what the held direction does to the queue", () => {
-    const held = { revision: 9, instruction: "pour the wine", error: "render failed", interrupted: false };
+    const held = { revision: 9, instruction: "pour the wine", interrupted: false };
     expect(heldText(view({ held, waiting: [entry(1), entry(2)], count: 2 }))).toBe(
       "“pour the wine” failed: 2 directions wait behind it. Retry it or remove it to go on.",
     );

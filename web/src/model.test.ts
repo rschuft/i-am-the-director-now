@@ -155,7 +155,7 @@ describe("model reducer", () => {
       revisions: [revision(1, "literal_anchor", "published", null), { ...revision(2, "continuation", "failed", "x"), error: "boom" },
         revision(3, "continuation", "queued", "y")],
       queued_revisions: [3],
-      queue: { max: 8, count: 1, full: false, waiting: [], held: { revision: 2, instruction: "x", error: "boom", interrupted: false }, cleared: null },
+      queue: { max: 8, count: 1, full: false, waiting: [], held: { revision: 2, instruction: "x", interrupted: false }, cleared: null },
     });
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: held }))).toMatchObject({
       label: "Queue waiting",

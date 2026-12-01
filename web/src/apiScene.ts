@@ -139,7 +139,7 @@ export interface QueueView {
   count: number; // directions waiting (a split direction's parts count once)
   full: boolean;
   waiting: QueueEntry[];
-  held: { revision: number; instruction: string | null; error: string | null; interrupted: boolean } | null;
+  held: { revision: number; instruction: string | null; interrupted: boolean } | null;
   cleared: QueueCleared | null;
 }
 
