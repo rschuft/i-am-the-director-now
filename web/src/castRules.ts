@@ -36,6 +36,15 @@ export function applyCastRules(rules: CastRules): void {
   UPSCALE_SIDE = rules.upscale_side;
 }
 
+const UNCOVER_GAP = 8; // px left between the control and the error line
+
+/** How far the Cast dialog scrolls so that its error line, which stays at the dialog's bottom, does not cover the control
+ * the user just used (0: it does not, or the control is out of sight). Positions in the window, in px. */
+export function uncoverBy(control: { top: number; bottom: number }, line: { top: number; bottom: number }, dialogTop: number): number {
+  if (control.bottom <= line.top || control.top >= line.bottom) return 0;
+  return Math.max(0, Math.min(control.bottom - line.top + UNCOVER_GAP, control.top - dialogTop));
+}
+
 export function aspectOf(orientation: Orientation): number {
   const b = BUCKETS[orientation];
   return b.width / b.height;

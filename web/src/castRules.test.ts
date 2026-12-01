@@ -25,6 +25,7 @@ import {
   sceneUseText,
   triggerHelp,
   triggerProblem,
+  uncoverBy,
   upscaled,
   viewControl,
   deleteActorText,
@@ -107,6 +108,22 @@ describe("the View dropdown and the framing buttons are one choice", () => {
     expect(head.locked).toBe(false);
     expect(viewControl("head", "full").value).toBe("");
     expect(viewControl(null, null).value).toBe("");
+  });
+});
+
+describe("the dialog's error line and the control the user used", () => {
+  const line = { top: 700, bottom: 740 }; // at the bottom of a dialog from 16 to 740
+  it("scrolls by just what it would cover, with a small gap, and only then", () => {
+    expect(uncoverBy({ top: 650, bottom: 690 }, line, 16)).toBe(0); // above it
+    expect(uncoverBy({ top: 650, bottom: 700 }, line, 16)).toBe(0); // touching it
+    expect(uncoverBy({ top: 680, bottom: 710 }, line, 16)).toBe(18); // partly under it
+    expect(uncoverBy({ top: 705, bottom: 735 }, line, 16)).toBe(43); // all of it under it
+    expect(uncoverBy({ top: 745, bottom: 780 }, line, 16)).toBe(0); // out of sight: the dialog stays where it is
+  });
+
+  it("never scrolls the control's own top out of view", () => {
+    expect(uncoverBy({ top: 20, bottom: 735 }, line, 16)).toBe(4);
+    expect(uncoverBy({ top: 10, bottom: 735 }, line, 16)).toBe(0);
   });
 });
 

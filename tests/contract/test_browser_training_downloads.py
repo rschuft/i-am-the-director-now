@@ -100,8 +100,7 @@ def test_a_training_asks_before_it_downloads_its_models(edge, clips, tmp_path, m
             train.click()
             refused = page.get_by_test_id("cast-error")
             expect(refused).to_have_text("training an actor needs 28 GB of free video memory, so it cannot run on this card")
-            refused.scroll_into_view_if_needed()
-            expect(refused).to_be_in_viewport(ratio=0.99)
+            expect(refused).to_be_in_viewport(ratio=0.99)  # with no scroll (test_browser_cast_error.py: both widths)
             shots(page, "w65-train-refused-small-card")
             expect(confirm).to_have_count(0)
             assert hub.requests == [] and TrainingRows(app.runtime.store).jobs() == []

@@ -3,11 +3,11 @@
 // one; with none the user drags a box. Boxes keep the trainer's bucket (768x448 or 448x768); captions are drafted
 // by the director in the background and stay editable. Everything is read and written through the local API.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answerDetection, answerDirector, type CastView, createActor, fetchCast, setGeneratePhotos } from "./api";
 import { modelsOfferFrom } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
-import { captionProgressText } from "./castRules";
+import { captionProgressText, uncoverBy } from "./castRules";
 import { publishCastActors } from "./castStore";
 import { ActorEditor, ActorList } from "./CastActor";
 import { OrphanLoras } from "./CastLoras";
@@ -34,6 +34,16 @@ export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
+  // An action's error stays in view at the bottom of the (long) dialog, wherever the user works. When it would cover the
+  // control they used (the last one focused, or the photo they drew on, which takes no focus), the dialog scrolls by
+  // just that; the focus stays where it is.
+  const line = useRef<HTMLParagraphElement>(null);
+  const used = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (!error || !line.current || !dialog.current || !used.current?.isConnected) return;
+    const [control, over, box] = [used.current, line.current, dialog.current].map((el) => el.getBoundingClientRect());
+    dialog.current.scrollTop += uncoverBy(control, over, box.top);
+  }, [error]);
 
   const load = useCallback(async () => {
     try {
@@ -104,7 +114,14 @@ export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal cast-modal" role="dialog" aria-modal="true" aria-labelledby="cast-title" data-testid="cast" tabIndex={-1} ref={dialog}>
+      <div className="modal cast-modal" role="dialog" aria-modal="true" aria-labelledby="cast-title" data-testid="cast" tabIndex={-1} ref={dialog}
+        onFocusCapture={(e) => {
+          if (e.target !== dialog.current) used.current = e.target;
+        }}
+        onPointerDownCapture={(e) => {
+          used.current = (e.target as Element).closest(".cast-frame") ?? used.current;
+        }}
+      >
         <div className="modal-head">
           <h2 id="cast-title">Cast</h2>
           {progress && (
@@ -192,7 +209,7 @@ export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
           </>
         )}
         {error && (
-          <p className="field-error" data-testid="cast-error">
+          <p className="field-error cast-error" role="alert" data-testid="cast-error" ref={line}>
             {error}
           </p>
         )}
