@@ -1,7 +1,8 @@
 """The GPU hand-off to a training: what is measured, and what must be free, before the trainer loads.
 
-The Owner's rule (2026-11-24): "before training, we should be unloading vram where possible". The job stops the LTX
-worker and releases klein (and refuses to start beside a starting image's image-model child); this module measures
+The Owner's rule (2026-11-24): "before training, we should be unloading vram where possible". Once the GPU lane grants
+its hold, the job releases klein and stops the LTX worker (and refuses to start beside a process that is left of a
+model or of another job's step, ADR 0031); this module measures
 host RAM and VRAM before and after that stop, and checks what is left against what the trainer needs. The driver checks
 the same needs again inside the trainer's own process, before each phase loads anything (``driver.check_handoff``).
 

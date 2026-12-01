@@ -62,6 +62,34 @@ For a card that cannot hold klein whole beside the worker:
 * A smaller whole-load peak for edits only: moves the limit by 0.2 GiB and leaves the refusals.
 * A wait for the memory to come back after a process's exit: not needed (below).
 
+For how klein loads, a third way between whole and offloaded, **not adopted** (W60): its transformer and VAE on the card,
+its text encoder read from its files for each new prompt. Measured on the capped 5090 only (official files, 768x448
+scenes; the LoRA is W60's synthetic one):
+
+* *The card, the usual edit with one LoRA.* Alone (three 1344x784 edits in a row, two with the same words and one with
+  new ones) the card's use, other programs included, reached 13.00 GiB. Of the two caps tested, 14.6 GiB left 1.60 GiB
+  and passed, and 14.1 left 1.10, under the 1.5 GiB headroom; nothing between or below them was tested. Beside the idle
+  worker it reached 15.54: 17.1 GiB left 1.56 and passed, 16.6 left 1.06, and 16 GiB left 0.46.
+* *RAM.* The largest fall in available RAM, every 20 ms from before the child starts until its job is done, over those
+  three edits alone and without a cap: 2.17 GiB without a LoRA and 2.65 with one, against 9.44 and 9.83 for the lean
+  offload. In another window, the new-words edit of the app's 16 GiB run beside the idle worker, it was 1.93 and 1.92,
+  against 8.87 for the lean offload without a LoRA; no lean offload run there had a LoRA to compare.
+* *Time, at 16 GiB without a LoRA* (one run each; the app used the lean offload for the edits and the full one for
+  Generate and Fit): new words 23.4 to 20.6 s, the same words 3.7 to 1.7, Generate 26.9 to 24.6, Fit 18.8 to 13.6.
+
+Why not: it would save seconds where the owner accepts the wait, and add rules by job size close to the limit of 16 GB
+cards. Less RAM would not let a PC make pictures beside its videos that it cannot make now, by this arithmetic, which is
+**derived, not run**, and **only covers a PC where the video model has passed its RAM check**. The lightest video load
+needs 17.5 + 6 = 23.5 GiB available; the lean offload needs 10.6 + 6 = 16.6 plus the LoRAs' term (twice their files'
+size, rounded up to 0.1). When the director (3.6) loads in between, 19.9 is left. But the check before the worker stops
+counts back only the weights it keeps locked. In W61's run with the default worker and all its parts, available RAM
+fell by 28.12 GiB (46.01 to 17.89) for 26.60 locked, about 1.5 more. If the lean 4-bit worker has the same gap, which
+was not measured, about 18.4 counts, so **about 1.8 GiB is left before the LoRAs' term**. Larger LoRAs, or other
+programs that take more RAM later, can still lead to a refusal, and the app then says why. A PC with less than
+16.6 GiB available can be short of RAM for pictures also without a video model. This way might help there, but its own
+RAM need was never set or tested, and the app does not aim at making only pictures on a PC that cannot load the video
+model.
+
 ## Decision Outcome
 
 **The reading** (`device_memory.read`): nvidia-smi `memory.free` and `memory.total`, windowless, a 15 s ceiling. With
@@ -114,15 +142,27 @@ smallest measurement rounded down. Not measured: an idle worker after larger ren
 
 **No model loads while another model's process may still be there.** A child is the venv's launcher and the interpreter
 that holds the card, so a launcher's exit is not the end: a process has gone when its job object has no process left
-(`childproc.ManagedChild.gone`). The worker's client, the edits' image client and the starting image's jobs forget a
-process only then; until then it is never ready, never used and never sent a request, also when it says it is ready
+(`childproc.ManagedChild.gone`). The worker's client, the edits' image client and the steps of a starting image's or a
+training's job (however a step ends; `childproc.StepProcess`) forget a process only then; until then it is never ready, never used and never sent a request, also when it says it is ready
 while a stop ends it. `serving()` and `resident()` say whether a model can be used; `process_left()` whether a process
-may be there. Whatever would load a model (edits, storyboard pictures, preloads, renders, previews, a worker's start,
-restart and switch, Generate, Fit, and the take-over of the whole GPU, which a training uses too) makes one more bounded
-attempt to end the process and then either goes on or refuses in plain words; no restart of the app is needed once it
-has gone. Ending a process never replaces the error being reported, the app's close stays bounded, and a stop's and a
-start's end of the tree is outside the client's lifecycle lock. **Not covered yet:** a training's own children
-(`training/jobs.py` `TrainingRunner._phase`) have the same gap.
+may be there. Whatever would load or use a model (edits, storyboard pictures, preloads, renders, previews, a worker's
+start, restart and switch, Generate, Fit, each step of a training, and the take-over of the whole GPU), also one that is
+loaded already, makes one more bounded attempt to end the process and then either goes on or refuses in plain words; no
+restart of the app is needed once it has gone (`GpuOwner._jobs_gone` asks for both kinds of jobs). Ending a process never replaces the error being reported, the app's close stays bounded, and a stop's and a
+start's end of the tree is outside the client's lifecycle lock.
+
+**The first version of this decision (W61) left three gaps**, closed on 2026-12-01 (W63):
+
+* a training's own children: `TrainingRunner._phase` forgot a step's process when the step ended, also when ending it had
+  failed or reading its events raised, and rendering resumed beside it;
+* a scene start checked before an exclusive job took the GPU was not checked again, so its render could start a worker
+  beside the job's process;
+* a klein preload past its check was not seen by the take-over, so klein could load beside the job's process.
+
+The last two would have left a model loaded beside a training's process that could not be ended, which no check before a
+load would have undone. An exclusive job now holds the GPU lane itself ([ADR 0023](0023-one-owner-of-gpu-work.md), note of
+2026-12-01), so no model is loaded when its process is left. All three were reproduced with fakes; none was seen in real
+use, and how often they would happen was not measured.
 
 ### Measured (RTX 5090, 61.6 GiB RAM, under the measurement-only cap; official files, `IATDN_DISABLE_OVERRIDES=1`)
 
@@ -148,6 +188,32 @@ Every picture and video was the same bit for bit as the earlier code's with the 
 `74c8827f...` and Fit `1cc1d091...`, at every cap and offloaded or whole. The largest edit and Generate were the same
 three times (`10554d56...`, `dff2a6bc...`). The references recorded in ADRs 0026 to 0029 could not be rebuilt, their
 inputs being unavailable.
+
+**On a larger card klein stays loaded between pictures, but not always through a segment.** Right before a render
+`make_room` keeps it only when the free memory covers the render and the headroom: 11.3 + 1.5 = **12.8 GiB** for as many
+pixels as 768x448 or fewer, and 15.3 + 1.5 = **16.8 GiB** for more, each with 2.6 more when no worker serves the render's
+bundle (**15.4** and **19.4**). Otherwise it is released first, and the next picture loads it again. The uncapped run
+above did that: klein loaded beside the worker for the edit, 12.08 GiB was free then and 12.8 was needed, so it was
+released before the next segment.
+
+*Derived, not run:* the reading before this decision (total minus used) showed 0.41 GiB more, 12.49, also under 12.8, so
+that run's decision does not change. The two readings decide differently when the correct one shows at least 12.39 and
+less than 12.80 GiB: the earlier one would have kept klein, the correct one releases it. In that run other programs
+used 31.84 - 30.19 - 0.41 (the reserve) = 1.25 GiB (nvidia-smi's `memory.used`), the worker took 30.19 - 27.66 = 2.53 and
+idle klein 27.66 - 12.08 = 15.58 (14.96 reserved and the 0.62 context). So free = 31.84 - 0.41 - 2.53 - 15.58 = 13.32 less
+what other programs use, and the two differ when those use **about 0.5 to 0.9 GiB**. This takes the same worker, klein
+and reserve as in that run, and rounded figures.
+
+**11.3 is a possible overestimate that was not measured again.** It is a first render's peak beside klein (27.98 GiB)
+less the card's use with klein idle before it (16.68; the hold smoke H1). For it: idle klein took 15.58 GiB in the run
+above, which would leave 1.10 of the 16.68 for everything else, less than an idle worker (2.53) and the desktop; 11.3
+may then include memory of the worker that the free reading leaves out already (about 2.5 GiB at most, when that
+starting figure held none of it). Against it: the figure's own comment says that it was measured beside an idle worker,
+and earlier notes put that worker at about 1.8 GiB, or 0.45 right after a cold start. The two sets of figures come from
+different builds, the records disagree, and H1's samples are not in them. What the video model took alone here, 8.62 GiB
+(its first render) and 9.16 (a warm worker), was measured without klein in a later build, so it does not replace 11.3.
+Both figures stay as they are. 15.3 was never measured beside klein, and larger sizes, long segments and other LoRAs
+were not measured.
 
 **The video renders' memory.** They have no 1.5 GiB headroom, so their check is that the new code leaves at most
 0.1 GiB less free than the old (f5e695f) at each phase's peak. The first comparison missed at every cap, by
@@ -175,7 +241,6 @@ room than the cap suggests as soon as more programs use it.
 * Bad: each decision runs nvidia-smi (a short child process).
 * Neutral: several GPUs and an unreadable card are covered by tests and the one unreadable run above; no PC with
   several GPUs was tested. The larger-card fallback and the parts' release beside a larger card are unit-tested only.
-* Neutral: a training's own stuck children remain to be covered.
 
 ### Confirmation
 
@@ -183,7 +248,10 @@ room than the cap suggests as soon as more programs use it.
 limit, the context counted once, the allocator limits, the swaps in both directions, no pointless stop, late or missing
 memory, the unreadable card, the preload, the training and background checks; its first four cases failed on f5e695f);
 `tests/unit/test_stuck_processes.py` (a process that cannot be ended, before every load; its first ten cases failed on
-the first version of this decision); `tests/unit/test_small_cards.py`, `tests/unit/test_end_hold.py`,
+the first version of this decision); `tests/unit/test_stuck_training.py` (a training's process, however its step ends,
+before every load) and `tests/unit/test_gpu_hold.py` (the two races, for a training, Generate and Fit): the 25 cases
+written first, for the three gaps and the runners' deadlock (ADR 0023), failed on f35a9e8;
+`tests/unit/test_small_cards.py`, `tests/unit/test_end_hold.py`,
 `tests/unit/test_gpu_client_locks.py`, `tests/unit/test_memory_budget.py`, `tests/unit/test_doctor.py`,
 `tests/contract/test_childproc_tree.py`, `tests/contract/test_browser_model_swap.py` (the real page and the real
 worker process in fake mode: the video model unloading, the picture, the next segment). The GPU runs above (evidence

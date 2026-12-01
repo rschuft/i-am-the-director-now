@@ -50,7 +50,11 @@ packages require, or what a measurement showed; where nothing was measured it sa
 kept free need together), so every 24 GB card too, holds one model at a time: for a new picture the video model is
 unloaded, and for the next segment the image model is unloaded and the video model loads again. Several pictures in a
 row need that only once. The page says when it happens. On a larger card the image model loads whole beside the video
-model when 22.5 GiB is free; otherwise the video model makes room for it. Alone on the card, the image model (FLUX.2
+model when 22.5 GiB is free; otherwise the video model makes room for it. There the image model stays loaded between
+pictures, but it is unloaded before a segment when the card has less free memory than the app counts for one, and the
+next picture loads it again: 12.8 GiB up to 768x448 and 16.8 GiB for larger sizes (15.4 and 19.4 when the video model
+the segment needs is not running). In the one 32 GB run that was measured (768x448), 12.08 GiB was free after the
+picture, so the image model was unloaded before the next segment. Alone on the card, the image model (FLUX.2
 [klein]) needs the same 22.5 GiB to load whole. Otherwise it is loaded in parts: its weights stay in the computer's memory
 and each layer goes to the card while it runs, which is slower but makes the same picture (bit for bit, measured) and
 needs 5.4 GiB free (the app says about 6 GB). When the computer is short of memory, the part that reads the words stays

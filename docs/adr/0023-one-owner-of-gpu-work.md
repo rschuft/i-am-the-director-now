@@ -58,6 +58,70 @@ scenarios, unchanged), `tests/unit/test_training_c2a.py::test_nothing_loads_on_t
 the real check `tests/windows_gpu/gpu_owner_smoke.py` (an end picture, a render guided by it, a starting image refused
 while it renders).
 
+## Note of 2026-12-01 (W63): an exclusive job holds the GPU lane itself
+
+The decision stands: one owner decides. How a starting image and a training hold the GPU changed, because a flag alone
+was not enough. The flag was checked when work was submitted, but models are loaded later, on the lane, and the two could
+come apart. Two races showed it, each for a training, Generate and Fit:
+
+* **A scene start** passed its one check and prepared its picture; a job took the GPU; the scene's render, which the lane
+  did not check again, then started a worker beside the job's process.
+* **A klein preload** passed its check and looked up its model before it said that it was loading; a job took the GPU,
+  found no early work to wait for and started its process; klein then loaded beside it.
+
+A third problem was found with them: Train and Generate pressed together could block each other for good. Each runner
+asks this owner under its own lock, and the owner read whether the other one runs under the other's lock. The races were
+reproduced with the real runtime, owner and runners over fake models and processes, and the deadlock with the two
+runners' locks and the owner's rule, not by running both `start()` methods to their end. None of them was seen in real
+use, and how often they would happen was not measured.
+
+**The hold is an item of the lane** (`GpuHold`), as every model is loaded there or by the job that holds it:
+
+* `take` checks the rule, holds the GPU and puts the item on the lane in one step under the runtime lock. It returns the
+  item, the job's **token**.
+* `hand_over` waits until the lane grants that item, so whatever was there before has ended (a klein preload too), and
+  only then releases klein and stops the worker. Not granted within the 120 s of before, it refuses in plain words, touches
+  no model, and the lane passes the item whenever it reaches it. (Before, it recorded that and went on.)
+* The item occupies the lane until `give_back` of that token. A late, repeated or wrong `give_back` changes nothing, and an
+  item that is over never counts as GPU work.
+* Work that comes meanwhile is refused with the job's reason, as before. Work that reaches the lane all the same waits its
+  turn and is not failed for being late.
+
+**The limit.** The hold promises the lane's order, not that a render outlives a deliberate change of its bundle. A
+training selects the models again before it gives the GPU back, and the worker's client then no longer knows the bundles
+of before, so a render bound to one that changed would fail. Renders are not made again for another bundle, and old ones
+are not kept. Instead, accepted work does not wait across a training:
+
+* **It is asked again in the locked step that accepts it.** Directions, queued edits, redos and retries are asked in the
+  step that delivers them (a storyboard's beats are directions: those sent stay sent, the next one says why it was not, as
+  before). End pictures, previews and storyboard pictures are asked and registered in one step (`GpuOwner.claim`). Every
+  claim is released however its work ends, also when its lane item cannot be put or its thread cannot start. The check of
+  end pictures and previews on the lane is gone: no job can take the GPU while they wait.
+* **A scene start holds its place from its first step** (`GpuWork.SCENE_START`, `GpuOwner.starting_scene`) until it is
+  delivered or refused; by its release its opening counts as GPU work. A late refusal was rejected. A scene start adopts
+  the model picks before its locked step, and only that step tells the coordinator their bundle and LoRAs. Refused in
+  between, the next scene start found no pick to adopt, asked for the new bundle without its LoRAs and was refused too
+  (shown with the real runtime and coordinator), until the models were selected again. A preview of the next scene adopts
+  the picks too, so it is claimed first. A job that reaches for the GPU meanwhile fails plainly ("a scene is being
+  started; start this when it is ready"), as it does while a scene renders.
+* **A restored queue.** Directions a restart left waiting for the length or director question do not keep a job from the
+  GPU. Instead, an answer that would let them go on is refused while it is held, before anything of it is kept, so it can
+  be given afterwards. A queue that goes on by itself (its models arrived) does so once, after the give-back.
+
+**Closing.** `GpuOwner.begin_close` comes after the downloads are closed and before either runner is, whose give-back
+would let the lane go on. From then on takes, claims and other new work are refused, a hold that waits or is granted no
+longer occupies the lane, and what still waits there loads no model: a render, a worker's restart, a preload, an end
+picture or a preview (their claims are released). A skipped render is stored as one the close cut off, so the next start
+recovers it in the same way. What was already loading ends as before. Packaging and an image-only opening load no model
+and run as before, and a job that waits or holds ends as interrupted.
+
+**The runners' locks.** `running` takes no lock in either runner; `take` still decides which job gets the GPU. No code
+holds the runtime's or the storyboards' lock while it calls a runner.
+
+Confirmed by `tests/unit/test_gpu_hold.py` (the races and the deadlock; they failed on f35a9e8) and
+`tests/unit/test_gpu_hold_rules.py` (the grant and its timeout, the tokens, the acceptance, the claims, the restored queue
+and the close).
+
 ## More Information
 
 * Authority: `docs/architecture.html` "Declared ports and one owner of GPU work", "Correctness fixes from the
