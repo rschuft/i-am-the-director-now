@@ -727,7 +727,7 @@ def test_one_job_at_a_time_cancel_kills_it_and_resumes_rendering_and_a_result_mu
         runner.take(done["job_id"], SIZE)
 
 
-def test_a_failed_render_keeps_the_previous_result_and_says_why(tmp_path) -> None:
+def test_a_failed_render_keeps_the_previous_result_and_says_why(tmp_path, caplog) -> None:
     runner, _ = _runner(tmp_path)
     photo = _photo(tmp_path / "tall.png")
     first = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
@@ -736,7 +736,9 @@ def test_a_failed_render_keeps_the_previous_result_and_says_why(tmp_path) -> Non
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo, attempt=1)
     _wait(runner)
     last = runner.view()["last"]
-    assert last["state"] == "failed" and "the image model stopped" in last["message"]
+    assert last["state"] == "failed" and last["message"] == (
+        "The starting image failed while making the picture. Try again; if it fails again, restart the app.")
+    assert "the image model stopped (exit " in caplog.text  # with its last error line
     assert runner.view()["result"]["job_id"] == first["job_id"]
 
 

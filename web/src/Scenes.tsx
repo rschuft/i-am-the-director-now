@@ -20,6 +20,7 @@ import {
   type SlotView,
   type StateSnapshot,
 } from "./api";
+import { errorText } from "./errorWords";
 import { canRetry, interruptedNote, revisionError } from "./crashRules";
 import { DeleteButton } from "./Delete";
 import { directorNow, useDirectorOn } from "./directorSwitch";
@@ -43,10 +44,6 @@ import {
   startedText,
 } from "./timelineRules";
 
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 // --- the scene list ---------------------------------------------------------------------------------
 
 interface ScenesPanelProps {
@@ -69,7 +66,7 @@ export function ScenesPanel({ shownEpoch, refreshKey, onOpen }: ScenesPanelProps
         setScenes(view.scenes);
         setError(null);
       })
-      .catch((err: unknown) => live && setError(message(err)));
+      .catch((err: unknown) => live && setError(errorText(err)));
     return () => {
       live = false;
     };
@@ -208,7 +205,7 @@ export function ExportControl({ epoch, segments }: { epoch: number | null; segme
       () => {
         fetchExport(id)
           .then(setView)
-          .catch((err: unknown) => setError(message(err)));
+          .catch((err: unknown) => setError(errorText(err)));
       },
       state === "running" ? POLL_RUNNING_MS : POLL_DONE_MS,
     );
@@ -222,7 +219,7 @@ export function ExportControl({ epoch, segments }: { epoch: number | null; segme
     try {
       setView(await postExport(epoch));
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setStarting(false);
     }
@@ -375,7 +372,7 @@ export function RedoForm({
       }
       onDone();
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSending(false);
     }
@@ -484,7 +481,7 @@ function SegmentTakes({
       onChanged();
     } catch (err) {
       takeHandOff(key);
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSwitching(false);
     }
@@ -596,7 +593,7 @@ function HistoryItem({
       await retryDirection(r.revision);
       onChanged();
     } catch (err) {
-      setRetryError(message(err));
+      setRetryError(errorText(err));
     } finally {
       setRetrying(false);
     }
@@ -815,7 +812,7 @@ export function HistoryPanel({
         setStored(revisions);
         setError(null);
       })
-      .catch((err: unknown) => mine === request.current && setError(message(err)));
+      .catch((err: unknown) => mine === request.current && setError(errorText(err)));
     return undefined;
   }, [open, scope, shownEpoch, viewing, liveKey, takesKey, refreshKey]);
 

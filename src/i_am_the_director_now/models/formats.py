@@ -17,9 +17,11 @@ length.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import struct
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -29,6 +31,26 @@ SAFETENSORS_MAX_HEADER = 100 * 1024 * 1024  # the safetensors format limit
 _MAX_STRING = 16 * 1024 * 1024
 _MAX_COUNT = 10_000_000
 _SMALL_ARRAY = 64  # GGUF arrays up to this length are kept; longer ones only as (type, length)
+
+
+_log = logging.getLogger("i_am_the_director_now.models")
+UNREADABLE = "its files could not be read"  # user-facing
+
+
+def refusal(exc: BaseException) -> str:
+    """Why a model file is refused, for the page: the app's own words; the computer's error is for the log."""
+    if not isinstance(exc, OSError):
+        return str(exc)
+    _log.warning("a model file was not read: %s", exc)
+    return UNREADABLE
+
+
+def toml_refusal(name: str, exc: Exception) -> str:
+    """Why the TOML file ``name`` is refused, for the page: where its text is wrong, or that it cannot be read."""
+    if isinstance(exc, tomllib.TOMLDecodeError):
+        return f"{name} is not valid TOML: {exc}"
+    _log.warning("%s was not read: %s", name, exc)
+    return f"{name} could not be read; save it as UTF-8 text and close other programs that use it"
 
 
 class FormatError(ValueError):
@@ -93,7 +115,7 @@ def read_safetensors_header(path: Path) -> SafetensorsHeader:
     try:
         header = json.loads(text.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise FormatError(f"the safetensors header is not valid JSON: {exc}") from None
+        raise FormatError("the safetensors header is not valid JSON") from exc
     if not isinstance(header, dict):
         raise FormatError("the safetensors header is not a JSON object")
     metadata = header.pop("__metadata__", None) or {}

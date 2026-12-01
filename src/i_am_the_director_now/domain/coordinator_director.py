@@ -61,7 +61,7 @@ class DirectorLaneMixin:
             return
         p = ev.proposal
         if p.original_text != rec.instruction:
-            self._fail(rec, "director", "the director result does not carry the user's verbatim words")
+            self._fail(rec, "director", "Unexpected: the director result does not carry the user's verbatim words")
             return
         rec.proposal = p
         rec.resolved_prompt = p.prompt

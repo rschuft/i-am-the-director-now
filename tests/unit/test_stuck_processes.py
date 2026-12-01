@@ -608,7 +608,7 @@ def test_a_failed_still_is_reported_as_it_failed_when_its_klein_cannot_be_ended(
 
 
 @STUCK
-def test_a_starting_image_that_ends_badly_keeps_its_outcome_and_its_process(tmp_path, how) -> None:
+def test_a_starting_image_that_ends_badly_keeps_its_outcome_and_its_process(tmp_path, how, caplog) -> None:
     """A step's error (here in reading its events, with klein still running) and a cancel: the job says what happened,
     the process is ended, kept when that is not confirmed, and the next picture starts none beside it."""
     made: list[StuckChild] = []
@@ -626,7 +626,9 @@ def test_a_starting_image_that_ends_badly_keeps_its_outcome_and_its_process(tmp_
         runner.start(start_jobs.GENERATE, size=SIZE, text="A lighthouse on a cliff at dusk.")
         _wait(runner)
     assert follow is jobs_mod.follow_events
-    assert "a broken event" in runner.view()["last"]["message"] and made[0].kills >= 1
+    assert runner.view()["last"]["message"] == ("The starting image failed while loading the image model. Try again; if "
+                                                "it fails again, restart the app.")  # fmt: skip
+    assert "ValueError: a broken event" in caplog.text and made[0].kills >= 1
     assert not runner.end_process() and host.calls[-1] == "resume"
     runner.start(start_jobs.GENERATE, size=SIZE, text="A lighthouse on a cliff at dusk.")
     _wait(runner)

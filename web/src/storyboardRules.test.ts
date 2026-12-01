@@ -328,7 +328,7 @@ describe("a beat whose video failed", () => {
   });
 
   it("is the same for a render that ran out of memory, after what may help", () => {
-    const OOM = { note: "WorkerJobError: OOM: CUDA out of memory" };
+    const OOM = { note: "The GPU ran out of memory.", out_of_memory: true };
     const help = "The GPU ran out of memory. Close other programs that use the GPU.";
     const texts = [scene([failed(5)], { count: 1, held: 5 }), scene([failed(5)]), scene([failed(5)], { count: 1 })].map((s) => says(one(OOM), s));
     expect(texts.map(([card]) => card?.startsWith(`The video failed. ${help} A lower Longest segment`))).toEqual([true, true, true]);

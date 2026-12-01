@@ -80,6 +80,8 @@ _STOP = object()
 class CastRejected(ValueError):
     """A cast change cannot be accepted (nothing changed); the message is user-facing."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class SceneMaterial:

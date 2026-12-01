@@ -55,6 +55,8 @@ ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
 class SourceRejected(ValueError):
     """An actor's photo cannot be used; the message is user-facing."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class SourcePhoto:

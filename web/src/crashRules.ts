@@ -1,16 +1,16 @@
 // A render cut off by a GPU worker crash or an app stop, Retry, and plain failure words (pure).
 //
 // A render the video worker's crash (or the app's stop) cut off has not failed: the app restarts the worker at once
-// and runs the direction again by itself (once); that render loads the video model and its progress says so. The page says so in plain words; internal ids,
-// exit codes and worker log lines stay out of the main text (they are in the history's Details and in the log). A
+// and runs the direction again by itself (once); that render loads the video model and its progress says so. The app
+// says what the page may show of a failure (errorWords.ts); the rest is in the history's Details and in the log. A
 // direction that really failed holds the queue until Retry or Remove; Retry makes it again, first in line.
 
-import type { GpuRecovery, RevisionView, StateSnapshot } from "./api";
+import type { GpuRecovery, KeyframeJob, RevisionView, StateSnapshot } from "./api";
+import { plainError, TRY_AGAIN } from "./errorWords";
 
-export const CRASH_TEXT = "The video worker stopped unexpectedly.";
 export const RESTARTING_TEXT = "The video worker stopped unexpectedly. Restarting it…";
 export const RUNS_AGAIN_TEXT = "Your direction will run again.";
-export const STOPPED_TEXT = "The app stopped before it was finished.";
+const NOT_MADE = "It could not be made.";
 export const OUT_OF_MEMORY_TEXT = "The GPU ran out of memory.";
 // What may help when a video render ran out of the card's memory. Never promised: it also depends on what else uses the
 // card, and at 768x448 on a 12 GiB cap the peak was in encoding the words, where 20 s took no more than 5 s (W64).
@@ -21,37 +21,10 @@ const OPENING_HELP =
   "In Settings > General, a lower Longest segment may also help. So may a smaller Render size, if you choose the " +
   "image again: Start again keeps this scene's size.";
 
-const JOB_ID = /\be\d{4,}-r\d{6,}-[a-z_]+\b/g;
-const EXIT = /\s*\((?:[^()]|\([^()]*\))*\bexit\b(?:[^()]|\([^()]*\))*\)/g; // "(…, exit 15 (0x0000000F))"
-const CLASS_PREFIX = /^[A-Z][A-Za-z]*(?:Error|Exception|Failure|Crashed|Timeout|Unavailable|Busy)\s*:\s*/;
-
-/** The first line of an error in plain words: no exception class, job ids or exit codes. */
-export function plainError(error: string | null | undefined): string | null {
-  const first = (error ?? "").split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
-  if (!first) return null;
-  if (/^WorkerCrashed\b|GPU worker failed during|worker exited/i.test(first)) return CRASH_TEXT;
-  if (/^interrupted\b/i.test(first)) return STOPPED_TEXT;
-  if (/^WorkerTimeout\b|exceeded \d/i.test(first)) return "The video worker took too long and was stopped.";
-  if (/^WorkerUnavailable\b/i.test(first)) return "The video worker could not start.";
-  const bare = first.replace(CLASS_PREFIX, "");
-  if (/^OOM\b/.test(bare)) return OUT_OF_MEMORY_TEXT;
-  // The worker's error code ("INTERNAL:", "BAD_REQUEST:") is for the log, not the page.
-  const text = bare.replace(/^[A-Z][A-Z_]{2,}\s*:\s*/, "").replace(JOB_ID, "this segment").replace(EXIT, "").trim();
-  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  const short = sentence.length > 200 ? `${sentence.slice(0, 199)}…` : sentence;
-  return /[.!?…]$/.test(short) ? short : `${short}.`;
-}
-
 /** What a failed video render was: ``segment`` (a direction, a redo of the latest segment, a preview), ``opening`` (a
  * scene's, which Start again makes again at its own size), or ``fixed`` (a redo of an earlier segment, which keeps its
  * length and size, so no setting can help). */
 export type FailedVideo = "segment" | "opening" | "fixed";
-
-/** Whether a video render's error says that it ran out of the card's memory (the worker's own code for it; the image
- * model's failures never carry it). */
-export function outOfMemory(error: string | null | undefined): boolean {
-  return plainError(error) === OUT_OF_MEMORY_TEXT;
-}
 
 /** That a video render ran out of the card's memory, and what the user can try. ``again``: not on a storyboard's card,
  * whose Try again makes the end picture. */
@@ -60,16 +33,23 @@ export function outOfMemoryHelp(what: FailedVideo, again = true): string {
   return [OUT_OF_MEMORY_TEXT, `${CLOSE_PROGRAMS}${again ? " and try again" : ""}.`, ...help].join(" ");
 }
 
-/** A failed revision's error in plain words, with what can be tried (only ``live``, in the current scene, and only when
- * it was not already tried again). */
-export function revisionError(r: RevisionView, live: boolean): string | null {
-  if (!live || r.queue?.retried_by || !outOfMemory(r.error)) return plainError(r.error);
+/** What may help with a revision whose render ran out of the card's memory, by the server's word for it (the worker's
+ * own code; the image model's failures never carry it); null for any other. */
+export function outOfMemoryError(r: RevisionView): string | null {
+  if (!r.out_of_memory) return null;
   return outOfMemoryHelp(r.redo?.mode === "body" ? "fixed" : r.redo || r.kind === "continuation" ? "segment" : "opening");
 }
 
-/** A failed preview's error: as the app reports it, but in plain words when it ran out of the card's memory. */
-export function previewError(error: string | null): string | null {
-  return outOfMemory(error) ? outOfMemoryHelp("segment") : error;
+/** What the page says of a failed revision: the app's words for it, or that it could not be made. What can be tried is
+ * said only for a ``live`` one (in the current scene) that was not already tried again. */
+export function revisionError(r: RevisionView, live: boolean): string {
+  const open = live && !r.queue?.retried_by;
+  return (open ? outOfMemoryError(r) : null) ?? plainError(r.error_text) ?? (open ? `${NOT_MADE} ${TRY_AGAIN}` : NOT_MADE);
+}
+
+/** A failed preview's error, as the app reports it, or what may help when it ran out of the card's memory. */
+export function previewError(job: Pick<KeyframeJob, "error" | "out_of_memory">): string | null {
+  return job.out_of_memory ? outOfMemoryHelp("segment") : job.error;
 }
 
 /** What the history says about a direction a crash or a stop cut off (null: it was not cut off). */

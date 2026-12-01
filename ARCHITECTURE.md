@@ -125,6 +125,7 @@ removes outside it, one run at a time; the bundle publish (verify, ready manifes
 | `settings.py`, `childproc.py`, `doctor.py`, `ops.py`, `__main__.py` | Paths and ports; child processes; diagnosis; the web stamp; the entry point | `settings.py` reads `models.layout` |
 | `host_memory.py` | The one table of what each part of the app needs of the computer's memory (RAM available and commit, measured), the reading of what the computer has, and the plain words when it is short (W56) | nothing of the app (stdlib only) |
 | `device_memory.py` | The graphics card's free memory now, device-wide (nvidia-smi's `memory.free`, matched to CUDA's device 0), read by the app and by its model children (W61); the doctor uses the match | nothing of the app (stdlib only) |
+| `page_errors.py` | The words the page shows for an error, live or stored: what its class lets the page say, else what the place that reports it says | the few classes a stored error can name, when asked |
 
 The two tested import rules are the hard ones: the app process never imports torch, and `domain/` imports nothing
 outside itself but the two steering modules. Since W46b `domain` imports no other package, so `persistence`,
@@ -139,6 +140,7 @@ places (`media` and `inference`, `models` and `training`). A constant two layers
 | `feed.ts`, `model.ts` | The page model: one snapshot of `GET /api/state`, kept current by the event stream; events that do not carry everything trigger one coalesced re-read; a new server launch fetches the page's token again |
 | `playback/` | The gapless player: a pure machine that decides which segment plays next (`machine.ts`), the Media Source Extensions stream (`stream.ts`), playback leases (`leases.ts`) |
 | `api*.ts` | One typed client per API area; `apiCore.ts` holds the one JSON call |
+| `errorWords.ts` | The words the page shows for an error: the app's, or its own; never an empty sentence |
 | `*Rules.ts` (with `*.test.ts`) | Pure rules the page applies before it sends or shows anything; limits come from `GET /api/page-rules` |
 | `App.tsx` and the screen components | The main screen, `Scenes`, `References`, `Storyboard`, `KeyframeSlot`, `Cast`, `Settings`, `Storage` |
 | `directorSwitch.ts` | The director switch's one state for every place it shows: the user's choice, else the server's default, else not known yet |
@@ -320,6 +322,9 @@ Working rules for a change:
 * A request the worker accepts must be byte for byte the earlier request when the new option is off.
 * What the page checks before sending comes from the code that enforces it (`GET /api/page-rules`).
 * No user-facing text names a slice, a bundle id or an exception class (`tests/unit/test_plain_words.py`).
+* An error reaches the page through `page_errors.py` (in the page, `errorWords.ts`): the app's own words, else what
+  failed and what to do next. A class whose message is written for the user says `for_page = True`. The technical error
+  goes to the log and, for a direction, under the History's Details.
 * `docs/http-api.md` lists every registered route; a new route is added there in the same commit.
 
 ## 8. Tests

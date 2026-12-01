@@ -12,7 +12,6 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
-  ApiError,
   downloadOptionalModel,
   fetchModels,
   putLoraStrength,
@@ -21,6 +20,7 @@ import {
   type ModelGroup,
   type ModelsView,
 } from "./api";
+import { errorText } from "./errorWords";
 import {
   activeGroup,
   arrangeGroup,
@@ -54,12 +54,6 @@ import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 import { StrengthInput } from "./StrengthControl";
 import { VideoChoicesView } from "./VideoChoices";
 
-function message(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
-
 function browserStorage(): Storage | null {
   try {
     return window.localStorage;
@@ -88,7 +82,7 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
     const load = () =>
       fetchModels()
         .then((r) => live && setView(r.models))
-        .catch((err) => live && setError(message(err)))
+        .catch((err) => live && setError(errorText(err)))
         .finally(() => live && setLoading(false));
     void load();
     // A finished download (an optional file asked for here): its part's picker now offers it.
@@ -114,7 +108,7 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
       setView(r.models);
       return true;
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
       return false;
     } finally {
       setSaving(false);
@@ -128,7 +122,7 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
       const r = await putLoraStrength(key, value);
       setView(r.models);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -668,7 +662,7 @@ function DownloadOffer({ c }: { c: ModelComponent }) {
     try {
       await gate((download) => downloadOptionalModel(offer.model, download));
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

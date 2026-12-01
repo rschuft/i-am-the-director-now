@@ -58,6 +58,8 @@ _JOB_RE = re.compile(r"^e\d{4,}-r\d{6,}-[A-Za-z0-9_-]{1,40}$")
 class KeyframeMissing(Exception):
     """A keyframe file is gone or no longer matches its SHA-256."""
 
+    for_page = True
+
 
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"

@@ -20,7 +20,6 @@ import {
   type SetStateAction,
 } from "react";
 import {
-  ApiError,
   clearQueue,
   fetchScene,
   postScene,
@@ -88,6 +87,7 @@ import {
 import { gpuIndicator, INDICATOR_TITLE } from "./gpuRules";
 import { CastScreen } from "./Cast";
 import { elapsedText } from "./crashRules";
+import { errorText, PageError } from "./errorWords";
 import { refreshCastActors } from "./castStore";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { chooseDirector, directorNow, useDirectorNote, useDirectorOn } from "./directorSwitch";
@@ -107,12 +107,6 @@ import { PICKER_ACCEPT } from "./uploadSizing";
 import { addLine, CAMERA_MOVES, castChange, castLine, EMPTY_DRAFT, sent, type DirectionDraft } from "./directionLines";
 
 const MAX_TEXT = 2000;
-
-export function message(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 // --- the director switch (per submission; the last choice is remembered in this browser) ------
 
@@ -170,7 +164,7 @@ export function App() {
     askModels({ models_needed: lengthQuestion }, async (download) => {
       await answerLengthQuestion(download);
       dispatch({ type: "resync" });
-    }).catch((err: unknown) => setQueueError(message(err))); // refused (a job holds the GPU): the queue asks again
+    }).catch((err: unknown) => setQueueError(errorText(err))); // refused (a job holds the GPU): the queue asks again
   }, [lengthQuestion, model.snapshot?.epoch, askModels, dispatch]);
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
@@ -293,7 +287,7 @@ export function App() {
       try {
         await clearQueue(reason);
       } catch (err) {
-        setQueueError(message(err));
+        setQueueError(errorText(err));
       } finally {
         dispatch({ type: "resync" });
       }
@@ -320,7 +314,7 @@ export function App() {
         setViewing(detail);
         setViewError(null);
       } catch (err) {
-        setViewError(message(err));
+        setViewError(errorText(err));
       }
     },
     [snapshot, archive, live, backToCurrent],
@@ -750,7 +744,7 @@ function QueueStrip({
     try {
       await removeQueued(revision);
     } catch (err) {
-      setFailure(message(err));
+      setFailure(errorText(err));
     } finally {
       setBusy(null);
       onChanged();
@@ -763,7 +757,7 @@ function QueueStrip({
     try {
       await gate((download) => retryDirection(revision, download), { declineSends: true }); // no: not retried
     } catch (err) {
-      setFailure(message(err));
+      setFailure(errorText(err));
     } finally {
       setBusy(null);
       onChanged();
@@ -783,7 +777,7 @@ function QueueStrip({
       if (waiting.question) await ask({ models_needed: waiting.question }, answerLengthQuestion);
       else await answerLengthQuestion(true);
     } catch (err) {
-      setFailure(message(err));
+      setFailure(errorText(err));
     } finally {
       setBusy(null);
       onChanged();
@@ -1015,7 +1009,7 @@ function DirectionBar({
         queued: queuedNote(accepted.queue_place, (accepted.queue?.held ?? null) !== null, queueWaits),
       });
     } catch (err) {
-      setNote({ text: message(err), error: true, revision: null }); // the words stay in the box (a full queue too)
+      setNote({ text: errorText(err), error: true, revision: null }); // the words stay in the box (a full queue too)
     } finally {
       setSending(false);
     }
@@ -1160,7 +1154,7 @@ function StartAgain({
       const fromStoryboard = Boolean(accepted.with_storyboard); // its cards follow the beats as they are made
       onStarted({ ...accepted, seedPrompt: accepted.instruction, direct: Boolean(accepted.direct), fromStoryboard });
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1315,7 +1309,7 @@ function SeedPanel({
       }
       onStarted({ ...accepted, seedPrompt, direct });
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSending(false);
     }
@@ -1323,7 +1317,7 @@ function SeedPanel({
 
   // W42: Render all of the new scene's storyboard starts the scene from it, with this panel's references and cast.
   const renderBoard = async () => {
-    if (draftProblem) throw new Error(draftProblem);
+    if (draftProblem) throw new PageError(draftProblem);
     setError(null);
     const direct = !directorOn;
     const accepted = await gate(

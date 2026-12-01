@@ -5,7 +5,6 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
-  ApiError,
   fetchStorage,
   fetchStoragePlan,
   runStorageClean,
@@ -14,6 +13,7 @@ import {
   type StorageReport,
   type StorageTab,
 } from "./api";
+import { errorText } from "./errorWords";
 import {
   ACTION_LABELS,
   activeStorageTab,
@@ -31,11 +31,6 @@ import {
   totalLine,
 } from "./storageRules";
 import { bytesText } from "./timelineRules";
-
-function message(err: unknown): string {
-  if (err instanceof ApiError || err instanceof Error) return err.message;
-  return String(err);
-}
 
 function browserStorage(): Storage | null {
   try {
@@ -65,7 +60,7 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
         setTabs(view.tabs);
         setCategories(view.categories);
       })
-      .catch((err: unknown) => setError(message(err)));
+      .catch((err: unknown) => setError(errorText(err)));
   }, []);
   useEffect(measure, [measure]);
   useEffect(() => {
@@ -213,7 +208,7 @@ function CleanDialog({
     let live = true;
     fetchStoragePlan(action)
       .then((p) => live && setPlan(p))
-      .catch((err: unknown) => live && setError(message(err)));
+      .catch((err: unknown) => live && setError(errorText(err)));
     return () => {
       live = false;
     };
@@ -236,7 +231,7 @@ function CleanDialog({
       setReport(done);
       onDone(done);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

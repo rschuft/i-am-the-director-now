@@ -169,7 +169,7 @@ def test_a_download_removes_the_file_and_a_new_export_replaces_an_undownloaded_o
     assert second.view()["url"] is None
 
 
-def test_a_failed_join_leaves_no_file_and_no_lease(tmp_path) -> None:
+def test_a_failed_join_leaves_no_file_and_no_lease(tmp_path, caplog) -> None:
     jobs, leases, join = _jobs(tmp_path)
     join.error = ex.ExportError("the joined file holds 575 frames, expected 576")
     job = _wait(jobs.start(1, [_clip(tmp_path, "a", 1), _clip(tmp_path, "b", 2)], []))
@@ -177,7 +177,7 @@ def test_a_failed_join_leaves_no_file_and_no_lease(tmp_path) -> None:
     assert not job.path.exists() and leases.held == {}
     join.error = RuntimeError("boom")
     job = _wait(jobs.start(1, [_clip(tmp_path, "a", 1)], []))
-    assert job.state == "failed" and job.error == "the export failed: boom"
+    assert job.state == "failed" and job.error == ex.EXPORT_FAILED and "RuntimeError: boom" in caplog.text
 
 
 def test_a_clip_gone_before_the_join_is_reported_missing(tmp_path) -> None:

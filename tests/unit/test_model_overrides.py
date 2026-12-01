@@ -638,13 +638,13 @@ def test_a_validated_director_override_runs(site) -> None:
     assert status.bundle_source == "override" and status.bundle_id == service.selection.bundle_id
 
 
-def test_a_director_override_failing_its_real_validation_falls_back_to_the_default(site) -> None:
+def test_a_director_override_failing_its_real_validation_falls_back_to_the_default(site, caplog) -> None:
     default = select_bundle(site.settings, "director")
     d = _director_pair(site)
     service = _start(site, failing=(d / "model.gguf",))
     assert [Path(c.model) for c in FakeServer.started] == [d / "model.gguf", default.files[DIRECTOR.files[0]]]
     assert service.director.bundle_id == default.bundle_id and service.selection.source == "default"
-    assert "failed its startup validation" in service.fallback_reason and "image probe" in service.fallback_reason
+    assert "failed its startup validation" in service.fallback_reason and "image probe" in caplog.text
     (slot,) = service.selection.slots
     assert slot.slot == "director" and slot.status == "rejected" and slot.reason == service.fallback_reason
     status = service.status()

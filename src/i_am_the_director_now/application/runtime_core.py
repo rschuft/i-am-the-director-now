@@ -89,8 +89,8 @@ from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS
 CHECK_COORDINATOR_LOCK = False
 # W45 (F3): after a failed database write the app refuses what would start new work or change the scene (the stop and
 # removal controls stay); what is on screen keeps playing; a restart's recovery brings the database and media together.
-STORAGE_FAULT = ("Saving to the app's database failed ({error}), so nothing new can start: restart the app to go on. "
-                 "What is already made keeps playing.")  # fmt: skip
+STORAGE_FAULT = ("Saving to the app's database failed, so nothing new can start: check that the disk has free space, then "
+                 "restart the app to go on. What is already made keeps playing.")  # fmt: skip
 REFUSED_IN_STORAGE_FAULT = (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected, ReferencesChanged,
                             QueuedDirectionEdited, DirectionRetried, QueueResumed, HistoryDeleted)  # fmt: skip
 
@@ -431,10 +431,9 @@ class SceneRuntime(
         """A step was not saved: from now on new work is refused (``REFUSED_IN_STORAGE_FAULT``) with a plain reason,
         shown in ``GET /api/state``. The step's own work still runs (its effects are already decided), playback goes
         on, and the next start's recovery converges the database and the media (S10)."""
-        error = " ".join(str(exc).split())[:160] or type(exc).__name__
         if self._storage_fault is None:
-            self._storage_fault = STORAGE_FAULT.format(error=error)
-        support._log.error("a scene step was not saved: %s: %s", type(exc).__name__, error)
+            self._storage_fault = STORAGE_FAULT
+        support._log.error("a scene step was not saved", exc_info=exc)
 
     def _fault(self, message: str) -> None:
         with self._changed:

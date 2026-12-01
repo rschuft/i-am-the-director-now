@@ -138,7 +138,7 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
   const onError = () => {
     const v = element.current;
     logPlayback({ kind: "error", bundleId: state.current, readyState: v?.readyState, detail: v?.error?.message });
-    setFailed(`This clip could not be played${v?.error?.code ? ` (media error ${v.error.code})` : ""}.`);
+    setFailed("This clip could not be played. Reload the page; if it fails again, restart the app.");
   };
 
   const toggleSound = () => {

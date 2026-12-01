@@ -47,7 +47,14 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.models import layout
-from i_am_the_director_now.models.formats import FormatError, read_gguf_header, read_safetensors_header, sniff
+from i_am_the_director_now.models.formats import (
+    FormatError,
+    read_gguf_header,
+    read_safetensors_header,
+    refusal,
+    sniff,
+    toml_refusal,
+)
 
 PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 IGNORED = frozenset({".cache", ".gitattributes", "readme.md", "license.md", "license", "license.txt", "manifest.toml"})
@@ -185,7 +192,7 @@ def read_video_manifest(path: Path) -> dict[str, Any]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ModelRefused(f"{layout.VIDEO_MANIFEST} is not valid TOML: {exc}") from None
+        raise ModelRefused(toml_refusal(layout.VIDEO_MANIFEST, exc)) from None
     unknown = sorted(set(data) - VIDEO_MANIFEST_KEYS)
     if unknown:
         raise ModelRefused(f"{layout.VIDEO_MANIFEST} has unknown key(s) {', '.join(unknown)}; allowed: "
@@ -450,7 +457,7 @@ def classify_gguf(files: list[Path]) -> tuple[dict[str, Path], dict[str, str]]:
                 raise ModelRefused(f"{f.name} is not a GGUF file")
             header = read_gguf_header(f)
         except (FormatError, OSError) as exc:
-            raise ModelRefused(f"{f.name}: {exc}") from None
+            raise ModelRefused(f"{f.name}: {refusal(exc)}") from None
         arch, kind = header.get("general.architecture"), header.get("general.type")
         if arch == "clip" or kind == "mmproj":
             roles[f] = MMPROJ_PART

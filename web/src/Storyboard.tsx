@@ -16,6 +16,7 @@
 
 import { type KeyboardEvent, type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { prepareImage, type StateSnapshot } from "./api";
+import { errorText, failed, PageError } from "./errorWords";
 import { type KeyframesView, type KeyframeView, type SceneToBe, uploadKeyframe } from "./apiKeyframes";
 import {
   addBeat,
@@ -71,10 +72,6 @@ import { PICKER_ACCEPT } from "./uploadSizing";
 
 const POLL_MS = 400; // while an end picture is being made, the cards read again (the keyframe slot polls the same way)
 const DOWNLOADING = "Downloading the image model: the end picture is made when it is ready.";
-
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 /** Enter confirms (Shift+Enter is a new line), Escape cancels. */
 function confirmKeys(onConfirm: () => void, onCancel?: () => void) {
@@ -132,7 +129,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       const next = await fetchStoryboard(scope);
       if (seen === changes.current) setView(next);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     }
   }, [scope]);
   useEffect(() => {
@@ -154,7 +151,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       changes.current += 1;
       if (next) setView(next);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
       void reload();
     } finally {
       setBusy(false);
@@ -815,7 +812,7 @@ function UploadLink({ scope, beat, busy, run }: { scope: StoryboardScope; beat: 
     void run(async () => {
       try {
         const prepared = await prepareImage(file, "start");
-        if (prepared.error || !prepared.file) throw new Error(prepared.error ?? "That picture cannot be used.");
+        if (prepared.error || !prepared.file) throw new PageError(prepared.error ?? "That picture cannot be used.");
         const made = await uploadKeyframe(prepared.file, scope === "new");
         return await patchBeat(scope, beat.id, { keyframe: made.id });
       } finally {
@@ -886,7 +883,7 @@ function BeatMore({
     try {
       setSuggestion(await suggestMovement(scope, beat.id));
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSuggesting(false);
     }
@@ -975,7 +972,9 @@ function BeatMore({
                   </button>
                 </>
               ) : (
-                <p className="field-note">No suggestion this time ({suggestion.failure ?? "the director wrote nothing usable"}).</p>
+                <p className="field-note" data-testid="beat-suggestion-none">
+                  {failed("No suggestion this time", suggestion.failure, "")} Ask again, or write the words yourself.
+                </p>
               )}
             </div>
           )}

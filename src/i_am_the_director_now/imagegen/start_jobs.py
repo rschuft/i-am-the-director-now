@@ -65,11 +65,15 @@ from typing import Any
 
 from PIL import Image
 
-from i_am_the_director_now.childproc import ManagedChild, ProcessStuckError, StepProcess
-from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
+from i_am_the_director_now import page_errors
+from i_am_the_director_now.childproc import ManagedChild, StepProcess
+from i_am_the_director_now.domain.coordinator import AppStopping
+from i_am_the_director_now.host_memory import ran_out
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
-from i_am_the_director_now.imagegen.still import edit_size, host_busy_text, loads_in_parts, vram_busy_text
+from i_am_the_director_now.imagegen.still import (
+    HOST_RAN_OUT, edit_size, host_busy_text, loads_in_parts, vram_busy_text,
+)  # fmt: skip
 from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.fitting import FitBox
@@ -177,6 +181,8 @@ def out_of_memory_text(mode: str, total_gib: float) -> str:
 class StartRejected(ValueError):
     """A starting-image job cannot start, or a result cannot be used (nothing changed); the message is user-facing."""
 
+    for_page = True
+
 
 def seed_for(mode: str, attempt: int = 0) -> int:
     """The seed of a mode's ``attempt`` (0: the first picture; each *again* adds one)."""
@@ -220,6 +226,7 @@ class _Live:
     out_of_memory: float | None = None  # W48b2: the image model ran out of the card's memory (its GiB; 0.0 unknown)
     slow: str | None = None  # W51: offloaded on a "small" card, a "busy" or an "unread" one (SLOW_LABELS); None: whole
     retention: str | None = None  # W58: how the offloaded model keeps its text encoder (full | lean); None: whole
+    host_ran_out: bool = False  # the image model's process said that the computer ran out of memory
     host_short: dict[str, Any] | None = None  # W51: an offloaded load found too little host RAM (its figures)
     card_short: float | None = None  # ADR 0031: not even an offloaded load fitted the card (its free GiB)
 
@@ -723,13 +730,14 @@ class StartImageRunner:
             if live.cancel.is_set():
                 outcome = ("cancelled", live.message or "Cancelled.")
             else:
-                known = (jobs.JobFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected,
-                         ProcessStuckError, SubmissionRejected)  # fmt: skip
-                text = str(exc) if isinstance(exc, known) else f"{type(exc).__name__}: {exc}"
-                _log.warning("start image job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
-                outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
+                page_errors.log_failure(_log, f"start image job {live.job_id} failed in {live.state}", exc)
+                said = page_errors.words(exc)
+                outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}"
+                                     f"{f': {said}' if said else f'. {page_errors.TRY_AGAIN}'}"[:1500])  # fmt: skip
                 if live.out_of_memory is not None:
                     outcome = ("failed", out_of_memory_text(live.mode, live.out_of_memory))
+                elif live.host_ran_out or ran_out(exc):
+                    outcome = ("failed", f"{HOST_RAN_OUT[:1].upper()}{HOST_RAN_OUT[1:]}.")
                 elif live.host_short is not None:
                     text = host_busy_text(float(live.host_short["avail_gib"]), float(live.host_short["need_gib"]))
                     outcome = ("failed", f"{text[:1].upper()}{text[1:]}.")
@@ -919,12 +927,11 @@ class StartImageRunner:
         except Exception as exc:  # noqa: BLE001 - the cut-outs are optional: the original photos, with the reason
             if live.cancel.is_set():
                 raise jobs.JobCancelled() from None
-            plain = isinstance(exc, (jobs.JobFailed, ProcessStuckError))
-            text = str(exc) if plain else f"{type(exc).__name__}: {exc}"
-            _log.warning("start image job %s: the cut-out step failed: %s", live.job_id, text.splitlines()[0][:300])
+            page_errors.log_failure(_log, f"start image job {live.job_id}: the cut-out step failed", exc)
             for photo, dest in live.picked:
                 sources.prepare(photo, sources.CLOSE, dest)
-            plan.update(used=cutouts.ORIGINAL, reason=f"the cut-out step failed: {text}"[:600])
+            said = page_errors.words(exc)
+            plan.update(used=cutouts.ORIGINAL, reason=f"the cut-out step failed{f': {said}' if said else ''}"[:600])
         finally:
             plan["s"] = round(time.perf_counter() - started, 1)
             live.record.update(sources_setting=plan["asked"], sources_mode=plan["used"], sources_reason=plan["reason"],
@@ -946,6 +953,8 @@ class StartImageRunner:
             live.retention = event.get("retention")
             _log.info("start image job %s: the image model loads offloaded, %s (host RAM %s GiB available)",
                       live.job_id, live.retention, event.get("host_avail_gib"))  # fmt: skip
+        elif kind == "host_out_of_memory":
+            live.host_ran_out = True
         elif kind == "card_short":
             live.card_short = float(event.get("free_gib") or 0.0)
         elif kind == "host_short":

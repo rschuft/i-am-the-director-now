@@ -208,7 +208,7 @@ def test_a_direction_asks_no_does_not_send_it_and_yes_directs_it_after_the_downl
     assert [k for k, _ in rig.fake.kwargs] == ["continuation"] and len(rig.started) == 1
 
 
-def test_a_director_that_does_not_start_says_so_and_the_next_direction_asks_again(make_rig) -> None:
+def test_a_director_that_does_not_start_says_so_and_the_next_direction_asks_again(make_rig, caplog) -> None:
     rig = make_rig(fails=True)
     with _client(rig) as c:
         assert c.get("/").status_code == 200
@@ -217,7 +217,8 @@ def test_a_director_that_does_not_start_says_so_and_the_next_direction_asks_agai
         view = rig.wait_download()
         assert view["state"] == "failed" and view["kind"] == "start", view
         assert view["message"] == ("The models are downloaded, but the director did not start: the director's server "
-                                   "reported: llama-server exited during its startup probe")  # fmt: skip
+                                   "could not be started; try again, and restart the app if it fails again")  # fmt: skip
+        assert "llama-server exited during its startup probe" in caplog.text
         assert rig.runtime.director_missing and rig.runtime.snapshot().epoch == 0
         rig.fails = False
         r = _placed_seed(c)  # the model is there now: the start goes ahead, starting the director first

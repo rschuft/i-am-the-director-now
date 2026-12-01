@@ -40,21 +40,19 @@ from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected, job_seed
+from i_am_the_director_now import page_errors
+from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
 from i_am_the_director_now.application.runtime_gpu import GpuWork
 from i_am_the_director_now.application.runtime_ports import or_cannot
 from i_am_the_director_now.application.runtime_support import (
     GPU_LOADING_IMAGE,
     _log,
     clip_error,
-    director_failure,
     director_references,
 )
 from i_am_the_director_now.domain.types import EpochStatus, JobSpec, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.childproc import ProcessStuckError
-from i_am_the_director_now.host_memory import HostMemoryError
-from i_am_the_director_now.inference.client import RenderCancelled, WorkerMemoryError
+from i_am_the_director_now.inference.client import RenderCancelled
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.media.anchors import AnchorError
@@ -77,6 +75,10 @@ APPROXIMATE_NOTE = ("Approximate: rendered from {source} as a starting image, no
 PINNED = "a body redo keeps the take's last frames, which already end on its end picture"
 DONE, FAILED = "done", "failed"
 KEYFRAME_TIMEOUT_S = 1800.0  # a ceiling on one preview render (load included), not an estimate
+PREVIEW_AGAIN = "Make the preview again."
+PREVIEW_FAILED = f"The preview could not be made. {PREVIEW_AGAIN} If it fails again, restart the app."
+PREVIEW_UNDIRECTED = "The director could not write the preview's prompt. Try again, or turn the director off."
+FRAME_FAILED = "that frame cannot be taken; choose another one"
 # W47s: an end picture or a preview made for a scene that a new starting picture replaced (its failure, as the page
 # shows it; nothing of it is kept).
 REPLACED = "A new starting picture replaced the scene this was for, so it was stopped."
@@ -100,6 +102,7 @@ class _KeyframeJob:
     state: str = "waiting"  # waiting | directing | unloading | editing | rendering | done | failed
     error: str | None = None
     error_code: str | None = None  # W48b2: why it failed when the page acts on it (``still.CARD_TOO_SMALL``)
+    out_of_memory: bool = False  # a preview whose render ran out of the card's memory (the page says what may help)
     slow: bool = False  # W51: the edit loads the image model offloaded (a small card): it takes longer
     result: dict[str, Any] | None = None  # edit: the draft's view; preview: the preview's view
     # edit
@@ -125,7 +128,7 @@ class _KeyframeJob:
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "kind": self.kind, "state": self.state, "error": self.error,
-                "error_code": self.error_code, "slow": self.slow, "swapped": self.swapped, "result": self.result,
+                "error_code": self.error_code, "out_of_memory": self.out_of_memory, "slow": self.slow, "swapped": self.swapped, "result": self.result,
                 "base": self.base, "description": self.description, "seed": self.seed, "opening": self.opening,
                 "size": {"width": self.width, "height": self.height}, "timings": dict(self.timings),
                 "approximate": self.approximate}  # fmt: skip
@@ -404,7 +407,8 @@ class KeyframesMixin:
             try:
                 still = self.media.extract_frame(video, frame, work / "frame.png")
             except AnchorError as exc:
-                raise SubmissionRejected(f"that frame cannot be taken: {exc}") from None
+                page_errors.log_failure(_log, "a keyframe's frame", exc)
+                raise SubmissionRejected(FRAME_FAILED) from None
             return self._new_draft(Path(still), width, height, source, made)
         finally:
             self._keyframes.discard_work(work_id)
@@ -559,11 +563,12 @@ class KeyframesMixin:
         try:
             still = Path(self.media.extract_frame(video, index, work / "base.png"))
         except AnchorError as exc:
-            raise SubmissionRejected(f"that frame cannot be taken: {exc}") from None
+            page_errors.log_failure(_log, "an edit's frame", exc)
+            raise SubmissionRejected(FRAME_FAILED) from None
         return str(still), kf.sha256_file(still)
 
     def _run_keyframe_edit(self, job: _KeyframeJob) -> None:
-        from i_am_the_director_now.imagegen.still import StillJob, StillUnavailable, description_clause
+        from i_am_the_director_now.imagegen.still import StillJob, StillUnavailable, description_clause, failed_text
 
         work = self._keyframes.root / kf.WORK / job.id
         job.slow = or_cannot(self.stills.loads_in_parts, False)  # W51: always offloaded on it (the page says so)
@@ -613,8 +618,8 @@ class KeyframesMixin:
         except Exception as exc:  # noqa: BLE001 - the page shows why
             if isinstance(exc, StillUnavailable):
                 job.error_code = exc.code
-            self._end_keyframe_job(job, FAILED, clip_error(str(exc) if str(exc) else type(exc).__name__))
-            _log.warning("keyframe edit failed: %s", job.error)
+            page_errors.log_failure(_log, "keyframe edit failed", exc)
+            self._end_keyframe_job(job, FAILED, clip_error(failed_text(exc)))
         finally:
             self._keyframes.discard_work(job.id)
             self._set_activity(None)
@@ -727,8 +732,8 @@ class KeyframesMixin:
             job.state = "waiting"
             self._gpu.put_claimed(_KeyframeGpu(job.id))
         except Exception as exc:  # noqa: BLE001 - the page shows why
-            why = str(exc) if isinstance(exc, AppStopping) else f"the director: {director_failure(exc)}"
-            self._end_keyframe_job(job, FAILED, clip_error(why))
+            page_errors.log_failure(_log, "keyframe preview not directed", exc)
+            self._end_keyframe_job(job, FAILED, clip_error(page_errors.page_text(exc, PREVIEW_UNDIRECTED)))
             self._release_keyframe(job)
 
     def _preview_prompt(self, job: _KeyframeJob) -> str:
@@ -827,10 +832,9 @@ class KeyframesMixin:
                 self._end_stopped(job)
                 _log.info("keyframe preview %s stopped: its scene was replaced", job.preview_id)
                 return
-            # W56: the computer's memory short is said in plain words (the page shows a preview's error as it is).
-            plain = isinstance(exc, (HostMemoryError, WorkerMemoryError, ProcessStuckError))
-            self._end_keyframe_job(job, FAILED, clip_error(str(exc) if plain else f"{type(exc).__name__}: {exc}"))
-            _log.warning("keyframe preview failed: %s", job.error)
+            page_errors.log_failure(_log, "keyframe preview failed", exc)
+            job.out_of_memory = page_errors.out_of_memory(exc)
+            self._end_keyframe_job(job, FAILED, clip_error(page_errors.page_text(exc, PREVIEW_FAILED, PREVIEW_AGAIN)))
 
     def discard_preview(self, preview_id: str) -> bool:
         self._check_open()
@@ -947,7 +951,9 @@ class KeyframesMixin:
         try:
             path, sha = self._keyframes.bind(job.job_id, request)
         except (kf.KeyframeMissing, OSError, ValueError) as exc:
-            return None, {**rec, "bound": False, "guided": False, "reason": str(exc)[:300]}
+            page_errors.log_failure(_log, f"the end picture of {job.job_id}", exc)
+            reason = page_errors.page_text(exc, "its file could not be read")[:300]
+            return None, {**rec, "bound": False, "guided": False, "reason": reason}
         rec.update(bound=True, file=self._keyframes.rel(path), sha256=sha)
         if (request.get("width"), request.get("height")) != (job.profile.width, job.profile.height):
             return None, {**rec, "guided": False, "reason": "the end picture is for another size"}

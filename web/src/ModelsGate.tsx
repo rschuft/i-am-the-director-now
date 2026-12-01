@@ -6,6 +6,7 @@
 // bar at the top (DownloadBar) with Cancel, and Retry after a failure.
 
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { errorText } from "./errorWords";
 import { ApiError, cancelDownload, fetchDownload, type ModelDownload, retryDownload } from "./api";
 import {
   downloadFraction,
@@ -158,7 +159,7 @@ export function DownloadBar({ kicks }: { kicks: number }) {
       last.current = next;
       setView(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

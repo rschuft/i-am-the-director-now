@@ -68,7 +68,7 @@ def test_a_failed_step_reports_the_exception_not_the_noise_after_it() -> None:
     assert jobs.exception_line(["no traceback here"]) is None
 
 
-def test_the_failed_step_message_names_the_import_error(tmp_path) -> None:
+def test_the_failed_step_s_log_names_the_import_error(tmp_path, caplog) -> None:
     def crash(child: FakeChild) -> None:
         if child.command == "preprocess":
             train_ok(child)
@@ -82,8 +82,10 @@ def test_the_failed_step_message_names_the_import_error(tmp_path) -> None:
         rig.runner.start(rig.actor())
         job = rig.wait()
         assert job["state"] == "failed"
-        assert job["message"].startswith("Training failed while loading the model: the train step stopped (exit 1")
-        assert "ValueError: matplotlib.__spec__ is not set" in job["message"] and "nanobind" not in job["message"]
+        assert job["message"] == ("Training failed while loading the model. Press Train again; if it fails again, restart "
+                                  "the app.")  # fmt: skip
+        assert "the train step stopped (exit 1" in caplog.text and "nanobind" not in caplog.text
+        assert "ValueError: matplotlib.__spec__ is not set" in caplog.text
     finally:
         rig.close()
 

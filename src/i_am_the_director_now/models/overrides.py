@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tomllib
 from collections.abc import Callable, Iterable
@@ -99,7 +100,10 @@ from i_am_the_director_now.models.formats import (
     SafetensorsHeader,
     read_gguf_header,
     read_safetensors_header,
+    refusal,
     sniff,
+    toml_refusal,
+    UNREADABLE,
 )
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
@@ -120,6 +124,8 @@ from i_am_the_director_now.models.manifest import DIRECTOR, LTX
 from i_am_the_director_now.models.weight_formats import (
     DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file, plain_words, short_words,
 )  # fmt: skip
+
+_log = logging.getLogger("i_am_the_director_now.models")
 
 DIRECTOR_SLOT = "director"
 # LTX slot -> the default component's repository path (manifest.LTX.files order).
@@ -504,7 +510,7 @@ def read_manifest(path: Path, allowed: set[str]) -> dict[str, Any]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise SlotRejected(f"manifest.toml is not valid TOML: {exc}") from None
+        raise SlotRejected(toml_refusal("manifest.toml", exc)) from None
     unknown = sorted(set(data) - allowed)
     if unknown:
         raise SlotRejected(f"manifest.toml has unknown key(s) {', '.join(unknown)}; allowed: {', '.join(sorted(allowed))}")
@@ -697,7 +703,8 @@ def select_lora_slot(
                 found = collect_loras(folder.path, model, hashes.sha256, folder.ref_root, group=folder.group,
                                       foreign=foreign, skip=folder.skip)  # fmt: skip
             except OSError as exc:
-                reports.append(SlotReport(folder.group, REJECTED, _names(folder.path), f"unreadable: {exc}",
+                _log.warning("%s not read: %s", folder.group, exc)
+                reports.append(SlotReport(folder.group, REJECTED, _names(folder.path), UNREADABLE,
                                           where=layout.shown(folder.path, models)))  # fmt: skip
                 continue
             for c in found:
@@ -751,7 +758,8 @@ def select_lora_slot(
                                       group="trained", skip=TRAINED_SKIP | layout.pending_deletes(Path(folder)),
                                       extra_ok=TRAINED_SIDECAR_FILES)  # its actor and reference image  # fmt: skip
             except OSError as exc:
-                reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}",
+                _log.warning("the trained LoRAs were not read: %s", exc)
+                reports.append(SlotReport("trained", REJECTED, (), UNREADABLE,
                                           where=_trained_spot(Path(folder), models)))  # fmt: skip
                 continue
             for c in found:
@@ -908,7 +916,7 @@ def _plain_format(validated: Any, default_header: Callable[[], SafetensorsHeader
     """A candidate's format in plain words: what it was detected as, or why it is refused; ``None``: the default's
     own file (read as stored)."""
     if isinstance(validated, BaseException):
-        return f"refused: {_refusal(validated)}"
+        return f"refused: {refusal(validated)}"
     if validated is None:
         dtypes = "/".join(sorted({t.dtype for t in default_header().tensors.values()}))
         return plain_words(f"native {dtypes}")
@@ -936,10 +944,6 @@ def _chosen_notes(part: Any, default_header: Callable[[], SafetensorsHeader]) ->
     except (OSError, FormatError):
         return ()
     return file_notes(header.metadata)
-
-
-def _refusal(exc: BaseException) -> str:
-    return f"unreadable: {exc}" if isinstance(exc, OSError) else str(exc)
 
 
 def _chain_reason(outcome: picks_module.Outcome[Any]) -> str:
@@ -1043,7 +1047,7 @@ def select_video(
 
             formats = tuple((n, _plain_format(validated.get(n), headers[slot]) if not by[n].lock
                              else _plain_format(None, headers[slot])) for n in by)  # fmt: skip
-            outcome = picks_module.run_chain(order, picks.get(slot), check, (SlotRejected, OSError), reason=_refusal,
+            outcome = picks_module.run_chain(order, picks.get(slot), check, (SlotRejected, OSError), reason=refusal,
                                              keep_order=True)  # fmt: skip
             several = len(by) > 1 or outcome.picked is not None
             chain = dict(candidates=outcome.candidates, picked=outcome.picked, chosen=outcome.name,
@@ -1069,7 +1073,7 @@ def select_video(
 
     names = [m.name for m in catalog]
     outcome = picks_module.run_chain(names, picks.get(picks_module.VIDEO_MODEL), attempt, (SlotRejected, OSError),
-                                     reason=_refusal, keep_order=True,
+                                     reason=refusal, keep_order=True,
                                      default=f"the system video model {layout.SYSTEM_VIDEO_MODEL} as downloaded")  # fmt: skip
     reports: list[SlotReport] = []
     if outcome.name is None:
@@ -1123,7 +1127,7 @@ def select_language(
         return files, manifest
 
     names = [m.name for m in catalog]
-    outcome = picks_module.run_chain(names, picks.get(DIRECTOR_SLOT), attempt, (SlotRejected, OSError), reason=_refusal,
+    outcome = picks_module.run_chain(names, picks.get(DIRECTOR_SLOT), attempt, (SlotRejected, OSError), reason=refusal,
                                      keep_order=True)  # fmt: skip
     if DIRECTOR_SLOT in disabled:  # the overrides are not read: their entry names only
         ignored = _names(layout.overrides_root(models) / DIRECTOR_SLOT) + tuple(

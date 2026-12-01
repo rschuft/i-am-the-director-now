@@ -247,7 +247,7 @@ def test_without_the_model_the_training_keeps_the_backgrounds_and_says_why(tmp_p
         rig.close()
 
 
-def test_a_failed_background_step_keeps_the_backgrounds_and_the_training_goes_on(tmp_path) -> None:
+def test_a_failed_background_step_keeps_the_backgrounds_and_the_training_goes_on(tmp_path, caplog) -> None:
     def broken(child):
         if child.command == "backgrounds":
             child.emit("backgrounds_check", vram_free_gib=2.0, vram_total_gib=31.8, need_vram_gib=6.0)
@@ -265,8 +265,8 @@ def test_a_failed_background_step_keeps_the_backgrounds_and_the_training_goes_on
         assert all(r["video"].startswith("stills/") for r in _dataset(rig, job["job_id"]))
         assert job["dataset"]["backgrounds"]["used"] == "keep"
         reason = job["dataset"]["backgrounds"]["reason"]
-        assert reason.startswith("the background step failed: the backgrounds step stopped (exit 1")
-        assert "CUDA error: out of memory" in reason  # the step's own exception line (the fake's)
+        assert reason == "the background step failed"
+        assert "CUDA error: out of memory" in caplog.text  # the step's own exception line (the fake's)
     finally:
         rig.close()
 

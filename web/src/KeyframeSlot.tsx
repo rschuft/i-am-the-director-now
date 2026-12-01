@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { prepareImage } from "./api";
+import { errorText } from "./errorWords";
 import {
   discardKeyframe,
   discardPreview,
@@ -44,10 +45,6 @@ import type { StartResultView } from "./startRules";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
 const POLL_MS = 300;
-
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 function forget(id: string | null | undefined): void {
   if (id) void discardKeyframe(id).catch(() => undefined);
@@ -286,7 +283,7 @@ function EditPanel({
       }
       setJob(next);
     } catch (err) {
-      onError(message(err));
+      onError(errorText(err));
     }
   };
   const redo = () => {
@@ -382,7 +379,7 @@ function GeneratePanel({ opening, onUse, onError, testId }: PanelProps) {
     try {
       onUse(await postKeyframeGenerated(made.job_id, opening !== null));
     } catch (err) {
-      onError(message(err));
+      onError(errorText(err));
     }
   };
   const onResult = useCallback((r: StartResultView | null) => setMade(r), []);
@@ -413,7 +410,7 @@ function UploadPanel({ opening, onUse, onError, testId }: PanelProps) {
       }
       onUse(await uploadKeyframe(prepared.file, opening !== null));
     } catch (err) {
-      onError(message(err));
+      onError(errorText(err));
     } finally {
       setBusy(false);
       if (input.current) input.current.value = "";
@@ -463,7 +460,7 @@ function FramePanel({
   const [frame, setFrame] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
   const [job, setJob] = useJob((done) => {
-    if (done.state === "failed") onError(previewError(done.error));
+    if (done.state === "failed") onError(previewError(done));
     else if (done.result) {
       setPreview(done.result as unknown as PreviewResult);
       setPicked("preview");
@@ -492,7 +489,7 @@ function FramePanel({
       const from = previewFrom?.from_keyframe ? { keyframe: previewFrom.from_keyframe, label: previewFrom.label } : null;
       setJob(await postKeyframePreview(text, direct, opening, from));
     } catch (err) {
-      onError(message(err));
+      onError(errorText(err));
     }
   };
   const use = async () => {
@@ -500,7 +497,7 @@ function FramePanel({
     try {
       onUse(await postKeyframeFrame(current.id === "preview" ? { previewId: preview?.id } : { bundleId: current.id }, frame));
     } catch (err) {
-      onError(message(err));
+      onError(errorText(err));
     }
   };
   return (

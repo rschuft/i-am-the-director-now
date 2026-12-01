@@ -80,11 +80,20 @@ IN_USE = ("files of the training setup are still in use, so it was not built aga
 
 
 class TrainingEnvironmentError(RuntimeError):
-    """The training environment cannot be built or used; the message is user-facing."""
+    """The training environment cannot be built or used; the message says which step failed and how (for the log)."""
+
+
+class InUse(TrainingEnvironmentError):
+    """The folder cannot be removed for a new build; the message is user-facing."""
+
+    for_page = True
 
 
 class CheckStopped(TrainingEnvironmentError):
-    """The probe took longer than :data:`CHECK_TIMEOUT_S`; ``gone``: its exit is confirmed."""
+    """The probe took longer than :data:`CHECK_TIMEOUT_S`; ``gone``: its exit is confirmed. The message is
+    user-facing."""
+
+    for_page = True
 
     def __init__(self, gone: bool) -> None:
         super().__init__((CHECK_TOO_LONG if gone else CHECK_STUCK).format(minutes=round(CHECK_TIMEOUT_S / 60)))
@@ -263,7 +272,10 @@ def probe_args(python: Path) -> list[str]:
 
 
 class BuildNeeded(TrainingEnvironmentError):
-    """The environment must be built first, and this caller may not build it (the training asks first, W17)."""
+    """The environment must be built first, and this caller may not build it (the training asks first, W17). The
+    message is user-facing."""
+
+    for_page = True
 
 
 def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: None, *, run: Runner | None = None,
@@ -308,7 +320,7 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
             shutil.rmtree(venv)
         except OSError as exc:
             log(f"training environment: {venv} cannot be removed: {exc}")
-            raise TrainingEnvironmentError(IN_USE) from None
+            raise InUse(IN_USE) from None
     steps: list[tuple[str, list[str]]] = [
         ("create the venv", [str(app_python), "-I", "-m", "venv", "--without-pip", str(venv)]),
     ]

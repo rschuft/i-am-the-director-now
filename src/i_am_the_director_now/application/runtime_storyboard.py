@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.storyboard as sb
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.coordinator_records import MAX_WAITING_DIRECTIONS
 from i_am_the_director_now.application.runtime_gpu import GpuWork
@@ -42,6 +43,7 @@ from i_am_the_director_now.domain.types import EpochStatus, InstructionSubmitted
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import keyframes as kf
 from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.steering.director import failure_words
 
 _UNSET: Any = object()
 TIPS_PREFERENCE_KEY = "show_tips"  # Settings > General "Show tips" (W42)
@@ -49,6 +51,7 @@ TIPS_DEFAULT = True
 # W44: a beat's end picture while it is made (the page reads its state with the storyboard).
 WAITING, DESCRIBING, MAKING, MADE, FAILED = "waiting", "describing", "making", "made", "failed"
 _PENDING = (WAITING, DESCRIBING, MAKING)
+PICTURE_FAILED = "it could not be made; try again, and restart the app if it fails again"
 # W66: why a beat's end picture was not made, and what a beat that was not sent says (its card shows both).
 STARTED_AGAIN = "the scene started again before it was made"
 NOT_SENT = "Not sent to the video model: {reason}."
@@ -109,6 +112,12 @@ class BoardStart:
         for i, revision, as_typed in ([] if self.opening is None else [(self.opening, start.revision, direct)]) + sent:
             self.board["beats"][i].update(revision=revision, direct=as_typed, note=None)
         return {"from": self.scope, "to": sb.scene_scope(start.epoch), "board": self.board}
+
+
+class _PictureFailed(Exception):
+    """A beat's end picture was not made; the message is user-facing."""
+
+    for_page = True
 
 
 class _Superseded(Exception):
@@ -177,6 +186,8 @@ class StoryboardMixin:
         for b in board["beats"]:
             rec = sb.current_record(lookup, b.get("revision"))
             state, note = sb.state_of(rec)
+            if state == sb.FAILED:  # what the page may say of the record's error (None: nothing but that it failed)
+                note = page_errors.words(rec.error)
             out.append((state, note, rec))
         return out
 
@@ -216,6 +227,7 @@ class StoryboardMixin:
                 "keyframe_missing": b.get("keyframe") is not None and keyframe is None,
                 "keyframe_other_size": other_size, "state": state, "state_label": sb.STATE_LABELS[state],
                 "note": note if note is not None else b.get("note"),
+                "out_of_memory": rec is not None and state == sb.FAILED and page_errors.out_of_memory(rec.error),
                 "revision": None if rec is None else rec.revision, "job_id": None if rec is None else rec.job_id,
                 "segment": None if rec is None or rec.status is not Phase.PUBLISHED else rec.result.bundle_id,
                 "opening": scope == sb.NEW and i == 0 or (rec is not None and str(rec.kind) == "seeded_opening"),
@@ -225,7 +237,7 @@ class StoryboardMixin:
                 "preview_from": self._preview_from(scope, i, start, keyframes[:i], real),
                 # W44: the end picture's description, its history, how it is being made, what it follows.
                 "end": None if end is None else {"text": end.get("text"), "origin": end.get("origin"),
-                                                 "failure": end.get("failure"),
+                                                 "failure": failure_words(end.get("failure")),
                                                  "current": end.get("words") == (b.get("text") or "")},
                 "pictures": self._pictures_view(b),
                 "picture": None if task is None else self._task_view(task),
@@ -923,14 +935,14 @@ class StoryboardMixin:
             done = self._wait_edit(job["id"])
             if done["state"] != "done" or not done.get("result"):
                 task.error_code = done.get("error_code")
-                raise RuntimeError(done.get("error") or "the image model made no picture")
+                raise _PictureFailed(done.get("error") or PICTURE_FAILED)
             self._attach_picture(task, done["result"]["id"], made_from)
         except _Superseded:
             pass
         except Exception as exc:  # noqa: BLE001 - the card shows why
             self._gpu.release(task.claim)  # before its state: whoever sees it failed finds the GPU free of it
-            task.state, task.error = FAILED, clip_error(str(exc) or type(exc).__name__)
-            _log.warning("end picture failed: %s", task.error)
+            page_errors.log_failure(_log, "end picture failed", exc)
+            task.state, task.error = FAILED, clip_error(page_errors.page_text(exc, PICTURE_FAILED))
         finally:
             self._gpu.release(task.claim)
             self._picture_changed()
@@ -958,7 +970,7 @@ class StoryboardMixin:
                     return self._picture_base(task.scope, board, i)
             task.state, task.after = WAITING, waiting[-1] + 1
             if time.monotonic() > deadline:
-                raise RuntimeError(f"beat {task.after}'s end picture took too long")
+                raise _PictureFailed(f"beat {task.after}'s end picture took too long; try again when it is made")
             with self._changed:
                 self._changed.wait(0.05)
 
@@ -1028,7 +1040,7 @@ class StoryboardMixin:
             if view["state"] in ("done", "failed"):
                 return view
             if self._closed or time.monotonic() > deadline:
-                raise RuntimeError("the end picture was not made")
+                raise _PictureFailed("it was not made in time; try again")
             with self._changed:
                 self._changed.wait(0.05)
 
@@ -1096,7 +1108,7 @@ class StoryboardMixin:
         except Unsupported:
             raise SubmissionRejected("this launch's director cannot suggest the movement") from None
         text = getattr(result, "text", None)
-        return {"text": text, "failure": getattr(result, "failure", None), "from": start_label,
+        return {"text": text, "failure": failure_words(getattr(result, "failure", None)), "from": start_label,
                 "ms": getattr(result, "ms", None)}  # fmt: skip
 
     def _beat_start(self, scope: str, board: Mapping[str, Any], i: int) -> tuple[Path, str]:

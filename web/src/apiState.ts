@@ -42,7 +42,9 @@ export interface RevisionView {
   direction_mode: string | null; // image_grounded_enhancement | literal_fallback | direct
   direct?: boolean; // the director was off: rendered as typed
   director_failure: string | null;
-  error: string | null;
+  error: string | null; // technical: only the History's Details show it
+  error_text?: string | null; // what the page may say of it (null: only that it failed)
+  out_of_memory?: boolean; // its render ran out of the card's memory (the worker's own code)
   media: MediaView | null;
   size?: Size;
   prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
@@ -330,7 +332,8 @@ export interface StateSnapshot {
   preferences: Profile; // the size the next new scene renders at
   profiles: Profile[];
   scene_size?: Size; // the current scene's size
-  last_error: string | null;
+  last_error: string | null; // technical
+  last_error_text?: string | null; // what the page may say of it
 }
 
 /** One SSE message body (``StateEvent.to_json()`` plus enrichment). */
@@ -343,6 +346,8 @@ export interface ServerEvent {
   media?: MediaView | null;
   segment?: SegmentView | null;
   preview?: PreviewView | null;
+  error_text?: string | null; // a failed revision's, as in its view
+  out_of_memory?: boolean;
 }
 
 // --- big images reduced before they are sent -------------------------------------------------------

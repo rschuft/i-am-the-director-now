@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { answerDetection, proposeFrame } from "./api";
+import { errorText } from "./errorWords";
 import { modelsOfferFrom } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
 import { boxPercent, frameNote, keyStep, movedBox, toImagePixels, type FrameBox, type FrameProposal } from "./framingRules";
@@ -64,7 +65,7 @@ export function SeedFrame({ file, onFrame }: Props) {
         if (modelsOfferFrom(p)?.operation === "detection") void askModels(p, (download) => answerDetection(download));
       })
       .catch((err) => {
-        if (live) setError(err instanceof Error ? err.message : String(err));
+        if (live) setError(errorText(err));
       });
     return () => {
       live = false;

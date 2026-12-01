@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ProcessStuckError, child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.host_memory import exit_ran_out
 from i_am_the_director_now.imagegen import recipe
 
 LOG_NAME = "imagegen.log"
@@ -32,6 +33,14 @@ EXTRA_LORA_STRENGTH = recipe.EXTRA_LORA_STRENGTH
 
 class JobFailed(RuntimeError):
     """A step of an image job failed; the message is user-facing."""
+
+    for_page = True
+
+
+class StepStopped(JobFailed):
+    """A step's process ended without its result; the message is technical (its exit code and its last error)."""
+
+    for_page = False
 
 
 class JobCancelled(Exception):
@@ -102,6 +111,13 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
         raise JobCancelled()
     if not runner.end_process():
         raise ProcessStuckError(NOT_LOADED_AGAIN)
+    refused: list[str] = []
+
+    def each(event: dict[str, Any]) -> None:
+        if event.get("event") == "refused":  # the step says in plain words why it does not start
+            refused.append(str(event.get("reason")))
+        handle(event)
+
     child = runner._spawn(args, env=env, cwd=request.parent, log_file=Path(runner.settings.logs_dir) / LOG_NAME)
     live.child = child
     offset = 0
@@ -111,24 +127,27 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
                 code = child.wait(runner.poll_s)
             except subprocess.TimeoutExpired:
                 code = None
-            offset = follow_events(events, offset, handle)
+            offset = follow_events(events, offset, each)
             if code is not None:
                 break
             if live.cancel.is_set():
                 raise JobCancelled()
         child.drain(5.0)
-        follow_events(events, offset, handle)
+        follow_events(events, offset, each)
     finally:
         live.child = None
         runner.end_child(child)
     if live.cancel.is_set():
         raise JobCancelled()
     if code != 0:
+        if refused:
+            raise JobFailed(refused[-1])
         excerpt = crash_excerpt(child.output.lines()).strip().splitlines()
         reason = next((line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")),
                       "no output")  # fmt: skip
-        raise JobFailed(f"{what} stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
-                        f"see logs\\{LOG_NAME}")  # fmt: skip
+        stopped = StepStopped(f"{what} stopped (exit {describe_exit_code(code)}): {reason[:400]}; see logs\\{LOG_NAME}")
+        # An exit code that says that memory ran out counts as its cause (``host_memory.ran_out``).
+        raise stopped from (MemoryError(describe_exit_code(code)) if exit_ran_out(code) else None)
 
 
 def default_cutout_model(settings: Any) -> Any:

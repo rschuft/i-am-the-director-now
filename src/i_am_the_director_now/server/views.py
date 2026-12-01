@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
+from i_am_the_director_now import page_errors
 import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import MAX_WAITING_DIRECTIONS
@@ -49,10 +51,16 @@ def queue_view(snap: SceneSnapshot) -> dict[str, Any]:
     record = None if snap.held_revision is None else snap.record(snap.held_revision)
     if record is not None:
         held = {"revision": record.revision, "instruction": record.instruction, "error": record.error,
-                "interrupted": (record.error or "").startswith("interrupted")}  # fmt: skip
+                "interrupted": (record.error or "").startswith(page_errors.INTERRUPTED)}  # fmt: skip
     count = len({(w["part"] or {}).get("direction") or w["revision"] for w in waiting if w["redo"] is None})
     return {"max": MAX_WAITING_DIRECTIONS, "count": count, "full": count >= MAX_WAITING_DIRECTIONS,
             "waiting": waiting, "held": held, "cleared": snap.queue_cleared}  # fmt: skip
+
+
+def failure_view(error: str | None) -> dict[str, Any]:
+    """What the page says of a revision's ``error`` (``page_errors.words``; None: nothing but that it failed), and
+    whether its render ran out of the card's memory (the page says what may help)."""
+    return {"error_text": page_errors.words(error), "out_of_memory": page_errors.out_of_memory(error)}
 
 
 def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False,
@@ -79,6 +87,7 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "direct": record.direction_mode == "direct",  # the director was off: rendered as typed
         "director_failure": record.director_failure,
         "error": record.error,
+        **failure_view(record.error),
         "media": bundle,
         "timings_ms": record.timings_ms,
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
@@ -99,6 +108,12 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "length": length_view(record),
         "frames": record.render_profile.frames if record.recipe and "length" in record.recipe else None,
     }
+
+
+def last_error_text(error: str | None) -> str | None:
+    """The same of the session's last error (``revision N stage: error``, or one without a revision)."""
+    found = re.match(r"revision \d+ \w+: ", error or "")
+    return page_errors.words(error if found is None else error[found.end():])  # type: ignore[index]
 
 
 def scene_models_of(rt: Any) -> dict[int, dict[str, Any] | None]:
@@ -179,7 +194,10 @@ def length_view(record: SessionRecord) -> dict[str, Any] | None:
     if not isinstance(length, dict):
         return None
     keys = ("frames", "seconds", "source", "predicted_s", "reason", "head", "ms", "longest_s")
-    return {k: length.get(k) for k in keys if k in length}
+    view = {k: length.get(k) for k in keys if k in length}
+    if view.get("reason"):
+        view["reason"] = page_errors.page_text(str(view["reason"]), "the prediction failed")
+    return view
 
 
 def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:

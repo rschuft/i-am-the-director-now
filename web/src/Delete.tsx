@@ -2,14 +2,9 @@
 // what would go (counts, disk space, what is in use now), deletes only after "Delete" is pressed, and shows what went.
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { ApiError, deleteTarget, fetchDeletePreview, type DeletePreview, type DeleteReport, type DeleteTarget } from "./api";
+import { errorText } from "./errorWords";
+import { deleteTarget, fetchDeletePreview, type DeletePreview, type DeleteReport, type DeleteTarget } from "./api";
 import { deleteDoneText, deleteLines, deleteNotes, deleteTitle, spaceLine } from "./deleteRules";
-
-function message(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 interface DeleteDialogProps {
   target: DeleteTarget;
@@ -31,7 +26,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
     let live = true;
     fetchDeletePreview(target)
       .then((view) => live && setPreview(view))
-      .catch((err: unknown) => live && setError(message(err)));
+      .catch((err: unknown) => live && setError(errorText(err)));
     return () => {
       live = false;
     };
@@ -64,7 +59,7 @@ export function DeleteDialog({ target, onClose, onDeleted }: DeleteDialogProps) 
       setReport(done);
       onDeleted(done);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setDeleting(false);
     }

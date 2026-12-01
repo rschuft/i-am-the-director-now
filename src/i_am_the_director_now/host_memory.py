@@ -277,6 +277,8 @@ class HostMemoryError(RuntimeError):
     message is user-facing (plain words, the specific figures and what to do); ``figures`` go to the log and the
     render's record."""
 
+    for_page = True
+
     def __init__(self, message: str, short: str, figures: dict[str, object]) -> None:
         super().__init__(message)
         self.short = short
@@ -411,6 +413,31 @@ def director_notes(memory: Memory | None) -> tuple[str | None, str | None]:
             "needs. Your words go to the video model as typed. You can turn it on.",
             f"The director takes up to {takes} GB of this PC's {total} GB of memory, from its first use until the app "
             "closes. Turned off, your words go to the video model as typed.")  # fmt: skip
+
+
+# What says by itself that Windows had no more memory to give (RAM plus the page file): its error codes
+# (ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY, ERROR_COMMITMENT_LIMIT), a process's exit with STATUS_NO_MEMORY or
+# STATUS_COMMITMENT_LIMIT, and the start of torch's own error for a refused host allocation, which has no type.
+_NO_MEMORY_ERRORS = frozenset({8, 14, 1455})
+_NO_MEMORY_EXITS = frozenset({0xC0000017, 0xC000012D})
+_TORCH_NO_MEMORY = "DefaultCPUAllocator: not enough memory"
+
+
+def ran_out(error: BaseException | None) -> bool:
+    """Whether ``error``, or one that it was raised from, says that the computer ran out of memory. Nothing else counts:
+    a cause is never guessed."""
+    while error is not None:
+        if isinstance(error, MemoryError) or getattr(error, "winerror", None) in _NO_MEMORY_ERRORS:
+            return True
+        if type(error) is RuntimeError and _TORCH_NO_MEMORY in str(error):
+            return True
+        error = error.__cause__
+    return False
+
+
+def exit_ran_out(code: int | None) -> bool:
+    """Whether a process's exit ``code`` says that it ran out of memory (:func:`ran_out`)."""
+    return code is not None and code & 0xFFFFFFFF in _NO_MEMORY_EXITS
 
 
 FILL_FAILED = ("The computer ran out of memory while the video model was loading, so it was stopped and its memory given "

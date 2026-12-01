@@ -65,15 +65,12 @@ import { useCastActors } from "./castStore";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
 import { answerDetection } from "./api";
+import { errorText } from "./errorWords";
 import { modelsOfferFrom } from "./downloadRules";
 import { useModelsAsk } from "./ModelsGate";
 import { Tip } from "./Tip";
 
 const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 // --- the current scene's references ---------------------------------------------------------------
 

@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
+from i_am_the_director_now.models.formats import FormatError, read_safetensors_header, refusal, toml_refusal
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import FLUX2_KLEIN
 
@@ -411,7 +411,7 @@ def read_manifest(folder: Path) -> dict[str, Any]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ImageModelRejected(f"{MANIFEST_NAME} is not valid TOML: {exc}") from None
+        raise ImageModelRejected(toml_refusal(MANIFEST_NAME, exc)) from None
     unknown = sorted(set(data) - MANIFEST_KEYS)
     if unknown:
         raise ImageModelRejected(f"{MANIFEST_NAME} has unknown key(s) {', '.join(unknown)}; allowed: "
@@ -429,7 +429,7 @@ def _json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise ImageModelRejected(f"{path.name} cannot be read: {exc}") from None
+        raise ImageModelRejected(f"{path.name} cannot be read as JSON") from exc
     if not isinstance(data, dict):
         raise ImageModelRejected(f"{path.name} is not a JSON object")
     return data
@@ -579,8 +579,10 @@ def card_role(folder: Path) -> str:
 def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: int = 1) -> ImageModel | ImageLora:
     try:
         header = read_safetensors_header(file)
-    except (FormatError, OSError) as exc:
+    except FormatError as exc:
         raise ImageModelRejected(f"{file.name} is not a complete safetensors file: {exc}") from None
+    except OSError as exc:
+        raise ImageModelRejected(f"{file.name}: {refusal(exc)}") from None
     keys = set(header.tensors)
     commit, sha = hf_record(folder, file.name)
     lora_keys = [k for k in keys if _LORA_SUFFIX.search(k)]
@@ -729,7 +731,7 @@ def _model_loras(lora_dir: Path, model: str, source: str, show: Any) -> tuple[li
         try:
             found = _lora_folder(entry, read_manifest(entry))
         except (ImageModelRejected, OSError) as exc:
-            rejected.append(Rejected(entry.name, str(exc), show(entry)))
+            rejected.append(Rejected(entry.name, refusal(exc), show(entry)))
             continue
         loras += [replace(x, model=model, source=source, where=show(entry)) for x in found]
     return loras, rejected
@@ -780,7 +782,7 @@ def _read_layer(root: Path, source: str, models_root: Path | None, *, legacy: bo
         try:
             found, loras, loose, rejected = _read_entry(entry, source, show)
         except (ImageModelRejected, OSError) as exc:
-            layer.rejected.append(Rejected(entry.name, str(exc), show(entry)))
+            layer.rejected.append(Rejected(entry.name, refusal(exc), show(entry)))
             continue
         layer.rejected += rejected
         if legacy and models_root is not None:
@@ -830,7 +832,7 @@ def _based_loras(root: Path, models_root: Path, *, ltx_slot: bool) -> tuple[list
             try:
                 found = _lora_folder(entry, read_manifest(entry))
             except (ImageModelRejected, OSError) as exc:
-                rejected.append(Rejected(entry.name, str(exc), spot))
+                rejected.append(Rejected(entry.name, refusal(exc), spot))
                 continue
             move_to = layout.image_lora_destination(models_root, base.id, entry.name)
             loras += [replace(x, model=base.id, source=layout.OVERRIDE, where=spot, move_to=move_to) for x in found]
@@ -887,7 +889,7 @@ def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_ro
         try:
             model = _merge_model(name, stack)
         except (ImageModelRejected, OSError) as exc:
-            rejected.append(Rejected(stack[0].name, str(exc), stack[0].where))
+            rejected.append(Rejected(stack[0].name, refusal(exc), stack[0].where))
             continue
         if model is None:
             if not any(x.model.lower() == name for layer in layers for x in layer.loras):
@@ -905,7 +907,7 @@ def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_ro
         try:
             paired.append(_pair(model, folders))
         except (ImageModelRejected, FormatError, OSError) as exc:
-            rejected.append(Rejected(model.id, str(exc), model.where))
+            rejected.append(Rejected(model.id, refusal(exc), model.where))
     models = sorted([*folders.values(), *paired], key=lambda m: (m.source != layout.OVERRIDE, m.id.lower(), m.id))
     # The LoRAs, top first: the override models' own, then the old override places, then the system's.
     groups: list[list[ImageLora]] = []

@@ -225,7 +225,7 @@ class GpuLaneMixin:
         rec.recipe = ev.outcome.recipe
         problems = self._render_problems(active.job, ev.outcome)
         if problems:
-            self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))
+            self._reject(active, rec, "render", "Unexpected: stale or mismatched render result: " + "; ".join(problems))
             return
         rec.profile = ev.outcome.profile  # the record carries the segment's own length
         self._next_stage(active, "package")
@@ -238,10 +238,11 @@ class GpuLaneMixin:
         active, rec = found
         rec.timings["package_ms"] = ev.elapsed_ms
         if not _SHA_RE.match(ev.anchor_sha256):
-            self._reject(active, rec, "package", "the packaged anchor has no valid sha256")
+            self._reject(active, rec, "package", "Unexpected: the packaged anchor has no valid sha256")
             return
         if active.job.kind is RevisionKind.SEEDED_OPENING and ev.anchor_sha256 == active.job.conditioning_sha256:
-            self._reject(active, rec, "package", "a seeded opening must not keep the uploaded image as the frame the scene continues from")
+            self._reject(active, rec, "package", "Unexpected: a seeded opening must not keep the uploaded image as the "
+                         "frame the scene continues from")  # fmt: skip
             return
         anchor = AnchorInfo(anchor_id_for(rec.revision), ev.anchor_sha256, ev.anchor_path, rec.revision,
                             "render_last_frame")  # fmt: skip
@@ -267,7 +268,7 @@ class GpuLaneMixin:
         rec.timings["anchor_ms"] = ev.elapsed_ms
         assert active.staged_anchor is not None
         if ev.anchor_sha256 != active.staged_anchor.sha256:
-            self._reject(active, rec, "anchor", "the staged anchor is not the normalized upload")
+            self._reject(active, rec, "anchor", "Unexpected: the staged anchor is not the normalized upload")
             return
         self._validate_and_publish(active, rec)
 
@@ -276,7 +277,7 @@ class GpuLaneMixin:
         self._set_phase(rec, Phase.VALIDATED)
         problems = self._commit_problems(active)
         if problems:
-            self._reject(active, rec, "publish", "; ".join(problems))
+            self._reject(active, rec, "publish", "Unexpected: " + "; ".join(problems))
             return
         self._next_stage(active, "publish")
         self._effects.append(PublishBundle(active.effect_id, active.job, active.job.bundle_id))
@@ -321,7 +322,7 @@ class GpuLaneMixin:
         rec.timings["publish_ms"] = ev.elapsed_ms
         if ev.bundle_id != job.bundle_id or ev.anchor_sha256 != staged.sha256:
             self._active = None
-            self._fail(rec, "publish", f"published bundle {ev.bundle_id} does not match job {job.job_id}")
+            self._fail(rec, "publish", f"Unexpected: published bundle {ev.bundle_id} does not match job {job.job_id}")
             return
         anchor = AnchorInfo(staged.anchor_id, staged.sha256, ev.anchor_path, staged.revision, staged.source)
         if job.redo is not None:

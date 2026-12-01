@@ -86,7 +86,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now import device_memory, host_memory
+from i_am_the_director_now import device_memory, host_memory, page_errors
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code, end_confirmed
 from i_am_the_director_now.imagegen import detect, recipe
 from i_am_the_director_now.imagegen.jobs import NOT_LOADED_AGAIN
@@ -322,6 +322,8 @@ class StillUnavailable(Exception):
     available), else None: the worker may then give that back by releasing its optional parts instead of stopping
     (``GpuOwner.make_picture``)."""
 
+    for_page = True
+
     def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None, *,
                  host_short_gib: float | None = None) -> None:  # fmt: skip
         super().__init__(message)
@@ -332,6 +334,26 @@ class StillUnavailable(Exception):
 
 class StillFailed(RuntimeError):
     """The still job ran and failed."""
+
+
+class StillStopped(StillFailed):
+    """The still job failed for a reason that is known; the message is user-facing."""
+
+    for_page = True
+
+
+CARD, HOST = "card", "host"  # which memory ran out while the image model worked (its child's RESULT ``ran_out``)
+HOST_RAN_OUT = ("the computer ran out of memory (RAM plus the page file) while the image model was working; close other "
+                f"programs, or let Windows size the page file ({host_memory.PAGE_FILE_SHORT}), then try again")
+RAN_OUT = {HOST: HOST_RAN_OUT,
+           CARD: "the graphics card ran out of memory while the image model was working; close other programs that use "
+                 "it, then try again"}  # fmt: skip
+EDIT_FAILED = "the image model could not make the picture; try again, and restart the app if it fails again"
+
+
+def failed_text(error: BaseException) -> str:
+    """What the page says of an edit that failed."""
+    return HOST_RAN_OUT if host_memory.ran_out(error) else page_errors.page_text(error, EDIT_FAILED)
 
 
 def edit_size(width: int, height: int) -> tuple[int, int]:
@@ -635,6 +657,9 @@ class KleinStills:
                 continue
             if line is None:
                 code = self._child.wait(10.0) if self._child is not None else None
+                if host_memory.exit_ran_out(code):
+                    _log.warning("the image model stopped (exit %s)", describe_exit_code(code))
+                    raise StillStopped(HOST_RAN_OUT)
                 raise StillFailed(f"the image model stopped (exit {describe_exit_code(code)}); see logs\\{LOG_NAME}")
             if line.startswith(RESULT_MARK):
                 return json.loads(line[len(RESULT_MARK):])
@@ -695,7 +720,7 @@ class KleinStills:
             self._stop("the LoRAs on for keyframe edits changed: klein is loaded again with them")
             loaded = False
         if not loaded and self._child is not None:
-            raise StillFailed(NOT_LOADED_AGAIN)
+            raise StillStopped(NOT_LOADED_AGAIN)
         avail = self._host_available()
         need = round(HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB + lora_host_gib(loras)), 1)
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
@@ -726,7 +751,7 @@ class KleinStills:
             self._stop("the still job failed")
             if isinstance(exc, StillFailed):
                 raise
-            raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
+            raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from exc
         figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle", "fused_lora_weights",
                                                    "mode", "retention", "host_short", "card_unreadable")
                         if result.get(k) is not None})  # fmt: skip
@@ -757,7 +782,11 @@ class KleinStills:
             raise StillUnavailable(MEMORY, vram_busy_text(result.get("free_gib_before")), figures)
         if not result.get("ok"):
             self._stop("the still job failed")
-            raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])
+            error = str(result.get("error") or "the image model reported no image")[:500]
+            if result.get("ran_out") in RAN_OUT:
+                _log.warning("the still job failed: %s", error)
+                raise StillStopped(RAN_OUT[result["ran_out"]])
+            raise StillFailed(error)
         if not loaded:
             self._mode = OFFLOAD if result.get("mode") == OFFLOAD else WHOLE
             if self._mode == OFFLOAD:

@@ -60,6 +60,8 @@ DEV_TRANSFORMER = TrainingAsset(
 class TrainingAssetUnavailable(RuntimeError):
     """A training asset is missing or does not match its pin; the message is user-facing."""
 
+    for_page = True
+
 
 def asset_path(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER) -> Path:
     return Path(settings.training_models_dir).joinpath(*asset.path.split("/"))
@@ -120,7 +122,7 @@ def verified_transformer(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER, 
         raise TrainingAssetUnavailable(f"training needs the LTX-2.5 dev transformer, which is not downloaded: "
                                        f"{hint}") from None  # fmt: skip
     if st.st_size != asset.size:
-        raise TrainingAssetUnavailable(f"{path.name} is {st.st_size:,} bytes, not {asset.size:,}: {hint}")
+        raise TrainingAssetUnavailable(f"the LTX-2.5 dev transformer that training needs is not complete: {hint}")
     key = _key(path, st)
     with _lock:
         stamps = _read_stamps(settings)
@@ -135,5 +137,6 @@ def verified_transformer(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER, 
             tmp.write_text(json.dumps(stamps, indent=1, sort_keys=True) + "\n", encoding="utf-8")
             os.replace(tmp, target)
     if known != asset.sha256:
-        raise TrainingAssetUnavailable(f"{path.name} does not match its pinned SHA-256 {asset.sha256}: {hint}")
+        raise TrainingAssetUnavailable(f"the LTX-2.5 dev transformer that training needs does not match the file "
+                                       f"the app expects: {hint}")  # fmt: skip
     return path

@@ -5,7 +5,8 @@
 // and offers "Start again" (a new scene from the same image, words and settings; the failed scene stays failed).
 
 import type { StartAgainBoard, StateSnapshot } from "./api";
-import { plainError, revisionError } from "./crashRules";
+import { outOfMemoryError } from "./crashRules";
+import { plainError } from "./errorWords";
 import { beatList } from "./storyboardRules";
 
 const START_AGAIN_TEXT = "Start again";
@@ -13,6 +14,7 @@ const START_AGAIN_HINT = "A new scene from the same image, words and settings.";
 const OTHER_IMAGE = "Or choose another image below";
 export const FAILED_PREVIEW_NOTE = "The opening was not made.";
 export const NEW_SCENE_LABEL = "New scene";
+const OPENING_NOT_MADE = "It could not be made. If Start again fails too, restart the app.";
 
 /** The direction bar is shown when there is a scene to direct, or an earlier scene on screen (it says why not). */
 export function showsDirectionBar(hasScene: boolean, viewing: boolean): boolean {
@@ -55,6 +57,6 @@ export interface FailedOpeningView {
 export function failedOpening(s: StateSnapshot | null | undefined): FailedOpeningView | null {
   if (!s || s.epoch_status !== "failed") return null;
   const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
-  const reason = (opening?.error ? revisionError(opening, true) : plainError(s.last_error)) ?? "It could not be made.";
-  return { revision: opening?.revision ?? null, reason };
+  const said = opening ? (outOfMemoryError(opening) ?? plainError(opening.error_text)) : plainError(s.last_error_text);
+  return { revision: opening?.revision ?? null, reason: said ?? OPENING_NOT_MADE };
 }

@@ -30,8 +30,10 @@ from i_am_the_director_now.server.views import (
     _revision_view,
     _segments,
     active_takes,
+    failure_view,
     gpu_view,
     identity_loras,
+    last_error_text,
     queue_view,
     references_view,
     keyframes_view,
@@ -275,6 +277,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "director": {"id": snap.director_id, "prompt_sha256": snap.director_prompt_sha256},
                 "gpu_bundle_id": snap.gpu_bundle_id,
                 "last_error": snap.last_error,
+                "last_error_text": last_error_text(snap.last_error),
                 "recovery": rt.recovery.to_json(),
                 # Read-only (S11): this launch's model selection; there is no API to choose models.
                 "diagnostics": {"models": rt.models, "media": _media_status(rt)},
@@ -286,6 +289,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if event.kind in ("bundle.published", "take.selected"):  # a take switch plays another bundle
             bundle_id = event.data.get("bundle_id")
             return {"media": lib.bundle_view(bundle_id), "segment": lib.segment_view(bundle_id, event.revision)}
+        if event.kind == "revision.phase" and event.data.get("error"):
+            return failure_view(str(event.data["error"]))
         if event.kind == "scene.epoch":
             preview = holder["runtime"].snapshot().preview
             if preview is not None and preview.sha256 == event.data.get("upload_sha256"):

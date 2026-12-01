@@ -44,6 +44,7 @@ from i_am_the_director_now.childproc import (
 )
 from i_am_the_director_now.host_memory import FILL_FAILED, FULL, LEAN, RETENTIONS
 from i_am_the_director_now.inference import protocol, recipe
+from i_am_the_director_now.page_errors import OUT_OF_MEMORY, OUT_OF_MEMORY_WORDS
 from i_am_the_director_now.inference.protocol import (
     CancelRequest,
     Complete,
@@ -80,6 +81,8 @@ class WorkerError(RuntimeError):
 class WorkerUnavailable(WorkerError):
     """No usable worker: bundle missing, start failed, or restart budget exhausted."""
 
+    page_words = "The video worker could not start."
+
 
 class WorkerBusy(WorkerError):
     """A job is already running; the coordinator sends one job at a time."""
@@ -88,9 +91,13 @@ class WorkerBusy(WorkerError):
 class WorkerCrashed(WorkerError):
     """The worker process ended or broke protocol during a job."""
 
+    page_words = "The video worker stopped unexpectedly."
+
 
 class WorkerTimeout(WorkerError):
     """A job exceeded its deadline; the worker was terminated."""
+
+    page_words = "The video worker took too long and was stopped."
 
 
 class RenderCancelled(WorkerError):
@@ -106,11 +113,14 @@ class WorkerJobError(WorkerError):
         self.code = message.code
         self.fatal = message.fatal
         self.detail = message.message
+        self.page_words = OUT_OF_MEMORY_WORDS if message.code == OUT_OF_MEMORY else None
 
 
 class WorkerMemoryError(WorkerJobError):
     """W56: the worker's ``HOST_MEMORY`` error: the computer's memory ran short while it filled a model's weights, and
     it exited. The message is the plain words (``host_memory.FILL_FAILED``); ``detail`` keeps the worker's own."""
+
+    for_page = True
 
     def __init__(self, message: ErrorMessage) -> None:
         super().__init__(message)

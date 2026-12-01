@@ -185,7 +185,7 @@ def test_director_off_the_words_describe_the_end_picture(prig) -> None:  # noqa:
     # The director writes nothing usable: the words, and the card says why.
     prig.director.answer = None
     beat = _beat(_made(rt, "new", a), 0)
-    assert beat["end"]["origin"] == "words" and beat["end"]["failure"] == "guard: empty"
+    assert beat["end"]["origin"] == "words" and beat["end"]["failure"] == "its answer could not be used"
     long = "x" * 450 + " " + "y" * 200
     assert words_as_end(long) == "x" * 450 and len(words_as_end("z" * 900)) == 500
 

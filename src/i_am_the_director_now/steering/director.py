@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from collections.abc import Sequence
@@ -118,6 +119,28 @@ MAX_IMAGE_BYTES = 16 << 20
 _MIN_WORDS = 5
 
 _IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"))
+
+
+_log = logging.getLogger("i_am_the_director_now.director")
+
+# User-facing: why the director in use is not the one that was installed by hand.
+OVERRIDE_FAILED = "the director override failed its startup validation (the director's log says why)"
+# What each kind of failure of a director's request means for the page (the kind is what stands before its first ":").
+_TOOK_LONG, _NO_SERVER = "it took too long", "its server did not answer"
+_NOT_READ, _NOT_USED = "a picture or the words could not be read", "its answer could not be used"
+_FAILURE_WORDS = {
+    "timeout": _TOOK_LONG, "LlamaRequestTimeout": _TOOK_LONG, "server_error": _NO_SERVER, "LlamaServerError": _NO_SERVER,
+    "input": _NOT_READ, "DirectorInputError": _NOT_READ, "guard": _NOT_USED,
+}  # fmt: skip
+
+
+def failure_words(failure: str | None) -> str | None:
+    """A director request's ``failure`` for the page: its kind in plain words (the detail is technical), or the
+    director's own sentence when it has no kind; None without one."""
+    kind = (failure or "").partition(":")[0].strip()
+    if not kind:
+        return None
+    return _FAILURE_WORDS.get(kind) or (kind if " " in kind else "it could not answer")
 
 
 class DirectorInputError(ValueError):
@@ -1739,7 +1762,8 @@ def start_director_service(
     except LlamaServerError as exc:
         if not selection.overridden:
             raise
-        fallback_reason = f"the director override failed its startup validation: {exc}"[:1000]
+        _log.warning("the director override did not start: %s", exc)
+        fallback_reason = OVERRIDE_FAILED
         slots = tuple(rejected_by_validation(s, fallback_reason) if s.status == "selected" else s for s in selection.slots)
         selection = replace(select_bundle(settings, DIRECTOR_BUNDLE, use_overrides=False, disabled=disabled,
                                           picks=picks or {}), slots=slots)  # fmt: skip

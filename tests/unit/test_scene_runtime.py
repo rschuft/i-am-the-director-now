@@ -675,7 +675,7 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
     assert rt.faults == []
 
 
-def test_a_bundle_published_before_a_crash_is_adopted(tmp_path) -> None:
+def test_a_bundle_published_before_a_crash_is_adopted(tmp_path, caplog) -> None:
     site = Site(tmp_path)
     rt = site.start(CrashBeforeCommit)
     rt.store.crash_bundle = A1
@@ -683,7 +683,7 @@ def test_a_bundle_published_before_a_crash_is_adopted(tmp_path) -> None:
         _published(rt, rt.submit_seed(site.image))
         r2 = rt.submit_instruction("set the table")
         rt.wait_until(lambda _: rt.storage_fault is not None, TIMEOUT)  # W45: a failed save is a storage fault
-        assert "simulated crash" in rt.storage_fault and (site.media.published_root / A1).is_dir()
+        assert "simulated crash" in caplog.text and (site.media.published_root / A1).is_dir()
         assert rt.store.load_record(r2).status is Phase.VALIDATED  # the database never saw the publish
         rt.faults.clear()
     finally:

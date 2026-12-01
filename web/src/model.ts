@@ -59,7 +59,11 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
     case "revision.phase": {
       if (event.revision === null || typeof event.data.phase !== "string") return snapshot;
       const patch: Partial<RevisionView> = { status: event.data.phase };
-      if (typeof event.data.error === "string") patch.error = event.data.error;
+      if (typeof event.data.error === "string") {
+        patch.error = event.data.error;
+        patch.error_text = event.error_text ?? null;
+        patch.out_of_memory = event.out_of_memory ?? false;
+      }
       return withRevision(snapshot, event.revision, patch);
     }
     case "job.progress": {
@@ -268,7 +272,7 @@ export function statusFor(model: Model): Status {
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
   // Plain words (no exception class, job id or exit code), and the label says what happened.
-  if (last?.status === "failed") return status("The last direction failed", "error", revisionError(last, true) ?? "Unknown error.");
+  if (last?.status === "failed") return status("The last direction failed", "error", revisionError(last, true));
   if (s.scene_media?.over_ceiling) {
     const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
     return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);

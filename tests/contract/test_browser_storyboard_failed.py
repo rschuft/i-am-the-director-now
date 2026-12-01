@@ -27,7 +27,6 @@ edge = player.edge
 clips = player.clips
 expect = player.expect
 TIMEOUT, UI_MS = player.TIMEOUT, player.UI_MS
-REASON = "WorkerJobError: INTERNAL: scripted render failure"
 IN_QUEUE = ("Retry it in the queue. To change it instead, press Stop there, then change the beat and make the video "
             "again.")  # fmt: skip
 IN_HISTORY = "Retry it in History, or change the beat and make the video again."
@@ -97,7 +96,7 @@ def _change(page, card, words: str, i: int) -> None:  # noqa: ANN001
 def _says(page, card, number: int, step: str, name: str) -> None:  # noqa: ANN001
     """The card and the storyboard's status line name ``step``."""
     expect(card).to_have_attribute("data-state", "failed", timeout=TIMEOUT * 1000)
-    expect(card.get_by_test_id("beat-status")).to_have_text(f"The video failed: {REASON}. {step}", timeout=UI_MS)
+    expect(card.get_by_test_id("beat-status")).to_have_text(f"The video failed. {step}", timeout=UI_MS)
     expect(page.get_by_test_id("storyboard-status")).to_have_text(f"Beat {number}'s video failed. {step}", timeout=UI_MS)
     page.get_by_test_id("storyboard-status").scroll_into_view_if_needed()
     board._settle(page)

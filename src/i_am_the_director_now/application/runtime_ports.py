@@ -598,6 +598,8 @@ class MediaPort(Protocol):
 class DirectorNotDownloaded(RuntimeError):
     """W17: this launch started without the director's model; the operation that needs it asks to download it."""
 
+    for_page = True
+
 
 # W17: the director id the coordinator holds while the launch has no director (its model is not downloaded yet).
 NO_DIRECTOR_BUNDLE = "director@000000000000"

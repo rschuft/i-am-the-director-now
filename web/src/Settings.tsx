@@ -10,7 +10,6 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
-  ApiError,
   fetchSettings,
   patchPreferences,
   putPrompt,
@@ -25,6 +24,7 @@ import {
   type StateSnapshot,
   type StorageReport,
 } from "./api";
+import { errorText } from "./errorWords";
 import { StoragePanel } from "./Storage";
 import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } from "./settingsTabs";
 import { ModelsInUseSection } from "./ModelsInUse";
@@ -34,12 +34,6 @@ import { fetchHub, type HubStatus } from "./apiDownloads";
 import { HubSection } from "./HubSignIn";
 import { putTips } from "./apiStoryboard";
 import { Tip, useTips } from "./Tip";
-
-function message(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function sizeLabel(p: { width: number; height: number }): string {
   return `${p.width}×${p.height}`;
@@ -90,7 +84,7 @@ export function SettingsDialog({ snapshot, onClose, tab: linked = null, place = 
     let live = true;
     fetchSettings()
       .then((view) => live && setSettings(view))
-      .catch((err) => live && setError(message(err)));
+      .catch((err) => live && setError(errorText(err)));
     return () => {
       live = false;
     };
@@ -228,7 +222,7 @@ function SizeSection({
       await patchPreferences(p);
     } catch (err) {
       onChanged(previous);
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -296,7 +290,7 @@ function SegmentLengthSection({
       const result = await putSegmentLength(body);
       onChanged(result.segment_length, result.split);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -356,7 +350,7 @@ function TipsSection() {
     try {
       setShown((await putTips(!shown)).shown);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -399,7 +393,7 @@ function SplitSection({ split, onChanged }: { split: SplitSetting; onChanged: (s
       const result = await putSplitDirections(!on);
       onChanged(result.split);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -452,7 +446,7 @@ function PromptEditor({ prompt, onSaved }: { prompt: PromptSetting; onSaved: (p:
       setText(updated.text);
       setNote(done);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

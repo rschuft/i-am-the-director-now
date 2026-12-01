@@ -5,6 +5,7 @@
 // a new seed; Start scene uses it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { errorText } from "./errorWords";
 import { cancelStartImage, fetchStartImage, postStartImage, putFitMode } from "./api";
 import {
   caveatFor,
@@ -28,10 +29,6 @@ import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 const POLL_MS = 400;
 
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** The server's view of the starting-image jobs, polled while one runs. */
 export function useStartView(): [StartView | null, (v: StartView) => void, string | null] {
   const [view, setView] = useState<StartView | null>(null);
@@ -42,7 +39,7 @@ export function useStartView(): [StartView | null, (v: StartView) => void, strin
         setView(v);
         setError(null);
       })
-      .catch((err) => setError(message(err)));
+      .catch((err) => setError(errorText(err)));
   }, []);
   useEffect(() => load(), [load]);
   useEffect(() => {
@@ -91,7 +88,7 @@ export function FitModes({ view, setView, disabled }: { view: StartView | null; 
       setView(await putFitMode(m));
       setError(null);
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     }
   };
   return (
@@ -165,7 +162,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
         if (job) setMadeFor((m) => ({ ...m, [job.job_id]: key }));
         setView(next);
       } catch (err) {
-        setError(message(err));
+        setError(errorText(err));
       }
     },
     [key, mode, file, text, cast, fitMode, setView, gate, purpose],
@@ -182,7 +179,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
     try {
       setView(await cancelStartImage());
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     }
   };
 

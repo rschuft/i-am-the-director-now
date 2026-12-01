@@ -135,7 +135,7 @@ describe("model reducer", () => {
   it("ready with nothing pending; failures are reported", () => {
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: ready }))).toMatchObject({ label: "Ready", tone: "ok" });
-    const failedDirection = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: "render failed" }] };
+    const failedDirection = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error_text: "render failed" }] };
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedDirection }))).toMatchObject({
       label: "The last direction failed",
       tone: "error",
@@ -182,10 +182,16 @@ describe("model reducer", () => {
   it("a failure shows plain words: no exception class, job id, exit code or worker log tail", () => {
     const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
-    const failed = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: crash }] };
+    const failed = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: crash, error_text: "The video worker stopped unexpectedly." }] };
     const shown = statusFor(apply(initialModel, { type: "snapshot", snapshot: failed }));
     expect(shown).toMatchObject({ label: "The last direction failed", tone: "error", detail: "The video worker stopped unexpectedly." });
     expect(`${shown.label} ${shown.detail}`).not.toMatch(/e7-r18|exit|WorkerCrashed|0x/);
+    // The event that says so carries the same words: they are there before the scene is read again.
+    const rendering = { ...ready, revisions: [...ready.revisions, revision(2, "continuation", "rendering", "x")] };
+    const words = { error_text: "The GPU ran out of memory.", out_of_memory: true };
+    const told = event(10, "revision.phase", { revision: 2, data: { phase: "failed", error: crash }, ...words });
+    const next = apply(initialModel, { type: "snapshot", snapshot: rendering }, told).snapshot?.revisions[1];
+    expect(next).toMatchObject({ status: "failed", error: crash, ...words });
     expect(errorSummary("\n  boom  \r\nmore")).toBe("boom");
     expect(errorSummary("")).toBeNull();
     expect(errorSummary(null)).toBeNull();

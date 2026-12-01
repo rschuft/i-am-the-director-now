@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
 from i_am_the_director_now.models import downloader
 from i_am_the_director_now.models.manifest import (
@@ -407,9 +408,13 @@ def failure_text(kind: str, label: str, repo: str, op: str = TRAINING, host: str
 class DownloadBusy(RuntimeError):
     """A download runs already (one at a time); the message is user-facing."""
 
+    for_page = True
+
 
 class ModelsNeeded(Exception):
     """An operation needs models that are not downloaded: ``offer`` is the question to ask; nothing was done."""
+
+    for_page = True
 
     def __init__(self, offer: dict[str, Any]) -> None:
         super().__init__(offer["text"] if offer["enough_space"] else f"{offer['text']} {offer['space_text']}")
@@ -782,8 +787,7 @@ class ModelDownloads:
             host = self.requirement(model["name"]).host
             message = failure_text(kind, model["label"], model["repo"], request.op, host)
             if not failure:
-                message = (f"Downloading {model['label']} stopped (exit {describe_exit_code(code)})."
-                           + operation(request.op).nothing)  # fmt: skip
+                message = f"Downloading {model['label']} stopped before it was done." + operation(request.op).nothing
             _log.warning("model download (%s) failed (%s, %s): %s", request.op, model["name"], kind,
                          str(failure.get("detail") or describe_exit_code(code))[:300])  # fmt: skip
             last = {**base, "state": "failed", "kind": kind, "message": message,
@@ -805,10 +809,12 @@ class ModelDownloads:
         try:
             request.on_ready()
         except Exception as exc:  # noqa: BLE001 - said on the page
-            _log.warning("model download (%s): the operation did not run: %s", request.op, str(exc)[:300])
+            page_errors.log_failure(_log, f"model download ({request.op}): the operation did not run", exc)
+            said = page_errors.words(exc)
             with self._lock:
                 self._last = {**base, "state": "failed", "kind": "start",
-                              "message": f"The models are downloaded, but {operation(request.op).not_started}: {exc}"}
+                              "message": f"The models are downloaded, but {operation(request.op).not_started}"
+                                         f"{f': {said}' if said else f'. {page_errors.TRY_AGAIN}'}"}  # fmt: skip
         finally:
             with self._lock:
                 self._ending -= 1

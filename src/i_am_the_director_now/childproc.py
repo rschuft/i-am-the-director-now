@@ -488,6 +488,8 @@ class ProcessStuckError(RuntimeError):
     """A model's process may still be there (its end could not be confirmed), so nothing was loaded beside it. The
     message is user-facing (plain words)."""
 
+    for_page = True
+
 
 def end_confirmed(child: Any) -> bool:
     """End ``child``'s tree (one bounded attempt) and say whether its exit is confirmed. Never raises, so that it never

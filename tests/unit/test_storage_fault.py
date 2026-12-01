@@ -20,8 +20,8 @@ from i_am_the_director_now.persistence.store import SqliteSceneStore
 from .test_scene_runtime import SITS, TIMEOUT, Site, _published
 
 
-STORAGE_FAULT = ("Saving to the app's database failed ({error}), so nothing new can start: restart the app to go "
-                 "on. What is already made keeps playing.")
+STORAGE_FAULT = ("Saving to the app's database failed, so nothing new can start: check that the disk has free space, "
+                 "then restart the app to go on. What is already made keeps playing.")
 
 
 class FailingSave(SqliteSceneStore):
@@ -36,7 +36,7 @@ class FailingSave(SqliteSceneStore):
         super().save_step(step, **kw)
 
 
-def test_a_failed_save_refuses_new_work_plainly_and_playback_goes_on(tmp_path: Path) -> None:
+def test_a_failed_save_refuses_new_work_plainly_and_playback_goes_on(tmp_path: Path, caplog) -> None:  # noqa: ANN001
     site = Site(tmp_path)
     rt = site.start(FailingSave)
     try:
@@ -44,7 +44,8 @@ def test_a_failed_save_refuses_new_work_plainly_and_playback_goes_on(tmp_path: P
         assert rt.storage_fault is None
         FailingSave.fail_next = True
         r2 = rt.submit_instruction("set the table")  # its first step is not saved
-        assert rt.storage_fault == STORAGE_FAULT.format(error="[Errno 28] No space left on device")
+        assert rt.storage_fault == STORAGE_FAULT
+        assert "No space left on device" in caplog.text
         assert "restart the app" in rt.storage_fault
         # The step's own work still runs (decided before the write failed): the segment is made and published.
         assert str(rt.wait_for_revision(r2, TIMEOUT).status) == "published"
@@ -91,6 +92,6 @@ def test_the_state_view_and_the_page_carry_the_storage_fault(tmp_path: Path) -> 
         sent = client.post("/api/scene", json={"instruction": "she waves"})
         assert sent.status_code == 202, sent.text
         fault = client.get("/api/state").json()["storage_fault"]
-        assert fault == STORAGE_FAULT.format(error="disk I/O error")
+        assert fault == STORAGE_FAULT
         refused = client.post("/api/scene", json={"instruction": "she sits"})
         assert refused.status_code == 409 and refused.json()["detail"] == fault

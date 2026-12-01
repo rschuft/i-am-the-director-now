@@ -64,7 +64,8 @@ from i_am_the_director_now.childproc import (
     crash_excerpt,
     describe_exit_code,
 )
-from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
+from i_am_the_director_now import page_errors
+from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
@@ -93,6 +94,8 @@ PAUSED_NOTE = "Rendering is paused while {name}'s LoRA trains (about {minutes} m
 INTERRUPTED = "Interrupted: the app stopped while this LoRA trained. Press Train to start again."
 LOG_NAME = "training.log"
 # User-facing: a step's process of before may still be there, so the next step starts none beside it (ADR 0031).
+TRAIN_AGAIN = "Press Train again; if it fails again, restart the app."  # user-facing
+CHECK_FAILED = "the training setup did not pass its check, so nothing was trained; restart the app, then train again"
 STEP_STUCK = "the training step before could not be ended, so this step did not start; restart the app"
 PERSIST_EVERY_S = 5.0
 LOSS_POINTS = 60  # loss curve samples kept in the job record
@@ -117,6 +120,8 @@ def exception_line(lines: list[str]) -> str | None:
 class TrainingRejected(ValueError):
     """A training cannot start (nothing changed); the message is user-facing."""
 
+    for_page = True
+
 
 class ModelsNeeded(TrainingRejected):
     """The training needs models that are not downloaded: ``offer`` is the question to ask
@@ -129,6 +134,14 @@ class ModelsNeeded(TrainingRejected):
 
 class TrainingFailed(RuntimeError):
     """A step of the job failed; the message is user-facing."""
+
+    for_page = True
+
+
+class StepStopped(TrainingFailed):
+    """A step's process ended without its result; the message is technical (its exit code and its last error)."""
+
+    for_page = False
 
 
 class _Cancelled(Exception):
@@ -178,6 +191,7 @@ class _Live:
     describing: bool = False  # the director describes what is trained
     described: int = 0
     prepared: dict[str, Any] | None = None
+    refused: str | None = None  # why the running step says in plain words that it does not start
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     persisted: float = 0.0
@@ -447,9 +461,10 @@ class TrainingRunner:
             except Exception as exc:  # noqa: BLE001 - the backgrounds are optional: kept, with the reason
                 if live.cancel.is_set():
                     raise _Cancelled() from None
-                text = str(exc) if isinstance(exc, TrainingFailed) else f"{type(exc).__name__}: {exc}"
-                _log.warning("training job %s: the background step failed: %s", live.job_id, text.splitlines()[0][:300])
-                record.update(used=backgrounds.KEEP, reason=f"the background step failed: {text}"[:600], images=[])
+                page_errors.log_failure(_log, f"training job {live.job_id}: the background step failed", exc)
+                said = page_errors.words(exc)
+                record.update(used=backgrounds.KEEP, images=[],
+                              reason=f"the background step failed{f': {said}' if said else ''}"[:600])  # fmt: skip
                 record.pop("loss_masks", None)
                 masks_file.unlink(missing_ok=True)  # never handed to the trainer: it trains unmasked
             finally:
@@ -623,7 +638,8 @@ class TrainingRunner:
         try:
             data = backgrounds.read_masks(masks_file)
         except (OSError, ValueError) as exc:
-            raise TrainingFailed(f"the background step left no usable loss masks ({exc})") from None
+            _log.warning("the loss masks are not usable: %s: %s", type(exc).__name__, exc)
+            raise TrainingFailed("the background step left no usable loss masks") from None
         block = backgrounds.MASK_BLOCK_PX
         if data["rule"] != backgrounds.rule_for(mode) or len(data["items"]) != len(stills):
             raise TrainingFailed("the loss masks do not match this training set")
@@ -637,7 +653,8 @@ class TrainingRunner:
                 if not left_out:
                     backgrounds.parse_rows(entry.get("rows"), still.height // block, still.width // block)
             except ValueError as exc:
-                raise TrainingFailed(f"a loss mask is not usable: {exc}") from None
+                _log.warning("a loss mask is not usable: %s", exc)
+                raise TrainingFailed("the background step left a loss mask that is not usable") from None
             dest = Path(item["dest"])
             try:
                 with Image.open(dest) as image:
@@ -931,10 +948,10 @@ class TrainingRunner:
             if live.cancel.is_set():
                 outcome = ("cancelled", live.message or "Cancelled.")
             else:
-                plain = isinstance(exc, (TrainingFailed, SubmissionRejected))
-                text = str(exc) if plain else f"{type(exc).__name__}: {exc}"
-                _log.warning("training job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
-                outcome = ("failed", f"Training failed while {LABELS[live.state].lower()}: {text}"[:1500])
+                page_errors.log_failure(_log, f"training job {live.job_id} failed in {live.state}", exc)
+                said = page_errors.words(exc)
+                outcome = ("failed", f"Training failed while {LABELS[live.state].lower()}"
+                                     f"{f': {said}' if said else f'. {TRAIN_AGAIN}'}"[:1500])  # fmt: skip
         finally:
             try:
                 if hold is not None and not self._closed and not reloaded:
@@ -1040,8 +1057,9 @@ class TrainingRunner:
 
         try:
             return default_environment(self.settings, log, check)
-        except environment.TrainingEnvironmentError as exc:  # in plain words
-            raise TrainingFailed(str(exc)) from None
+        except environment.TrainingEnvironmentError as exc:
+            page_errors.log_failure(_log, f"training job {live.job_id}: the training environment", exc)
+            raise TrainingFailed(page_errors.page_text(exc, CHECK_FAILED)) from None
 
     def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths, *,
                config: Path | None = None, extra: tuple[str, ...] = ()) -> dict[str, Any]:  # fmt: skip
@@ -1054,6 +1072,7 @@ class TrainingRunner:
                 str(config or paths.config_file), str(paths.events_file), *extra]  # fmt: skip
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         offset = paths.events_file.stat().st_size if paths.events_file.exists() else 0
+        live.refused = None
         done: dict[str, Any] = {}
         with self._step(live, args, env=env, cwd=paths.job_dir,
                         log_file=Path(self.settings.logs_dir) / LOG_NAME) as child:  # fmt: skip
@@ -1073,13 +1092,15 @@ class TrainingRunner:
             refused = next((h for h in live.handoff.get("driver", ()) if not h.get("ok", True)), None)
             if refused is not None:
                 raise TrainingFailed(f"not enough memory for the trainer: {refused.get('reason')}")
+            if live.refused:
+                raise TrainingFailed(live.refused)
             excerpt = crash_excerpt(child.output.lines()).strip().splitlines()
             reason = exception_line(child.output.lines()) or next(
                 (line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")), "no output")
-            raise TrainingFailed(f"the {command} step stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
-                                 f"see logs\\{LOG_NAME}")  # fmt: skip
+            raise StepStopped(f"the {command} step stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
+                              f"see logs\\{LOG_NAME}")  # fmt: skip
         if command == "train" and "checkpoint" not in done:
-            raise TrainingFailed("the trainer ended without a checkpoint; see logs\\" + LOG_NAME)
+            raise StepStopped("the trainer ended without a checkpoint; see logs\\" + LOG_NAME)
         return done
 
     def _follow(self, live: _Live, events: Path, offset: int, done: dict[str, Any]) -> int:
@@ -1111,6 +1132,8 @@ class TrainingRunner:
                 live.memory[f"max_{key}"] = max(live.memory.get(f"max_{key}", 0.0), float(event[key]))
         if kind == "handoff":
             live.handoff.setdefault("driver", []).append({k: v for k, v in event.items() if k not in ("event", "t")})
+        elif kind == "refused":
+            live.refused = str(event.get("reason"))
         elif kind == "validation_setup":
             live.validation_setup_s = float(event.get("s") or 0.0)
         elif kind == "sampling":
@@ -1159,12 +1182,15 @@ class TrainingRunner:
         try:
             folder = export.install(loras_dir, live.actor_id, lora_id, weights, metadata)
         except (OSError, export.ExportError) as exc:
-            raise TrainingFailed(f"the LoRA could not be saved: {exc}") from None
+            page_errors.log_failure(_log, f"training job {live.job_id}: the LoRA was not saved", exc)
+            raise TrainingFailed("the LoRA could not be saved; check that the disk has free space, then train again"
+                                 ) from None  # fmt: skip
         try:
             found = self._detect(self.settings, folder)
         except (LoraRejected, OSError) as exc:
             export.withdraw(loras_dir, training_dir, lora_id)
-            raise TrainingFailed(f"the saved LoRA did not pass the LoRA checks: {exc}") from None
+            page_errors.log_failure(_log, f"training job {live.job_id}: the saved LoRA was refused", exc)
+            raise TrainingFailed("the saved LoRA did not pass the app's checks; train again") from None
         if found.kind != IDENTITY or found.trigger != live.trigger:
             export.withdraw(loras_dir, training_dir, lora_id)
             raise TrainingFailed(f"the saved LoRA was detected as {found.kind} with trigger {found.trigger!r}")

@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { GpuRecovery, QueueView, RevisionView, StateSnapshot } from "./api";
-import { canRetry, elapsedText, interruptedNote, plainError, previewError, recoveryStatus, revisionError } from "./crashRules";
+import { canRetry, elapsedText, interruptedNote, previewError, recoveryStatus, revisionError } from "./crashRules";
+import { TRY_AGAIN } from "./errorWords";
 import { initialModel, type Model, statusFor } from "./model";
 import { progressFor } from "./progress";
 import { failedOpening } from "./screenRules";
 import { beatLine } from "./storyboardRules";
 import type { BeatView, StoryboardView } from "./apiStoryboard";
-
-const CRASH = "WorkerCrashed: GPU worker failed during e0006-r000017-action (worker exited, exit 15 (0x0000000F))";
 
 function rec(n: number, status: string, patch: Partial<RevisionView> = {}): RevisionView {
   return {
@@ -33,24 +32,16 @@ function recovery(patch: Partial<GpuRecovery>): GpuRecovery {
 }
 
 describe("crash wording", () => {
-  it("says what happened in plain words, without ids, exit codes or exception classes", () => {
-    expect(plainError(CRASH)).toBe("The video worker stopped unexpectedly.");
-    expect(plainError(`${CRASH}\nworker stderr:\nTraceback ...`)).toBe("The video worker stopped unexpectedly.");
-    expect(plainError("interrupted: the application stopped before this revision was published; not publishable")).toBe(
-      "The app stopped before it was finished.",
-    );
-    expect(plainError("WorkerTimeout: job e0001-r000004-action exceeded 900s; worker terminated")).toBe(
-      "The video worker took too long and was stopped.",
-    );
-    expect(plainError("RuntimeError: the conditioning image changed during e0002-r000009-action")).toBe(
-      "The conditioning image changed during this segment.",
-    );
-    expect(plainError("director proposals kept going obsolete (prompt changed)")).toBe(
-      "Director proposals kept going obsolete (prompt changed).",
-    );
-    expect(plainError("WorkerJobError: INTERNAL: scripted render failure")).toBe("Scripted render failure.");
-    expect(plainError("WorkerJobError: OOM: CUDA out of memory. Tried to allocate 2.00 GiB")).toBe("The GPU ran out of memory.");
-    expect(plainError("")).toBeNull();
+  it("shows what the app says of an error, never the error itself", () => {
+    const error = "WorkerCrashed: GPU worker failed during e0006-r000017-action (worker exited, exit 15 (0x0000000F))";
+    const said = rec(5, "failed", { error, error_text: "The video worker stopped unexpectedly." });
+    expect([revisionError(said, true), revisionError(said, false)]).toEqual(Array(2).fill("The video worker stopped unexpectedly."));
+    for (const error_text of [null, undefined, "", "."]) {
+      const technical = rec(5, "failed", { error: "KeyError: 'frames'", error_text });
+      expect(revisionError(technical, true)).toBe(`It could not be made. ${TRY_AGAIN}`);
+      expect(revisionError(technical, false)).toBe("It could not be made."); // nothing can be tried again there
+      expect(revisionError({ ...technical, queue: { retried_by: 8 } }, true)).toBe("It could not be made.");
+    }
   });
 
   it("the header follows the restart: restarting, then the re-run renders (and loads the model) as usual", () => {
@@ -84,7 +75,8 @@ describe("a render that ran out of the card's memory", () => {
     `${CLOSE} In Settings > General, a lower Longest segment may also help. So may a smaller Render size, if you ` +
     "choose the image again: Start again keeps this scene's size.";
   const redo = (mode: "latest" | "body") => ({ mode, slot: 5, position: 1 }) as unknown as RevisionView["redo"];
-  const failed = (patch: Partial<RevisionView> = {}) => rec(5, "failed", { error: OOM, ...patch });
+  const WORDS = { error: OOM, error_text: "The GPU ran out of memory.", out_of_memory: true };
+  const failed = (patch: Partial<RevisionView> = {}) => rec(5, "failed", { ...WORDS, ...patch });
 
   it("says what may help with a segment, and the status line says it too", () => {
     expect(revisionError(failed(), true)).toBe(SEGMENT);
@@ -109,26 +101,29 @@ describe("a render that ran out of the card's memory", () => {
     expect(revisionError(failed({ queue: { retried_by: 8 } }), true)).toBe("The GPU ran out of memory.");
   });
 
-  it("says it on a storyboard's card and for a preview; every other error there stays as it was", () => {
-    const beat = (note: string, opening = false) => ({ state: "failed", note, opening }) as unknown as BeatView;
+  it("says it on a storyboard's card and for a preview; every other error there is what the app says", () => {
+    const beat = (note: string | null, opening = false, out_of_memory = false) => ({ state: "failed", note, opening, out_of_memory }) as unknown as BeatView;
     const view = { scope: "scene", beats: [], render_all: [], can_render: true, pictures_available: null, video_estimate: null } as unknown as StoryboardView;
     const card = (text: string) => text.replace(" and try again", ""); // the card's Try again makes its end picture
     // The next step after it depends on the queue and History (storyboardRules.test.ts).
-    expect(beatLine(beat(OOM), view)?.text).toContain(`The video failed. ${card(SEGMENT)} `);
-    expect(beatLine(beat(OOM, true), view)?.text).toContain(`The video failed. ${card(OPENING)} `);
+    expect(beatLine(beat(WORDS.error_text, false, true), view)?.text).toContain(`The video failed. ${card(SEGMENT)} `);
+    expect(beatLine(beat(WORDS.error_text, true, true), view)?.text).toContain(`The video failed. ${card(OPENING)} `);
     expect(beatLine(beat("boom"), view)?.text).toContain("The video failed: boom. ");
-    expect(previewError(OOM)).toBe(SEGMENT);
-    expect(previewError("RuntimeError: boom")).toBe("RuntimeError: boom");
-    expect(previewError(null)).toBeNull();
+    expect(beatLine(beat(null), view)?.text).toBe("The video failed. Write the first beat first. Then make the video again.");
+    expect(previewError({ error: WORDS.error_text, out_of_memory: true })).toBe(SEGMENT);
+    expect(previewError({ error: "The preview could not be made.", out_of_memory: false })).toBe("The preview could not be made.");
+    expect(previewError({ error: null })).toBeNull();
   });
 
   it("never shows a video hint for the image model's failures", () => {
-    const picture = { state: "failed", error: "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", after: null };
+    const picture = { state: "failed", error: "the graphics card ran out of memory while the image model was working", after: null };
     const beat = { state: "draft", text: "She waves.", picture } as unknown as BeatView;
     const view = { pictures_available: null, video_estimate: null } as unknown as StoryboardView;
     expect(beatLine(beat, view)?.text).toBe(
-      "The end picture failed: OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB.",
+      "The end picture failed: the graphics card ran out of memory while the image model was working.",
     );
+    const nothing = { ...beat, picture: { ...picture, error: "." } } as unknown as BeatView;
+    expect(beatLine(nothing, view)?.text).toBe(`The end picture failed. ${TRY_AGAIN}`);
   });
 });
 

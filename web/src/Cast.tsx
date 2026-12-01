@@ -11,7 +11,7 @@ import { captionProgressText, uncoverBy } from "./castRules";
 import { publishCastActors } from "./castStore";
 import { ActorEditor, ActorList } from "./CastActor";
 import { OrphanLoras } from "./CastLoras";
-import { message } from "./castShared";
+import { errorText } from "./errorWords";
 
 const POLL_MS = 1500;
 
@@ -49,7 +49,7 @@ export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
     try {
       setView(await fetchCast());
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     }
   }, []);
 
@@ -103,7 +103,7 @@ export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
       if (modelsOfferFrom(next)?.operation === "director") await askModels(next, (download) => answerDirector(download));
       return next;
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
       return null;
     } finally {
       setBusy(false);

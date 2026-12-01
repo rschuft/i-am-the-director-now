@@ -48,6 +48,8 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import framing as framings
 from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S, FFmpegTools, ffmpeg_args, probe, run_tool
 
+_log = logging.getLogger("i_am_the_director_now.anchors")
+
 ANCHOR_SUFFIX = ".png"
 MAX_UPLOAD_BYTES = 32 << 20
 MAX_UPLOAD_PIXELS = 50_000_000
@@ -210,7 +212,8 @@ def _decoded_upload(source: Path) -> Image.Image:
     try:
         size = source.stat().st_size
     except OSError as exc:
-        raise AnchorError(f"cannot read upload {source}: {exc}") from None
+        _log.warning("upload not read: %s: %s", type(exc).__name__, exc)
+        raise AnchorError("its file could not be read; add it again") from None
     if not 0 < size <= MAX_UPLOAD_BYTES:
         raise AnchorError(f"upload must be 1..{MAX_UPLOAD_BYTES} bytes, got {size}")
     try:
@@ -225,8 +228,11 @@ def _decoded_upload(source: Path) -> Image.Image:
             image = ImageOps.exif_transpose(opened)  # orientation as a viewer shows it
             icc = opened.info.get("icc_profile")
             return _to_srgb_rgb(image, icc)
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-        raise AnchorError(f"cannot decode upload {source}: {exc}") from None
+    except Image.DecompressionBombError:
+        raise AnchorError(f"it has too many pixels; the limit is {MAX_UPLOAD_PIXELS}") from None
+    except (UnidentifiedImageError, OSError) as exc:
+        _log.warning("upload not decoded: %s: %s", type(exc).__name__, exc)
+        raise AnchorError("it could not be read as a picture; use a PNG, JPEG or WebP file") from None
 
 
 def normalize_upload(
@@ -284,7 +290,7 @@ def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
     try:
         faces = list(detector.detect(image))
     except Exception as exc:  # noqa: BLE001 - the centred cut still works
-        logging.getLogger(__name__).warning("face detection failed: %s: %s", type(exc).__name__, exc)
+        _log.warning("face detection failed: %s: %s", type(exc).__name__, exc)
         note = "face detection failed: the picture is centred"
         return framings.centre_framing(image.width, image.height, width, height, note=note), []
     found = framings.face_framing(image.width, image.height, width, height, [(f.x, f.y, f.w, f.h) for f in faces])
@@ -322,7 +328,8 @@ def cut_reference(source: Path, box: tuple[int, int, int, int], dest: Path) -> A
                 raise AnchorError(f"the box {box} is not inside the picture")
             crop = opened.convert("RGB").crop((x, y, x + w, y + h))
     except (OSError, UnidentifiedImageError) as exc:
-        raise AnchorError(f"the picture cannot be read: {type(exc).__name__}") from None
+        _log.warning("reference picture not read: %s: %s", type(exc).__name__, exc)
+        raise AnchorError("its file could not be read; add it again") from None
     sha, out_bytes = _write_png_once(crop.tobytes(), crop.size, dest)
     elapsed = (time.perf_counter() - started) * 1000.0
     return AnchorImage(Path(dest), sha, crop.width, crop.height, out_bytes, "reference", None, elapsed)

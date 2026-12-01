@@ -259,7 +259,7 @@ def test_the_dev_transformer_is_hashed_once_and_refused_when_wrong(tmp_path) -> 
         assets.verified_transformer(settings, wrong, hasher=hasher)
     assert assets.status(settings, wrong)["state"] == "mismatch"
     path.write_bytes(b"abcde")
-    with pytest.raises(assets.TrainingAssetUnavailable, match="5 bytes"):
+    with pytest.raises(assets.TrainingAssetUnavailable, match="is not complete: press Train again"):
         assets.verified_transformer(settings, pinned)
 
 
@@ -581,7 +581,7 @@ def test_cancel_kills_the_trainer_and_restarts_rendering_without_a_lora(job_rig)
     assert rig.runner.cancel() is None
 
 
-def test_a_failed_step_ends_the_job_with_a_plain_message_and_resumes_rendering(job_rig) -> None:
+def test_a_failed_step_ends_the_job_with_a_plain_message_and_resumes_rendering(job_rig, caplog) -> None:
     rig = job_rig
 
     def crash(child):
@@ -594,8 +594,10 @@ def test_a_failed_step_ends_the_job_with_a_plain_message_and_resumes_rendering(j
     rig.runner.start(aid)
     job = rig.wait()
     assert job["state"] == "failed"
-    assert job["message"].startswith("Training failed while encoding the photos: the preprocess step stopped (exit 1")
-    assert "RuntimeError: CUDA error: out of memory" in job["message"] and "logs\\training.log" in job["message"]
+    assert job["message"] == ("Training failed while encoding the photos. Press Train again; if it fails again, restart "
+                              "the app.")  # fmt: skip
+    assert "the preprocess step stopped (exit 1" in caplog.text and "logs\\training.log" in caplog.text
+    assert "RuntimeError: CUDA error: out of memory" in caplog.text
     assert rig.host.calls == ["pause", "stop", "reload", "resume"]
     assert rig.cast.actor_view(aid)["lora_id"] is None
 

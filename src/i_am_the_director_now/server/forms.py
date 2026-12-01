@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS
 from i_am_the_director_now.media.anchors import MAX_UPLOAD_BYTES
 
+
+_log = logging.getLogger("i_am_the_director_now.server")
 
 JSON_BODY_LIMIT = 64 << 10
 PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX) at worst 6 bytes a character
@@ -117,7 +120,8 @@ async def read_multipart(request: Request, *, files: dict[str, int], fields: tup
                 parser.write(chunk)
         parser.finalize()
     except MultipartParseError as exc:
-        raise HTTPException(400, f"malformed multipart body: {exc}") from None
+        _log.warning("malformed multipart body: %s", exc)
+        raise HTTPException(400, "the request could not be read; reload the page, then try again") from None
     if not state["ended"]:
         raise HTTPException(400, "incomplete multipart body")
     names = (*files, *fields)

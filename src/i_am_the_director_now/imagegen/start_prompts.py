@@ -22,12 +22,15 @@ are joined with one space; then the placeholders are filled. Anything else is ke
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.steering.guidance import OVERRIDE, START_FIT, START_GENERATE, TASKS_DIR, GuideLibrary
+
+_log = logging.getLogger("i_am_the_director_now.imagegen.start")
 
 FIT_TASK = START_FIT
 GENERATE_TASK = START_GENERATE
@@ -55,9 +58,13 @@ def library_for(settings: Any) -> GuideLibrary:
 class StartPromptError(RuntimeError):
     """No usable template (the shipped file is missing too); the message is user-facing."""
 
+    for_page = True
+
 
 class TextRejected(ValueError):
     """The Generate text cannot be used; the message is user-facing."""
+
+    for_page = True
 
 
 @dataclass(frozen=True)
@@ -83,7 +90,9 @@ def load(library: GuideLibrary, task: str) -> Template:
             errors.append(f"{guide.path}: an empty override is not used (a request needs a prompt)")
         guide = shipped
     if not guide.text:
-        raise StartPromptError(f"the prompt template config\\guidance\\{TASKS_DIR}\\{task}.md is missing or invalid")
+        _log.warning("config\\guidance\\%s\\%s.md is missing or invalid", TASKS_DIR, task)
+        raise StartPromptError("one of the app's own prompt files is missing or cannot be used; update the app, then try "
+                               "again")  # fmt: skip
     return Template(task, guide.text, guide.path + (" (override)" if guide.source == OVERRIDE else ""), tuple(errors))
 
 

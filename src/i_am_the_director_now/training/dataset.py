@@ -25,6 +25,8 @@ STILLS_DIR = "stills"
 class DatasetRejected(ValueError):
     """The actor cannot be trained yet; the message is user-facing."""
 
+    for_page = True
+
 
 @dataclass(frozen=True)
 class Still:

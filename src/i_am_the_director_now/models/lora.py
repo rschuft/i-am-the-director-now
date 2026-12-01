@@ -57,6 +57,7 @@ the loader stage in ``inference.lora_fuse`` applies it) is the single source of 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -67,7 +68,16 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.models.formats import FormatError, SafetensorsHeader, read_safetensors_header, sniff
+from i_am_the_director_now.models.formats import (
+    FormatError,
+    SafetensorsHeader,
+    UNREADABLE,
+    read_safetensors_header,
+    sniff,
+    toml_refusal,
+)
+
+_log = logging.getLogger("i_am_the_director_now.models")
 
 LORA_SLOT = "lora"
 TRAINED_DIR = "trained"  # models.layout.TRAINED: overrides\video\<model>\trained\<actor-n>\
@@ -310,7 +320,7 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise LoraRejected(f"manifest.toml is not valid TOML: {exc}") from None
+        raise LoraRejected(toml_refusal("manifest.toml", exc)) from None
     unknown = sorted(set(data) - _ALLOWED)
     if unknown:
         raise LoraRejected(f"manifest.toml has unknown key(s) {', '.join(unknown)}; allowed: {', '.join(sorted(_ALLOWED))}")
@@ -645,7 +655,8 @@ def collect_loras(
             found.append(LoraCandidate(entry.name, names, None, str(exc), group))
             continue
         except OSError as exc:
-            found.append(LoraCandidate(entry.name, names, None, f"unreadable: {exc}", group))
+            _log.warning("%s not read: %s", entry.name, exc)
+            found.append(LoraCandidate(entry.name, names, None, UNREADABLE, group))
             continue
         found.append(LoraCandidate(entry.name, names, lora, None, group))
     return found

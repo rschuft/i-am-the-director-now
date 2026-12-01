@@ -648,11 +648,15 @@ def run_request(request_path: Path, events: Any) -> None:
     need = float(request.get("need_vram_gib") or NEED_VRAM_GIB)
     events.emit("backgrounds_check", vram_free_gib=None if card is None else round(card.free_gib, 2),
                 vram_total_gib=None if card is None else round(card.total_gib, 2), need_vram_gib=need)  # fmt: skip
+    refused = None
     if card is None:
-        raise RuntimeError("the graphics card's free memory could not be read, so the background step does not start; "
-                           "restart the computer or update the NVIDIA driver, then try again")  # fmt: skip
-    if card.free_gib < need:
-        raise RuntimeError(short_card_text(card.free_gib, need))
+        refused = ("the graphics card's free memory could not be read, so the background step does not start; restart "
+                   "the computer or update the NVIDIA driver, then try again")  # fmt: skip
+    elif card.free_gib < need:
+        refused = short_card_text(card.free_gib, need)
+    if refused is not None:
+        events.emit("refused", reason=refused)  # what the page says
+        raise RuntimeError(refused)
     started = time.perf_counter()
     model = birefnet.load_model(Path(request["model"]), "cuda", torch.float16)
     events.emit("backgrounds_loaded", s=round(time.perf_counter() - started, 2), items=len(request["items"]))

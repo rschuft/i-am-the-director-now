@@ -492,7 +492,7 @@ def test_a_director_that_is_downloaded_but_does_not_start_can_be_started_again(s
             "text": f"The direction waits for the director, which did not start: “{A}” needs it. Start it again, or "
                     "remove that direction (Stop clears them all).", "action": "Start the director",
             "question": None}  # fmt: skip
-        with pytest.raises(SubmissionRejected, match="no such port"):
+        with pytest.raises(SubmissionRejected, match="^the director's server could not be started; try again"):
             rt.answer_length_question(True)
         rt.start_director = start
         assert rt.answer_length_question(True) is None

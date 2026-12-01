@@ -62,7 +62,8 @@ export interface BeatView {
   keyframe_other_size: boolean;
   state: BeatState;
   state_label: string;
-  note: string | null;
+  note: string | null; // why it is a draft again, or what the page may say of its failed video (null: only that it failed)
+  out_of_memory?: boolean; // its video ran out of the card's memory
   revision: number | null;
   job_id: string | null;
   segment: string | null; // the History segment a done beat made

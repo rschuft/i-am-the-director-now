@@ -84,7 +84,8 @@ describe("the export report", () => {
       "Exporting Scene 2: joining 5 segments (1,440 frames)…",
     );
     expect(exportText(exported({ video: "encode" }))).toContain("video re-encoded");
-    expect(exportText(exported({ state: "failed", error: "disk full" }))).toBe("The export of Scene 2 failed: disk full");
+    expect(exportText(exported({ state: "failed", error: "disk full" }))).toBe("The export of Scene 2 failed: disk full.");
+    expect(exportText(exported({ state: "failed", error: null }))).toBe("The export of Scene 2 failed. Try again; if it fails again, restart the app.");
     expect(exportText(exported({ state: "downloaded" }))).toBe("Scene 2 was downloaded; the temporary file was removed.");
   });
 

@@ -1,6 +1,7 @@
 // Pure rules of the timeline: the scene list's lines, the export's plain report, and the
 // history merged per scene or across all scenes. No React, no fetch: vitest covers them.
 
+import { failed, TRY_AGAIN } from "./errorWords";
 import type { ExportView, HistoryRevision, MissingSegment, RevisionView, SceneSummary } from "./api";
 
 /** ``m:ss`` (or ``h:mm:ss``) of a duration in seconds. */
@@ -82,7 +83,7 @@ export function exportText(view: ExportView): string {
       );
     }
     case "failed":
-      return `The export of ${scene} failed: ${view.error ?? "unknown error"}`;
+      return failed(`The export of ${scene} failed`, view.error, TRY_AGAIN);
     case "downloaded":
       return `${scene} was downloaded; the temporary file was removed.`;
     case "discarded":

@@ -135,7 +135,7 @@ def test_retry_on_the_direction_holding_the_queue(edge, clips, tmp_path) -> None
         page.get_by_test_id("history").locator("summary").first.click()
         item = page.get_by_test_id("history").locator(f".history-item[data-revision='{failed}']")
         expect(item.get_by_test_id("history-queue")).to_have_text(f"It held the queue until you retried it (#{again}).")
-        expect(item.get_by_test_id("history-error")).to_have_text("Scripted render failure.")
+        expect(item.get_by_test_id("history-error")).to_have_text("It could not be made.")
         expect(item.get_by_test_id("history-error-details")).to_contain_text("Details")
         item.scroll_into_view_if_needed()
         _shot(page, "history-after-retry")

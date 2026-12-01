@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -13,6 +14,8 @@ from i_am_the_director_now.media.stream import STREAM_FILE, fragmented_mp4
 from i_am_the_director_now.server.bodies import PlaybackBody
 from i_am_the_director_now.server.media_library import ACTION_FILE
 from i_am_the_director_now.server.routes_common import RouteContext, _json
+
+_log = logging.getLogger("i_am_the_director_now.server")
 
 
 def register_playback(app: FastAPI, context: RouteContext) -> None:
@@ -74,6 +77,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             try:
                 body = fragmented_mp4(tools, resolved.path, Path(runtime().media.published_root).parent)
             except (FFmpegError, OSError) as exc:
-                raise HTTPException(503, f"the segment could not be prepared: {exc}"[:200]) from None
+                _log.warning("segment %s not prepared for the page: %s: %s", media_id, type(exc).__name__, exc)
+                raise HTTPException(503, "the segment could not be prepared") from None
             return Response(body, media_type="video/mp4", headers=headers)
         return FileResponse(resolved.path, media_type=resolved.content_type, headers=headers)

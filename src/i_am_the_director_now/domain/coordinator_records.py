@@ -61,6 +61,8 @@ reference_basis = _reference_basis  # the runtime names a redo's reference frame
 class SubmissionRejected(ValueError):
     """A submission cannot be accepted in the current state (nothing changed)."""
 
+    for_page = True
+
 
 class AppStopping(SubmissionRejected):
     """Refused because the app is closing (a job that asked is cancelled, not failed)."""

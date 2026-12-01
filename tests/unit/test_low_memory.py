@@ -433,7 +433,8 @@ def test_a_director_that_does_not_start_says_so_plainly_and_the_next_need_tries_
         assert c.get("/").status_code == 200
         failed = rig.runtime.wait_for_revision(_seed(c, prompt=SEED).json()["revision"], TIMEOUT)
         assert str(failed.status) == "failed"
-        assert failed.error == "the director's server reported: llama-server exited during its startup probe"
+        assert failed.error == ("the director's server could not be started; try again, and restart the app if it fails "
+                                "again")  # fmt: skip
         assert rig.runtime.director_deferred and not rig.director.running
         assert str(rig.wait_published(_seed(c, prompt=SEED).json()["revision"]).direction_mode) == "image_grounded_enhancement"
         assert rig.starts == 2

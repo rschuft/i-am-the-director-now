@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import type { RevisionView, StateSnapshot } from "./api";
-import { CRASH_TEXT, STOPPED_TEXT } from "./crashRules";
 import { failedOpening, seedShowsDirector, showsDirectionBar, startAgainHint, startAgainLabel } from "./screenRules";
 
 describe("Start again with a storyboard (W66)", () => {
@@ -67,18 +66,18 @@ describe("what the main screen shows (W6)", () => {
   });
 
   it("says why an opening failed in plain words, never the raw error", () => {
-    const failed = failedOpening(snap({ revisions: [rec(4, "seeded_opening", "failed", "WorkerJobError: INTERNAL: scripted render failure")] }));
-    expect(failed).toEqual({ revision: 4, reason: "Scripted render failure." });
-    const crash = "WorkerCrashed: GPU worker failed during e0002-r000004-action (worker exited, exit 15 (0x0000000F))";
-    expect(failedOpening(snap({ revisions: [rec(4, "seeded_opening", "failed", crash)] }))?.reason).toBe(CRASH_TEXT);
-    expect(failedOpening(snap({ revisions: [rec(4, "literal_anchor", "failed", "interrupted: the app stopped")] }))?.reason).toBe(STOPPED_TEXT);
-    expect(failedOpening(snap({ revisions: [], last_error: null }))).toEqual({ revision: null, reason: "It could not be made." });
+    const opening = rec(4, "seeded_opening", "failed", "WorkerJobError: INTERNAL: scripted render failure");
+    const reason = (error_text: string | null) => failedOpening(snap({ revisions: [{ ...opening, error_text }] }));
+    expect(reason("The video worker stopped unexpectedly.")).toEqual({ revision: 4, reason: "The video worker stopped unexpectedly." });
+    const unsaid = "It could not be made. If Start again fails too, restart the app.";
+    expect([reason(null)?.reason, reason(".")?.reason]).toEqual([unsaid, unsaid]);
+    expect(failedOpening(snap({ revisions: [], last_error: "revision 4 render: KeyError: 'x'" }))).toEqual({ revision: null, reason: unsaid });
   });
 
   it("is nothing for a scene that did not fail, or an earlier scene's failed opening", () => {
     expect(failedOpening(snap({ epoch_status: "ready" }))).toBeNull();
     expect(failedOpening(null)).toBeNull();
-    const other = failedOpening(snap({ revisions: [rec(1, "seeded_opening", "failed", "boom", 1)], last_error: "boom 2" }));
+    const other = failedOpening(snap({ revisions: [rec(1, "seeded_opening", "failed", "boom", 1)], last_error_text: "boom 2" }));
     expect(other).toEqual({ revision: null, reason: "Boom 2." });
   });
 });

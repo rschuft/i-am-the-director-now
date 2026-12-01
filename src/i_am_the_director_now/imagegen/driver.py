@@ -86,6 +86,8 @@ from i_am_the_director_now import device_memory, host_memory
 from i_am_the_director_now.host_memory import FULL, LEAN
 from i_am_the_director_now.imagegen.detect import part_path
 from i_am_the_director_now.imagegen.still import (
+    CARD,
+    HOST,
     OFFLOAD,
     WHOLE,
     allocator_limit_gib,
@@ -516,6 +518,13 @@ def prepare_view(view: dict[str, Any]) -> dict[str, Any]:
     return {**view, "images": [str(save)]}
 
 
+def ran_out(exc: BaseException) -> str | None:
+    """Which memory ``exc`` says ran out (``still.CARD`` / ``still.HOST``), or None: it says neither."""
+    import torch
+
+    return CARD if isinstance(exc, torch.cuda.OutOfMemoryError) else HOST if host_memory.ran_out(exc) else None
+
+
 class HostShort(RuntimeError):
     """W51: an offloaded load would take the host's RAM below the floor (the job's plain failure)."""
 
@@ -556,6 +565,10 @@ def render(job_path: Path, events: Events) -> None:
         _render_job(job, events, started, mode, retention)
     except torch.cuda.OutOfMemoryError:  # W48b2: named for the job's plain failure; the traceback goes to the log
         events.emit("out_of_memory", vram_total_gib=total, **memory())
+        raise
+    except Exception as exc:  # the traceback goes to the log here too
+        if ran_out(exc) == HOST:
+            events.emit("host_out_of_memory", **memory())
         raise
 
 
@@ -678,7 +691,8 @@ def serve(lines: Any, protocol: Any) -> int:
                        total_s=round(time.perf_counter() - started, 2), peak=memory())  # fmt: skip
             events.emit("done", **{k: v for k, v in out.items() if k != "ok"})
         except Exception as exc:  # noqa: BLE001 - reported; the loop ends (a half-loaded model is not reused)
-            out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:800]}
+            short = ran_out(exc)
+            out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:800], **({"ran_out": short} if short else {})}
             failed = True
         protocol.write(RESULT_MARK + json.dumps(out) + "\n")
         protocol.flush()

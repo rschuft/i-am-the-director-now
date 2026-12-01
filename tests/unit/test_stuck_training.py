@@ -96,7 +96,8 @@ def test_a_training_process_that_cannot_be_ended_keeps_the_next_job_out(make_sit
 
 
 @STUCK
-def test_an_error_reading_the_events_ends_the_process_and_keeps_its_message(make_site, how, monkeypatch) -> None:  # noqa: F811
+def test_an_error_reading_the_events_ends_the_process_and_keeps_its_message(make_site, how, monkeypatch,  # noqa: F811
+                                                                            caplog) -> None:  # fmt: skip
     site: Site = make_site(how)
 
     def broken(*args) -> int:  # noqa: ANN002
@@ -105,7 +106,9 @@ def test_an_error_reading_the_events_ends_the_process_and_keeps_its_message(make
     monkeypatch.setattr(site.train.runner, "_follow", broken)
     site.begin(TRAINING)
     last = site.ended(TRAINING)
-    assert last["state"] == "failed" and "a broken event" in last["message"]
+    assert last["state"] == "failed" and last["message"] == (
+        "Training failed while encoding the photos. Press Train again; if it fails again, restart the app.")
+    assert "ValueError: a broken event" in caplog.text
     assert site.children[0].kills >= 1
     assert _render(site).status == "failed" and site.unsafe == []
 

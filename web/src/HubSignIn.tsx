@@ -4,6 +4,7 @@
 // own login. The token is never kept by the page: it is in the field only until Sign in is pressed.
 
 import { useState, type FormEvent } from "react";
+import { errorText } from "./errorWords";
 import { type HubStatus, signInHub, signOutHub } from "./apiDownloads";
 import { TOKENS_URL } from "./downloadRules";
 
@@ -21,7 +22,7 @@ export function HubSignIn({ testid, onSignedIn }: { testid: string; onSignedIn: 
     try {
       onSignedIn(await signInHub(typed));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -66,7 +67,7 @@ export function HubSection({ status, onChanged }: { status: HubStatus | null; on
     try {
       onChanged(await signOutHub());
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

@@ -7,7 +7,8 @@
 
 import type { SlotView, StateSnapshot } from "./apiState";
 import type { BeatView, StoryboardView } from "./apiStoryboard";
-import { canRetry, outOfMemory, outOfMemoryHelp } from "./crashRules";
+import { canRetry, outOfMemoryHelp } from "./crashRules";
+import { failed, TRY_AGAIN } from "./errorWords";
 import { jobWords, SWAP_NOTE } from "./keyframeRules";
 
 export const STORYBOARD_TITLE = "Storyboard";
@@ -129,8 +130,8 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
   if (beat.state === "queued") return { text: "In the video queue.", tone: "busy" };
   if (beat.state === "done") return { text: "Video made.", tone: "note" };
   if (beat.state === "failed") {
-    const why = outOfMemory(beat.note) ? `. ${outOfMemoryHelp(beat.opening ? "opening" : "segment", false)}` : `: ${beat.note ?? "no reason given"}.`;
-    return { text: `The video failed${why} ${failedNext(beat, view, snapshot)}`, tone: "error" };
+    const why = beat.out_of_memory ? `The video failed. ${outOfMemoryHelp(beat.opening ? "opening" : "segment", false)}` : failed("The video failed", beat.note, "");
+    return { text: `${why} ${failedNext(beat, view, snapshot)}`, tone: "error" };
   }
   const picture = beat.picture;
   if (picture && picture.state === "waiting" && picture.after !== null) return { text: `Waits for beat ${picture.after}'s end picture.`, tone: "busy" };
@@ -144,7 +145,7 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
   if (picture && picture.state === "failed" && picture.error_code === CARD_TOO_SMALL && picture.error) {
     return { text: `${picture.error.charAt(0).toUpperCase()}${picture.error.slice(1)}.`, tone: "error", action: "upload" };
   }
-  if (picture && picture.state === "failed") return { text: `The end picture failed: ${picture.error ?? "no reason given"}.`, tone: "error", action: "retry" };
+  if (picture && picture.state === "failed") return { text: failed("The end picture failed", picture.error, TRY_AGAIN), tone: "error", action: "retry" };
   // W66: a beat that was not sent for its end picture: the card offers it again.
   if (beat.note && (beat.keyframe_missing || beat.keyframe_other_size)) return { text: `${beat.note} Make the picture again, then the video.`, tone: "error", action: "make" };
   if (beat.note) return { text: `${beat.note} Make the video again when the story is ready.`, tone: "note" };

@@ -30,6 +30,7 @@ running is removed when it ends, and its leases keep its clips until then.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -40,9 +41,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from i_am_the_director_now import page_errors
 from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, run_tool
 from i_am_the_director_now.media.package import AAC_BITRATE, ENCODE_CRF, ENCODE_PRESET
 
+_log = logging.getLogger("i_am_the_director_now.export")
+
+EXPORT_FAILED = ("the segments could not be joined into one video; try again, and restart the app if it fails again")
 EXPORT_DIR = "exports"
 MAX_EXPORT_BYTES = 2 * 1024**3 - 1  # strictly under 2 GiB
 DEFAULT_SAMPLE_RATE = 48000
@@ -58,6 +63,8 @@ _PROBE_TIMEOUT_S = 60.0
 
 class ExportError(RuntimeError):
     """The scene could not be exported (the message is plain text for the page)."""
+
+    for_page = True
 
 
 class ExportBusy(ExportError):
@@ -399,7 +406,8 @@ class ExportJobs:
                 chunk = clips[n * LEASES_PER_HOLDER : (n + 1) * LEASES_PER_HOLDER]
                 self._hold(holder, [f"{clip.bundle_id}/{ACTION_FILE}" for clip in chunk])
         except Exception as exc:  # noqa: BLE001 - a refused lease is a plain failure, never a partial export
-            self._finish(job, None, f"the segments could not be held for the export: {exc}")
+            page_errors.log_failure(_log, "the segments could not be held for the export", exc)
+            self._finish(job, None, page_errors.page_text(exc, EXPORT_FAILED))
             return job
         threading.Thread(target=self._run, args=(job,), name=f"export-{job_id[:8]}", daemon=True).start()
         return job
@@ -488,12 +496,9 @@ class ExportJobs:
             if not job.clips:
                 raise ExportError("Nothing to export: none of this scene's segments has its video any more.")
             result = self._join(job.clips, job.path)
-        except ExportError as exc:
-            error = str(exc)
-        except FFmpegError as exc:
-            error = f"FFmpeg could not join the segments: {exc}"
         except Exception as exc:  # noqa: BLE001 - reported on the page; the job never hangs in "running"
-            error = f"the export failed: {exc}"
+            page_errors.log_failure(_log, "the export failed", exc)
+            error = page_errors.page_text(exc, EXPORT_FAILED)
         self._finish(job, result, error)
 
     def _renew(self, job: ExportJob) -> None:

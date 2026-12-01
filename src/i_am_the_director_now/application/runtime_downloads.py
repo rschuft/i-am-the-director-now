@@ -65,6 +65,9 @@ OFFICIAL_MODEL = "ltx"
 DETECTOR_MODEL = "face-detector"  # models.face_detector.BUNDLE
 DIRECTOR_MODEL = "director"  # models.manifest.DIRECTOR
 
+DIRECTOR_FAILED = "the director's server could not be started; try again, and restart the app if it fails again"
+VIDEO_FAILED = "The video model is downloaded, but the app could not use it. Restart the app, then try again."
+
 # W66: what a restored queue that does not go on says (user-facing; ``{rest}``: what waits).
 WAIT_ANSWER = "{rest} for your answer about a model that is not downloaded."
 WAIT_DOWNLOAD = "{rest} for the model download (the bar at the top shows it)."
@@ -433,8 +436,8 @@ class DownloadsMixin:
         try:
             self.reload_models()
         except Exception as exc:  # noqa: BLE001 - said plainly; the next start asks again
-            first = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
-            raise SubmissionRejected(f"The video model is downloaded but could not be selected: {first}") from None
+            _log.warning("the downloaded video model could not be selected", exc_info=exc)
+            raise SubmissionRejected(VIDEO_FAILED) from None
         with self._lock:
             self.video_model_missing = False
 
@@ -493,8 +496,8 @@ class DownloadsMixin:
         try:
             service = starter()
         except Exception as exc:  # noqa: BLE001 - said plainly; the next operation asks again
-            first = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
-            raise SubmissionRejected(f"the director's server reported: {first}") from None
+            _log.warning("the director did not start", exc_info=exc)
+            raise SubmissionRejected(DIRECTOR_FAILED) from None
         if self.closed:  # the app closed while it started (its close found no service to stop)
             service.close()
             raise AppStopping(APP_STOPPING)

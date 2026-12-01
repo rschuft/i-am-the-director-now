@@ -28,6 +28,7 @@ issued with and the loader serves that exact text).
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -35,6 +36,8 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+
+_log = logging.getLogger("i_am_the_director_now.prompts")
 
 MAX_PROMPT_CHARS = 12_000  # well inside the 8K-token context next to image + scene context
 _KEPT_REVISIONS = 8
@@ -265,7 +268,9 @@ class PromptLoader:
         try:
             text = normalize_prompt(self._active_path.read_bytes().decode("utf-8"))
         except (OSError, UnicodeDecodeError) as exc:
-            self.last_error = f"cannot read {self._active_path.name}: {exc}"
+            _log.warning("%s not read: %s: %s", self._active_path.name, type(exc).__name__, exc)
+            what = "it is not UTF-8 text" if isinstance(exc, UnicodeDecodeError) else "save it here again"
+            self.last_error = f"cannot read {self._active_path.name}: {what}"
             return None
         reason = validate_prompt(text, self.max_chars)
         if reason:
