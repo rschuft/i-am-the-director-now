@@ -191,6 +191,12 @@ torchcodec, imageio, sentencepiece and their own) are not installed; wandb is re
 (FLUX.2 [klein] 4B, Apache-2.0) through its *Generate* (post-S13 W48b; they replaced two CC0 photographs of real
 people). Model, prompts, seed and derivation are in `tests/fixtures/images/PROVENANCE.md`.
 
+## Code of conduct
+
+`CODE_OF_CONDUCT.md` is the [Contributor Covenant](https://www.contributor-covenant.org), version 2.0, created by Coraline
+Ada Ehmke and published under the [Creative Commons Attribution 4.0 International Public
+License](https://creativecommons.org/licenses/by/4.0/) (CC BY 4.0). Only its contact method was filled in.
+
 ## Web (build-time; only the compiled `web/dist` is served)
 
 | Package | Version | License |
