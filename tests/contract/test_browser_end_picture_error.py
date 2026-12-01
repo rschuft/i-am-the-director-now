@@ -31,6 +31,7 @@ from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.imagegen import detect, start_jobs
 from i_am_the_director_now.imagegen.sources import ActorPhotos
+from i_am_the_director_now.server import refusals
 from i_am_the_director_now.settings import Settings
 
 HERE = Path(__file__).resolve().parent
@@ -218,8 +219,8 @@ def settle(page) -> None:  # noqa: ANN001
 
 
 def seen(page, button, message, said: str, what: str, spare: float = 0) -> None:  # noqa: ANN001
-    """All of the message is in the window with its button; the page moved just enough, and no focus was moved.
-    ``spare``: what may have been over the end of the window when the message came."""
+    """All of the message is in the window with its button, and the page moved just enough. ``spare``: what may have
+    been over the end of the window when the message came."""
     expect(message).to_contain_text(said, timeout=TIMEOUT * 1000)
     settle(page)
     moved = page.evaluate("window.scrollY - window.__start")
@@ -227,10 +228,8 @@ def seen(page, button, message, said: str, what: str, spare: float = 0) -> None:
     assert line["y"] + line["height"] <= height + 0.6 and uncovered(message), (what, line, height, moved)
     assert uncovered(button), (what, button.bounding_box())
     assert moved >= 0, (what, moved)
-    assert message.get_attribute("role") in ("alert", "status"), what  # a screen reader says it
     if moved > 0:  # then it was cut off, and it ends where the window does
         assert height - (line["y"] + line["height"]) <= 1.6 + spare, (what, line, height, moved)
-    assert page.evaluate("window.__focused") == [], what
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), what
 
 
@@ -305,21 +304,25 @@ def results(app: App, page, place: str, source: str) -> list[Button]:  # noqa: A
 
 
 def check(app: App, page, button: Button, what: str) -> None:  # noqa: ANN001
-    """The button fails at each edge of the window; its message goes at the next try."""
-    before = None
+    """The button fails at each edge of the window; its message goes at the next try. How it is announced and the focus
+    are looked at each time and checked last: neither hides a message that is off the screen."""
+    before, others = None, []
     for where in EDGES:
         said = words()
         button.script(said)
         put(page, button.button, where)
         button.press(page)
-        expect(button.message).to_contain_text(said, timeout=TIMEOUT * 1000)
-        if button.keeps_focus:
-            expect(button.button).to_be_focused()
         seen(page, button.button, button.message, said, f"{what}, {button.name}, {where}", button.spare)
+        others.append((where, button.message.get_attribute("role"), page.evaluate("window.__focused"),
+                       button.button.evaluate("(el) => el === document.activeElement")))  # fmt: skip
         if before is not None:
             expect(button.message).not_to_contain_text(before)
         before = said
         player._shot(page, f"a-{what}-{button.name}-{where}".replace(" ", "-"))
+    for where, role, moved_to, focused in others:
+        assert role in ("alert", "status"), (what, button.name, where, role)  # a screen reader says it
+        assert moved_to == [], (what, button.name, where)
+        assert focused or not button.keeps_focus, (what, button.name, where)
     button.script(None)
 
 
@@ -502,6 +505,37 @@ def test_a_message_belongs_to_one_try(edge, clips, tmp_path) -> None:  # noqa: A
         app.runtime.wait_until(lambda s: s.epoch > before, TIMEOUT)
         expect(message).to_have_count(0, timeout=UI_MS)
         expect(page.get_by_test_id("keyframe-description")).to_have_value("she stands by the window")
+        page.close()
+
+
+@SIZES
+def test_an_unexpected_error_says_only_the_apps_own_words_there(edge, clips, tmp_path, size) -> None:  # noqa: ANN001
+    """The same place and the same rules; what the error itself says is never shown. During a pause, its words do not
+    say to try again."""
+    with App(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        open_scene(app, page)
+        page.get_by_test_id("direction").fill("she looks up")
+        for source, work in (("edit", "start_keyframe_edit"), ("frame", "start_keyframe_preview")):
+            button = buttons(app, page, "keyframe", source)[0]
+            for error in (RuntimeError, ValueError, KeyError):
+                script = refuses(app.runtime, work, error)
+                for where in EDGES:
+                    script("made-up technical words")
+                    put(page, button.button, where)
+                    with page.expect_response(lambda r: r.status == 500):
+                        press(page, button.button)
+                    seen(page, button.button, button.message, refusals.NOT_DONE, f"{source}, {error.__name__}, {where}")
+                    expect(button.message).to_have_text(refusals.NOT_DONE)
+                    expect(page.locator("body")).not_to_contain_text("made-up technical words")
+                player._shot(page, f"a-unexpected-{source}-{error.__name__}-{size[0]}")
+                script(None)
+            hold = app.runtime.pause_renders("Rendering is paused while a made-up job runs.")
+            expect(button.message).to_have_text("The app could not do that.", timeout=UI_MS)
+            app.runtime.resume_renders(hold)
+            expect(button.message).to_have_text(refusals.NOT_DONE, timeout=UI_MS)
+            page.get_by_test_id("keyframe-close").click()
         page.close()
 
 

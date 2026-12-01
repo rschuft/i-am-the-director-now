@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NOT_ACCEPTED, NOT_DONE } from "./apiCore";
 import { plainError, TRY_AGAIN, withoutTryAgain } from "./errorWords";
 import { outOfMemoryHelp } from "./crashRules";
 import { greyedOut, makeRoom } from "./PauseLine";
@@ -46,6 +47,8 @@ describe("a failure's words while rendering is paused", () => {
       ["The director could not write the preview's prompt. Try again, or turn the director off.", "The director could not write the preview's prompt."],
       ["it was not made in time; try again", "it was not made in time"],
       ["The disk is full.", "The disk is full."],
+      [NOT_DONE, "The app could not do that."],
+      [NOT_ACCEPTED, "The app did not accept that. Reload the page."],
       ["", ""],
     ];
     for (const [said, left] of cases) expect(withoutTryAgain(said)).toBe(left);
