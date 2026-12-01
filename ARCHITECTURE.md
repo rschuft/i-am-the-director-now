@@ -330,6 +330,8 @@ Working rules for a change:
 * A path made from a name that comes from a request or from a file the app reads is checked by `safe_paths.py` where it
   is made, before anything opens, lists or stats it. Only `domain/references.py` `is_lora_id` says what a LoRA's id may
   be. The page's own files are served by `server/api.py` `PageFiles`, which checks the path the same way.
+* The page makes a blob URL from a user's file only in `web/src/filePreview.tsx`: its type comes from the file's own
+  first bytes, never from its name, and it is always a picture's.
 * `docs/http-api.md` lists every registered route; a new route is added there in the same commit.
 
 ## 8. Tests

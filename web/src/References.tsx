@@ -66,6 +66,7 @@ import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
 import { answerDetection } from "./api";
 import { errorText } from "./errorWords";
+import { PreviewImage, PreviewProblem } from "./filePreview";
 import { modelsOfferFrom } from "./downloadRules";
 import { useModelsAsk } from "./ModelsGate";
 import { Tip } from "./Tip";
@@ -761,13 +762,14 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
       {file && (
         <span className="ref-add-chosen" data-testid="ref-add-chosen">
           <span className="ref-thumb" data-testid="ref-add-thumb">
-            <DraftThumb file={file} />
+            <PreviewImage file={file} alt="" />
           </span>
           <span className="seed-file ref-add-name" data-testid="ref-add-name" title={chosenName}>
             {chosenName}
           </span>
         </span>
       )}
+      {file && <PreviewProblem file={file} />}
       {preparing && (
         <span className="field-note" data-testid="ref-add-preparing">
           Preparing the image…
@@ -865,7 +867,8 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
             return (
               <li key={draftKey(draft.file)} className="ref-item" data-testid="draft-item" data-slot={index + 1}>
                 <span className="ref-thumb">
-                  <DraftThumb file={draft.file} />
+                  {/* Its URL is kept while the label is typed, the row is moved or its role changes. */}
+                  <PreviewImage file={draft.file} alt="" />
                   <span className="ref-slot">{index + 1}</span>
                 </span>
                 <span className="ref-fields">
@@ -897,6 +900,7 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
                     </span>
                   )}
                   {problem && <span className="ref-warning">{problem}</span>}
+                  <PreviewProblem file={draft.file} />
                 </span>
                 <span className="ref-actions">
                   <button type="button" className="icon" aria-label="Move earlier" disabled={index === 0} onClick={() => onChange(moved(drafts, index, -1))}>
@@ -960,14 +964,3 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
   );
 }
 
-// One object URL per draft image, made when its row mounts and revoked when the row goes (or the
-// panel closes); typing a label, moving the row or changing its role keeps it.
-function DraftThumb({ file }: { file: File }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const made = URL.createObjectURL(file);
-    setUrl(made);
-    return () => URL.revokeObjectURL(made);
-  }, [file]);
-  return url ? <img src={url} alt="" /> : null;
-}

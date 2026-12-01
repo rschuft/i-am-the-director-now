@@ -74,7 +74,7 @@ export function sniffType(head: Uint8Array): string | null {
 }
 
 /** A file's format in words for the notes ("BMP"), from its bytes, else its type, else its name. */
-function formatName(sniffed: string | null, file: File): string {
+export function formatName(sniffed: string | null, file: File): string {
   const type = sniffed ?? file.type;
   if (FORMAT_NAMES[type]) return FORMAT_NAMES[type];
   const ext = /\.([A-Za-z0-9]{1,5})$/.exec(file.name)?.[1];

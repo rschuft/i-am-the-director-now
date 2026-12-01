@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { answerDetection, proposeFrame } from "./api";
 import { errorText } from "./errorWords";
+import { PreviewImage, PreviewProblem } from "./filePreview";
 import { modelsOfferFrom } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
 import { boxPercent, frameNote, keyStep, movedBox, toImagePixels, type FrameBox, type FrameProposal } from "./framingRules";
@@ -23,7 +24,6 @@ interface Drag {
 }
 
 export function SeedFrame({ file, onFrame }: Props) {
-  const [url, setUrl] = useState<string | null>(null);
   const [proposal, setProposal] = useState<FrameProposal | null>(null);
   const [box, setBox] = useState<FrameBox | null>(null);
   const [moved, setMoved] = useState(false);
@@ -41,12 +41,6 @@ export function SeedFrame({ file, onFrame }: Props) {
     window.addEventListener(DOWNLOAD_DONE_EVENT, done);
     return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
   }, []);
-
-  useEffect(() => {
-    const made = URL.createObjectURL(file);
-    setUrl(made);
-    return () => URL.revokeObjectURL(made);
-  }, [file]);
 
   useEffect(() => {
     let live = true;
@@ -112,7 +106,7 @@ export function SeedFrame({ file, onFrame }: Props) {
   return (
     <div className="seed-frame" data-testid="seed-frame" data-reason={moved ? "user" : (proposal?.reason ?? "")}>
       <div className="seed-frame-stage" ref={stage}>
-        {url && <img src={url} alt="The chosen starting image" draggable={false} />}
+        <PreviewImage file={file} alt="The chosen starting image" draggable={false} />
         {proposal &&
           proposal.faces.map((f, i) => {
             const p = boxPercent(f, imageW, imageH);
@@ -142,6 +136,7 @@ export function SeedFrame({ file, onFrame }: Props) {
           />
         )}
       </div>
+      <PreviewProblem file={file} />
       <p className="field-note" data-testid="seed-frame-note">
         {error ? `No crop preview: ${error}` : proposal ? frameNote(proposal, moved) : "Finding the faces…"}
       </p>
