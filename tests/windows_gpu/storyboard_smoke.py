@@ -1,4 +1,4 @@
-"""W42 real smoke: a storyboard through the app's own runtime, worker, director and image model (not a test module).
+"""Real smoke: a storyboard through the app's own runtime, worker, director and image model (not a test module).
 
 usage (from the clone root, in the foreground, under memwatch)::
 
@@ -6,12 +6,12 @@ usage (from the clone root, in the foreground, under memwatch)::
         tests\\windows_gpu\\storyboard_smoke.py --phase board|hold --root <scratch state root> --out <out>
         --image <fixture png>
 
-The app's real path on a scratch ``IATDN_STATE_ROOT`` (``scratch_roots.scratch_settings``), as W41's keyframe smoke:
+The app's real path on a scratch ``IATDN_STATE_ROOT`` (``scratch_roots.scratch_settings``), as the keyframe smoke:
 ``start_scene_runtime`` (the resident CPU director on llama.cpp, the LTX GPU worker process with the model selection
-the clone's junctioned ``.local\\models`` gives, ``imagegen.still.KleinStills`` with the installed FLUX.2 [klein]),
+the clone's ``.local\\models`` gives, ``imagegen.still.KleinStills`` with the installed FLUX.2 [klein]),
 driven through :class:`SceneRuntime` exactly as the API drives it (the new scene's Render all as ``POST /api/seed``
 ``storyboard=new`` does it: ``start_storyboard``, the exact starting picture). The plain LoRAs
-named in ``IATDN_SMOKE_LORAS_OFF`` are switched off through the app's picks (W38c); 10 s segments at most (no length
+named in ``IATDN_SMOKE_LORAS_OFF`` are switched off through the app's picks; 10 s segments at most (no length
 prediction), the director on, 768x448.
 
 ``board``: a new scene's storyboard of three beats, its keyframes made before anything renders:
@@ -20,11 +20,17 @@ prediction), the director on, 768x448.
   3. a frame picked from a video-model preview made from beat 2's keyframe (approximate: image-to-video);
   then Render all. The beats' states are sampled while the app renders them (the cards' states).
 ``hold``: the starting picture's Wren as the Subject reference with Face & hair, one beat (the opening) with an
-  image-model keyframe, Render all (W42 ran it with identity hold on; W49 removed identity hold).
+  image-model keyframe, Render all.
 
 Per step: wall times, the request's last item (the keyframe's guide), the device-memory peak (``nvidia-smi -lms 250``;
 less than 1.5 GiB free ends the run, exit 98). Writes ``<out>/run.json``, the published actions, the start frame and
-the keyframes. ``guard.py`` (W40) refuses protected paths in this process.
+the keyframes. ``guard.py`` refuses protected paths in this process.
+
+Models: the clone is inside the main checkout, its ``.local`` and ``.local\\models`` are ordinary folders,
+``.local\\models\\downloaded`` and ``.local\\tools`` (the director's llama.cpp) are junctions to the main checkout's, and
+``.local\\models\\bundles.json`` is a copy of its file. ``smoke_links.py`` stops the run on anything else and says how to
+set the links up. ``.local\\models`` and its overrides folders are never linked: they hold the LoRAs trained from the
+user's cast.
 """
 
 from __future__ import annotations
@@ -42,14 +48,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CLONE = HERE.parents[1]
-# The checkout whose .local holds the models: a side clone at <main>\.local\cache\<slice>\clone uses <main>'s.
-MAIN = CLONE.parents[3] if [p.name.lower() for p in CLONE.parents[1:3]] == ["cache", ".local"] else CLONE
 sys.path.insert(0, str(HERE))
 
 import guard  # noqa: E402
 
 guard.install()
 
+import smoke_links  # noqa: E402
 import smoke_picks  # noqa: E402
 
 SIZE = (768, 448)
@@ -87,19 +92,6 @@ def port_listeners(port: int) -> list[str]:
             if (p := line.split()) and len(p) >= 4 and p[0] == "TCP" and p[1].endswith(f":{port}") and p[3] == "LISTENING"]
 
 
-def junctions() -> dict[str, str]:
-    found = {}
-    for name in ("models", "tools", "upstream"):
-        link = CLONE / ".local" / name
-        if not os.path.isjunction(link):
-            raise SystemExit(f"W42: {link} is not a junction")
-        target = os.path.normcase(os.readlink(link)).removeprefix("\\\\?\\")
-        if target != os.path.normcase(str(MAIN / ".local" / name)):
-            raise SystemExit(f"W42: {link} points at {target}")
-        found[name] = target
-    return found
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", choices=("board", "hold"), required=True)
@@ -111,7 +103,7 @@ def main() -> int:
     if listening:
         print(f"W42 STOP: port {PORT} is listening: {listening}", flush=True)
         return 4
-    links = junctions()
+    links = smoke_links.check("tools")  # the app's director runs from .local\tools\llama
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     root = args.root.resolve()

@@ -1,13 +1,14 @@
-"""W46a real check: the one GPU owner through the real runtime (not a test module).
+"""Real check: the one GPU owner through the real runtime (not a test module).
 
 usage (from the clone root, in the foreground, under memwatch)::
 
     .venv\\Scripts\\python.exe -I tests\\windows_gpu\\memwatch.py --out <out>\\mw -- <abs .venv python> -I
         tests\\windows_gpu\\gpu_owner_smoke.py --root <scratch state root> --out <out> --image <fixture png>
 
-The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as W42/W44/W45's smokes): the real GPU
-worker and the image model with the clone's junctioned models; the transformer picked by name (``--transformer`` or
-``IATDN_SMOKE_TRANSFORMER``) and the plain LoRAs off (``IATDN_SMOKE_LORAS_OFF``; a scratch root has no picks: ``smoke_picks.py``). In order:
+The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as the other smokes): the real GPU
+worker and the image model with the main checkout's downloaded models; the transformer picked by name
+(``--transformer`` or ``IATDN_SMOKE_TRANSFORMER``) and the plain LoRAs off (``IATDN_SMOKE_LORAS_OFF``; a scratch
+root has no picks: ``smoke_picks.py``). In order:
 
 1. an end-picture edit (FLUX.2 [klein]) of the new scene's starting picture, made on the GPU lane;
 2. the scene's opening sent with that end picture, the words as typed: a render guided by it (``recipe["keyframe"]``);
@@ -15,6 +16,12 @@ worker and the image model with the clone's junctioned models; the transformer p
    the plain reason, and nothing else starts.
 
 Writes ``<out>/run.json`` and the end picture and the render's last frame as PNGs.
+
+Models: the clone is inside the main checkout, its ``.local`` and ``.local\\models`` are ordinary folders,
+``.local\\models\\downloaded`` and ``.local\\tools`` (the director's llama.cpp) are junctions to the main checkout's, and
+``.local\\models\\bundles.json`` is a copy of its file. ``smoke_links.py`` stops the run on anything else and says how to
+set the links up. ``.local\\models`` and its overrides folders are never linked: they hold the LoRAs trained from the
+user's cast.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_links  # noqa: E402
 import smoke_picks  # noqa: E402
 import storyboard_smoke as w42  # noqa: E402
 
@@ -56,7 +64,7 @@ def main() -> int:
     if w42.port_listeners(w42.PORT):
         print(f"W46a STOP: port {w42.PORT} is listening", flush=True)
         return 4
-    links = w42.junctions()
+    links = smoke_links.check("tools")  # the app's director runs from .local\tools\llama
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 

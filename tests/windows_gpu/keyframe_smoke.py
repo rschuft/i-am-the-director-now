@@ -1,4 +1,4 @@
-"""W41 real smoke: keyframe directions through the app's own runtime, worker, director and image model (not a test
+"""Real smoke: keyframe directions through the app's own runtime, worker, director and image model (not a test
 module).
 
 usage (from the clone root, in the foreground, under memwatch)::
@@ -7,11 +7,11 @@ usage (from the clone root, in the foreground, under memwatch)::
         tests\\windows_gpu\\keyframe_smoke.py --root <scratch state root> --out <out> --image <fixture png>
 
 The app's real path on a scratch ``IATDN_STATE_ROOT`` (``scratch_roots.scratch_settings``): ``start_scene_runtime``
-(the resident CPU director on llama.cpp, the LTX GPU worker process with the model selection the clone's junctioned
+(the resident CPU director on llama.cpp, the LTX GPU worker process with the model selection the clone's
 ``.local\\models`` gives, ``imagegen.still.KleinStills`` with the installed FLUX.2 [klein]), driven through
 :class:`SceneRuntime` exactly as the API drives it. The plain LoRAs named in ``IATDN_SMOKE_LORAS_OFF`` are switched
-off through the app's picks (they break scenes, W38c); identity hold off, directions not split, 10 s segments (the
-longest 10 s, no length prediction), the director on:
+off through the app's picks (they break scenes); directions not split, 10 s segments (the longest 10 s, no length
+prediction), the director on:
 
 1. a seeded opening of the fictional Wren sitting on a rock;
 2. (i) an image-model edit of the last frame so far into her standing (``start_keyframe_edit``, the product's
@@ -22,7 +22,13 @@ longest 10 s, no length prediction), the director on:
 Per step: the submit-to-published wall time, the director, edit, preview and worker times, the request's last item
 (the keyframe's guide), the keyframe record, the device-memory peak (``nvidia-smi -lms 250``; less than 1.5 GiB free
 ends the run, exit 98). Writes ``<out>/run.json``, the published actions, the start frame and the keyframes.
-``guard.py`` (W40) refuses protected paths in this process.
+``guard.py`` refuses protected paths in this process.
+
+Models: the clone is inside the main checkout, its ``.local`` and ``.local\\models`` are ordinary folders,
+``.local\\models\\downloaded`` and ``.local\\tools`` (the director's llama.cpp) are junctions to the main checkout's, and
+``.local\\models\\bundles.json`` is a copy of its file. ``smoke_links.py`` stops the run on anything else and says how to
+set the links up. ``.local\\models`` and its overrides folders are never linked: they hold the LoRAs trained from the
+user's cast.
 """
 
 from __future__ import annotations
@@ -39,14 +45,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CLONE = HERE.parents[1]
-# The checkout whose .local holds the models: a side clone at <main>\.local\cache\<slice>\clone uses <main>'s.
-MAIN = CLONE.parents[3] if [p.name.lower() for p in CLONE.parents[1:3]] == ["cache", ".local"] else CLONE
 sys.path.insert(0, str(HERE))
 
 import guard  # noqa: E402
 
 guard.install()
 
+import smoke_links  # noqa: E402
 import smoke_picks  # noqa: E402
 
 SEED_PROMPT = "She sits on the rock and looks calmly at the camera."
@@ -80,19 +85,6 @@ def port_listeners(port: int) -> list[str]:
             if (p := line.split()) and len(p) >= 4 and p[0] == "TCP" and p[1].endswith(f":{port}") and p[3] == "LISTENING"]
 
 
-def junctions() -> dict[str, str]:
-    found = {}
-    for name in ("models", "tools", "upstream"):
-        link = CLONE / ".local" / name
-        if not os.path.isjunction(link):
-            raise SystemExit(f"W41: {link} is not a junction")
-        target = os.path.normcase(os.readlink(link)).removeprefix("\\\\?\\")
-        if target != os.path.normcase(str(MAIN / ".local" / name)):
-            raise SystemExit(f"W41: {link} points at {target}")
-        found[name] = target
-    return found
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", type=Path, required=True)
@@ -103,7 +95,7 @@ def main() -> int:
     if listening:
         print(f"W41 STOP: port {PORT} is listening: {listening}", flush=True)
         return 4
-    links = junctions()
+    links = smoke_links.check("tools")  # the app's director runs from .local\tools\llama
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     root = args.root.resolve()

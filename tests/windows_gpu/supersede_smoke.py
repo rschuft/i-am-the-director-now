@@ -1,4 +1,4 @@
-"""W47 real check: a new starting picture stops the render of the scene it replaces (not a test module).
+"""Real check: a new starting picture stops the render of the scene it replaces (not a test module).
 
 usage (from the clone root, in the foreground, under memwatch)::
 
@@ -6,21 +6,29 @@ usage (from the clone root, in the foreground, under memwatch)::
         tests\\windows_gpu\\supersede_smoke.py --mode cancel|terminate --root <scratch state root> --out <out>
         --image <fixture png> --replacement <second fixture png>
 
-The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as W42-W46a's smokes): the real GPU
-worker with the clone's junctioned models, the transformer picked by name and the plain LoRAs off (a scratch root has
-no picks), 10 s segments without a length prediction, 768x448, the words as typed. A scene starts from ``--image``;
-while its opening renders (after its second denoising step), a new scene starts from ``--replacement``.
+The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as the other smokes): the real GPU
+worker with the main checkout's downloaded models, the transformer picked by name and the plain LoRAs off (a
+scratch root has no picks), 10 s segments without a length prediction, 768x448, the words as typed. A scene
+starts from ``--image``; while its opening renders (after its second denoising step), a new scene starts from
+``--replacement``.
 
-``--mode cancel`` is the product (W47's choice): the scene start's ``StopRender`` cancels the render in the worker at
-its next step; the worker keeps its models. ``--mode terminate`` measures the alternative (option b, W45's F9
-mechanism): the same stop terminates the worker tree instead (``GpuWorkerClient.stop`` with the render in flight), and
+``--mode cancel`` is the product: the scene start's ``StopRender`` cancels the render in the worker at its next
+step; the worker keeps its models. ``--mode terminate`` measures the alternative (how closing the app ends a
+render): the same stop terminates the worker tree instead (``GpuWorkerClient.stop`` with the render in flight), and
 the replacement's render starts a new worker and loads the models again.
 
 Measured from the replacement request: the old render's end (time to stop), the replacement's render call (its start
 on the GPU lane), its first denoising step, its publish. Checked: the replacement publishes, nothing of the old render
 is published and its staging is gone. Writes ``<out>/run.json``, the replacement's last frame cut to the upper body and
 the decoded video stream's MD5 (the two modes' replacements are the same request: equal MD5s show the cancelled
-worker renders exactly as a fresh one). ``guard.py`` (W40) refuses protected paths. Less than 1.5 GiB of free VRAM ends the run (exit 98).
+worker renders exactly as a fresh one). ``guard.py`` refuses protected paths. Less than 1.5 GiB of free VRAM
+ends the run (exit 98).
+
+Models: the clone is inside the main checkout, its ``.local`` and ``.local\\models`` are ordinary folders,
+``.local\\models\\downloaded`` and ``.local\\tools`` (the director's llama.cpp) are junctions to the main checkout's, and
+``.local\\models\\bundles.json`` is a copy of its file. ``smoke_links.py`` stops the run on anything else and says how to
+set the links up. ``.local\\models`` and its overrides folders are never linked: they hold the LoRAs trained from the
+user's cast.
 """
 
 from __future__ import annotations
@@ -45,6 +53,7 @@ guard.install()
 
 sys.path.append(str(HERE.parent))  # tests/checkout.py: the tests' FFmpeg, never looked for on PATH
 import checkout  # noqa: E402
+import smoke_links  # noqa: E402
 import smoke_picks  # noqa: E402
 
 import storyboard_smoke as w42  # noqa: E402
@@ -124,7 +133,7 @@ def main() -> int:
     if w42.port_listeners(w42.PORT):
         print(f"W47 STOP: port {w42.PORT} is listening", flush=True)
         return 4
-    links = w42.junctions()
+    links = smoke_links.check("tools")  # the app's director runs from .local\tools\llama
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 

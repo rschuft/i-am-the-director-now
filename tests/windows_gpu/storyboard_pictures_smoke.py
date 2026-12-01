@@ -1,25 +1,31 @@
-"""W44 real smoke: storyboard end pictures through the app's own runtime, director and image model (not a test module).
+"""Real smoke: storyboard end pictures through the app's own runtime, director and image model (not a test module).
 
 usage (from the clone root, in the foreground, under memwatch)::
 
     .venv\\Scripts\\python.exe -I tests\\windows_gpu\\memwatch.py --out <out>\\mw -- <abs .venv python> -I
         tests\\windows_gpu\\storyboard_pictures_smoke.py --root <scratch state root> --out <out> --image <fixture png>
 
-The app's real path on a scratch ``IATDN_STATE_ROOT`` as W42's smoke (``storyboard_smoke.py``): ``start_scene_runtime``
+The app's real path on a scratch ``IATDN_STATE_ROOT`` as ``storyboard_smoke.py``: ``start_scene_runtime``
 (the resident CPU director on llama.cpp, the LTX GPU worker, ``imagegen.still.KleinStills``), driven through
-:class:`SceneRuntime` exactly as the API drives it. The user's own transformer and text encoder (the transformer
-picked by name: ``IATDN_SMOKE_TRANSFORMER``), the plain LoRAs named in ``IATDN_SMOKE_LORAS_OFF`` switched off (W38c), 10 s segments at most (no
+:class:`SceneRuntime` exactly as the API drives it. The transformer named in ``IATDN_SMOKE_TRANSFORMER`` picked
+(unset: no pick), the plain LoRAs named in ``IATDN_SMOKE_LORAS_OFF`` switched off, 10 s segments at most (no
 length prediction), the director on, 768x448.
 
 1. A new scene's storyboard of three beats built only through the new flow: each beat's words (``add_beat``), then its
    end picture (``make_beat_picture``: the director's "Ends on", then the image model), one after the other; then
    Make the video (the new scene's, as ``POST /api/seed`` ``storyboard=new`` runs it).
 2. For the same three beats, from the same starting pictures and with the same seeds, the picture made from the raw
-   words (``start_keyframe_edit`` with the words as the description; the seed forced as W41b did): a comparison only.
+   words (``start_keyframe_edit`` with the words as the description; the seed forced): a comparison only.
 
 Per step: wall times, the director's time, the edit's own time, the request's guide, the device-memory peak
 (``nvidia-smi -lms 250``; less than 1.5 GiB free ends the run, exit 98). Writes ``<out>/run.json``, the published
 actions and the pictures. ``guard.py`` refuses protected paths in this process.
+
+Models: the clone is inside the main checkout, its ``.local`` and ``.local\\models`` are ordinary folders,
+``.local\\models\\downloaded`` and ``.local\\tools`` (the director's llama.cpp) are junctions to the main checkout's, and
+``.local\\models\\bundles.json`` is a copy of its file. ``smoke_links.py`` stops the run on anything else and says how to
+set the links up. ``.local\\models`` and its overrides folders are never linked: they hold the LoRAs trained from the
+user's cast.
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_links  # noqa: E402
 import smoke_picks  # noqa: E402
 
 import storyboard_smoke as w42  # noqa: E402
@@ -65,7 +72,7 @@ def main() -> int:
     if listening:
         print(f"W44 STOP: port {w42.PORT} is listening: {listening}", flush=True)
         return 4
-    links = w42.junctions()
+    links = smoke_links.check("tools")  # the app's director runs from .local\tools\llama
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     root = args.root.resolve()

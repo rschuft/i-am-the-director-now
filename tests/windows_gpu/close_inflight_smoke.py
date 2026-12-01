@@ -1,16 +1,21 @@
-"""W45 real check: closing the app with a render in flight ends the GPU worker tree at once (not a test module).
+"""Real check: closing the app with a render in flight ends the GPU worker tree at once (not a test module).
 
 usage (from the clone root, in the foreground, under memwatch)::
 
     .venv\\Scripts\\python.exe -I tests\\windows_gpu\\memwatch.py --out <out>\\mw -- <abs .venv python> -I
         tests\\windows_gpu\\close_inflight_smoke.py --root <scratch state root> --out <out> --image <fixture png>
 
-The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as W42/W44's smokes): the real GPU
-worker with the clone's junctioned models. A seeded opening is sent with the words as typed (no director needed for the
-prompt), and as soon as its render is with the worker (the client is ``busy``) the runtime is closed. Records how long
-``close()`` took, the worker's processes (the client's child and the worker's own pid) and whether each is gone right
-after, and the client's state. Before W45 ``close()`` waited for the lane (up to 60 s) and then the worker's clean
-shutdown (up to 30 s). Writes ``<out>/run.json``.
+The app's real path on a scratch state root (``scratch_roots.scratch_settings``, as the other smokes): the real GPU
+worker with the main checkout's downloaded models. A seeded opening is sent with the words as typed (no director
+needed for the prompt), and as soon as its render is with the worker (the client is ``busy``) the runtime is
+closed. Records how long ``close()`` took, the worker's processes (the client's child and the worker's own pid) and
+whether each is gone right after, and the client's state. Writes ``<out>/run.json``.
+
+Models: the clone is inside the main checkout, its ``.local`` and ``.local\\models`` are ordinary folders,
+``.local\\models\\downloaded`` and ``.local\\tools`` (the director's llama.cpp) are junctions to the main checkout's, and
+``.local\\models\\bundles.json`` is a copy of its file. ``smoke_links.py`` stops the run on anything else and says how to
+set the links up. ``.local\\models`` and its overrides folders are never linked: they hold the LoRAs trained from the
+user's cast.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import guard  # noqa: E402
 
 guard.install()
 
+import smoke_links  # noqa: E402
 import smoke_picks  # noqa: E402
 import storyboard_smoke as w42  # noqa: E402
 
@@ -58,7 +64,7 @@ def main() -> int:
     if w42.port_listeners(w42.PORT):
         print(f"W45 STOP: port {w42.PORT} is listening", flush=True)
         return 4
-    links = w42.junctions()
+    links = smoke_links.check("tools")  # the app's director runs from .local\tools\llama
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 
