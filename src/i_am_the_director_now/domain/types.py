@@ -395,6 +395,8 @@ class SeedSubmitted:
     direct: bool = False
     references: tuple[ReferenceImage, ...] = ()  # supplied with the starting image (normalized)
     keyframe: dict[str, Any] | None = None  # the opening's end keyframe (W41; a seeded opening only)
+    # W66: the models the new scene starts on, when they change: accepted with the scene or refused with it.
+    gpu: GpuBundleRequested | None = None
 
 
 @dataclass(frozen=True)

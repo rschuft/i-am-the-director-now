@@ -50,7 +50,7 @@ from i_am_the_director_now.application.runtime_support import (
     director_failure,
     director_references,
 )
-from i_am_the_director_now.domain.types import EpochStatus, GpuBundleRequested, JobSpec, Phase, RedoMode, RevisionKind
+from i_am_the_director_now.domain.types import EpochStatus, JobSpec, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.childproc import ProcessStuckError
 from i_am_the_director_now.host_memory import HostMemoryError
@@ -633,7 +633,7 @@ class KeyframesMixin:
         self._check_open()
         job_id = kf.new_id("w")
         # W45 (F1): the same plain reason as an edit. Claimed before anything is prepared: a preview of the next scene
-        # adopts the model picks, as a scene start does (``GpuOwner.starting_scene``). Accepted, it is the job's claim.
+        # plans its models, as a scene start does (``GpuOwner.starting_scene``). Accepted, it is the job's claim.
         with self._gpu.accepting(f"keyframe:{job_id}", GpuWork.PREVIEW):
             return self._start_keyframe_preview(job_id, text, direct=direct, opening=opening, size=size, image=image,
                                                 start_image=start_image, frame=frame, from_keyframe=from_keyframe,
@@ -647,8 +647,6 @@ class KeyframesMixin:
         if not words.strip():
             raise SubmissionRejected("type the action to preview first")
         width, height = self._keyframe_size(opening, size)
-        if opening:
-            self._next_scene_models()
         source = None
         if from_keyframe is not None:
             try:
@@ -679,8 +677,11 @@ class KeyframesMixin:
                 if anchor is None:
                     raise SubmissionRejected("the scene has no committed last frame yet")
                 job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
+            planned = self._plan_model_picks() if opening and self._no_live_scene() else None
             with self._lock:
                 self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
+                if opening:
+                    self._next_scene_models(planned)
                 self._keyframe_jobs[job.id] = job
                 self._live_previews.add(preview_id)
                 self._prune_keyframe_jobs()
@@ -694,21 +695,21 @@ class KeyframesMixin:
             raise
         return job.view()
 
-    def _next_scene_models(self) -> None:
+    def _no_live_scene(self) -> bool:
+        return self.snapshot().epoch_status not in (EpochStatus.READY, EpochStatus.INITIALIZING)
+
+    def _next_scene_models(self, planned: Any) -> None:
         """A preview of a scene about to start renders on the models that scene starts on: with no live scene, the
-        video-model picks made since the last scene start are adopted now, exactly as the scene start adopts them
-        (``SeedMixin.submit_seed``; the start then finds nothing left to switch). A live scene keeps its models until
-        the next scene starts, and the preview renders on them. (Found by W42's smoke: an opening preview made after
-        the plain LoRAs were switched off still rendered with them, on the launch's bundle.)"""
-        if self.snapshot().epoch_status in (EpochStatus.READY, EpochStatus.INITIALIZING):
+        video-model picks made since the last scene start (``planned``) are adopted when the preview is accepted (call
+        under the lock), exactly as the scene start adopts them (``SeedMixin.submit_seed``; the start then finds nothing
+        left to switch): refused, they stay pending. A live scene (also one that started meanwhile) keeps its models
+        until the next scene starts, and the preview renders on them. (Found by W42's smoke: an opening preview made
+        after the plain LoRAs were switched off still rendered with them, on the launch's bundle.)"""
+        if not self._no_live_scene():
             return
-        applied = self._apply_model_picks()
-        chosen = self._with_parts(self._choose_scene_model())
-        with self._lock:
-            if chosen.bundle_id != self.snapshot().gpu_bundle_id or applied:
-                self._deliver(GpuBundleRequested(
-                    chosen.bundle_id, "keyframe preview of the next scene (default model)", self._clock(),
-                    tuple(self.identity_loras) if applied else None, self._cast_bundles_now() if applied else None))  # fmt: skip
+        request = self._bundle_request(planned, "keyframe preview of the next scene (default model)")
+        if request is not None:
+            self._deliver(request, lambda _: self._adopt_planned(planned))
 
     def _direct_preview(self, job: _KeyframeJob) -> None:
         """The preview's prompt (the director's, as the direction would get it; the words as typed when direct), then

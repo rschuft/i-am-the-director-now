@@ -73,8 +73,11 @@ class DirectionsMixin:
         if ev.keyframe is not None and seed is None:
             raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is the "
                                      "scene and nothing is rendered")  # fmt: skip
+        models = None if ev.gpu is None else self._checked_models(ev.gpu)
 
         self._supersede_epoch("superseded by a new starting image")
+        if ev.gpu is not None and models is not None:
+            self._request_bundle(ev.gpu, models)
         self._epoch = self._next_epoch
         self._next_epoch += 1
         mode = SeedMode.SEEDED_OPENING if seed is not None else SeedMode.LITERAL_ANCHOR

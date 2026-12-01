@@ -74,9 +74,11 @@ Work that comes meanwhile is refused; work that reaches the lane anyway waits it
 is promised is the lane's order: a training selects the models again before it gives the GPU back, and a render
 already bound to another bundle is not made again for the new one. That work therefore does not wait across a
 training: what is accepted is asked again in the same locked step (`GpuOwner.claim` for an end picture, a preview and a
-storyboard's picture; the step's own delivery for a direction, a redo and a retry), and what adopts the model picks
-before its step (a scene start, `GpuOwner.starting_scene`, and a preview of the next scene) is claimed before that, so
-that `take` is refused meanwhile; a refusal after the picks would leave the coordinator without their LoRAs. An answer
+storyboard's picture; the step's own delivery for a direction, a redo and a retry), and what plans its models with the
+model picks before its step (a scene start, `GpuOwner.starting_scene`, and a preview of the next scene) is claimed
+before that, so that `take` is refused meanwhile. The planned models are adopted only in the step that is accepted
+(W66): the coordinator takes them with the scene or refuses both, and only then does the runtime hold them
+(`runtime_core.py` `_deliver`'s `accepted`). An answer
 that would let a restored queue go on is refused while the GPU is held, before anything of it is kept; one that goes
 on by itself does so once, after the give-back (`runtime_downloads.py` `_release_length_hold`).
 
@@ -141,8 +143,9 @@ The page owns no scene authority, no model parameter and no file deletion.
 
 ## 4. Key flows
 
-**A scene starts.** `POST /api/seed` -> the runtime cuts and normalizes the image into `media\uploads\`, applies
-stored model picks, and delivers `SeedSubmitted`. Image only: the upload is staged and published as anchor A0 (an
+**A scene starts.** `POST /api/seed` -> the runtime cuts and normalizes the image into `media\uploads\`, plans the
+models with the stored picks, and delivers `SeedSubmitted` with them: refused for whatever reason, the current scene
+keeps its models and the picks stay pending (W66). Image only: the upload is staged and published as anchor A0 (an
 anchor-only bundle). Image and seed prompt: the director writes the opening prompt from the upload, the worker
 renders with the upload as frame 0, and A0 is the render's last frame
 ([ADR 0007](docs/adr/0007-two-ways-a-scene-starts.md)). The scene it replaces ends in the same step: its waiting

@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, NoReturn
@@ -303,7 +303,7 @@ class GpuWorkerClient:
         """Serve ``bundle_id`` (and ``variants``) from the next worker start on (the models were
         re-selected after a LoRA was trained, while no worker ran). A running worker is not touched.
 
-        ``keep`` (a pick applied at a scene start): the known variants stay known too (the new ones win),
+        ``keep`` (a LoRA strength set in the app): the known variants stay known too (the new ones win),
         so a render of the scene still running on the previous bundle switches back to it rather than failing."""
         with self._lock:
             self._probe = pinned_bundle_probe(bundle_id)
@@ -311,6 +311,13 @@ class GpuWorkerClient:
             merged.update(variants or {})
             self._variants = merged
             self._target = None
+
+    def learn(self, variants: Mapping[str, tuple[tuple[str, str], ...]]) -> None:
+        """Know ``variants`` too (the known ones stay known): a later request may name them. What the worker serves,
+        and the bundle its next start serves, stay as they are (W66: the models planned for a scene start, which may
+        still be refused)."""
+        with self._lock:
+            self._variants = {**self._variants, **variants}
 
     def serving(self) -> str | None:
         """The bundle the running, ready worker serves; None when no worker is ready."""

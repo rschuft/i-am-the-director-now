@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime_ports import ReferenceUpload, or_cannot
@@ -16,10 +17,10 @@ from i_am_the_director_now.application.runtime_support import starts_scene, writ
 from i_am_the_director_now.domain.types import (
     DirectionMode,
     EpochStatus,
-    GpuBundleRequested,
     Phase,
     ReferenceImage,
     SeedSubmitted,
+    Step,
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import AnchorError
@@ -73,6 +74,11 @@ class SeedMixin:
         (:meth:`start_again`). Raises
         ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
+
+        W66: the pending video-model picks are planned first and adopted in the start's one step: refused for whatever
+        reason, the current scene keeps its models and the picks stay pending. Once it is accepted one failure is left,
+        its save (W45): the new scene then runs whole, nothing else can start, and the next start of the app restores
+        the scene before from the database.
         """
         if len(references) + len(actors) + len(carried) > refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
@@ -125,36 +131,24 @@ class SeedMixin:
             if request is not None and not (isinstance(seed_prompt, str) and seed_prompt.strip()):
                 raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is "
                                          "the scene and nothing is rendered")  # fmt: skip
-            applied = self._apply_model_picks()  # a video-model pick applies at the scene start
-            chosen = self._with_parts(self._choose_scene_model())
+            planned = self._plan_model_picks()  # a video-model pick applies at the scene start
             with self._lock:
                 replaced = self.snapshot().epoch  # W47s: the scene this start replaces (0: none)
-                switch = None
-                if chosen.bundle_id != self.snapshot().gpu_bundle_id or applied:
-                    switch = self.snapshot().gpu_bundle_id
-                    # Re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
-                    # same base bundle: the coordinator gets them and their per-cast bundles with the request.
-                    self._deliver(GpuBundleRequested(
-                        chosen.bundle_id, "scene start (default model)", self._clock(),
-                        tuple(self.identity_loras) if applied else None,
-                        self._cast_bundles_now() if applied else None))  # fmt: skip
-                # W45: the scene's model and framing records go in the scene start's own transaction (they were two
-                # more transactions after it): where the starting image was cut and why, or how a Fit or Generate
-                # first frame was made.
-                self._scene_start_rows = {"model": chosen.to_json(),
-                                          "framing": framing.record() if framing is not None else
-                                          (dict(start) if start is not None else None)}  # fmt: skip
-                try:
-                    step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
-                                                       self._clock(), (width, height), direct, tuple(images),
-                                                       request))  # fmt: skip
-                except BaseException:
-                    if switch is not None:  # the scene was refused: the current scene keeps its bundle
-                        self._deliver(GpuBundleRequested(switch, "scene start refused", self._clock()))
-                    raise
-                finally:
-                    self._scene_start_rows = None
-                self._scene_model = chosen
+                chosen = self._with_parts(scene_models.SceneModel(self._next_scene_bundle(planned)), planned)
+
+                def accepted(_: Step) -> None:
+                    self._adopt_planned(planned)
+                    self._scene_model = chosen
+                    # W45: the scene's model and framing records go in the scene start's own transaction: where the
+                    # starting image was cut and why, or how a Fit or Generate first frame was made.
+                    self._scene_start_rows = {"model": chosen.to_json(),
+                                              "framing": framing.record() if framing is not None else
+                                              (dict(start) if start is not None else None)}  # fmt: skip
+
+                step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
+                                                   self._clock(), (width, height), direct, tuple(images), request,
+                                                   self._bundle_request(planned, "scene start (default model)")),
+                                     accepted)  # fmt: skip
                 # W47s: the replaced scene's end pictures and previews are for it too: stopped in the same step as its
                 # render (W47), never waiting; work for the scene about to start runs to its end.
                 self._stop_replaced_keyframe_work(replaced)

@@ -362,10 +362,9 @@ class GpuOwner:
 
     @contextmanager
     def starting_scene(self) -> Iterator[None]:
-        """A scene start, from its one check on. It prepares pictures and adopts the model picks before its step is
-        delivered, and a refusal after the picks would leave the coordinator without their LoRAs, so it holds its
-        place instead: no exclusive job takes the GPU until it was delivered (the opening it made then counts) or
-        refused."""
+        """A scene start, from its one check on. It prepares pictures and plans its models with the model picks before
+        its step is delivered, and a training selects the models again, so it holds its place: no exclusive job takes
+        the GPU until it was delivered (the opening it made then counts) or refused."""
         key = f"scene:{next(self._scene_starts)}"
         self.claim(key, GpuWork.SCENE_START)
         try:

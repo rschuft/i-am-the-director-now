@@ -27,19 +27,34 @@ class ModelsMixin:
         row = None if live is None else self.store.session(live)
         return None if row is None else scene_models.SceneModel.from_json(row.model)
 
-    def _choose_scene_model(self) -> scene_models.SceneModel:
-        """The bundle a scene starting now renders on (and keeps): the plain bundle now adopted."""
+    def _next_scene_bundle(self, planned: GpuSelection | None) -> str:
+        """The bundle a scene starting now renders on (and keeps): the one of the models planned for it
+        (:meth:`_plan_model_picks`), else the plain bundle now adopted."""
+        if planned is not None:
+            return planned.bundle_id
         with self._lock:
-            current = self.snapshot().gpu_bundle_id
-        return scene_models.SceneModel(self._plain_bundle or current)
+            return self._plain_bundle or self.snapshot().gpu_bundle_id
 
-    def _with_parts(self, model: scene_models.SceneModel) -> scene_models.SceneModel:
+    def _bundle_request(self, planned: GpuSelection | None, why: str) -> GpuBundleRequested | None:
+        """What a new scene tells the coordinator of its models (None: nothing changes; call under the lock). Models
+        selected again may load other identity LoRAs (a LoRA switched off or on) with the same base bundle: the
+        coordinator gets them and their per-cast bundles with it."""
+        bundle_id = self._next_scene_bundle(planned)
+        if planned is not None:
+            return GpuBundleRequested(bundle_id, why, self._clock(), tuple(planned.identity_loras),
+                                      self._cast_bundles_with(planned, keep=True))  # fmt: skip
+        return None if bundle_id == self.snapshot().gpu_bundle_id else GpuBundleRequested(bundle_id, why, self._clock())
+
+    def _with_parts(self, model: scene_models.SceneModel,
+                    planned: GpuSelection | None = None) -> scene_models.SceneModel:  # fmt: skip
         """``model`` with what its bundle is made of (W25: the video model and the user's files it includes), taken
-        from the selection that made the bundle; unchanged (not recorded) when this runtime knows no such selection."""
+        from the selection that made the bundle (``planned``: one not adopted yet); unchanged (not recorded) when this
+        runtime knows no such selection."""
         from i_am_the_director_now.application.models_in_use import scene_parts
 
         ctx = self.models_context
-        bundle = None if ctx is None else ctx.bundles.get(model.bundle_id)
+        known = {} if ctx is None else {**ctx.bundles, **({} if planned is None else planned.bundles)}
+        bundle = known.get(model.bundle_id)
         if bundle is None:
             return model
         video_model, overrides = scene_parts(bundle)
@@ -128,15 +143,22 @@ class ModelsMixin:
 
     def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
                          previous: dict[str, Any] | None = None) -> None:  # fmt: skip
-        """Adopt re-selected GPU models: identity LoRAs, the per-cast bundles, the plain bundle, and the GPU client's
+        """Adopt re-selected GPU models: what the runtime holds of them (:meth:`_take_selection`) and the GPU client's
         bundle and variants (``keep``: the known variants stay known, plus ``previous`` ones)."""
         options = selection.options
+        self._take_selection(selection, why, keep=keep)
+        if keep:
+            variants = {**(previous or {}), **self._variants_of(selection)}
+            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, variants, keep=True), None)
+        else:
+            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, None if options is None else options.variants), None)
+
+    def _take_selection(self, selection: GpuSelection, why: str, *, keep: bool) -> None:
+        """The runtime holds ``selection`` as the models adopted: identity LoRAs, the per-cast bundles (``keep``: the
+        known ones too), the plain bundle and the context. State only, no renderer call."""
         with self._lock:
+            self.cast_bundles = self._cast_bundles_with(selection, keep=keep)
             self.identity_loras = tuple(selection.identity_loras)
-            cast = None if options is None else options.cast_bundles
-            if cast is not None or self.cast_bundles is not None:  # the new selection's per-cast bundles
-                fresh = {b: dict(m) for b, m in (cast or {}).items()}
-                self.cast_bundles = {**(self.cast_bundles or {}), **fresh} if keep else fresh
             if self.models is not None and selection.report is not None:
                 self.models = {**self.models, "gpu": selection.report.get("gpu"), "reloaded": why}
             self._plain_bundle = selection.bundle_id
@@ -144,39 +166,58 @@ class ModelsMixin:
             if ctx is not None:
                 ctx.remember(selection)
                 ctx.plain, ctx.adopted_picks, ctx.planned = selection.bundle_id, dict(selection.picks), None
-        variants = dict(options.variants or {}) if options is not None and options.variants else {}
-        if not variants:  # the plain bundle is a variant too, with the picks its worker selects with
-            from i_am_the_director_now.models import picks as model_picks
 
-            variants[selection.bundle_id] = ((model_picks.PICKS_ENV, model_picks.to_env(selection.picks)),)
-        if keep:
-            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, {**(previous or {}), **variants}, keep=True), None)
-        else:
-            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, None if options is None else options.variants), None)
+    def _cast_bundles_with(self, selection: GpuSelection, *, keep: bool) -> dict[str, dict[tuple[str, ...], str]] | None:
+        """The per-cast bundles once ``selection`` is adopted (``keep``: the known ones stay known)."""
+        cast = None if selection.options is None else selection.options.cast_bundles
+        with self._lock:
+            if cast is None and self.cast_bundles is None:
+                return None
+            known = (self.cast_bundles or {}) if keep else {}
+            return {b: dict(m) for b, m in {**known, **(cast or {})}.items()}
 
-    def _apply_model_picks(self) -> bool:
-        """At a scene start, the video-model picks made since the last selection are adopted: the GPU
-        models are selected again with them (each slot's chain: the pick, else the first usable candidate, else the
-        default) and the scene starts on that bundle (the scene-start switch). A failed selection keeps the current
-        models, logged and shown in Models in use. Returns whether a selection was adopted."""
+    @staticmethod
+    def _variants_of(selection: GpuSelection) -> dict[str, Any]:
+        """The worker variants of ``selection``: the plain bundle is one too, with the picks its worker selects with."""
+        from i_am_the_director_now.models import picks as model_picks
+
+        options = selection.options
+        if options is not None and options.variants:
+            return dict(options.variants)
+        return {selection.bundle_id: ((model_picks.PICKS_ENV, model_picks.to_env(selection.picks)),)}
+
+    def _plan_model_picks(self) -> GpuSelection | None:
+        """The models the next scene starts on when video-model picks were made since the last selection: selected
+        again with them (each slot's chain: the pick, else the first usable candidate, else the default). Nothing is
+        adopted yet (W66): the caller's accepted step does that (:meth:`_adopt_planned`), so whatever refuses it
+        leaves the models as they are and the picks pending. The GPU client only learns the bundles, so the opening's
+        render can name them. A failed selection keeps the current models, logged and shown in Models in use.
+        None: nothing to adopt."""
         ctx = self.models_context
         if ctx is None or ctx.reselect is None or not ctx.dirty:
-            return False
+            return None
         previous_plain, previous_picks = self._plain_bundle, dict(ctx.adopted_picks)
         try:
             selection = ctx.reselect()
         except Exception as exc:  # noqa: BLE001 - the scene starts on the current models
             ctx.planned = None
             _startup_log.warning("model picks not applied (the current models stay): %s", str(exc).splitlines()[0][:300])
-            return False
+            return None
         from i_am_the_director_now.models import picks as model_picks
 
         # A render of the scene still running on the previous plain bundle can switch back to it (its own picks).
         previous = {previous_plain: ((model_picks.PICKS_ENV, model_picks.to_env(previous_picks)),)} \
             if previous_plain and previous_plain != selection.bundle_id else {}  # fmt: skip
-        self._adopt_selection(selection, "model picks applied at a scene start", keep=True, previous=previous)
-        _startup_log.info("model picks applied at a scene start: GPU bundle %s", selection.bundle_id)
-        return True
+        variants = {**previous, **self._variants_of(selection)}
+        or_cannot(lambda: self.renderer.learn(variants), None)
+        return selection
+
+    def _adopt_planned(self, planned: GpuSelection | None) -> None:
+        """The step that carried ``planned`` was accepted: the runtime holds those models from now on too (state only,
+        inside the step)."""
+        if planned is not None:
+            self._take_selection(planned, "model picks applied at a scene start", keep=True)
+            _startup_log.info("model picks applied at a scene start: GPU bundle %s", planned.bundle_id)
 
     def _apply_strengths(self, why: str, *, force: bool = False) -> bool:
         """W12: a LoRA strength set in the app applies from the next segment. The GPU models are selected again with

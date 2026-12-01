@@ -14,7 +14,7 @@ own selections (``models.resolver.select_bundle``), the image scan (``imagegen.d
 models' own checks; nothing here discovers models a second way.
 
 Picks apply: a video-model pick (the video model, an override slot or an LTX LoRA kind) at the next scene start, through
-the scene's bundle switch (``SceneRuntime._apply_model_picks``); an image pick at the next image job; the
+the scene's bundle switch (``SceneRuntime._plan_model_picks``); an image pick at the next image job; the
 director's (the language model) at the next launch.
 
 Three sections, Video / Image / Language, each listing every model found (``models.containment``: the

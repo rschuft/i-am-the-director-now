@@ -440,21 +440,28 @@ class SceneRuntime(
 
     # -- the single writer ----------------------------------------------------------
 
-    def _deliver(self, event: object) -> Step:
+    def _deliver(self, event: object, accepted: Callable[[Step], None] | None = None) -> Step:
+        """Hand ``event`` to the coordinator. ``accepted`` (W66): what the runtime changes with it, called inside the
+        critical section once the coordinator accepted it, before the step is saved or any of its work starts (a
+        refused event changes nothing). It only sets state: it must not fail."""
         with self._changed:
             if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected)):
                 return Step((), (), ())
-            if self._storage_fault is not None and isinstance(event, REFUSED_IN_STORAGE_FAULT):
-                raise SubmissionRejected(self._storage_fault)
+            self._check_storage(event)
             self._observe_prompt()
             self._observe_actor_loras()  # a LoRA given to an actor or taken away
-            step = self._apply(event)
+            self._check_storage(event)  # again: the observations save their own steps
+            step = self._apply(event, accepted)
             if self._gc_due is not None and not self._closed:
                 # After the step's commit (one transaction) and inside the same critical section:
                 # the head the reclaimer sees is the one just committed.
                 trigger, self._gc_due = self._gc_due, None
                 self._collect(trigger)
             return step
+
+    def _check_storage(self, event: object) -> None:
+        if self._storage_fault is not None and isinstance(event, REFUSED_IN_STORAGE_FAULT):
+            raise SubmissionRejected(self._storage_fault)
 
     def refresh_prompts(self) -> None:
         """Observe the editable prompts now (after a Settings change); they apply to work created next."""
@@ -471,8 +478,10 @@ class SceneRuntime(
             self._prompt_sha = sha
             self._apply(DirectorPromptObserved(sha, self._clock()))
 
-    def _apply(self, event: object) -> Step:
+    def _apply(self, event: object, accepted: Callable[[Step], None] | None = None) -> Step:
         step = self._coordinator.handle(event)  # SubmissionRejected propagates, nothing changed
+        if accepted is not None:
+            accepted(step)
         for effect in step.effects:
             if effect.lane is Lane.INLINE:  # before observers see the step: no half-cleaned state
                 if isinstance(effect, StopRender):  # W47: never waits (the render's outcome arrives later)

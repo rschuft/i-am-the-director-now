@@ -89,7 +89,8 @@ class RendererPort(Protocol):
     """The GPU worker (``inference.client.GpuWorkerClient``).
 
     Optional: ``predict_length`` (with ``predicts_length``); ``status``, ``serving``, ``start``, ``stop``,
-    ``switch_to``, ``select``, ``adopt`` raise :class:`Unsupported` in a renderer without a worker of its own;
+    ``switch_to``, ``select``, ``adopt``, ``learn`` raise :class:`Unsupported` in a renderer without a worker of its
+    own;
     ``cancel`` (W47) raises it in a renderer that cannot stop a render (its renders then run to their end);
     ``retention`` and ``use_retention`` (W57) raise it in a renderer whose worker keeps nothing between renders."""
 
@@ -121,6 +122,10 @@ class RendererPort(Protocol):
     def select(self, bundle_id: str) -> None: ...
 
     def adopt(self, bundle_id: str, variants: Mapping[str, Any] | None = None, *, keep: bool = False) -> None: ...
+
+    def learn(self, variants: Mapping[str, Any]) -> None:
+        """W66: know these bundles too (a later request may name them); what is served or started next stays."""
+        ...
 
     def cancel(self, job_id: str) -> bool:
         """W47: stop the render of ``job_id`` without waiting (its ``render`` then raises); whether it reached a
@@ -383,6 +388,9 @@ class RendererCannot:
 
     def adopt(self, bundle_id: str, variants: Mapping[str, Any] | None = None, *, keep: bool = False) -> None:
         raise Unsupported("this renderer cannot adopt bundles")
+
+    def learn(self, variants: Mapping[str, Any]) -> None:
+        raise Unsupported("this renderer cannot learn bundles")
 
     def cancel(self, job_id: str) -> bool:
         raise Unsupported("this renderer cannot stop a render")

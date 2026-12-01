@@ -340,7 +340,7 @@ def test_a_scene_start_after_a_job_took_the_gpu_changes_nothing(make_site, monke
     the next scene adopts the picks too."""
     site: Site = make_site()
     hold = site.rt.pause_renders(HELD_BY)
-    monkeypatch.setattr(site.rt, "_apply_model_picks", _raises(AssertionError("the picks were adopted")))
+    monkeypatch.setattr(site.rt, "_plan_model_picks", _raises(AssertionError("the picks were planned")))
     monkeypatch.setattr(site.scene.media, "normalize_upload", _raises(AssertionError("a picture was prepared")))
     before = len(site.rt.events_after(0))
     for start in (lambda: site.rt.submit_seed(site.scene.image),
@@ -356,15 +356,15 @@ def test_a_scene_start_after_a_job_took_the_gpu_changes_nothing(make_site, monke
 def test_no_job_takes_the_gpu_while_the_model_picks_are_adopted(make_site, what, monkeypatch) -> None:  # noqa: F811
     site: Site = make_site()
     rt, told = site.rt, []
-    real = rt._apply_model_picks  # noqa: SLF001
+    real = rt._plan_model_picks  # noqa: SLF001
 
-    def adopt() -> bool:
+    def plan():  # noqa: ANN202
         with pytest.raises(SubmissionRejected) as refused:
             rt.pause_renders(HELD_BY)
         told.append(str(refused.value))
         return real()
 
-    monkeypatch.setattr(rt, "_apply_model_picks", adopt)
+    monkeypatch.setattr(rt, "_plan_model_picks", plan)
     if what == "a scene start":
         assert rt.wait_for_revision(rt.submit_seed(site.scene.image), TIMEOUT).status is Phase.PUBLISHED
         assert told == [BUSY_SCENE]

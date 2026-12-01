@@ -56,6 +56,11 @@ class ObservedMixin:
                    ref_ids=[r.ref_id for r in references])  # fmt: skip
 
     def _on_bundle_requested(self, ev: GpuBundleRequested) -> None:
+        self._request_bundle(ev, self._checked_models(ev))
+
+    def _checked_models(self, ev: GpuBundleRequested) -> tuple[dict, Any]:
+        """The identity LoRAs and per-cast bundles ``ev`` makes the next ones (nothing changes): they must serve its
+        bundle with every cast."""
         if not isinstance(ev.bundle_id, str) or not ev.bundle_id:
             raise SubmissionRejected("a GPU bundle id is required")
         now_loras, now_cast = self._next_models if self._next_models is not None else (self._loras, self._cast_bundles)
@@ -64,8 +69,11 @@ class ObservedMixin:
         problem = bindings.cast_bundles_problem(cast_bundles, ev.bundle_id, loras)
         if problem is not None:
             raise SubmissionRejected(problem)
+        return loras, cast_bundles
+
+    def _request_bundle(self, ev: GpuBundleRequested, models: tuple[dict, Any]) -> None:
         self._next_gpu_bundle = ev.bundle_id
-        self._next_models = (loras, cast_bundles)  # the models were re-selected: they land with the bundle
+        self._next_models = models  # the models were re-selected: they land with the bundle
         self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
         self._apply_bundle()
 

@@ -128,6 +128,19 @@ Confirmed by `tests/unit/test_gpu_hold.py` (the races and the deadlock; they fai
 and the close); `tests/unit/test_model_downloads.py::test_a_job_refused_by_a_held_restored_queue_names_the_queue_and_its_stop_clears_it`
 (failed before the correction).
 
+## Note of 2026-12-01 (W66): the models are adopted in the accepted step
+
+A scene start no longer adopts the model picks before its locked step. W63 kept a job from coming in between, but
+another refusal there (a failed database write, words that are too long) still left the new models adopted, and asking
+for the bundle of before again could itself be refused and hide the real reason. Now the models are only planned before
+the step (`_plan_model_picks`; the worker's client learns their bundles, `RendererPort.learn`, and nothing it serves or
+starts next changes). `SeedSubmitted` carries their bundle, LoRAs and per-cast bundles, the coordinator takes them with
+the scene or refuses both, and the runtime adopts them inside that accepted step, before any of its work starts. There is
+nothing to undo. A preview of the next scene does the same in the step that accepts it. Both still hold their place from
+their first step, as the plan must not go stale under a training. One failure is left once a start is accepted, its save:
+as for any step (W45) the new scene then runs whole with its models, nothing else can start, and the next start of the
+app restores the scene before. Confirmed by `tests/unit/test_scene_start_models.py`.
+
 ## More Information
 
 * Authority: `docs/architecture.html` "Declared ports and one owner of GPU work", "Correctness fixes from the
