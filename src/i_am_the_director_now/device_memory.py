@@ -8,7 +8,8 @@ one of its own, and the app, which never imports torch, reads the same figure.
 
 **The right GPU.** The app's processes use CUDA's device 0. With one GPU that is the one nvidia-smi lists. With more,
 CUDA orders devices its own way (and follows ``CUDA_VISIBLE_DEVICES``), so device 0's UUID is asked of the NVIDIA
-driver's ``nvcuda.dll`` (no context is made) and matched; no match is an unreadable card (None). Standard library only.
+driver's ``nvcuda.dll`` (no context is made) and matched; no match is an unreadable card (None). The doctor describes
+the same card by the same match (:func:`device_0`). Standard library only.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import ctypes
 import logging
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,7 +53,17 @@ def cuda_uuid() -> str | None:
     return f"GPU-{x[:8]}-{x[8:12]}-{x[12:16]}-{x[16:20]}-{x[20:]}"
 
 
-def read(run: Callable[..., Any] | None = None, uuid: Callable[[], str | None] = cuda_uuid) -> Card | None:
+def device_0(uuids: Sequence[str], uuid: Callable[[], str | None] | None = None) -> int | None:
+    """Which of nvidia-smi's GPUs (their ``uuids``, in its order) CUDA's device 0 is: the only one, or the one whose UUID
+    the NVIDIA driver names (``uuid``, default :func:`cuda_uuid`); None when it matches none."""
+    if len(uuids) == 1:
+        return 0
+    mine = (uuid or cuda_uuid)()
+    found = [i for i, each in enumerate(uuids) if mine is not None and each.lower() == mine.lower()]
+    return found[0] if len(found) == 1 else None
+
+
+def read(run: Callable[..., Any] | None = None, uuid: Callable[[], str | None] | None = None) -> Card | None:
     """The memory of the card CUDA's device 0 is, or None when it cannot be read or not told apart."""
     try:
         done = (run or subprocess.run)(["nvidia-smi", QUERY, "--format=csv,noheader,nounits"], capture_output=True,
@@ -60,13 +71,11 @@ def read(run: Callable[..., Any] | None = None, uuid: Callable[[], str | None] =
         rows = [[x.strip() for x in line.split(",")] for line in (done.stdout or "").splitlines() if line.strip()]
         if done.returncode or not rows:
             return None
-        if len(rows) > 1:
-            mine = uuid()
-            rows = [row for row in rows if mine is not None and row[0].lower() == mine.lower()]
-            if len(rows) != 1:
-                _log.warning("the graphics card's memory is not read: none of nvidia-smi's GPUs matches CUDA's device 0")
-                return None
-        _, free, total = rows[0]
+        mine = device_0([row[0] for row in rows], uuid)
+        if mine is None:
+            _log.warning("the graphics card's memory is not read: none of nvidia-smi's GPUs matches CUDA's device 0")
+            return None
+        _, free, total = rows[mine]
         card = Card(float(free) / 1024.0, float(total) / 1024.0)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from i_am_the_director_now import doctor, ops
+from i_am_the_director_now import device_memory, doctor, ops
 from i_am_the_director_now.doctor import FAIL, OK, WARN, Check, CommandResult, Context
 from i_am_the_director_now.models.manifest import (
     BUNDLE_SPECS,
@@ -311,6 +311,31 @@ def test_gpu_from_nvidia_smi(tmp_path) -> None:
     assert small.status == WARN
     absent = doctor.check_gpu(_ctx(root))
     assert absent.status == FAIL and "NVIDIA driver" in absent.fix
+
+
+def test_with_several_gpus_the_doctor_describes_the_one_the_app_uses(tmp_path, monkeypatch) -> None:
+    """The app uses CUDA's device 0, which need not be nvidia-smi's first row: it is found by its UUID, as the app finds
+    it. Not matched: that is said, and no other card is described. With one card nothing is asked of the driver."""
+    root, asked = _clone(tmp_path), []
+
+    def gpu(uuid: str | None, *rows: str) -> Check:
+        monkeypatch.setattr(device_memory, "cuda_uuid", lambda: (asked.append(1), uuid)[1])
+        return doctor.check_gpu(_ctx(root, Runner({"nvidia-smi": CommandResult(0, "".join(f"{r}\n" for r in rows))})))
+
+    small = "NVIDIA GeForce RTX 4060, 616.64, 8188, GPU-aaaaaaaa-0000-0000-0000-000000000000"
+    large = "NVIDIA GeForce RTX 5090, 616.64, 32607, GPU-bbbbbbbb-0000-0000-0000-000000000000"
+    ours = Check("gpu", OK, "NVIDIA GeForce RTX 5090, driver 616.64, 32607 MiB")
+    assert gpu("gpu-BBBBBBBB-0000-0000-0000-000000000000", small, large) == ours
+    assert gpu("GPU-aaaaaaaa-0000-0000-0000-000000000000", large, small).detail.startswith(
+        "NVIDIA GeForce RTX 4060, driver 616.64, 8188 MiB: the image model loads in parts")  # fmt: skip
+    for unmatched in (None, "GPU-cccccccc-0000-0000-0000-000000000000"):
+        said = gpu(unmatched, small, large)
+        assert said == Check("gpu", WARN, "this PC has 2 NVIDIA graphics cards, and the doctor could not tell which one "
+                             "the app uses, so it describes none; the app cannot read its card's memory either, so it "
+                             "counts it as a small card and refuses training",
+                             "update the NVIDIA driver and restart the computer, then run the doctor again")  # fmt: skip
+    asked.clear()
+    assert gpu(None, large) == ours and asked == []
 
 
 def _card(root: Path, gib: float) -> Check:

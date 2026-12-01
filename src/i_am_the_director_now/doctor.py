@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now import __version__, host_memory
+from i_am_the_director_now import __version__, device_memory, host_memory
 from i_am_the_director_now.settings import (
     DEFAULT_PORT,
     LOOPBACK_HOST,
@@ -322,18 +322,24 @@ def gpu_memory_notes(total_gib: float) -> list[str]:
 
 
 def check_gpu(ctx: Context) -> Check:
-    query = ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"]
+    """The card the app uses (with several NVIDIA cards, matched as the app matches it: ``device_memory.device_0``)."""
+    query = ["nvidia-smi", "--query-gpu=name,driver_version,memory.total,uuid", "--format=csv,noheader,nounits"]
     result = ctx.run(query, 30.0, None, False)
     if result.code is None:
         return Check("gpu", FAIL, "nvidia-smi not found: no NVIDIA driver", "install the current NVIDIA driver")
     if result.code != 0 or not result.output.strip():
         return Check("gpu", FAIL, f"nvidia-smi failed: {_last_line(result.output)}",
                      "reinstall the NVIDIA driver and reboot")  # fmt: skip
-    name, _, rest = result.output.strip().splitlines()[0].partition(",")
-    driver, _, memory = rest.partition(",")
-    name, driver = name.strip(), driver.strip()
+    cards = [[x.strip() for x in line.split(",")] for line in result.output.splitlines() if line.strip()]
+    mine = device_memory.device_0([card[-1] for card in cards])
+    if mine is None:
+        return Check("gpu", WARN, f"this PC has {len(cards)} NVIDIA graphics cards, and the doctor could not tell which "
+                     "one the app uses, so it describes none; the app cannot read its card's memory either, so it counts "
+                     "it as a small card and refuses training",
+                     "update the NVIDIA driver and restart the computer, then run the doctor again")  # fmt: skip
+    name, driver, memory = (*cards[mine], "", "")[:3]
     try:
-        mib = int(float(memory.strip()))
+        mib = int(float(memory))
     except ValueError:
         mib = 0
     detail = f"{name}, driver {driver}, {mib} MiB"
