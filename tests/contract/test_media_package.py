@@ -432,7 +432,7 @@ def test_upload_guards(tmp_path) -> None:
         normalize_upload(tiny, tmp_path / "x.png")
     junk = tmp_path / "junk.png"
     junk.write_bytes(b"not an image")
-    with pytest.raises(AnchorError, match="cannot decode"):
+    with pytest.raises(AnchorError, match="could not be read as a picture"):
         normalize_upload(junk, tmp_path / "y.png")
     good = normalize_upload(IMAGES / "portrait.jpg", tmp_path / "z.png", width=W, height=H)
     with pytest.raises(AnchorError, match="written once"):
