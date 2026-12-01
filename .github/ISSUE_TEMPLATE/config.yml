@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help
+    url: https://github.com/rschuft/i-am-the-director-now/discussions/categories/q-a
+    about: Ask about setting up or using the app.
+  - name: Idea
+    url: https://github.com/rschuft/i-am-the-director-now/discussions/categories/ideas
+    about: Suggest something for the app, and tell us what you want to make with it.
+  - name: Security problem (private)
+    url: https://github.com/rschuft/i-am-the-director-now/security/advisories/new
+    about: Report a security problem privately. Never use a public issue.

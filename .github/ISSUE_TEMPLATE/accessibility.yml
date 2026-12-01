@@ -1,0 +1,46 @@
+name: Accessibility problem
+description: Something makes the app or its documentation hard or impossible for you to use.
+labels: ["accessibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Your experience helps us make the app better. Please see [what we already know](https://github.com/rschuft/i-am-the-director-now/blob/main/ACCESSIBILITY.md#known-limitations). You can still tell us how one of those problems affects you.
+
+        **Everyone can read this issue.** You don't need to tell us about a disability, a diagnosis or anything else personal. Use made-up words and pictures, and don't include your token, prompts, pictures, videos or files from the app's `.local` folder.
+
+        If you want to report it privately, [see how to contact us](https://github.com/rschuft/i-am-the-director-now/blob/main/ACCESSIBILITY.md#report-a-problem).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What were you trying to do, and what got in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where in the app or documentation was it, and what steps lead to it?
+      placeholder: For example, in Settings, when I press Tab ...
+    validations:
+      required: false
+  - type: textarea
+    id: setup
+    attributes:
+      label: What were you using?
+      description: If you can, include your Windows version, your browser, and any assistive technology or settings that matter, with their versions. Share only what you are comfortable with.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: If you can, run `git rev-parse HEAD` in the app's folder and paste the result here.
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Is there anything else that would help?
+      description: For example, how serious the problem is for you, or another way you found to do the task. Screenshots and recordings are optional.
+    validations:
+      required: false
