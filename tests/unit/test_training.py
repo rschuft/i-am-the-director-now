@@ -368,15 +368,19 @@ class FakeHost:
     def pause_renders(self, reason):
         self.calls.append("pause")
         self.paused = reason
+        self.hold = object()
+        return self.hold
 
-    def stop_renderer(self):
+    def stop_renderer(self, hold):
+        assert hold is self.hold
         self.calls.append("stop")
 
     def reload_models(self):
         self.calls.append("reload")
         return {"loaded": list(self.loaded)}
 
-    def resume_renders(self):
+    def resume_renders(self, hold):
+        assert hold is self.hold
         self.calls.append("resume")
         self.paused = None
 
@@ -767,10 +771,10 @@ def test_runtime_pause_refuses_submissions_and_reload_adopts_new_identity_loras(
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         rt = rig.runtime
-        rt.pause_renders("paused for a test")
+        hold = rt.pause_renders("paused for a test")
         with pytest.raises(SubmissionRejected, match="paused for a test"):
             rt.submit_instruction("hello")
-        rt.resume_renders()
+        rt.resume_renders(hold)
         assert rt.reload_models() == {"loaded": []}
         weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
         export.install(rig.settings.trained_lora_dir, "actor_00000000000000aa", "actor_00000000000000aa-1", weights,

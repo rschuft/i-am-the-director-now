@@ -162,7 +162,7 @@ def test_the_job_records_the_handoff_and_the_drivers_checks(tmp_path) -> None:
                      {"host_avail_gib": 44.9, "vram_used_gib": 0.9, "vram_total_gib": 31.8, "vram_free_gib": 30.9}])
     rig.measure = lambda: next(readings)
     rig.runner = rig.make_runner()
-    rig.host.stop_renderer = lambda: rig.host.calls.append("stop") or {"klein_released": True, "worker_state": "stopped"}
+    rig.host.stop_renderer = lambda hold: rig.host.calls.append("stop") or {"klein_released": True, "worker_state": "stopped"}
     try:
         rig.runner.start(rig.actor())
         job = rig.wait()
@@ -237,9 +237,9 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     rt.prepare_keyframe_edit((576, 320))  # klein preloaded for a keyframe edit
     rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)
-    rt.pause_renders("Ada's LoRA trains")
-    released = rt.stop_renderer()
-    assert released["klein_released"] is True and released["early_work_idle"] is True
+    hold = rt.pause_renders("Ada's LoRA trains")
+    released = rt.stop_renderer(hold)
+    assert released["klein_released"] is True
     assert not early_site.stills.resident() and early_site.renderer.running is None
     mark = len(early_site.log)
     # While it trains: the user opens a keyframe edit.
@@ -249,7 +249,7 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     # The training ends: the models are selected again and rendering resumes. W18: no worker starts, so klein waits for
     # the worker the next render starts.
     rt.reload_models()
-    rt.resume_renders()
+    rt.resume_renders(hold)
     rt.wait_prepared(TIMEOUT)
     assert early_site.log[mark:] == [] and early_site.renderer.running is None
     assert rt._prepare_blockers() == "no ready worker"

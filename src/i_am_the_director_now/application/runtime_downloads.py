@@ -22,7 +22,9 @@ operation's question, yes and no are:
   wait (the queue is held, :meth:`DownloadsMixin.resume_restored_queue`) until the user answers; yes downloads the
   length model and then renders them with predicted lengths, no renders them at the longest, each record saying so.
   W17: the same when the launch has no director's model: the question names it too; no leaves the queue held (nothing that needs
-  the director runs) until a later operation's yes starts the director.
+  the director runs) until a later operation's yes starts the director. While a training or a starting image holds
+  the GPU, an answer is refused (nothing of it is kept, so it can be given afterwards), and a queue that could go on
+  by itself (its models arrived) goes on once when the GPU is given back.
 * **The director** (W17, :data:`~..models.downloads.DIRECTOR`): a launch without the director's model (not downloaded
   at setup, or deleted) starts without it. A direction or redo with the director on, a scene start whose opening is
   directed, a Retry of a directed direction, a caption draft (a Cast photo added, or drafted again) and a training's
@@ -193,13 +195,15 @@ class DownloadsMixin:
         self.store.save_preferences({LENGTH_DECLINED_KEY: kept})
 
     def decline_length(self, epoch: int | None) -> None:
-        """The user said No: scene ``epoch`` (None: the next scene to start) renders every segment at the longest."""
+        """The user said No: scene ``epoch`` (None: the next scene to start) renders every segment at the longest.
+        Refused, with nothing kept, when it would let a restored queue go on while an exclusive job holds the GPU."""
         with self._lock:
             if epoch is None:
                 self._length_next = self.snapshot().epoch + 1
-            else:
-                self._save_declined(epoch)
-        if epoch is not None:
+                return
+            if self._length_held:
+                self._check_renders()
+            self._save_declined(epoch)
             self._release_length_hold()  # the restored queue renders at the longest now
 
     # -- a restored queue that never answered ---------------------------------------------------------
@@ -220,14 +224,30 @@ class DownloadsMixin:
         return False
 
     def _release_length_hold(self) -> None:
+        """The held restored queue goes on, once. While an exclusive job holds the GPU it stays held until the job
+        gives it back (:meth:`_resume_waiting_queue`); once the app closes, it stays as it is stored."""
         with self._lock:
-            held, self._length_held = self._length_held, False
-        if held:
+            if not self._length_held or self._gpu.closing:
+                return
+            if self._gpu.paused is not None:
+                self._length_release_due = True
+                return
+            self._length_held = self._length_release_due = False
             self.resume_queue()
+
+    def _resume_waiting_queue(self) -> None:
+        """An exclusive job gave the GPU back: a restored queue that could go on meanwhile goes on now. Never fails the
+        job that ended."""
+        try:
+            with self._lock:
+                if self._length_release_due:
+                    self._release_length_hold()
+        except Exception as exc:  # noqa: BLE001 - the queue's own problem, reported
+            _log.warning("the restored queue did not go on: %s: %s", type(exc).__name__, exc)
 
     def length_question(self) -> dict[str, Any] | None:
         """The question a held restored queue asks (None: nothing is held, or its download runs)."""
-        if not self._length_held:
+        if not self._length_held or self._length_release_due:  # (answered: it goes on when the GPU is free)
             return None
         downloads = self.downloads
         if downloads is not None and downloads.running_for(dl.LENGTH):
@@ -247,6 +267,8 @@ class DownloadsMixin:
         with self._lock:
             held = self._length_held
             epoch = self.snapshot().epoch
+            if held:  # nothing of the answer is kept: it can be given when the GPU is free (a no asks again below,
+                self._check_renders()  # in the step that keeps it; a yes' download lets the queue go on when it is)
         if not held:
             raise SubmissionRejected("no restored direction waits for the length question")
         gates = [self.director_gate(), self.length_gate(new_scene=False)]

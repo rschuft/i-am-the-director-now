@@ -187,9 +187,9 @@ def test_after_an_image_job_or_a_training_no_worker_is_started_until_a_video_job
         rt.wait_for_revision(rt.submit_seed(image, SEED), TIMEOUT)
         assert client.generation == 1 and client.serving() == GPU
         assert not hasattr(rt, "restart_renderer")  # W18: the hand-off has no restart any more
-        rt.pause_renders("a starting image is being made")
-        released = rt.stop_renderer()
-        rt.resume_renders()  # the job ended: rendering resumes, nothing starts
+        hold = rt.pause_renders("a starting image is being made")
+        released = rt.stop_renderer(hold)
+        rt.resume_renders(hold)  # the job ended: rendering resumes, nothing starts
         assert released["worker_state"] == "stopped" and client.serving() is None
         assert client.status().state == "stopped" and client.generation == 1
         waved = rt.wait_for_revision(rt.submit_instruction("he waves"), TIMEOUT)

@@ -202,7 +202,9 @@ class ExclusiveGpuJobs(Protocol):
     """What the GPU owner reads of a runner of jobs that take the whole GPU (a starting image, a training)."""
 
     @property
-    def running(self) -> bool: ...
+    def running(self) -> bool:
+        """Whether one of its jobs runs. Takes no lock: each runner asks the GPU owner, which reads both, under its own."""
+        ...
 
 
 @runtime_checkable

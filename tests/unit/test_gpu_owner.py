@@ -32,7 +32,7 @@ class Host:
     def __init__(self) -> None:
         self.renderer = RendererCannot()
         self.stills = None
-        self.training = SimpleNamespace(running=False)
+        self.training = SimpleNamespace(running=False, end_process=lambda: True)
         self.start_images = SimpleNamespace(running=False, end_process=lambda: True)
         self.device_free_gib = lambda: 30.0
         self.closed = False
@@ -73,12 +73,12 @@ def test_renders_end_pictures_and_previews_are_refused_only_while_an_exclusive_j
     assert [owner.refusal(w) for w in (GpuWork.RENDER, GpuWork.END_PICTURE, GpuWork.PREVIEW)] == [None, None, None]
     host.snap.active = None
     owner.release("keyframe:w1")
-    owner.take(HOLD)
-    assert owner.refusal(GpuWork.RENDER) == HOLD
+    hold = owner.take(HOLD)
+    assert owner.refusal(GpuWork.RENDER) == owner.refusal(GpuWork.SCENE_START) == HOLD
     for work in (GpuWork.END_PICTURE, GpuWork.PREVIEW):
         assert owner.refusal(work) == (f"The GPU is in use: {HOLD} Make the end picture or the preview again when "
                                        "it is done.")  # fmt: skip
-    owner.give_back()
+    owner.give_back(hold)
     assert owner.refusal(GpuWork.RENDER) is None and owner.paused is None
 
 
@@ -116,11 +116,11 @@ def test_an_exclusive_job_needs_the_whole_gpu(owned, work: GpuWork) -> None:  # 
 def test_taking_the_gpu_is_the_same_rule_checked_and_held_in_one_step(owned) -> None:  # noqa: ANN001
     owner, host, _ = owned
     host.training.running = True  # the job taking the GPU is the one running: it does not refuse itself
-    owner.take(HOLD)
+    hold = owner.take(HOLD)
     assert owner.paused == HOLD
     with pytest.raises(SubmissionRejected, match="another GPU job holds the GPU: Rendering is paused"):
         owner.take("a starting image")
-    owner.give_back()
+    owner.give_back(hold)
     owner.claim("keyframe:w2", GpuWork.END_PICTURE)
     with pytest.raises(SubmissionRejected, match="an end picture is being made"):
         owner.take(HOLD)

@@ -62,6 +62,10 @@ class SubmissionRejected(ValueError):
     """A submission cannot be accepted in the current state (nothing changed)."""
 
 
+class AppStopping(SubmissionRejected):
+    """Refused because the app is closing (a job that asked is cancelled, not failed)."""
+
+
 @dataclass(frozen=True)
 class CoordinatorConfig:
     gpu_bundle_id: str

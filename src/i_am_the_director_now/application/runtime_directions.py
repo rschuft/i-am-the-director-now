@@ -57,7 +57,8 @@ class DirectionsMixin:
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         with self._lock:  # only a director that can split is asked to
             split = (self._split if split is None else split) and self.director.splits_directions
-        step = self._deliver(InstructionSubmitted(text, self._clock(), direct, keyframe=request, split=split))
+            self._check_renders()  # again, in the step that accepts it: an exclusive job may have taken the GPU
+            step = self._deliver(InstructionSubmitted(text, self._clock(), direct, keyframe=request, split=split))
         assert step.revision is not None
         self._sent(request)
         return step.revision
@@ -81,7 +82,9 @@ class DirectionsMixin:
         self._check_renders()
         profile = self.snapshot().profile
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
-        step = self._deliver(QueuedDirectionEdited(int(revision), text, self._clock(), bool(direct), request))
+        with self._lock:
+            self._check_renders()
+            step = self._deliver(QueuedDirectionEdited(int(revision), text, self._clock(), bool(direct), request))
         assert step.revision is not None
         self._sent(request)
         return step.revision
@@ -114,6 +117,7 @@ class DirectionsMixin:
             if record is None:
                 raise KeyError(f"no direction {revision}")
             references = self._references_of(record)
+            self._check_renders()
             step = self._deliver(DirectionRetried(record, references, self._clock()))
         assert step.revision is not None
         return step.revision
@@ -202,6 +206,7 @@ class DirectionsMixin:
             spec = self._redo_spec(int(slot))
             take = next((r for r in self._slots(self.snapshot().epoch) if r.slot_id == int(slot)), None)
             keyframe = self._take_keyframe(take)
+            self._check_renders()
             step = self._deliver(RedoSubmitted(text, spec, self._clock(), direct, keyframe))
         assert step.revision is not None
         return step.revision

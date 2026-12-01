@@ -42,9 +42,9 @@ class ImageJobHost(Protocol):
     """What an image job needs from the running app (the scene runtime implements it)."""
 
     def training_busy_reason(self) -> str | None: ...  # None: rendering can be paused now
-    def pause_renders(self, reason: str) -> None: ...
-    def stop_renderer(self) -> None: ...
-    def resume_renders(self) -> None: ...
+    def pause_renders(self, reason: str) -> Any: ...  # take the GPU: the hold the next two are given
+    def stop_renderer(self, hold: Any) -> Any: ...  # wait until the GPU is the hold's, then unload the models
+    def resume_renders(self, hold: Any) -> None: ...  # give the GPU back (only this hold's)
 
 
 def default_python(settings: Any) -> Path:

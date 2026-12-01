@@ -57,6 +57,19 @@ GC_INTERVAL_S = 60.0
 _STOP = object()
 
 
+def starts_scene(method: Callable[..., Any]) -> Callable[..., Any]:
+    """The runtime method prepares and delivers a scene start: it holds its place on the GPU meanwhile
+    (``GpuOwner.starting_scene``), or is refused before anything changes."""
+
+    @functools.wraps(method)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        self._check_open()
+        with self._gpu.starting_scene():
+            return method(self, *args, **kwargs)
+
+    return call
+
+
 def writes_uploads(method: Callable[..., Any]) -> Callable[..., Any]:
     """A runtime method that writes managed uploads before the scene takes them (normalized pictures, cut crops):
     while it runs, Settings > Storage's Delete history removes no upload without a scene (W28: one of these may be
@@ -222,7 +235,7 @@ class _PrepareGpu:
 GPU_LOADING_IMAGE = "loading_image_model"
 GPU_UNLOADING_VIDEO = "unloading_video_model"  # ADR 0031: the worker stops so the image model can load
 GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
-GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a klein load)
+GPU_HANDOFF_WAIT_S = 120.0  # how long an exclusive job waits for the lane's grant (a klein load may be in flight)
 GPU_LABELS = {
     GPU_LOADING_IMAGE: "The image model is making an end picture…",
     GPU_UNLOADING_VIDEO: "Unloading the video model for the end picture; it loads again for the next segment…",

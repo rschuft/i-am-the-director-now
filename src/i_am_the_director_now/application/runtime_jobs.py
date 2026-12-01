@@ -275,6 +275,8 @@ class JobsMixin:
                 with self._changed:
                     self._changed.notify_all()  # wait_keyframe_job
             return
+        if isinstance(effect, RenderAction) and self._gpu.closing:
+            return  # the app closes: nothing loads; left as a render the close cuts off (the next start recovers it)
         started = self._clock()
         stage = {RenderAction: "render", PackageAction: "package", StageAnchor: "anchor"}[type(effect)]
         crashed = False

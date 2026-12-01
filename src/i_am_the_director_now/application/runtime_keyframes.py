@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
+from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected, job_seed
 from i_am_the_director_now.application.runtime_gpu import GpuWork
 from i_am_the_director_now.application.runtime_ports import or_cannot
 from i_am_the_director_now.application.runtime_support import (
@@ -175,10 +175,6 @@ class KeyframesMixin:
     # W46a: each keyframe job is GPU work of the GPU owner's (``runtime_gpu.GpuOwner``) from its acceptance until it
     # ends (:meth:`_end_keyframe_job`): an edit an end picture, a preview a preview; the owner's one rule decides.
 
-    @staticmethod
-    def _gpu_work(job: _KeyframeJob) -> GpuWork:
-        return GpuWork.PREVIEW if job.kind == "preview" else GpuWork.END_PICTURE
-
     def _end_keyframe_job(self, job: _KeyframeJob, state: str, error: str | None = None) -> None:
         """The job is done or failed: it no longer counts as GPU work (released first, so whoever sees it ended
         finds the GPU free of it), then its state."""
@@ -209,6 +205,13 @@ class KeyframesMixin:
     def _release_keyframe(self, job: _KeyframeJob) -> None:
         with self._lock:
             self._effect_inputs.pop(f"keyframe:{job.id}", None)
+
+    def _forget_keyframe_job(self, job: _KeyframeJob) -> None:
+        """The job was not accepted after all: nothing of it counts or is held any more."""
+        with self._lock:
+            self._gpu.release(f"keyframe:{job.id}")
+            self._keyframe_jobs.pop(job.id, None)
+            self._release_keyframe(job)
 
     # -- W47s: the replaced scene's keyframe work ------------------------------------------------------------
     # The Owner's decision of 2026-11-29 (ADR 0024): queued renders finish unless the task is for the current item. A
@@ -531,14 +534,15 @@ class KeyframesMixin:
                 raise SubmissionRejected(f"{BASE_LABELS[base]} changed or is missing")
             with self._lock:
                 self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
+                self._gpu.claim(f"keyframe:{job.id}", GpuWork.END_PICTURE)  # asked again and claimed in one step
                 self._keyframe_jobs[job.id] = job
-                self._gpu.claim(f"keyframe:{job.id}", GpuWork.END_PICTURE)
                 self._prune_keyframe_jobs()
+                self._hold_keyframe(job, job.base_path)
+                self._gpu.put_claimed(_KeyframeGpu(job.id))
         except BaseException:
+            self._forget_keyframe_job(job)
             self._keyframes.discard_work(job.id)
             raise
-        self._hold_keyframe(job, job.base_path)
-        self._gpu.put(_KeyframeGpu(job.id))
         return job.view()
 
     def _segment_frame_base(self, segment: str | None, index: int | None, work: Path) -> tuple[str, str]:
@@ -627,7 +631,18 @@ class KeyframesMixin:
         (approximate; ``from_label`` names the picture), unless it is the new scene's starting picture (the opening's
         real start)."""
         self._check_open()
-        self._check_gpu(GpuWork.PREVIEW)  # W45 (F1): the same plain reason as an edit
+        job_id = kf.new_id("w")
+        # W45 (F1): the same plain reason as an edit. Claimed before anything is prepared: a preview of the next scene
+        # adopts the model picks, as a scene start does (``GpuOwner.starting_scene``). Accepted, it is the job's claim.
+        with self._gpu.accepting(f"keyframe:{job_id}", GpuWork.PREVIEW):
+            return self._start_keyframe_preview(job_id, text, direct=direct, opening=opening, size=size, image=image,
+                                                start_image=start_image, frame=frame, from_keyframe=from_keyframe,
+                                                from_label=from_label)  # fmt: skip
+
+    def _start_keyframe_preview(self, job_id: str, text: str, *, direct: bool, opening: bool,
+                                size: tuple[int, int] | None, image: Path | None, start_image: str | None,
+                                frame: Mapping[str, Any] | None, from_keyframe: str | None,
+                                from_label: str | None) -> dict[str, Any]:  # fmt: skip
         words = text if isinstance(text, str) else ""
         if not words.strip():
             raise SubmissionRejected("type the action to preview first")
@@ -647,7 +662,7 @@ class KeyframesMixin:
             self._live_previews.add(preview_id)
         folder = self._keyframes.preview_dir(preview_id)
         folder.mkdir(parents=True, exist_ok=True)
-        job = _KeyframeJob(kf.new_id("w"), "preview", 0 if opening else self.snapshot().epoch, opening,
+        job = _KeyframeJob(job_id, "preview", 0 if opening else self.snapshot().epoch, opening,
                            width, height, text=words, direct=bool(direct), preview_id=preview_id)  # fmt: skip
         try:
             if source is not None:
@@ -667,16 +682,16 @@ class KeyframesMixin:
             with self._lock:
                 self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
                 self._keyframe_jobs[job.id] = job
-                self._gpu.claim(f"keyframe:{job.id}", GpuWork.PREVIEW)
                 self._live_previews.add(preview_id)
                 self._prune_keyframe_jobs()
+                self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
+            threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
         except BaseException:
+            self._forget_keyframe_job(job)
             with self._lock:
                 self._live_previews.discard(preview_id)
             self._keyframes.discard_preview(preview_id)
             raise
-        self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
-        threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
         return job.view()
 
     def _next_scene_models(self) -> None:
@@ -709,9 +724,10 @@ class KeyframesMixin:
                 self._release_keyframe(job)
                 return
             job.state = "waiting"
-            self._gpu.put(_KeyframeGpu(job.id))
+            self._gpu.put_claimed(_KeyframeGpu(job.id))
         except Exception as exc:  # noqa: BLE001 - the page shows why
-            self._end_keyframe_job(job, FAILED, clip_error(f"the director: {director_failure(exc)}"))
+            why = str(exc) if isinstance(exc, AppStopping) else f"the director: {director_failure(exc)}"
+            self._end_keyframe_job(job, FAILED, clip_error(why))
             self._release_keyframe(job)
 
     def _preview_prompt(self, job: _KeyframeJob) -> str:
@@ -846,20 +862,14 @@ class KeyframesMixin:
     def _run_keyframe_gpu(self, item: _KeyframeGpu) -> None:
         with self._lock:
             job = self._keyframe_jobs.get(item.job_id)
-        if job is None or self._closed:
-            self._gpu.release(f"keyframe:{item.job_id}")  # the app stopped before it ran
+        if job is None or self._gpu.closing:
+            self._gpu.release(f"keyframe:{item.job_id}")  # the app closes before it ran: it loads nothing
             if job is not None:
                 self._release_keyframe(job)
             return
         try:
             if job.stopped:  # W47s: its scene was replaced while it waited on the lane: dropped, nothing runs
                 self._end_stopped(job)
-                return
-            refused = self._gpu.refusal(self._gpu_work(job))
-            if refused:  # W45 (F1): another job took the GPU while this one waited: it does not start
-                self._end_keyframe_job(job, FAILED, refused)
-                if job.kind == "edit":
-                    self._keyframes.discard_work(job.id)
                 return
             if job.kind == "edit":
                 self._run_keyframe_edit(job)

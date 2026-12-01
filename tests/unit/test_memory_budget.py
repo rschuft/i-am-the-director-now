@@ -205,14 +205,18 @@ class Host:
                  modes: dict[str, tuple[str, float]] | None = None) -> None:  # fmt: skip
         self.renderer = Renderer(serving)
         self.stills = None
-        self.start_images = None
+        self.start_images = self.training = None
         self.closed = False
+        self.snap = SimpleNamespace(active=None, pending_revision=None, director_busy=False, queued_revisions=())
         self.device_free_gib = lambda: 30.0
         self.reads = 0
         self.memory = memory
         self.loaded = loaded
         self.modes = modes or {}
         self.lora_factors = 0.0
+
+    def snapshot(self):  # noqa: ANN201
+        return self.snap
 
     def host_memory(self) -> Memory | None:
         self.reads += 1

@@ -3,11 +3,14 @@
 The GPU does one thing at a time. :class:`GpuOwner` is the only place that decides what may use it, and it holds
 everything that decision reads or changes:
 
-* the GPU lane (its thread, its backlog, the item it runs): every GPU step runs there, in order;
-* the pause an exclusive job holds (a starting image or a LoRA training takes the whole GPU: the video worker is
-  stopped for it) and its plain reason;
+* the GPU lane (its thread, its backlog, the item it runs): every GPU step runs there, in order, and every model
+  the app loads for itself is loaded there;
+* the hold of an exclusive job (a starting image or a LoRA training takes the whole GPU: the video worker is
+  stopped for it) and its plain reason. The hold is an item of the lane (:class:`GpuHold`): the job starts once
+  the lane reaches it, so whatever was on the lane before has ended, and it occupies the lane until the job gives
+  the GPU back, so whatever comes after waits its turn;
 * the GPU work outside the coordinator (keyframe edits, storyboard end pictures and video-model previews), each
-  registered from the moment it is accepted until it ends;
+  registered from the moment it is accepted until it ends, and the scene starts being prepared;
 * early work (the image model loaded ahead of a keyframe edit while the GPU is idle);
 * the restart after a worker crash, queued ahead of the re-run's render;
 * how a picture's image model finds room beside the video worker, or takes its place (:meth:`GpuOwner.make_picture`;
@@ -19,8 +22,10 @@ everything that decision reads or changes:
 
 It answers one question for every kind of GPU work (:class:`GpuWork`): may it start now, and if not, why
 (:meth:`GpuOwner.refusal`). Renders, end pictures and previews take their turn on the lane, so only an exclusive job's
-hold refuses them, at their submission and again when an end picture or a preview reaches the lane; an exclusive job
-needs the GPU free of everything else. :meth:`GpuOwner.take` is the same rule's check and hold in one step.
+hold refuses them, at their submission and again in the locked step that accepts them (:meth:`GpuOwner.claim` is
+that check and the registration in one step); an exclusive job needs the GPU free of everything else.
+:meth:`GpuOwner.take` is the same rule's check and hold in one step. Once the app closes
+(:meth:`GpuOwner.begin_close`), nothing new is accepted and nothing that waits on the lane loads a model.
 
 :class:`GpuMixin` is the runtime's face of it (the methods the server, the jobs and the tests call).
 """
@@ -28,17 +33,20 @@ needs the GPU free of everything else. :meth:`GpuOwner.take` is the same rule's 
 from __future__ import annotations
 
 import enum
+import itertools
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.application.scene_model as scene_models
 from i_am_the_director_now.childproc import ProcessStuckError
-from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
 from i_am_the_director_now.application.runtime_ports import (
     ExclusiveGpuJobs,
     RendererPort,
@@ -78,14 +86,17 @@ class GpuWork(enum.Enum):
     """What may ask for the GPU."""
 
     RENDER = "render"  # a segment's render: a scene start, a direction, a redo, a retry (the coordinator's)
+    SCENE_START = "scene start"  # a scene start being prepared, until its step is delivered (then it is a render)
     END_PICTURE = "end picture"  # an image-model edit: a keyframe edit or a storyboard beat's end picture
     PREVIEW = "preview"  # a video-model preview render (never published)
     START_IMAGE = "starting image"  # Fit or Generate: the whole GPU, the video worker stopped
     TRAINING = "training"  # an actor's LoRA training: the whole GPU, the video worker stopped
 
 
-# Work that takes its turn on the GPU lane (only an exclusive job's hold refuses it), and work that needs the whole GPU.
-SHARED = frozenset({GpuWork.RENDER, GpuWork.END_PICTURE, GpuWork.PREVIEW})
+# Work that takes its turn on the GPU lane (only an exclusive job's hold refuses it), the part of it that is claimed
+# (outside the coordinator), and work that needs the whole GPU.
+SHARED = frozenset({GpuWork.RENDER, GpuWork.SCENE_START, GpuWork.END_PICTURE, GpuWork.PREVIEW})
+CLAIMED = SHARED - {GpuWork.RENDER}
 EXCLUSIVE = frozenset({GpuWork.START_IMAGE, GpuWork.TRAINING})
 
 # The plain reasons (user-facing).
@@ -94,11 +105,23 @@ HELD = "another GPU job holds the GPU: {reason}"
 STOPPING = "the app is stopping"
 BUSY_SEGMENT = "a segment is being made; start this when it is published"
 BUSY_QUEUE = "directions are waiting in the queue; start this when they are made, or clear the queue"
+BUSY_SCENE = "a scene is being started; start this when it is ready"
 BUSY_PREVIEW = "a video-model preview is being made; start this when it is done"
 BUSY_PICTURE = "an end picture is being made; start this when it is done"
 BUSY_LANE = "the GPU is finishing other work; start this when it is done"
 TRAINING_RUNS = "an actor's LoRA is training; wait for it to finish"
 START_IMAGE_RUNS = "a starting image is being made; wait for it to finish"
+NOT_GRANTED = "the GPU is still finishing other work, so this did not start; start it again when that is done"
+
+
+@dataclass(eq=False)
+class GpuHold:
+    """An exclusive job's hold of the GPU: the token :meth:`GpuOwner.take` gives it, and its item on the GPU lane. Its
+    flags change only under the runtime lock."""
+
+    reason: str  # user-facing: why renders, end pictures and previews are refused meanwhile
+    granted: bool = False  # the lane reached it: nothing else runs there until it is over
+    over: bool = False  # given back, or not waited for any more: the lane passes it
 
 
 class GpuHost(Protocol):
@@ -158,8 +181,10 @@ class GpuOwner:
         self._work_dir = work_dir
         self._discard_work = discard_work
         self.lane: _Lane | None = None  # opened by :meth:`open`, once the runtime is ready to run effects
-        self._paused: str | None = None  # an exclusive job holds the GPU (its plain reason)
+        self._hold: GpuHold | None = None  # the exclusive job's hold
+        self._closing = False  # the app closes: nothing new is accepted, nothing on the lane loads a model
         self._claims: dict[str, GpuWork] = {}  # GPU work outside the coordinator, accepted and not ended
+        self._scene_starts = itertools.count(1)  # their claims' keys
         # Early work: ``(width, height, why)`` to load the image model for while the GPU is idle (a keyframe edit was
         # opened); done once, on the lane, when nothing blocks it (:meth:`blockers`), replaced by a newer intent.
         self._prepare_klein: tuple[int, int, str] | None = None
@@ -178,7 +203,30 @@ class GpuOwner:
         assert self.lane is not None, "the GPU lane is not open yet"
         self.lane.put(item)
 
+    def put_claimed(self, item: Any) -> None:
+        """Put the lane item of claimed work (:meth:`claim`), unless the app closes: then nothing would run it or let
+        go of its claim, so its caller does (:class:`~i_am_the_director_now.domain.coordinator.AppStopping`)."""
+        with self._lock:
+            if self.closing:
+                raise AppStopping(STOPPING)
+            self.put(item)
+
+    @property
+    def closing(self) -> bool:
+        """Whether the app closes: what still waits on the lane loads no model."""
+        return self._closing or self._host.closed
+
+    def begin_close(self) -> None:
+        """The app closes (before the exclusive jobs are cancelled, whose give-back would let the lane go on): nothing
+        new is accepted, a hold no longer occupies the lane, and what waits there loads no model any more."""
+        with self._changed:
+            self._closing = True
+            self._changed.notify_all()
+
     def _run(self, item: Any) -> None:
+        if isinstance(item, GpuHold):  # an exclusive job's turn
+            self._run_hold(item)
+            return
         if isinstance(item, _PrepareGpu):  # early work
             try:
                 self._run_prepare()
@@ -191,34 +239,46 @@ class GpuOwner:
             return
         self._run_effect(item)  # a coordinator effect, or a keyframe edit or preview
 
+    def _run_hold(self, hold: GpuHold) -> None:
+        """On the lane: ``hold`` is granted and occupies the lane until it is over (or the app closes)."""
+        with self._changed:
+            if hold.over or self.closing:
+                return
+            hold.granted = True
+            self._changed.notify_all()  # hand_over waits for it
+            self._changed.wait_for(lambda: hold.over or self.closing)
+
     # -- the one question: may this GPU work start now? --------------------------------------------------
 
     def refusal(self, work: GpuWork, *, taking: bool = False) -> str | None:
         """None when ``work`` may start now, else the plain reason why not.
 
-        Renders, end pictures and previews (:data:`SHARED`) wait their turn on the lane: only an exclusive job's hold
-        refuses them (asked at their submission, and again when an end picture or a preview reaches the lane). An
-        exclusive job (a starting image, a training) needs the whole GPU: no other exclusive job may run, and nothing
-        may render, wait to render, be directed for a render, or run or wait on the lane. ``taking``: the exclusive
-        job asking is the one running (:meth:`take`): then another's hold refuses it instead."""
+        Renders, scene starts, end pictures and previews (:data:`SHARED`) wait their turn on the lane: only an
+        exclusive job's hold refuses them (asked at their submission, and again in the locked step that accepts
+        them). An exclusive job (a starting image, a training) needs the whole GPU: no other exclusive job may run,
+        and nothing may render, be about to (a scene start being prepared), wait to render, be directed for a render,
+        or run or wait on the lane. ``taking``: the exclusive job asking is the one running (:meth:`take`): then
+        another's hold refuses it instead."""
         if work in SHARED:
             with self._lock:
-                paused = self._paused
+                if self.closing:
+                    return STOPPING
+                paused = self.paused
             if not paused:
                 return None
-            return paused if work is GpuWork.RENDER else GPU_IN_USE.format(reason=paused)
-        if not taking:  # read outside the runtime lock: a runner asks under its own lock
+            return GPU_IN_USE.format(reason=paused) if work in (GpuWork.END_PICTURE, GpuWork.PREVIEW) else paused
+        if not taking:  # a runner asks under its own lock, so ``running`` takes none
             for runner, running in ((self._host.training, TRAINING_RUNS), (self._host.start_images, START_IMAGE_RUNS)):
                 if runner is not None and runner.running:
                     return running
         with self._lock:
-            if taking and self._paused:
-                return HELD.format(reason=self._paused)
+            if taking and self._hold is not None:
+                return HELD.format(reason=self._hold.reason)
             return self.busy()
 
     def busy(self) -> str | None:
         """Why the GPU is not free for an exclusive job now (None: it is)."""
-        if self._host.closed:
+        if self.closing:
             return STOPPING
         snap = self._host.snapshot()
         if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
@@ -228,55 +288,93 @@ class GpuOwner:
         claimed = self.claimed()
         if claimed:
             return claimed
-        # Anything else the lane runs or holds besides early work (a klein preload, which a hand-off waits for).
+        # Anything else the lane runs or holds besides early work (a klein preload, which a hold waits behind) and
+        # holds (the running job's own is ``_hold``; one that is over is only still to be passed).
         lane = self.lane
         items = [] if lane is None else [lane.running, *lane.items()]
-        if any(item is not None and not isinstance(item, _PrepareGpu) for item in items):
+        if any(item is not None and not isinstance(item, (_PrepareGpu, GpuHold)) for item in items):
             return BUSY_LANE
         return None
 
-    def take(self, reason: str) -> None:
-        """An exclusive job takes the GPU (the same rule, checked and held in one step): renders, end pictures and
-        previews are refused with ``reason`` until :meth:`give_back`."""
+    def take(self, reason: str) -> GpuHold:
+        """An exclusive job takes the GPU (the same rule, checked and held in one step, and the hold put on the lane
+        in it too): renders, end pictures and previews are refused with ``reason`` until :meth:`give_back` of the hold
+        returned. The GPU is the job's once :meth:`hand_over` says so."""
         with self._lock:
+            if self.closing:
+                raise AppStopping(STOPPING)
             refused = self.refusal(GpuWork.TRAINING, taking=True)
             if refused:
                 raise SubmissionRejected(refused)
-            self._paused = reason
+            hold = GpuHold(reason)
+            self.put(hold)  # first: without its item there is no hold
+            self._hold = hold
+            return hold
 
-    def give_back(self) -> None:
-        with self._lock:
-            self._paused = None
-        self.maybe_prepare()  # early work recorded while paused runs now (if nothing blocks it)
+    def give_back(self, hold: GpuHold) -> None:
+        """The job of ``hold`` is done with the GPU: the lane goes on. Only its own hold ends (a late or repeated call
+        changes nothing for the next job's)."""
+        with self._changed:
+            hold.over = True
+            if self._hold is hold:
+                self._hold = None
+            self._changed.notify_all()
+        self.maybe_prepare()  # early work recorded while held runs now (if nothing blocks it)
 
     @property
     def paused(self) -> str | None:
         """Why renders are refused now (an exclusive job holds the GPU), or None."""
         with self._lock:
-            return self._paused
-
-    @paused.setter
-    def paused(self, reason: str | None) -> None:
-        with self._lock:
-            self._paused = reason
+            return None if self._hold is None else self._hold.reason
 
     # -- GPU work outside the coordinator -----------------------------------------------------------------
 
     def claim(self, key: str, work: GpuWork) -> None:
-        """``work`` (an end picture or a preview) was accepted: it counts as GPU work until :meth:`release`."""
-        assert work in (GpuWork.END_PICTURE, GpuWork.PREVIEW), work
+        """Accept ``work`` (:data:`CLAIMED`): asked for and registered in one step, it counts as GPU work until
+        :meth:`release`, so no exclusive job takes the GPU in between. Raises ``SubmissionRejected`` (nothing is
+        registered) when it may not start now."""
+        assert work in CLAIMED, work
         with self._lock:
+            refused = self.refusal(work)
+            if refused:
+                raise SubmissionRejected(refused)
             self._claims[key] = work
 
     def release(self, key: str) -> None:
         with self._lock:
             self._claims.pop(key, None)
 
+    @contextmanager
+    def accepting(self, key: str, work: GpuWork) -> Iterator[None]:
+        """:meth:`claim` ``work`` while it is prepared and accepted: released when that fails, else it goes on as the
+        accepted work's claim, which its end releases."""
+        self.claim(key, work)
+        try:
+            yield
+        except BaseException:
+            self.release(key)
+            raise
+
+    @contextmanager
+    def starting_scene(self) -> Iterator[None]:
+        """A scene start, from its one check on. It prepares pictures and adopts the model picks before its step is
+        delivered, and a refusal after the picks would leave the coordinator without their LoRAs, so it holds its
+        place instead: no exclusive job takes the GPU until it was delivered (the opening it made then counts) or
+        refused."""
+        key = f"scene:{next(self._scene_starts)}"
+        self.claim(key, GpuWork.SCENE_START)
+        try:
+            yield
+        finally:
+            self.release(key)
+
     def claimed(self) -> str | None:
-        """Why the GPU is not free because of end pictures or previews (in flight, waiting for the lane, or on their
-        way to it), or None."""
+        """Why the GPU is not free because of a scene start, end pictures or previews (in flight, waiting for the lane,
+        or on their way to it), or None."""
         with self._lock:
             kinds = set(self._claims.values())
+        if GpuWork.SCENE_START in kinds:
+            return BUSY_SCENE
         if GpuWork.PREVIEW in kinds:
             return BUSY_PREVIEW
         if kinds:
@@ -328,7 +426,7 @@ class GpuOwner:
 
     def _run_restart(self) -> None:
         """On the lane: start the worker now, before the re-run's render (which loads the video model)."""
-        if self._host.closed:
+        if self.closing:
             return
         self.set_activity(GPU_RESTARTING)
         snap = self._host.snapshot()
@@ -614,14 +712,22 @@ class GpuOwner:
                           what, short_gib, row)  # fmt: skip
         return row
 
-    def hand_over(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
-        """Hand the whole GPU to the exclusive job holding it (the Owner's rule): let early work in flight (a klein
-        preload) end - none starts while it is held - then release klein and stop the GPU worker (its VRAM and host RAM
-        go to the trainer or the image job); nothing starts it again until the next video job needs it (W18). Raises
-        :class:`ProcessStuckError` when one of them may still be there (ADR 0031). Returns what was released."""
+    def hand_over(self, hold: GpuHold, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
+        """Hand the whole GPU to the exclusive job of ``hold`` (the Owner's rule): wait until the lane grants it, so
+        whatever was on the lane before (a klein preload in flight) has ended and nothing comes after it, then release
+        klein and stop the GPU worker (its VRAM and host RAM go to the trainer or the image job); nothing starts it
+        again until the next video job needs it (W18). Not granted within ``timeout_s`` (or not the current hold): a
+        plain ``SubmissionRejected``, no model is touched, and the lane passes the hold whenever it reaches it (it is
+        still given back as usual). Raises :class:`ProcessStuckError` when a model may still be there (ADR 0031).
+        Returns what was released."""
         with self._changed:
-            idle = self._changed.wait_for(lambda: self._host.closed or (not self._prepare_queued and self._activity is None),
-                                          timeout_s)  # fmt: skip
+            self._changed.wait_for(lambda: hold.granted or hold.over or self.closing, timeout_s)
+            if self.closing:
+                raise AppStopping(STOPPING)
+            if self._hold is not hold or hold.over or not hold.granted:
+                hold.over = True  # never granted later, for a job that has ended
+                self._changed.notify_all()
+                raise SubmissionRejected(NOT_GRANTED)
         klein = self.resident()
         renderer = self._host.renderer
         serving = or_cannot(renderer.serving, None)
@@ -629,14 +735,14 @@ class GpuOwner:
         self._stop_worker(WORKER_STUCK_JOB)
         status = or_cannot(renderer.status, None)
         state = status.state if status is not None else None
-        return {"early_work_idle": idle, "klein_released": klein, "worker_bundle": serving, "worker_state": state}
+        return {"klein_released": klein, "worker_bundle": serving, "worker_state": state}
 
     # -- early work ---------------------------------------------------------------------------------------
 
     def intend_klein(self, width: int, height: int, why: str) -> None:
         """Record early work (a newer intent replaces an older one) and start it when nothing blocks it."""
         with self._lock:
-            if self._host.closed:
+            if self.closing:
                 return
             self._prepare_klein = (width, height, why)
         self.maybe_prepare()
@@ -654,9 +760,9 @@ class GpuOwner:
         it itself), so never on a small card (ADR 0031: one model at a time, and a preload stops nothing). Nothing here starts a worker that is not running: the video model is never loaded ahead of need.
         (Post-S13 W37 removed the early bundle switch, which only I8's per-scene official transformer used.)"""
         with self._lock:
-            if self._host.closed:
+            if self.closing:
                 return "closed"
-            klein, paused = self._prepare_klein, self._paused
+            klein, paused = self._prepare_klein, self.paused
             snap = self._host.snapshot()
         if paused:
             return "paused"
@@ -678,7 +784,7 @@ class GpuOwner:
         if self.blockers() is not None:
             return
         with self._lock:
-            if self._prepare_queued or self._host.closed:
+            if self._prepare_queued or self.closing:
                 return
             self._prepare_queued = True
         self.put(_PrepareGpu())
@@ -876,14 +982,6 @@ class GpuMixin:
         assert self._gpu.lane is not None
         return self._gpu.lane
 
-    @property
-    def _renders_paused(self) -> str | None:
-        return self._gpu.paused
-
-    @_renders_paused.setter
-    def _renders_paused(self, reason: str | None) -> None:
-        self._gpu.paused = reason
-
     def gpu_refusal(self, work: GpuWork) -> str | None:
         """May ``work`` start now? None: it may; else the plain reason (:meth:`GpuOwner.refusal`)."""
         return self._gpu.refusal(work)
@@ -906,15 +1004,18 @@ class GpuMixin:
         not (user-facing). The same rule answers both (:data:`EXCLUSIVE`): each needs the GPU the worker gives up."""
         return self._gpu.refusal(GpuWork.TRAINING)
 
-    def pause_renders(self, reason: str) -> None:
-        """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` (nothing in flight; one GPU
-        job at a time holds the pause)."""
-        self._check_open()
-        self._gpu.take(reason)
+    def pause_renders(self, reason: str) -> GpuHold:
+        """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` of the hold returned (nothing
+        in flight; one GPU job at a time holds the GPU)."""
+        return self._gpu.take(reason)
 
-    def resume_renders(self) -> None:
-        self._gpu.give_back()
+    def resume_renders(self, hold: GpuHold) -> None:
+        try:
+            self._gpu.give_back(hold)
+        finally:
+            self._resume_waiting_queue()  # a restored queue that could go on while the GPU was held
 
-    def stop_renderer(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
-        """Hand the GPU over to the exclusive job holding it (:meth:`GpuOwner.hand_over`); returns what was released."""
-        return self._gpu.hand_over(timeout_s)
+    def stop_renderer(self, hold: GpuHold, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
+        """Hand the GPU over to the exclusive job of ``hold`` (:meth:`GpuOwner.hand_over`); returns what was
+        released."""
+        return self._gpu.hand_over(hold, timeout_s)

@@ -133,6 +133,7 @@ from i_am_the_director_now.domain.coordinator_director import DirectorLaneMixin
 from i_am_the_director_now.domain.coordinator_gpu import GpuLaneMixin
 from i_am_the_director_now.domain.coordinator_observed import ObservedMixin
 from i_am_the_director_now.domain.coordinator_records import (
+    AppStopping,
     CLEAR_REASONS,
     MAX_PROPOSAL_REDIRECTS,
     MAX_TEXT_CHARS,

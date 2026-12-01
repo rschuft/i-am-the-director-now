@@ -159,7 +159,7 @@ def test_a_keyframe_edits_preload_waits_for_a_starting_worker(early_site: EarlyS
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == [] and rt.gpu_view()["outstanding"]["klein"] is True
     early_site.renderer.state = "ready"
-    rt.resume_renders()  # what follows a worker start off the GPU lane
+    rt._maybe_prepare()  # noqa: SLF001 - what follows a worker start off the GPU lane
     rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == [(768, 448)] and rt.gpu_view()["outstanding"]["klein"] is False

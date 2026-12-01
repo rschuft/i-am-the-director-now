@@ -332,9 +332,13 @@ class Host:
 
     def pause_renders(self, reason):
         self.calls.append("pause")
+        self.hold = object()
+        return self.hold
 
-    def stop_renderer(self):
+    def stop_renderer(self, hold):
+        assert hold is self.hold
         self.calls.append("stop")
 
-    def resume_renders(self):
+    def resume_renders(self, hold):
+        assert hold is self.hold
         self.calls.append("resume")

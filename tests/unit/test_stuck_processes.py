@@ -98,6 +98,19 @@ def _client(tmp_path, child, spawned: list | None = None, spawn=None) -> GpuWork
     return client
 
 
+def _take_over(owner):  # noqa: ANN001, ANN202
+    """An exclusive job's take-over: the GPU taken, granted by the lane, handed over and given back."""
+    owner.open()
+    hold = owner.take("a job")
+    try:
+        return owner.hand_over(hold, 10.0)
+    finally:
+        owner.give_back(hold)
+        owner.lane.stop()
+        owner.lane.thread.join(10.0)
+        owner.lane = None
+
+
 def _stopped(client: GpuWorkerClient) -> None:
     """A stop that could not end the worker (what it raises is not the point here)."""
     try:
@@ -141,9 +154,9 @@ def test_a_worker_that_cannot_be_ended_keeps_klein_out_of_generate_and_fit(tmp_p
     seen: list = []
 
     class Runtime(fakes.Host):
-        def stop_renderer(self):  # noqa: ANN202
-            super().stop_renderer()
-            return owner.hand_over(0.1)
+        def stop_renderer(self, hold):  # noqa: ANN001, ANN202
+            super().stop_renderer(hold)
+            return _take_over(owner)
 
     runner, host = _runner(tmp_path / "start", host=Runtime(), seen=seen)
     if mode == start_jobs.FIT:
@@ -506,7 +519,7 @@ def test_a_klein_process_of_a_starting_image_keeps_every_load_out_until_it_is_go
     for act, words in ((lambda: owner.make_room("b@1", 768, 448, "this render"), "the video model was not started"),
                        (lambda: owner.clear_stills("the video model is switching"), "the video model was not started"),
                        (lambda: owner.make_picture(lambda alone: pytest.fail("loaded"), "x"), "not loaded again"),
-                       (lambda: owner.hand_over(0.1), "so this did not start")):  # fmt: skip
+                       (lambda: _take_over(owner), "so this did not start")):  # fmt: skip
         with pytest.raises(ProcessStuckError, match=words):
             act()
     assert renderer.stops == 0  # nothing else was touched
@@ -525,9 +538,9 @@ def test_the_exclusive_take_over_refuses_while_either_model_may_be_there(stuck, 
         renderer.dead = True
     _, owner = _left(renderer, klein)
     with pytest.raises(ProcessStuckError, match=words):
-        owner.hand_over(0.1)
+        _take_over(owner)
     renderer.dead = klein.dead = True
-    owner.hand_over(0.1)
+    _take_over(owner)
     assert renderer.bundle is None and not renderer.left and not klein.left
 
 
@@ -539,7 +552,7 @@ def test_a_training_refuses_the_take_over_in_plain_words() -> None:
     runner.host = SimpleNamespace(stop_renderer=_raises(ProcessStuckError("the video model could not be unloaded, so "
                                                                           "this did not start; restart the app")))
     with pytest.raises(training.TrainingFailed, match="^the video model could not be unloaded, so this did not start"):
-        runner._hand_off(SimpleNamespace(job_id="t1"))  # noqa: SLF001
+        runner._hand_off(SimpleNamespace(job_id="t1"), object())  # noqa: SLF001
 
 
 def test_a_crash_restart_that_finds_klein_stuck_starts_nothing_and_ends_its_indicator() -> None:

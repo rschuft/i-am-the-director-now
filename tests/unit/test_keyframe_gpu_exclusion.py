@@ -63,9 +63,9 @@ def test_a_preview_rendering_keeps_a_starting_image_or_a_training_from_taking_th
     assert rt.training_busy_reason() is None
 
 
-def test_a_keyframe_job_waiting_for_the_gpu_counts_and_does_not_start_after_another_job_took_it(rig) -> None:  # noqa: ANN001
+def test_a_keyframe_job_waiting_for_the_gpu_counts_and_runs_in_its_turn(rig) -> None:  # noqa: ANN001
     """Scenario 2: a preview waits on the GPU lane (behind an end picture being made) when another job asks for the
-    GPU: refused; and if the GPU was taken anyway while it waited, it does not start (a plain reason)."""
+    GPU: refused, so it runs when its turn comes (W63: nothing can take the GPU while it waits)."""
     rt = rig.runtime
     _scene(rig)
     rig.stills.hold = threading.Event()
@@ -76,14 +76,11 @@ def test_a_keyframe_job_waiting_for_the_gpu_counts_and_does_not_start_after_anot
     assert rt.training_busy_reason() == BUSY_PREVIEW
     with pytest.raises(SubmissionRejected, match="preview is being made"):
         rt.pause_renders(PAUSE)
-    with rt._lock:  # noqa: SLF001 - the race the check closes: the pause landed while the preview waited
-        rt._renders_paused = PAUSE  # noqa: SLF001
     rig.stills.hold.set()
     assert rt.wait_keyframe_job(edit["id"], TIMEOUT)["state"] == "done"
     done = rt.wait_keyframe_job(preview["id"], TIMEOUT)
-    assert done["state"] == "failed" and done["error"].startswith(f"The GPU is in use: {PAUSE}")
-    assert all(not r.job_id.startswith("preview-") for r in rig.renderer.requests)  # it never rendered
-    rt.resume_renders()
+    assert done["state"] == "done" and [r.job_id.startswith("preview-") for r in rig.renderer.requests][-1]
+    rt.wait_until(lambda _: rt.training_busy_reason() is None and not rt._effect_inputs, TIMEOUT)  # noqa: SLF001
     assert rt.training_busy_reason() is None and not rt._effect_inputs  # noqa: SLF001 - nothing held any more
 
 
@@ -92,7 +89,7 @@ def test_an_end_picture_while_another_job_holds_the_gpu_is_refused_plainly(rig) 
     image-model memory error later."""
     rt = rig.runtime
     _scene(rig)
-    rt.pause_renders(PAUSE)
+    hold = rt.pause_renders(PAUSE)
     with pytest.raises(SubmissionRejected) as refused:
         rt.start_keyframe_edit("last", "she stands by the door")
     assert str(refused.value) == f"The GPU is in use: {PAUSE} Make the end picture or the preview again when it is done."
@@ -102,7 +99,7 @@ def test_an_end_picture_while_another_job_holds_the_gpu_is_refused_plainly(rig) 
     with pytest.raises(SubmissionRejected, match="The GPU is in use"):
         rt.make_beat_picture("scene", beat)
     assert rig.stills.jobs == []
-    rt.resume_renders()
+    rt.resume_renders(hold)
     made = rt.wait_keyframe_job(rt.start_keyframe_edit("last", "she stands by the door")["id"], TIMEOUT)
     assert made["state"] == "done"
 

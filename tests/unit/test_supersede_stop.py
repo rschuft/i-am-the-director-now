@@ -294,12 +294,12 @@ def test_a_replacement_while_a_training_or_a_starting_image_holds_the_gpu_is_ref
     (no gap opens between the stopped render and the replacement)."""
     runtime, renderer, media, images = rig
     runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
-    runtime.pause_renders(PAUSE)
+    hold = runtime.pause_renders(PAUSE)
     with pytest.raises(SubmissionRejected) as refused:
         runtime.submit_seed(images / "kitchen.png", SEED, direct=True)
     assert str(refused.value) == PAUSE and renderer.cancels == []
     assert runtime.snapshot().epoch == 1
-    runtime.resume_renders()
+    runtime.resume_renders(hold)
 
     renderer.hold("continuation")
     ra = runtime.submit_instruction("set the table")

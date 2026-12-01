@@ -185,6 +185,7 @@ class SceneRuntime(
         self.models_context: ModelsContextPort | None = None
         self._length_next: int | None = None  # W16: a No to the length model given for the next scene (its first epoch)
         self._length_held = False  # a restored queue waits for the length question (W16b)
+        self._length_release_due = False  # ... no longer, but for an exclusive job to give the GPU back
         # W16c: this launch started without the LTX-2.5 video model (a scene start asks to download it).
         self.video_model_missing = False
         # W17: this launch started without the director's model (the first operation that needs it asks to download
@@ -373,6 +374,8 @@ class SceneRuntime(
         """Stop accepting work, let each lane finish its current effect, close owned services."""
         if self.downloads is not None:
             self.downloads.close()  # a model download is stopped (nothing installed half-way, nothing runs after it)
+        # Before an exclusive job is cancelled: its give-back would let a waiting render start loading.
+        self._gpu.begin_close()
         if self.training is not None:
             self.training.close()  # a running training's process tree is killed first
         if self.start_images is not None:

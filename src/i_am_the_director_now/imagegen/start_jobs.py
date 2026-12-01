@@ -66,6 +66,7 @@ from typing import Any
 from PIL import Image
 
 from i_am_the_director_now.childproc import ManagedChild, ProcessStuckError, end_confirmed
+from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
 from i_am_the_director_now.imagegen.still import edit_size, host_busy_text, loads_in_parts, vram_busy_text
@@ -342,8 +343,7 @@ class StartImageRunner:
 
     @property
     def running(self) -> bool:
-        with self._lock:
-            return self._live is not None
+        return self._live is not None  # no lock: the GPU owner reads it while the other runner holds its own
 
     def close(self, timeout_s: float = 30.0) -> None:
         with self._lock:
@@ -700,16 +700,15 @@ class StartImageRunner:
             raise jobs.JobCancelled()
 
     def _run(self, live: _Live) -> None:
-        paused = False
+        hold: Any = None  # the GPU, once taken
         outcome = ("failed", "the job ended without a result")
         try:
             self._set(live, "preparing")
             job = self._prepare(live)
             self._check(live)
             self._set(live, "pausing")
-            self.host.pause_renders(PAUSED_NOTE)
-            paused = True
-            self.host.stop_renderer()
+            hold = self.host.pause_renders(PAUSED_NOTE)
+            self.host.stop_renderer(hold)
             self._check(live)
             self._cut_out(live)
             self._check(live)
@@ -726,12 +725,14 @@ class StartImageRunner:
                 outcome = ("done", f"{outcome[1]} The actors' original photos were used: {plan.get('reason')}.")
         except jobs.JobCancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
+        except AppStopping:  # the close refuses the GPU just before it cancels the job
+            outcome = ("cancelled", live.message or INTERRUPTED)
         except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
             if live.cancel.is_set():
                 outcome = ("cancelled", live.message or "Cancelled.")
             else:
                 known = (jobs.JobFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected,
-                         ProcessStuckError)  # fmt: skip
+                         ProcessStuckError, SubmissionRejected)  # fmt: skip
                 text = str(exc) if isinstance(exc, known) else f"{type(exc).__name__}: {exc}"
                 _log.warning("start image job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
                 outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
@@ -744,8 +745,11 @@ class StartImageRunner:
                     text = vram_busy_text(live.card_short)
                     outcome = ("failed", f"{text[:1].upper()}{text[1:]}.")
         finally:
-            if paused:
-                self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
+            if hold is not None:
+                try:
+                    self.host.resume_renders(hold)  # the next video job starts the worker (W18: none ahead of need)
+                except Exception as exc:  # noqa: BLE001 - the job still ends
+                    _log.warning("start image job %s: giving the GPU back: %s", live.job_id, str(exc)[:300])
             if outcome[0] != "done":
                 remove_tree(live.folder, root=self.root)
             else:

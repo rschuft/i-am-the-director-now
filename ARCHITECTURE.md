@@ -59,14 +59,35 @@ downloads and exports; a thread per preview's director call (`keyframe-preview`)
 
 The GPU lane belongs to the **one owner of GPU work** (`application/runtime_gpu.py` `GpuOwner`,
 [ADR 0023](docs/adr/0023-one-owner-of-gpu-work.md)): it holds the lane, the hold a starting image or a training takes
-on the whole GPU, the end pictures and previews in flight or on their way, early work (klein loaded ahead of a keyframe
-edit), the restart after a worker crash, how a picture's image model finds room beside the video worker or takes its
-place (`GpuOwner.make_picture`), the room check at each hand-over to video work, and that no model loads while another
-model's process may still be there, and answers one question for every kind of GPU work (`GpuWork`): may it start now,
-and if not, why (`GpuOwner.refusal`).
+on the whole GPU, the end pictures and previews in flight or on their way, the scene starts being prepared, early work
+(klein loaded ahead of a keyframe edit), the restart after a worker crash, how a picture's image model finds room
+beside the video worker or takes its place (`GpuOwner.make_picture`), the room check at each hand-over to video work,
+and that no model loads while another model's process may still be there, and answers one question for every kind of
+GPU work (`GpuWork`): may it start now, and if not, why (`GpuOwner.refusal`).
 
-Locks, in the order they may be taken: the storyboard lock (`_boards`), then the runtime lock (one `RLock` with its
-condition, `application/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
+Every model is loaded on that lane or by the exclusive job that holds it, so the hold is an item of the lane
+(`GpuHold`, the job's token): `take` checks, holds and puts it there in one step under the runtime lock;
+`hand_over` waits until the lane grants it (whatever was there before, a klein preload too, has ended; not within
+`GPU_HANDOFF_WAIT_S`: refused in plain words, no model touched, and the lane passes the item whenever it gets there)
+and only then releases klein and stops the worker; the item occupies the lane until `give_back` of that token.
+Work that comes meanwhile is refused; work that reaches the lane anyway waits its turn and is not failed for it. What
+is promised is the lane's order: a training selects the models again before it gives the GPU back, and a render
+already bound to another bundle is not made again for the new one. That work therefore does not wait across a
+training: what is accepted is asked again in the same locked step (`GpuOwner.claim` for an end picture, a preview and a
+storyboard's picture; the step's own delivery for a direction, a redo and a retry), and what adopts the model picks
+before its step (a scene start, `GpuOwner.starting_scene`, and a preview of the next scene) is claimed before that, so
+that `take` is refused meanwhile; a refusal after the picks would leave the coordinator without their LoRAs. An answer
+that would let a restored queue go on is refused while the GPU is held, before anything of it is kept; one that goes
+on by itself does so once, after the give-back (`runtime_downloads.py` `_release_length_hold`).
+
+At the app's close, before an exclusive job is cancelled, `GpuOwner.begin_close` ends every hold's place on the lane
+and refuses anything new; a render, a worker restart, a preload, an edit or a preview that still waits there loads
+nothing (its claim is released; a skipped render is stored as one the close cut off). Packaging and an image-only
+opening load no model and run as before.
+
+Locks, in the order they may be taken: the storyboard lock (`_boards`) or a runner's own lock (a training's, a starting
+image's: never both, so the `running` that the GPU owner reads of each takes none), then the runtime lock (one `RLock`
+with its condition, `application/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
 (`inference/client.py`) has its own lifecycle, start and job locks; the lanes call the renderer and the director
 outside the runtime lock. One call is made inside it: a scene start's `StopRender` (W47) and its stop of the replaced
 scene's previews (W47s) ask the GPU client to cancel a render, which writes one line under the client's lifecycle lock and
@@ -237,7 +258,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | The director runs on the CPU; the GPU is for video; the image model shares it only on a card that is not small (ADR 0031) and when the room check passes | `steering/llama_server.py`, `imagegen/still.py`, `application/runtime_gpu.py` | Arch "CPU isolation, model context, and performance", "Resident inference services and GPU memory custody"; [0004](docs/adr/0004-cpu-only-director-gpu-reserved-for-video.md) |
 | The app process never imports torch; requests carry paths, never bytes | the tests named in ADR 0005; `inference/protocol.py` | Arch "Worker protocol (newline-delimited JSON, one persistent child)"; [0005](docs/adr/0005-inference-in-child-processes.md) |
 | One coordinator, pure, handled under one lock, in arrival order; one GPU transaction and one director call at a time | `domain/coordinator.py`, `application/runtime_core.py` | Arch "Render transactions and concurrency"; [0006](docs/adr/0006-pure-single-writer-scene-coordinator.md) |
-| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU; those need the GPU free of everything else | `application/runtime_gpu.py` `GpuOwner.refusal` | Arch "Declared ports and one owner of GPU work"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
+| One owner decides what may use the GPU: renders, end pictures and previews take their turn on its lane and are refused only while a starting image or a training holds the whole GPU, also in the locked step that accepts them; those need the GPU free of everything else (a scene start being prepared too) and hold the lane itself, by their own token, from its grant until they give the GPU back. Once the app closes, nothing that waits on the lane loads a model | `application/runtime_gpu.py` `GpuOwner.refusal`, `take`, `claim`, `hand_over`, `give_back`, `begin_close`; `tests/unit/test_gpu_hold.py`, `tests/unit/test_gpu_hold_rules.py` | Arch "Declared ports and one owner of GPU work"; [0023](docs/adr/0023-one-owner-of-gpu-work.md) |
 | Every collaborator the runtime calls is a declared port, called directly; an optional capability answers "cannot" explicitly (`Unsupported`, or a declared flag); nothing probes a collaborator or the runtime with `getattr` | `application/runtime_ports.py`; `tests/unit/test_ports.py` | Arch "Declared ports and one owner of GPU work" |
 | Image only is a literal anchor; image and seed prompt is a seeded opening whose last frame is A0 | `domain/coordinator_gpu.py` | Arch "Starter image modes"; [0007](docs/adr/0007-two-ways-a-scene-starts.md) |
 | Only validated, atomic action-and-anchor bundles are published; a published bundle is never rewritten | `media/bundle.py`, `domain/coordinator_gpu.py` | Arch "Durable commit policy"; [0008](docs/adr/0008-atomic-action-anchor-bundle-publication.md) |
@@ -275,9 +296,9 @@ transport"), and words on the page ("Plain words, the director’s slot and Mode
 
 Working rules for a change:
 
-* A new kind of GPU work is a new `GpuWork` kind under the GPU owner's one rule (it registers with the owner while it
-  is in flight or on its way, and asks `refusal` at its submission and when it reaches the lane), and holds the media
-  it reads.
+* A new kind of GPU work is a new `GpuWork` kind under the GPU owner's one rule (it asks `refusal` at its submission,
+  and is asked again and registered in one step when it is accepted, `claim`, until its last use of the GPU; before
+  anything else when its preparation changes the models), loads its model on the lane, and holds the media it reads.
 * A new collaborator, or a new member the runtime calls on one, is declared in its port (`application/runtime_ports.py`);
   a fake answers what it cannot do explicitly (the port's `...Cannot` base), never by leaving the member out.
 * A new revision field is a nullable column; a missing value means the behaviour before it existed.
@@ -308,8 +329,7 @@ intended design.
 
 * **F1.** Closed by W45: keyframe edits, storyboard end pictures and previews count as GPU work for the other GPU jobs
   (in flight, waiting on the GPU lane, or on their way to it), are refused with the current reason while another job
-  holds the GPU and do not start if one took it while they waited, and hold the media they read (a delete or Delete
-  history waits) (`application/runtime_keyframes.py` `_hold_keyframe`; since W46a the GPU owner's one rule,
+  holds the GPU (none can take it while they wait), and hold the media they read (a delete or Delete history waits) (`application/runtime_keyframes.py` `_hold_keyframe`; since W46a the GPU owner's one rule,
   `application/runtime_gpu.py` `GpuOwner.refusal` and `GpuOwner.claimed`).
 * **F2.** Closed by W46a and W46b. `SceneRuntime` is still one class across thirteen modules that also hosts
   training, image jobs and downloads. W46b (b): the application layer moved out of `domain/` into `application/`;

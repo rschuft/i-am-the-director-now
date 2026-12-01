@@ -60,6 +60,7 @@ from i_am_the_director_now.childproc import (
     crash_excerpt,
     describe_exit_code,
 )
+from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
@@ -132,10 +133,10 @@ class TrainingHost(Protocol):
     """What the job needs from the running app (the scene runtime implements it)."""
 
     def training_busy_reason(self) -> str | None: ...  # None: rendering can be paused now
-    def pause_renders(self, reason: str) -> None: ...
-    def stop_renderer(self) -> dict[str, Any] | None: ...  # what it released
+    def pause_renders(self, reason: str) -> Any: ...  # take the GPU: the hold stop_renderer and resume_renders get
+    def stop_renderer(self, hold: Any) -> dict[str, Any] | None: ...  # once the GPU is the hold's: what it released
     def reload_models(self) -> dict[str, Any]: ...  # re-select the models (no worker start): {loaded}
-    def resume_renders(self) -> None: ...
+    def resume_renders(self, hold: Any) -> None: ...  # give the GPU back (only this hold's)
 
 
 @dataclass
@@ -283,8 +284,7 @@ class TrainingRunner:
 
     @property
     def running(self) -> bool:
-        with self._lock:
-            return self._live is not None
+        return self._live is not None  # no lock: the GPU owner reads it while the other runner holds its own
 
     def training_actor(self) -> str | None:
         """The actor whose LoRA trains now, or None."""
@@ -831,7 +831,8 @@ class TrainingRunner:
             raise _Cancelled()
 
     def _run(self, live: _Live) -> None:
-        paused = reloaded = False
+        hold: Any = None  # the GPU, once taken
+        reloaded = False
         outcome = ("failed", "the job ended without a result")
         job_dir = Path(self.settings.training_jobs_dir) / live.job_id
         try:
@@ -865,9 +866,8 @@ class TrainingRunner:
             paths.config_file.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
             self._check(live)
             self._set(live, "pausing")
-            self.host.pause_renders(PAUSED_NOTE.format(name=live.name, minutes=minutes(self.steps)))
-            paused = True
-            self._hand_off(live)
+            hold = self.host.pause_renders(PAUSED_NOTE.format(name=live.name, minutes=minutes(self.steps)))
+            self._hand_off(live, hold)
             self._check(live)
             self._set(live, "preprocessing", step=None)
             summary = self._prepare_backgrounds(live, python, paths, stills, plan, summary)
@@ -893,28 +893,28 @@ class TrainingRunner:
             outcome = ("done", message)
         except _Cancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
+        except AppStopping:  # the close refuses the GPU just before it cancels the job
+            outcome = ("cancelled", live.message or INTERRUPTED)
         except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
             if live.cancel.is_set():
                 outcome = ("cancelled", live.message or "Cancelled.")
             else:
-                text = str(exc) if isinstance(exc, TrainingFailed) else f"{type(exc).__name__}: {exc}"
+                plain = isinstance(exc, (TrainingFailed, SubmissionRejected))
+                text = str(exc) if plain else f"{type(exc).__name__}: {exc}"
                 _log.warning("training job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
                 outcome = ("failed", f"Training failed while {LABELS[live.state].lower()}: {text}"[:1500])
         finally:
             try:
-                if paused and not self._closed:
-                    if not reloaded:
-                        self._set(live, "restarting")
-                        self.host.reload_models()  # the models selected again (no worker start)
-                    self.host.resume_renders()
-                elif paused:
-                    self.host.resume_renders()
+                if hold is not None and not self._closed and not reloaded:
+                    self._set(live, "restarting")
+                    self.host.reload_models()  # the models selected again (no worker start)
             except Exception as exc:  # noqa: BLE001 - reported; the next render selects and starts as it can
                 _log.warning("training job %s: selecting the models again failed: %s", live.job_id, str(exc)[:300])
+            if hold is not None:
                 try:
-                    self.host.resume_renders()
-                except Exception:  # noqa: BLE001
-                    pass
+                    self.host.resume_renders(hold)
+                except Exception as exc:  # noqa: BLE001 - the job still ends
+                    _log.warning("training job %s: giving the GPU back: %s", live.job_id, str(exc)[:300])
             self._cleanup(live.job_id)
             self._finish(live, *outcome)  # after rendering resumed: an ended job means rendering is back
             with self._lock:
@@ -938,13 +938,13 @@ class TrainingRunner:
         except Exception as exc:  # noqa: BLE001 - the LoRA is good; the Cast asks for a reference image instead
             _log.warning("training job %s: the reference image was not saved: %s", live.job_id, str(exc)[:300])
 
-    def _hand_off(self, live: _Live) -> None:
+    def _hand_off(self, live: _Live, hold: Any) -> None:
         """Stop the video model (and klein) and check that what the trainer needs is free."""
         from i_am_the_director_now.training import handoff
 
         before = self._measure()
         try:
-            released = self.host.stop_renderer()
+            released = self.host.stop_renderer(hold)
         except ProcessStuckError as exc:  # ADR 0031: the video or the image model may still be there
             raise TrainingFailed(str(exc)) from None
         after = self._measure()

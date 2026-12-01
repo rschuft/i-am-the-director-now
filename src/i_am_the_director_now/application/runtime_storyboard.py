@@ -745,17 +745,28 @@ class StoryboardMixin:
             keep = again and end is None and saved is not None and saved.get("words") == (b.get("text") or "")
             task = _BeatPicture(secrets.token_hex(6), scope, key, beat_id, words, saved["text"] if keep else end,
                                 bool(direct), size)  # fmt: skip
-            earlier = self._beat_pictures.get(beat_id)
-            if earlier is not None:  # a newer request replaces an earlier one (its result is let go)
-                self._gpu.release(earlier.claim)
-            self._beat_pictures[beat_id] = task
-            # W46a: GPU work of the GPU owner's from now until it is made or fails (or a newer request replaces it).
-            self._gpu.claim(task.claim, GpuWork.END_PICTURE)
-            if end is not None:
-                b["end"] = {"text": end, "origin": sb.END_USER, "words": b.get("text") or "", "failure": None}
-                self._save_board(key, epoch, board)
-            view = self._view(scope, key, epoch, board, size)
-        threading.Thread(target=self._run_beat_picture, args=(task,), name="storyboard-picture", daemon=True).start()
+            # W46a: GPU work of the GPU owner's from now until it is made or fails (or a newer request replaces it): its
+            # director step and its edit, which has a claim of its own until its last use of the GPU. Asked again and
+            # claimed in one step, before anything changes.
+            with self._gpu.accepting(task.claim, GpuWork.END_PICTURE):
+                earlier = self._beat_pictures.get(beat_id)
+                self._beat_pictures[beat_id] = task
+                try:
+                    if end is not None:
+                        b["end"] = {"text": end, "origin": sb.END_USER, "words": b.get("text") or "",
+                                    "failure": None}  # fmt: skip
+                        self._save_board(key, epoch, board)
+                    view = self._view(scope, key, epoch, board, size)
+                    threading.Thread(target=self._run_beat_picture, args=(task,), name="storyboard-picture",
+                                     daemon=True).start()  # fmt: skip
+                except BaseException:
+                    if earlier is None:
+                        self._beat_pictures.pop(beat_id, None)
+                    else:
+                        self._beat_pictures[beat_id] = earlier  # it was not replaced
+                    raise
+                if earlier is not None:  # a newer request replaces an earlier one (its result is let go)
+                    self._gpu.release(earlier.claim)
         return view
 
     def wait_beat_picture(self, beat_id: str, timeout_s: float) -> dict[str, Any] | None:

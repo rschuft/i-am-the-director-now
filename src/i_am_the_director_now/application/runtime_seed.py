@@ -12,7 +12,7 @@ from typing import Any
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime_ports import ReferenceUpload, or_cannot
-from i_am_the_director_now.application.runtime_support import writes_uploads
+from i_am_the_director_now.application.runtime_support import starts_scene, writes_uploads
 from i_am_the_director_now.domain.types import (
     DirectionMode,
     EpochStatus,
@@ -31,6 +31,7 @@ class SeedMixin:
     # -- submissions -----------------------------------------------------------------
 
     @writes_uploads
+    @starts_scene
     def submit_seed(
         self,
         image: Path,
@@ -73,8 +74,6 @@ class SeedMixin:
         ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
-        self._check_open()
-        self._check_renders()
         if len(references) + len(actors) + len(carried) > refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         for item in references:
