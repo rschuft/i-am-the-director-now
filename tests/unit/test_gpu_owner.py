@@ -91,12 +91,18 @@ def test_an_exclusive_job_needs_the_whole_gpu(owned, work: GpuWork) -> None:  # 
     host.training.running, host.start_images.running = False, True
     assert owner.refusal(work) == START_IMAGE_RUNS
     host.start_images.running = False
-    for field, value, reason in (("active", object(), BUSY_SEGMENT), ("pending_revision", 3, BUSY_SEGMENT),
+    for field, value, reason in (("active", object(), BUSY_SEGMENT), ("pending_revision", 3, BUSY_QUEUE),
                                  ("director_busy", True, BUSY_SEGMENT), ("queued_revisions", (4,), BUSY_QUEUE)):  # fmt: skip
         before = getattr(host.snap, field)
         setattr(host.snap, field, value)
         assert owner.refusal(work) == reason, field
         setattr(host.snap, field, before)
+    for making in ("active", "director_busy"):  # a direction waits while a segment is being made: that comes first
+        host.snap.pending_revision, before = 3, getattr(host.snap, making)
+        setattr(host.snap, making, True)
+        assert owner.refusal(work) == BUSY_SEGMENT, making
+        setattr(host.snap, making, before)
+    host.snap.pending_revision = None
     owner.claim("picture:a", GpuWork.END_PICTURE)
     assert owner.refusal(work) == BUSY_PICTURE
     owner.claim("keyframe:b", GpuWork.PREVIEW)

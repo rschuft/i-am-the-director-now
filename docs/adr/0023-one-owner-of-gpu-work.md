@@ -104,9 +104,14 @@ are not kept. Instead, accepted work does not wait across a training:
   (shown with the real runtime and coordinator), until the models were selected again. A preview of the next scene adopts
   the picks too, so it is claimed first. A job that reaches for the GPU meanwhile fails plainly ("a scene is being
   started; start this when it is ready"), as it does while a scene renders.
-* **A restored queue.** Directions a restart left waiting for the length or director question do not keep a job from the
-  GPU. Instead, an answer that would let them go on is refused while it is held, before anything of it is kept, so it can
-  be given afterwards. A queue that goes on by itself (its models arrived) does so once, after the give-back.
+* **A restored queue** that its scene's unanswered length or director question holds. A direction that waits in it keeps
+  a job from the GPU, as any waiting direction does. The reason is then the queue's, not a segment's, as nothing is being
+  made (corrected with the code on 2026-12-01: this record said that such a queue keeps no job away, and the refusal that
+  a segment was being made). The queue's *Stop* clears it there too. *Remove* takes one direction out, but with others
+  behind it they then go on, so the reason names *Stop*. Only a direction whose render was cut off and that waits for its
+  re-run keeps no job away, as the re-run exists once the queue goes on. Instead, an answer that would let a held queue
+  go on is refused while the GPU is held, before anything of it is kept, so it can be given afterwards. A queue that goes
+  on by itself (its models arrived) does so once, after the give-back.
 
 **Closing.** `GpuOwner.begin_close` comes after the downloads are closed and before either runner is, whose give-back
 would let the lane go on. From then on takes, claims and other new work are refused, a hold that waits or is granted no
@@ -120,7 +125,8 @@ holds the runtime's or the storyboards' lock while it calls a runner.
 
 Confirmed by `tests/unit/test_gpu_hold.py` (the races and the deadlock; they failed on f35a9e8) and
 `tests/unit/test_gpu_hold_rules.py` (the grant and its timeout, the tokens, the acceptance, the claims, the restored queue
-and the close).
+and the close); `tests/unit/test_model_downloads.py::test_a_job_refused_by_a_held_restored_queue_names_the_queue_and_its_stop_clears_it`
+(failed before the correction).
 
 ## More Information
 

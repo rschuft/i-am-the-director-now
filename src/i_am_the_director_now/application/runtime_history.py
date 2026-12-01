@@ -11,7 +11,7 @@ from typing import Any
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.takes import TakeRow
-from i_am_the_director_now.application.runtime_gpu import BUSY_PREVIEW
+from i_am_the_director_now.application.runtime_gpu import BUSY_PREVIEW, BUSY_SCENE
 from i_am_the_director_now.domain.types import (
     DELETE_ALL,
     DELETE_ENTRY,
@@ -97,13 +97,15 @@ class HistoryMixin:
 
     def history_busy(self) -> str | None:
         """Why Settings > Storage's Delete history waits now (None: it can run): anything rendering, queued or being
-        directed, or a running job reading scene media (W26: stricter than Delete all scenes, which clears waiting
-        directions with the scene)."""
+        directed, a scene being started, or a running job reading scene media (W26: stricter than Delete all scenes,
+        which clears waiting directions with the scene)."""
         with self._lock:
             snap = self.snapshot()
             if self._scene_busy(snap) or snap.queued_revisions or snap.held_revision is not None:
                 return WAIT_RENDERING
-            busy = self._gpu.claimed()  # W45 (F1): an end picture or a preview reads scene media
+            busy = self._gpu.claimed()  # a scene being started, or (W45, F1) an end picture or a preview reading media
+            if busy == BUSY_SCENE:
+                return "Wait until the new scene is ready: it is being started. Nothing was removed."
             if busy == BUSY_PREVIEW:
                 return "Wait until the video-model preview is done: it reads this scene. Nothing was removed."
             if busy is not None or any(role == "keyframe" for role, _ in self._effect_inputs.values()):

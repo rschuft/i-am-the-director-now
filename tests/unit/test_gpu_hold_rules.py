@@ -255,6 +255,19 @@ def test_a_job_is_refused_plainly_while_a_scene_is_being_started(make_site, kind
     _idle(site.rt)
 
 
+def test_delete_history_waits_for_a_scene_start_and_says_so(make_site) -> None:  # noqa: F811
+    site: Site = make_site()
+    thread, out, go = _preparing_scene(site)
+    busy = "Wait until the new scene is ready: it is being started. Nothing was removed."
+    assert site.rt.history_busy() == busy
+    with pytest.raises(SubmissionRejected, match=f"^{busy}$"):
+        site.rt.delete_history()
+    go.set()
+    thread.join(TIMEOUT)
+    assert site.rt.wait_for_revision(out[0], TIMEOUT).status is Phase.PUBLISHED
+    site.rt.wait_until(lambda _: site.rt.history_busy() is None, TIMEOUT)
+
+
 @KINDS
 def test_a_job_that_was_preparing_is_refused_plainly_when_it_reaches_for_the_gpu(make_site, kind,  # noqa: F811
                                                                                  monkeypatch) -> None:  # fmt: skip

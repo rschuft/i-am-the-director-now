@@ -106,7 +106,8 @@ GPU_IN_USE = "The GPU is in use: {reason} Make the end picture or the preview ag
 HELD = "another GPU job holds the GPU: {reason}"
 STOPPING = "the app is stopping"
 BUSY_SEGMENT = "a segment is being made; start this when it is published"
-BUSY_QUEUE = "directions are waiting in the queue; start this when they are made, or clear the queue"
+BUSY_QUEUE = ("directions are waiting in the queue; start this when they are made, or press Stop in the queue to clear "
+              "them")  # fmt: skip
 BUSY_SCENE = "a scene is being started; start this when it is ready"
 BUSY_PREVIEW = "a video-model preview is being made; start this when it is done"
 BUSY_PICTURE = "an end picture is being made; start this when it is done"
@@ -283,9 +284,11 @@ class GpuOwner:
         if self.closing:
             return STOPPING
         snap = self._host.snapshot()
-        if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
+        if snap.active is not None or snap.director_busy:
             return BUSY_SEGMENT
-        if snap.queued_revisions:  # directions wait (behind a failed one): they would render meanwhile
+        # Directions only wait, and would render meanwhile: the first one of a restored queue that is held for a
+        # question, or those behind a failed one. The queue's Stop clears either.
+        if snap.pending_revision is not None or snap.queued_revisions:
             return BUSY_QUEUE
         claimed = self.claimed()
         if claimed:

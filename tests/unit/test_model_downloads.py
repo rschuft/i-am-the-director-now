@@ -721,9 +721,9 @@ class QueueSite:
         return rt
 
 
-def _restored_queue(tmp_path, hub) -> tuple[QueueSite, list[int]]:  # noqa: ANN001
-    """A scene whose head was installed (no question), two directions waiting when the app stopped, and the length
-    model gone at the next launch: the restored scene never answered the length question."""
+def _restored_queue(tmp_path, hub, only_one: bool = False) -> tuple[QueueSite, list[int]]:  # noqa: ANN001
+    """A scene whose head was installed (no question), two directions (``only_one``: one) waiting when the app stopped,
+    and the length model gone at the next launch: the restored scene never answered the length question."""
     from i_am_the_director_now.domain.types import Phase
 
     from .test_scene_runtime import _published, _status
@@ -734,7 +734,9 @@ def _restored_queue(tmp_path, hub) -> tuple[QueueSite, list[int]]:  # noqa: ANN0
     try:
         _published(rt, rt.submit_seed(q.site.image))
         q.director.gate = gate = threading.Event()  # the director is busy with the next one when the app stops
-        waiting = [rt.submit_instruction("pour the wine"), rt.submit_instruction("light the candles", direct=True)]
+        waiting = [rt.submit_instruction("pour the wine")]
+        if not only_one:
+            waiting.append(rt.submit_instruction("light the candles", direct=True))
         rt.wait_until(_status(waiting[0], Phase.DIRECTING), TIMEOUT)
     finally:
         rt.close(timeout_s=0.05)
@@ -799,6 +801,47 @@ def test_a_restored_queue_with_the_length_model_is_not_held(tmp_path, hub) -> No
     try:
         assert rt.resume_restored_queue() is False and rt.length_question() is None
         assert _published(rt, waiting[-1]).recipe["length"]["source"] == "duration-head"
+    finally:
+        rt.close()
+
+
+def test_a_job_refused_by_a_held_restored_queue_names_the_queue_and_its_stop_clears_it(tmp_path, hub) -> None:
+    """Nothing is made or directed there: the reason is the queue, and the step it names works through the app's own
+    route, in the state the page shows (its Queue strip with Stop), with the length question still open."""
+    from .test_api import TestClient, create_app
+
+    q, waiting = _restored_queue(tmp_path, hub)
+    rt = q.start()
+    before = len(q.renderer.requests)
+    assert rt.resume_restored_queue() is True  # held
+    with TestClient(create_app(q.settings, runtime_factory=lambda settings: rt),
+                    base_url=f"http://127.0.0.1:{q.settings.port}") as c:  # fmt: skip
+        assert c.get("/").status_code == 200
+        snap = rt.snapshot()
+        assert (snap.active, snap.director_busy, snap.pending_revision) == (None, False, waiting[0])
+        reason = rt.training_busy_reason()
+        assert reason == ("directions are waiting in the queue; start this when they are made, or press Stop in the "
+                          "queue to clear them")  # fmt: skip
+        with pytest.raises(Exception, match=f"^{reason}$"):  # refused as before
+            rt.pause_renders("a training")
+        state = c.get("/api/state").json()
+        assert [e["revision"] for e in state["queue"]["waiting"]] == waiting and state["length_question"] is not None
+        r = c.post("/api/scene/queue/clear", json={"reason": "stop"})
+        assert r.status_code == 200 and r.json()["cleared"] == 2 and r.json()["queue"]["waiting"] == []
+        assert rt.training_busy_reason() is None
+        rt.resume_renders(rt.pause_renders("a training"))
+        assert len(q.renderer.requests) == before and rt.snapshot().director_busy is False  # nothing of it was made
+
+
+def test_the_only_held_restored_direction_can_also_be_removed(tmp_path, hub) -> None:
+    q, waiting = _restored_queue(tmp_path, hub, only_one=True)
+    rt = q.start()
+    try:
+        before = len(q.renderer.requests)
+        assert rt.resume_restored_queue() is True and rt.snapshot().queued_revisions == ()
+        assert rt.training_busy_reason().startswith("directions are waiting in the queue")  # one waits, nothing is made
+        assert rt.remove_queued(waiting[0]) == waiting
+        assert rt.training_busy_reason() is None and len(q.renderer.requests) == before
     finally:
         rt.close()
 
