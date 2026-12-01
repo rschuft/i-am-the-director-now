@@ -50,8 +50,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 ## Building a slice in a side clone
 
 - Work in `.local/cache/<slice>/clone` (cloned from origin), with TEMP, TMP and pytest `--basetemp` under
-  `.local/cache/<slice>/tmp`. Set TEMP/TMP for every test run, focused ones too. Never write into the user temp
-  folder (Git Bash `/tmp` and background-task output both land there).
+  `.local/cache/<slice>/tmp`. Set TEMP/TMP for every command (tests, focused ones too, web tools, git, helper
+  scripts). Never write into the user temp folder (Git Bash `/tmp` and background-task output both land there).
 - Venv: run the main checkout's `.venv\Scripts\python.exe -I tests\checkout_venv.py` from the clone (a venv without
   pip and one `.pth`: the clone's `src` plus the main site-packages; no download). `tests/conftest.py` stops a run
   whose process or `-I` children would import another checkout's `src`.
@@ -86,6 +86,12 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - The serial full suite takes about ten minutes. Run nothing else beside it (browser timing tests flake under load),
   and never edit `src` while it runs.
 - `pytest -n auto` is opt-in (pytest-xdist); tests marked `serial` are left out of it and run with `-m serial`.
+- A full run's basetemp takes several GB: once its count is recorded, remove it (its reparse points first, as for a
+  slice folder).
+- A regression test fails on the code before the fix: run it there once and keep the result. For a guard that a later
+  edit could quietly remove, break the guard on purpose once and check that a test notices.
+- Test an ordering between threads with events or barriers at the exact step, never with sleeps or luck; run it
+  repeatedly before trusting it.
 - Counting a full run: the default addopts deselect 30 tests (the `windows_gpu` and `director_live` markers); report
   "N passed, S skipped, 30 deselected" and compare against a baseline counted the same way. Every other test runs
   inside the normal basetemp (the repo-root settings test fakes the folders above its temp folder, so a basetemp
@@ -107,6 +113,9 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
   finite animation is done (`document.getAnimations().every(a => a.effect?.getTiming().iterations === Infinity)`: a
   busy indicator's endless animation never ends, so `getAnimations().length === 0` hangs while one shows);
   `not_to_contain_text` on an element that disappears fails, so assert on its container.
+- A browser test of what the user sees after an action never scrolls (or clicks, hovers or fills, which scroll too)
+  between the action and its viewport check: a test that scrolled first once hid an error nobody could see. Check at
+  desktop (1280) and phone (390) widths, and look at the screenshots themselves before calling UI work done.
 - A new test placed right after a `@pytest.mark.parametrize(...)` block steals the decorator.
 - To account for added or removed tests, diff `pytest --collect-only -q` ids before and after.
 
@@ -115,6 +124,17 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
 - Headless, in the foreground (a background shell can be reaped under low free memory), under
   `tests/windows_gpu/memwatch.py --out <dir> -- <absolute python.exe> ...` with its 6 GiB free-RAM floor, and the
   smokes' 1.5 GiB VRAM headroom guard. Never lower the floor without the project owner's explicit yes.
+- Models for a run in a side clone: make `.local/models` an ordinary folder and link only `.local/models/downloaded`
+  in it (a junction to the main checkout's), plus `.local/tools` or `.local/upstream` only when the run needs them.
+  Never link `.local/models` itself or any folder that holds a `trained` folder (LoRAs trained from the user's cast),
+  and never copy `model-hashes.json` (the app checks that every path it lists exists, private ones too). Use
+  `IATDN_DISABLE_OVERRIDES=1` unless the run is about an override. This replaces any older local procedure.
+- Remove those links (`cmd /c rmdir`, never a recursive delete) before any pytest run and before deleting the clone.
+  While a link exists, run nothing recursive (a search, a listing, a size count, a delete) at or above it. Evidence
+  from such a run is handed over as exact file names, never as a folder to search.
+- Never fill the real PC's memory or graphics card on purpose (no ballast, no spill test) without the project owner's
+  explicit yes. A run with a memory limit on a large card is evidence for that limit, never proof for a real small
+  card: say so.
 - One narrow smoke with real assets; re-run expensive checks only after relevant inference or model changes.
 - A scratch root has no stored model picks: without picks, each slot takes its candidates in case-insensitive name
   order. Pick a file by name in a driver (`runtime.set_model_pick("transformer", <file name>)`) and record the picks
