@@ -32,7 +32,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, NoReturn
 
 from i_am_the_director_now.childproc import (
     ManagedChild,
@@ -251,8 +251,11 @@ class GpuWorkerClient:
         self._lock = threading.RLock()  # lifecycle state (held briefly)
         self._start_lock = threading.Lock()  # one start at a time
         self._job_lock = threading.Lock()  # one job at a time
+        # One attempt to end a worker at a time. It can take 30 s, so it is never made, or waited for, with the
+        # lifecycle lock held (cancel() takes that one under the runtime's lock).
+        self._end_lock = threading.Lock()
         self._child: ManagedChild | None = None
-        # ADR 0031: the child being ended, or whose exit is not confirmed. Never ready again, and never sent a request.
+        # ADR 0031: the child being ended, or whose exit is not confirmed. Never ready again, and never sent anything.
         self._ending: ManagedChild | None = None
         self._reader: _Reader | None = None
         self._ready: Ready | None = None
@@ -382,9 +385,11 @@ class GpuWorkerClient:
                 ready = self._wait_ready(child, reader, generation, bundle_id)
             except BaseException as exc:
                 with self._lock:
-                    if self._child is child:  # not already reaped by stop() (an app shutting down)
-                        self._kill()
-                        self._state, self._message = "failed", str(exc)
+                    mine = self._child is child  # not already reaped by stop() (an app shutting down)
+                    if mine:
+                        self._condemn(child, "failed", str(exc))
+                if mine:
+                    self._end(child)
                 raise
             with self._lock:
                 if self._child is not child or self._ending is child:  # stop() took it between ready and here
@@ -470,24 +475,37 @@ class GpuWorkerClient:
             child = self._child
         return child is not None and not child.gone()
 
-    def _kill(self) -> None:
-        self._end(self._child)  # kept when it does not go: the caller reports its own error
+    def _condemn(self, child: ManagedChild | None, state: str, message: str) -> None:
+        """``child`` failed (call with the lifecycle lock held; the caller ends it next, outside: :meth:`_end`). In one
+        step it is never ready and never sent anything again, and the status says so: ``cancel()`` and ``status()``
+        answer while it is being ended. It stays the client's worker until its exit is confirmed, so a start in between
+        waits for that end (or finds it stuck) instead of starting another."""
+        if child is not None and self._child is child:
+            self._ready = self._reader = None
+            self._ending = child
+        self._state, self._message = state, message
 
     def _end(self, child: ManagedChild | None) -> bool:
-        """End ``child``'s tree (bounded; outside the lifecycle lock unless the caller holds it) and forget it only once
-        its exit is confirmed. From now on it is never ready. False: it may still be there."""
+        """End ``child``'s tree (one bounded attempt; never with the lifecycle lock held) and forget it only once its exit
+        is confirmed. From now on it is never ready. False: it may still be there. One attempt runs at a time: another
+        caller's is waited for, and followed by an own one only when it was not enough. Never raises for a child that
+        does not go: the caller reports its own error."""
         if child is None:
             return True
         with self._lock:
             if self._child is not child:
-                return bool(child.gone())  # another thread ended it, or is at it
+                return bool(child.gone())  # another thread ended it
             self._ready = self._reader = None
             self._ending = child
-        gone = end_confirmed(child)
-        with self._lock:
-            self._last_exit_code = child.poll()
-            if gone and self._child is child:
-                self._child = self._ending = None
+        with self._end_lock:
+            with self._lock:
+                if self._child is not child:
+                    return bool(child.gone())
+            gone = end_confirmed(child)
+            with self._lock:
+                self._last_exit_code = child.poll()
+                if gone and self._child is child:
+                    self._child = self._ending = None
         return gone
 
     def _tail(self, lines: int = 20) -> str:
@@ -559,14 +577,15 @@ class GpuWorkerClient:
         """W47: stop the render of ``job_id``, at once and without waiting. In flight: a ``cancel`` line goes to the
         worker, which stops it at its next check point and answers ``CANCELLED`` (its :meth:`render` then raises
         :class:`RenderCancelled`); not sent yet: its :meth:`render` is refused with :class:`RenderCancelled`. The worker
-        keeps its models. Returns whether a cancel went to a running worker. Never blocks on the job: the line is
-        written under the lifecycle lock, as the shutdown line is (the worker's stdin thread always reads)."""
+        keeps its models. A worker that is being ended gets nothing. Returns whether a cancel went to a running worker.
+        Never blocks on the job: the line is written under the lifecycle lock, as the shutdown line is (the worker's
+        stdin thread always reads), and nothing holds that lock while it waits for a worker's end."""
         with self._lock:
             self._cancels[job_id] = None
             while len(self._cancels) > _CANCELS_KEPT:
                 self._cancels.pop(next(iter(self._cancels)))
             child = self._child
-            if self._rendering != job_id or child is None or child.poll() is not None:
+            if self._rendering != job_id or child is None or child is self._ending or child.poll() is not None:
                 return False
             try:
                 child.stdin.write(protocol.encode(CancelRequest(job_id)))
@@ -608,11 +627,7 @@ class GpuWorkerClient:
             while True:
                 item = self._next(reader, deadline)
                 if item is None:
-                    with self._lock:
-                        self._kill()
-                        self._state = "crashed"
-                        self._last_error = self._message = f"job {request.job_id} exceeded {timeout_s:g}s; worker terminated"
-                    raise WorkerTimeout(self._message)
+                    self._timed_out(child, f"job {request.job_id} exceeded {timeout_s:g}s; worker terminated")
                 if item is _EOF:
                     self._crashed(request, "worker exited")
                 if isinstance(item, ProtocolError):
@@ -682,12 +697,7 @@ class GpuWorkerClient:
             while True:
                 item = self._next(reader, deadline)
                 if item is None:
-                    with self._lock:
-                        self._kill()
-                        self._state = "crashed"
-                        self._last_error = self._message = (f"length {request.job_id} exceeded {timeout_s:g}s; "
-                                                            "worker terminated")  # fmt: skip
-                    raise WorkerTimeout(self._message)
+                    self._timed_out(child, f"length {request.job_id} exceeded {timeout_s:g}s; worker terminated")
                 if item is _EOF:
                     self._crashed(request, "worker exited")
                 if isinstance(item, ProtocolError):
@@ -717,54 +727,62 @@ class GpuWorkerClient:
             self._state, self._message = "ready", f"completed {done.job_id}"
         return done
 
+    def _timed_out(self, child: ManagedChild, message: str) -> NoReturn:
+        """No answer in time: ``child`` is ended, and ``message`` raised."""
+        with self._lock:
+            self._last_error = message
+            self._condemn(child, "crashed", message)
+        self._end(child)
+        raise WorkerTimeout(message)
+
     def _failed(self, error: ErrorMessage) -> None:
         with self._lock:
             self._last_error = f"{error.code}: {error.message}"
             child = self._child if error.fatal else None
-            if not error.fatal:
+            if error.fatal:
+                self._condemn(child, "crashed", f"worker stopped after fatal {error.code}")
+            else:
                 self._state, self._message = "ready", f"job failed: {error.code}"
-        if error.fatal:
-            if child is not None and child.poll() is None:
+        if child is not None:
+            if child.poll() is None:
                 try:
                     child.wait(10.0)  # a fatal error is followed by the worker's own exit (W45: outside the lock)
                 except Exception:  # noqa: BLE001 - terminated below either way
                     pass
-            with self._lock:
-                if self._child is child:
-                    self._kill()
-                self._state, self._message = "crashed", f"worker stopped after fatal {error.code}"
+            self._end(child)
         raise WorkerMemoryError(error) if error.code == "HOST_MEMORY" else WorkerJobError(error)
 
     def _crashed(self, request: RenderRequest | LengthRequest, why: str, *, kill: bool = False) -> None:
-        """Record a crash or protocol break, make sure the worker tree is gone, and raise.
+        """Record a crash or protocol break, end the worker tree, and raise.
 
         The raised message carries the worker's own crash report (its Python traceback, fatal
         error or faulthandler dump; else its last log lines), read after the worker exited and
         its stderr was drained, so the report is complete. The full output stays in the worker
         log (appended per generation, rotated per app run).
         """
+        ending = f"GPU worker failed during {request.job_id} ({why})"  # its exit code is known once it has ended
         with self._lock:
             child = self._child
+            self._last_error = ending
+            self._condemn(child, "crashed", ending)
         code = None
         if child is not None and not kill:
             try:
                 code = child.wait(10.0)  # W45 (F4): outside the lock (serving() and status() answer meanwhile)
             except Exception:  # noqa: BLE001 - terminated below
                 code = None
+        self._end(child)  # terminates the tree and joins the output reader
         with self._lock:
-            if self._child is child:
-                self._kill()  # terminates the tree and joins the output reader
             if code is None:
                 code = self._last_exit_code
             self._last_exit_code = code
             report = crash_excerpt(child.output.lines()) if child is not None else ""
-            self._state = "crashed"
-            self._last_error = self._message = (
-                f"GPU worker failed during {request.job_id} ({why}, exit {describe_exit_code(code)})"
-            )
+            message = f"GPU worker failed during {request.job_id} ({why}, exit {describe_exit_code(code)})"
+            if self._message is ending:  # (a stop, or a worker started meanwhile, keeps its own state)
+                self._message = message
             if code == 1 and "Traceback (most recent call last)" not in report:
-                self._last_error += "; exit 1 without a Python traceback (a native exit(1) or an external termination)"
-            message = self._last_error
+                message += "; exit 1 without a Python traceback (a native exit(1) or an external termination)"
+            self._last_error = message
         log.error("%s\nworker stderr:\n%s", message, report)
         raise WorkerCrashed(f"{message}\nworker stderr:\n{report}")
     # -- status ----------------------------------------------------------------------
