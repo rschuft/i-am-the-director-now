@@ -496,7 +496,39 @@ def end_confirmed(child: Any) -> bool:
         child.terminate_tree()
     except Exception as exc:  # noqa: BLE001 - whether it has gone is what counts
         _log.warning("process %s could not be ended: %s: %s", getattr(child, "pid", "?"), type(exc).__name__, exc)
-    return bool(child.gone())
+    try:
+        return bool(child.gone())
+    except Exception as exc:  # noqa: BLE001 - an exit nobody can see is not confirmed
+        _log.warning("process %s could not be read: %s: %s", getattr(child, "pid", "?"), type(exc).__name__, exc)
+        return False
+
+
+class StepProcess:
+    """The process of an exclusive job's ended step, kept while its exit is not confirmed (ADR 0031): never used again,
+    and no model loads until :meth:`gone`. Each runner has one (``what``: whose process, for the log). One attempt to
+    end it is made at a time, under a lock of its own, so nothing else waits for a slow one."""
+
+    def __init__(self, what: str) -> None:
+        self._what = what
+        self._left: Any = None
+        self._lock = threading.Lock()
+
+    def end(self, child: Any) -> None:
+        """A step's process is over: end it, and keep it when its exit is not confirmed. Never raises. (A step starts its
+        own only after :meth:`gone`, so at most one is ever kept.)"""
+        with self._lock:
+            if not end_confirmed(child):
+                self._left = child
+                _log.warning("%s process %s may still be there; nothing loads beside it", self._what,
+                             getattr(child, "pid", "?"))  # fmt: skip
+
+    def gone(self) -> bool:
+        """Whether no process of an ended step is left, after one more bounded attempt to end one that is (the running
+        step's is not meant)."""
+        with self._lock:
+            if self._left is not None and (self._left.gone() or end_confirmed(self._left)):
+                self._left = None
+            return self._left is None
 
 
 def child_environment(

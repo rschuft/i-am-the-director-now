@@ -79,6 +79,9 @@ class FakeChild:
     def poll(self):
         return self.code
 
+    def gone(self) -> bool:
+        return self.poll() is not None
+
     def terminate_tree(self):
         self.killed = True
         if self.code is None:

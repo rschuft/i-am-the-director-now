@@ -68,18 +68,20 @@ from i_am_the_director_now.application.runtime_support import (
     clip_error,
 )
 from i_am_the_director_now.domain.types import SceneSnapshot, Step
-from i_am_the_director_now.imagegen.jobs import NOT_LOADED_AGAIN
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Progress
 
 
 T = TypeVar("T")
-# User-facing. The process of the model named first may still be there, so nothing loads beside it (ADR 0031): the
-# other model, or (JOB) a starting image's or a training's job.
-KLEIN_STUCK = "the image model could not be unloaded, so the video model was not started; restart the app"
-WORKER_STUCK = "the video model could not be unloaded, so the image model was not loaded; restart the app"
-KLEIN_STUCK_JOB = "the image model could not be unloaded, so this did not start; restart the app"
-WORKER_STUCK_JOB = "the video model could not be unloaded, so this did not start; restart the app"
+# User-facing (ADR 0031): whose process may still be there, and what did not load beside it: ``{what}`` is the other
+# model (or the image model again), or a starting image's or a training's job.
+NO_VIDEO = "the video model was not started"
+NO_IMAGE = "the image model was not loaded"
+NO_IMAGE_AGAIN = "it was not loaded again"  # the image model beside one of its own processes
+NO_JOB = "this did not start"
+KLEIN_STUCK = "the image model could not be unloaded, so {what}; restart the app"
+WORKER_STUCK = "the video model could not be unloaded, so {what}; restart the app"
+TRAINING_STUCK = "the training could not be ended, so {what}; restart the app"
 
 
 class GpuWork(enum.Enum):
@@ -458,23 +460,28 @@ class GpuOwner:
             except Exception as exc:  # noqa: BLE001 - a defect is surfaced, never fatal
                 self._fault(f"image model release: {type(exc).__name__}: {exc}"[:1000])
 
-    def clear_stills(self, reason: str, refusal: str = KLEIN_STUCK) -> None:
-        """Release klein, and go on only when no process of it is left: the edits' one, also one that could not be ended
-        before (the release tries again), or one of a starting image's job (:class:`ProcessStuckError` otherwise)."""
-        self._image_job_gone(refusal)
+    def clear_stills(self, reason: str, what: str = NO_VIDEO) -> None:
+        """Release klein, and go on only when no process is left of it (the edits' one, also one that could not be
+        ended before: the release tries again) or of an exclusive job (:class:`ProcessStuckError` otherwise; ``what``
+        did not happen)."""
+        self._jobs_gone(what)
         self.release_stills(reason)
         stills = self._host.stills
         if self.resident() or (stills is not None and or_cannot(stills.process_left, False)):
-            raise ProcessStuckError(refusal)
+            raise ProcessStuckError(KLEIN_STUCK.format(what=what))
 
-    def _image_job_gone(self, refusal: str) -> None:
-        """Go on only when no process of an ended starting image's job is left (one more bounded attempt to end it)."""
-        runner = self._host.start_images
-        if runner is not None and not runner.end_process():
-            raise ProcessStuckError(refusal)
+    def _jobs_gone(self, what: str) -> None:
+        """Every way to a model asks this first, also when the model is loaded already: go on only when no process of an
+        exclusive job's ended step is left (one more bounded attempt to end each; ``what`` did not happen otherwise).
+        The steps that run now are no concern of it: their job holds the lane."""
+        images, training = self._host.start_images, self._host.training
+        if training is not None and not training.end_process():
+            raise ProcessStuckError(TRAINING_STUCK.format(what=what))
+        if images is not None and not images.end_process():
+            raise ProcessStuckError(KLEIN_STUCK.format(what=NO_IMAGE_AGAIN if what == NO_IMAGE else what))
 
-    def _stop_worker(self, refusal: str) -> None:
-        """Stop the worker, ready or not, and go on only when its process is gone."""
+    def _stop_worker(self, what: str) -> None:
+        """Stop the worker, ready or not, and go on only when its process is gone (``what`` did not happen otherwise)."""
         renderer, failed = self._host.renderer, False
         try:
             or_cannot(renderer.stop, None)
@@ -482,7 +489,7 @@ class GpuOwner:
             failed = True
             _startup_log.warning("the video worker's stop failed: %s: %s", type(exc).__name__, exc)
         if failed or or_cannot(renderer.serving, None) is not None or or_cannot(renderer.process_left, False):
-            raise ProcessStuckError(refusal)
+            raise ProcessStuckError(WORKER_STUCK.format(what=what))
 
     def make_picture(self, make: Callable[[bool], T], what: str,
                      unloading: Callable[[], None] = lambda: None) -> tuple[T, dict[str, Any] | None]:  # fmt: skip
@@ -500,11 +507,11 @@ class GpuOwner:
         called when the worker goes (before a stop). Raises ``still.StillUnavailable`` when there is no room."""
         from i_am_the_director_now.imagegen.still import MEMORY, StillUnavailable
 
-        self._image_job_gone(NOT_LOADED_AGAIN)
+        self._jobs_gone(NO_IMAGE)
         serving = or_cannot(self._host.renderer.serving, None)
         if serving is None:
             if or_cannot(self._host.renderer.process_left, False):  # none is ready, but one may still be there
-                self._stop_worker(WORKER_STUCK)
+                self._stop_worker(NO_IMAGE)
             return make(True), None
         stills = self._host.stills
         small = stills is not None and or_cannot(stills.small_card, False)
@@ -541,7 +548,7 @@ class GpuOwner:
         unloading()
         self.set_activity(GPU_UNLOADING_VIDEO)
         try:
-            self._stop_worker(WORKER_STUCK)
+            self._stop_worker(NO_IMAGE)
         finally:
             self.set_activity(before)
         worker["stopped"] = True
@@ -585,7 +592,7 @@ class GpuOwner:
         used (:meth:`clear_stills`). Returns the check's record (None: klein was not resident, nothing to decide)."""
         from i_am_the_director_now.imagegen import still as stills
 
-        self._image_job_gone(KLEIN_STUCK)
+        self._jobs_gone(NO_VIDEO)
         if not self.resident():
             if self._host.stills is not None and or_cannot(self._host.stills.process_left, False):
                 self.clear_stills(f"its process was still there ({what})")
@@ -705,7 +712,7 @@ class GpuOwner:
             return None
         except Exception as exc:  # noqa: BLE001 - the worker goes, and its memory back that way, or nothing loads
             _startup_log.warning("the video worker's release failed: %s: %s", type(exc).__name__, exc)
-            self._stop_worker(WORKER_STUCK)
+            self._stop_worker(NO_IMAGE)
             row.update(failed=clip_error(f"{type(exc).__name__}: {exc}"), stopped=True)
         row["wall_ms"] = round((self._clock() - started) * 1000.0, 1)
         _startup_log.info("%s is %.1f GiB short: the video worker released its optional parts instead of stopping (%s)",
@@ -731,8 +738,8 @@ class GpuOwner:
         klein = self.resident()
         renderer = self._host.renderer
         serving = or_cannot(renderer.serving, None)
-        self.clear_stills("rendering is paused for a starting image or a training", KLEIN_STUCK_JOB)
-        self._stop_worker(WORKER_STUCK_JOB)
+        self.clear_stills("rendering is paused for a starting image or a training", NO_JOB)
+        self._stop_worker(NO_JOB)
         status = or_cannot(renderer.status, None)
         state = status.state if status is not None else None
         return {"klein_released": klein, "worker_bundle": serving, "worker_state": state}
@@ -815,7 +822,7 @@ class GpuOwner:
         try:
             # W41: the load's work folder lives under keyframes\work, registered in flight: the collector never
             # removes it mid-load (before, it sat where a prune took it for a dead job's).
-            self._image_job_gone(NOT_LOADED_AGAIN)
+            self._jobs_gone(NO_IMAGE)
             made = stills.preload(width, height, self._work_dir(job_id))
             row.update(residency=made.residency, load_s=made.load_s, figures=made.figures,
                        ms=round((self._clock() - started) * 1000.0, 1))  # fmt: skip

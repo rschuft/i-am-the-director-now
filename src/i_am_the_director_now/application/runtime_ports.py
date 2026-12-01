@@ -206,6 +206,11 @@ class ExclusiveGpuJobs(Protocol):
         """Whether one of its jobs runs. Takes no lock: each runner asks the GPU owner, which reads both, under its own."""
         ...
 
+    def end_process(self) -> bool:
+        """ADR 0031: whether none of its ended steps' processes is left (one more attempt to end one). Takes none of the
+        locks its view and its cancel need: ending one can be slow."""
+        ...
+
 
 @runtime_checkable
 class TrainingPort(ExclusiveGpuJobs, Protocol):
@@ -229,8 +234,6 @@ class TrainingPort(ExclusiveGpuJobs, Protocol):
 @runtime_checkable
 class StartImagesPort(ExclusiveGpuJobs, Protocol):
     """The starting image's Fit and Generate jobs (``imagegen.start_jobs.StartImageRunner``)."""
-
-    def end_process(self) -> bool: ...  # ADR 0031: none of its image processes is left (one more attempt to end one)
 
     def view(self) -> dict[str, Any]: ...
 

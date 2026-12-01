@@ -65,7 +65,7 @@ from typing import Any
 
 from PIL import Image
 
-from i_am_the_director_now.childproc import ManagedChild, ProcessStuckError, end_confirmed
+from i_am_the_director_now.childproc import ManagedChild, ProcessStuckError, StepProcess
 from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
 from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
@@ -335,8 +335,7 @@ class StartImageRunner:
         self._result: Result | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
-        self._left: Any = None  # an image child whose exit is not confirmed (ADR 0031): never used again
-        self._left_lock = threading.Lock()  # one attempt at it at a time (held while it is made)
+        self._process = StepProcess("the image model's")  # of an ended step, while its exit is not confirmed
         remove_tree(self.root, root=self.root.parent)  # a previous launch's previews (never a scene's media)
 
     # -- lifecycle -------------------------------------------------------------------------------
@@ -376,19 +375,12 @@ class StartImageRunner:
 
     def end_child(self, child: Any) -> None:
         """A step's child is over: end it, and keep it when its exit is not confirmed. Never raises."""
-        with self._left_lock:
-            if not end_confirmed(child):
-                self._left = child
-                _log.warning("the image model's process %s may still be there; nothing loads beside it",
-                             getattr(child, "pid", "?"))  # fmt: skip
+        self._process.end(child)
 
     def end_process(self) -> bool:
         """Whether no image child of an ended step is left, after one more bounded attempt to end one that is (the
         running step's is not meant). Until then no model loads (``GpuOwner``, and :func:`jobs.run_driver`)."""
-        with self._left_lock:
-            if self._left is not None and (self._left.gone() or end_confirmed(self._left)):
-                self._left = None
-            return self._left is None
+        return self._process.gone()
 
     # -- what is installed ---------------------------------------------------------------------------
 

@@ -56,6 +56,7 @@ from typing import Any, Protocol
 from i_am_the_director_now.childproc import (
     ManagedChild,
     ProcessStuckError,
+    StepProcess,
     child_environment,
     crash_excerpt,
     describe_exit_code,
@@ -88,6 +89,8 @@ ACTIVE = tuple(s for s in STATES if s not in TERMINAL)
 PAUSED_NOTE = "Rendering is paused while {name}'s LoRA trains (about {minutes} min); new segments start after it."
 INTERRUPTED = "Interrupted: the app stopped while this LoRA trained. Press Train to start again."
 LOG_NAME = "training.log"
+# User-facing: a step's process of before may still be there, so the next step starts none beside it (ADR 0031).
+STEP_STUCK = "the training step before could not be ended, so this step did not start; restart the app"
 PERSIST_EVERY_S = 5.0
 LOSS_POINTS = 60  # loss curve samples kept in the job record
 TRAINER = "ltx-trainer 1.6.2 (Lightricks/LTX-2 f0f2f86), flexible LoRA"
@@ -251,6 +254,7 @@ class TrainingRunner:
         self._live: _Live | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
+        self._process = StepProcess("the training's")  # of an ended step, while its exit is not confirmed
         self.recovered = self._recover()
         if downloads is None:  # the models a training needs, downloaded after the user says yes
             from i_am_the_director_now.models.downloads import ModelDownloads
@@ -760,8 +764,13 @@ class TrainingRunner:
         if child is not None:
             try:
                 child.terminate_tree()
-            except Exception:  # noqa: BLE001 - the run loop notices the exit either way
+            except Exception:  # noqa: BLE001 - the step ends it again, and keeps it while it may still be there
                 pass
+
+    def end_process(self) -> bool:
+        """Whether no process of an ended step is left, after one more bounded attempt to end one that is (the running
+        step's is not meant). Until then no model loads (``GpuOwner``, and each step here)."""
+        return self._process.gone()
 
     # -- views ---------------------------------------------------------------------------------
 
@@ -979,7 +988,8 @@ class TrainingRunner:
                config: Path | None = None, extra: tuple[str, ...] = ()) -> dict[str, Any]:  # fmt: skip
         """Run one driver command to its end, following its events; returns the ``done`` event (train). ``config``:
         the command's input file (default: the trainer's config); ``extra``: arguments after the events file
-        (``train``'s loss masks file)."""
+        (``train``'s loss masks file). However it ends (an exit, a cancel, an error here), its process is ended, and
+        forgotten only once its exit is confirmed; no step starts while one of before may still be there."""
         env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
         args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command,
@@ -987,6 +997,8 @@ class TrainingRunner:
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         offset = paths.events_file.stat().st_size if paths.events_file.exists() else 0
         self._check(live)
+        if not self.end_process():
+            raise TrainingFailed(STEP_STUCK)
         child = self._spawn(args, env=env, cwd=paths.job_dir, log_file=Path(self.settings.logs_dir) / LOG_NAME)
         live.child = child
         done: dict[str, Any] = {}
@@ -1000,11 +1012,11 @@ class TrainingRunner:
                 if code is not None:
                     break
                 if live.cancel.is_set():
-                    child.terminate_tree()
                     raise _Cancelled()
             child.drain(5.0)
         finally:
             live.child = None
+            self._process.end(child)  # (a cancel may be ending it too: both may)
         self._check(live)
         if code != 0:
             refused = next((h for h in live.handoff.get("driver", ()) if not h.get("ok", True)), None)
