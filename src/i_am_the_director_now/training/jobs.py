@@ -93,9 +93,9 @@ ACTIVE = tuple(s for s in STATES if s not in TERMINAL)
 PAUSED_NOTE = "Rendering is paused while {name}'s LoRA trains (about {minutes} min); new segments start after it."
 INTERRUPTED = "Interrupted: the app stopped while this LoRA trained. Press Train to start again."
 LOG_NAME = "training.log"
-# User-facing: a step's process of before may still be there, so the next step starts none beside it (ADR 0031).
 TRAIN_AGAIN = "Press Train again; if it fails again, restart the app."  # user-facing
 CHECK_FAILED = "the training setup did not pass its check, so nothing was trained; restart the app, then train again"
+# User-facing: a step's process of before may still be there, so the next step starts none beside it (ADR 0031).
 STEP_STUCK = "the training step before could not be ended, so this step did not start; restart the app"
 PERSIST_EVERY_S = 5.0
 LOSS_POINTS = 60  # loss curve samples kept in the job record
