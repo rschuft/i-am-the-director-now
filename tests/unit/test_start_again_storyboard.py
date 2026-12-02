@@ -54,9 +54,10 @@ def _board(rig: BoardRig, words=WORDS, pictures: int = 2) -> list[str | None]:  
     """The new scene's storyboard; its first ``pictures`` beats have an end picture (their ids)."""
     rt = rig.runtime
     rt.set_storyboard_start(size=SIZE, image=rig.real)
-    keys = [rig.upload((200 - 40 * i, 40 + 40 * i, 40)) if i < pictures else None for i in range(len(words))]
-    for text, key in zip(words, keys):
-        rt.add_beat("new", text=text, keyframe=key, size=SIZE)
+    keys = []
+    for i, text in enumerate(words):  # W86: each upload is given to its beat before the next replaces it in the place
+        keys.append(rig.upload((200 - 40 * i, 40 + 40 * i, 40)) if i < pictures else None)
+        rt.add_beat("new", text=text, keyframe=keys[-1], size=SIZE)
     return keys
 
 

@@ -353,12 +353,14 @@ def test_the_left_scenes_previews_and_end_pictures_stop_and_the_next_new_scenes_
 
 def test_a_continue_keeps_the_next_new_scenes_drafts_and_previews_and_lets_the_left_scenes_go(tmp_path) -> None:
     """Q50 (W83b): the starting-image panel's end picture and preview are for the next NEW scene: a switch leaves them
-    alone. Only the left scene's unsent end picture and its preview go (at the collector's next run)."""
+    alone. Only the left scene's preview goes (at the collector's next run). W86 (ADR 0033) changed this test on
+    purpose: the left scene's end picture made and not sent stays in its place too, and is there when the user comes
+    back; the confirmation no longer says it is let go."""
     rig, renderer, stills = _keyframe_rig(tmp_path)
     rt = rig.runtime
     try:
         first = _scene(rig)
-        _scene(rig)  # scene 2 is current
+        second = _scene(rig)  # scene 2 is current
         new_draft = rt.keyframe_from_upload(rig.real, opening=True, size=SIZE)["id"]
         new_job = rt.start_keyframe_preview("he waves", direct=True, opening=True, image=rig.image)
         assert rt.wait_keyframe_job(new_job["id"], TIMEOUT)["state"] == "done"
@@ -369,14 +371,18 @@ def test_a_continue_keeps_the_next_new_scenes_drafts_and_previews_and_lets_the_l
         left_job = rt.start_keyframe_preview("she sits down", direct=True)
         assert rt.wait_keyframe_job(left_job["id"], TIMEOUT)["state"] == "done"
         left_preview = _preview_id(rt, left_job["id"])
-        assert "An end picture you made and did not send yet is let go." in rt.continue_view(first.epoch)["notes"]
+        assert not any("end picture" in note for note in rt.continue_view(first.epoch)["notes"])  # nothing goes
         rt.continue_scene(first.epoch)
         rt.collect_media("test")  # the collector's run: what nothing holds goes now
         assert rt.keyframe(new_draft)["id"] == new_draft  # the next new scene's: kept
         assert rt.preview_file(new_preview) is not None
-        with pytest.raises(NotFound):
-            rt.keyframe(left_draft)  # the left scene's: gone
-        assert rt.preview_file(left_preview) is None
+        assert rt.keyframe(left_draft)["id"] == left_draft  # the left scene's end picture: kept in its place
+        assert rt.end_picture_view("scene")["keyframe"] is None  # scene 1's place is its own (empty)
+        assert rt.preview_file(left_preview) is None  # its preview goes, as before
+        rt.continue_scene(second.epoch)  # back: the end picture is there, as it was
+        rt.collect_media("test")
+        assert rt.end_picture_view("scene")["keyframe"]["id"] == left_draft
+        assert rt.end_picture_view("new", size=SIZE)["keyframe"]["id"] == new_draft
     finally:
         rt.close()
     assert rt.faults == []

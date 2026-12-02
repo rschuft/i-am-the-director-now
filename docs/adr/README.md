@@ -41,6 +41,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0030 | [On a PC with little memory the 4-bit video model is recommended, and on a very small one the director is off until used](0030-small-pcs-get-the-4-bit-model-recommended-and-the-director-off.md) | 2026-11-30 |
 | 0031 | [The card's memory is read device-wide, and a small card holds one model at a time](0031-the-cards-memory-is-read-device-wide-and-a-small-card-holds-one-model.md) (also: no model loads while another model's process may still be there) | 2026-11-30 |
 | 0032 | [Another scene can be continued; one scene is edited at a time](0032-another-scene-can-be-continued.md) | 2026-12-02 |
+| 0033 | [A scene's prepared pictures stay with it until the user removes them](0033-a-scenes-prepared-pictures-stay-with-it.md) | 2026-12-02 |
 
 ## Format
 

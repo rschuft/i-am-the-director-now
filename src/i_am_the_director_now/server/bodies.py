@@ -157,6 +157,7 @@ class KeyframeFrameBody(BaseModel):
     bundle_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     preview_id: str | None = Field(default=None, pattern=r"^p_[0-9a-f]{12}$")
     frame: int = Field(ge=0, le=10000)
+    beat: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")  # W86: it joins this storyboard beat's pictures
 
 
 class KeyframeGeneratedBody(BaseModel):
@@ -165,6 +166,16 @@ class KeyframeGeneratedBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
     opening: StrictBool = False
+    beat: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")  # W86: it joins this storyboard beat's pictures
+
+
+class EndPictureBody(BaseModel):
+    """W86: the end picture in use of a place (``scene``: the next direction's; ``new``: the next new scene's opening):
+    its unused result, or the one it has; ``null``: Remove."""
+
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["new", "scene"] = "scene"
+    keyframe: str | None = Field(pattern=r"^k_[0-9a-f]{12}$")
 
 
 class KeyframePrepareBody(BaseModel):

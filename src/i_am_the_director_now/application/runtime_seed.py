@@ -103,6 +103,10 @@ class SeedMixin:
         new scene's and its beats are queued behind the opening in the start's own step and transaction. ``replaces``:
         only while this scene, its opening failed, is the current one (:meth:`start_again`).
 
+        W86: a scene started from the starting-image panel (no ``board``, not started again) is the one the next new
+        scene's prepared pictures were for: the opening's end-picture place empties (the picture sent stays with the
+        opening's record).
+
         W66: the pending video-model picks are planned first and adopted in the start's one step: refused for whatever
         reason, the current scene keeps its models and the picks stay pending. Once it is accepted one failure is left,
         its save (W45): the new scene then runs whole, nothing else can start, and the next start of the app restores
@@ -198,11 +202,13 @@ class SeedMixin:
         # W47s: its storyboard's end pictures (the storyboard lock, after)
         self._stop_replaced_pictures(replaced, moved=board is not None and replaces is not None)
         self._gpu.drop_early_work()  # the next scene started
-        self._keyframes_scene_changed()  # drafts made for the earlier scene and every preview go
+        self._keyframes_scene_changed()  # every preview goes (W86: no picture: each stays in its scene's row)
         for sent in (request, *(() if board is None else (d.keyframe for _, d in board.behind))):
             self._sent(sent)
         if board is not None:
             self._forget_deleted(board.deleted, board.board)
+        elif replaces is None:  # W86: the scene the next new scene's pictures were prepared for started
+            self._next_scene_started()
         # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
         # whether it fits beside the video work (runtime_gpu.GpuOwner.make_room).
         return step.revision
@@ -244,7 +250,7 @@ class SeedMixin:
                 self._stop_replaced_keyframe_work(left, LEFT_WORDS)
         self._stop_replaced_pictures(left)  # its storyboard's end pictures (the storyboard lock, after)
         self._gpu.drop_early_work()
-        self._keyframes_scene_changed(left)  # the left scene's unsent drafts and previews go (W83b); not the next one's
+        self._keyframes_scene_changed(left)  # the left scene's previews go (W83b; W86: its pictures stay in its row)
         return scene.epoch
 
     def continue_refusal(self, session: Any) -> str | None:
@@ -291,8 +297,6 @@ class SeedMixin:
                          f"{'is' if count == 1 else 'are'} cleared; History keeps the words.")  # fmt: skip
         if self._left_pictures(left):
             notes.append(f"The end pictures and previews being made for Scene {left} stop.")
-        if any(epoch == left for epoch in self._unsent_keyframes.values()):
-            notes.append("An end picture you made and did not send yet is let go.")
         return notes
 
     def _entering_notes(self, scene: RestoredScene) -> list[str]:
@@ -313,11 +317,12 @@ class SeedMixin:
         return notes
 
     def _left_pictures(self, epoch: int) -> bool:
-        """Whether end pictures or previews are being made for scene ``epoch`` (its keyframe jobs, its storyboard's
-        pictures): they stop when it is left."""
+        """Whether end pictures or previews are being made for scene ``epoch`` that stop when it is left (its keyframe
+        jobs, its storyboard's pictures; W86: an image-model edit already running is not stopped, ruling C2)."""
         from i_am_the_director_now.application.runtime_keyframes import DONE, FAILED
 
-        if any(not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED) for j in self._keyframe_jobs.values()):
+        if any(not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED)
+               and not (j.kind == "edit" and j.state != "waiting") for j in self._keyframe_jobs.values()):  # fmt: skip
             return True
         return self._board_pictures_pending(epoch)
 

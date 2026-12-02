@@ -36,10 +36,15 @@ from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.coordinator_records import MAX_WAITING_DIRECTIONS
 from i_am_the_director_now.application.runtime_gpu import GpuWork
-from i_am_the_director_now.application.runtime_keyframes import KEYFRAME_TIMEOUT_S, MAX_DESCRIPTION_CHARS, draft_view
+from i_am_the_director_now.application.runtime_keyframes import (
+    KEYFRAME_TIMEOUT_S,
+    MAX_DESCRIPTION_CHARS,
+    NOT_THIS_PLACE,
+    draft_view,
+)
 from i_am_the_director_now.application.runtime_ports import Unsupported, or_cannot
 from i_am_the_director_now.application.runtime_support import _log, clip_error
-from i_am_the_director_now.domain.types import EpochStatus, InstructionSubmitted, Phase, RevisionKind, Step
+from i_am_the_director_now.domain.types import EpochStatus, InstructionSubmitted, NotFound, Phase, RevisionKind, Step
 from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import keyframes as kf
@@ -410,8 +415,6 @@ class StoryboardMixin:
             self._keyframes.draft(keyframe)
         except kf.KeyframeMissing as exc:
             raise SubmissionRejected(words_or_raise(exc)) from None
-        with self._lock:
-            self._unsent_keyframes.pop(keyframe, None)  # the storyboard holds it now
         return keyframe
 
     def add_beat(self, scope: str, *, text: str = "", keyframe: str | None = None, after: str | None = None,
@@ -425,6 +428,7 @@ class StoryboardMixin:
             new = sb.beat(text, keyframe)
             at = len(board["beats"]) if after is None else sb.index_of(board, after) + 1
             board["beats"].insert(at, new)
+            sb.take_from_place(board, keyframe)  # W86: the beat's picture now, not the end-picture place's
 
         return self._change(scope, size, change)
 
@@ -461,6 +465,7 @@ class StoryboardMixin:
                 b["revision"] = None  # changed after it failed or left the queue: a draft again
             if new_keyframe != b.get("keyframe"):
                 dropped.extend(sb.set_picture(b, new_keyframe))
+                sb.take_from_place(board, new_keyframe)  # W86: the beat's picture now, not the end-picture place's
             if keep_picture:
                 start = board.get("start") if isinstance(board.get("start"), Mapping) else {}
                 earlier = [x.get("keyframe") for x in board["beats"][:i]]
@@ -552,7 +557,8 @@ class StoryboardMixin:
         return self._change(scope, size, change)
 
     def clear_storyboard(self, scope: str, *, size: tuple[int, int] | None = None) -> dict[str, Any]:
-        """The storyboard goes (its pictures are collected); refused while a beat waits or is being made."""
+        """The storyboard goes (its pictures are collected); refused while a beat waits or is being made. W86: its
+        row's end-picture place (the direction bar's, the opening's) is not the storyboard's: it stays."""
         self._check_open()
         with self._boards:
             key, epoch = self._board_key(scope)
@@ -561,8 +567,107 @@ class StoryboardMixin:
             if sent:
                 raise SubmissionRejected(f"beat {sent[0]} is on its way to the video model: Stop the queue first, "
                                          "or wait until its video is made")  # fmt: skip
-            self.store.delete_storyboard(key)
-            return self._view(scope, key, epoch, sb.empty(), size)
+            kept = sb.only_place(board)
+            if kept is None:
+                self.store.delete_storyboard(key)
+            else:
+                self._save_board(key, epoch, kept)
+            return self._view(scope, key, epoch, kept or sb.empty(), size)
+
+    # -- W86: the end-picture place (the next direction's, the opening's) ------------------------------------------
+
+    def _place_draft(self, place: Any, draft: str, role: str) -> bool:
+        """A picture just made is kept in ``place`` (``runtime_keyframes.Place``): the end-picture place's ``role`` (the
+        picture it replaces there is let go), or it joins the place's beat's pictures. Saved before the caller releases
+        the draft to the collector. False: its scene or its beat is gone (nothing changed)."""
+        dropped: list[str] = []
+        with self._boards:
+            if place.epoch is not None and self.store.session(place.epoch) is None:
+                return False
+            board = self._board(place.key)
+            if place.beat is not None:
+                try:
+                    b = board["beats"][sb.index_of(board, place.beat)]
+                except NotFound:
+                    return False
+                dropped = sb.join_picture(b, draft, trim=place.trim)
+            else:
+                held = sb.place_of(board)
+                old, held[role] = held[role], draft
+                if role == "keyframe" and held["result"] == draft:
+                    held["result"] = None
+                dropped = [old] if old is not None and old != draft else []
+                sb.set_place(board, held)
+            self._save_board(place.key, place.epoch, board)
+            held_now = sb.drafts_of(board)
+        self._let_go({d for d in dropped if d not in held_now})
+        return True
+
+    def _place_asked(self, place: Any, asked: Mapping[str, Any]) -> None:
+        """The edit asked for ``place`` now is its last request (the edit panel reopens with it)."""
+        with self._boards:
+            if place.epoch is not None and self.store.session(place.epoch) is None:
+                return
+            board = self._board(place.key)
+            held = sb.place_of(board)
+            held["asked"] = dict(asked)
+            sb.set_place(board, held)
+            self._save_board(place.key, place.epoch, board)
+
+    def _empty_place(self, place: Any, sent: str | None) -> None:
+        """A send took the place's picture ``sent`` (None: the scene it was prepared for started): the place empties;
+        what else it held goes (ruling C6), the picture sent stays with its direction's record."""
+        with self._boards:
+            board = self._board(place.key)
+            held = sb.place_of(board)
+            if sent is not None and sent not in (held["keyframe"], held["result"]):
+                return
+            gone = sb.place_drafts(board) - {sent}
+            sb.set_place(board, {})
+            self._save_or_drop(place.key, place.epoch, board)
+            held_now = sb.drafts_of(board)
+        self._let_go({d for d in gone if d not in held_now})
+
+    def end_picture_view(self, scope: str, *, size: tuple[int, int] | None = None) -> dict[str, Any]:
+        """W86: the end-picture place of ``scope`` (``scene``: the current scene's next direction; ``new``: the next new
+        scene's opening): the picture in use, an edit's result not used yet, and how the last edit was asked."""
+        with self._boards:
+            key, epoch = self._board_key(scope)
+            held = sb.place_of(self._board(key))
+        width, height = self._scope_size(scope, size)
+        out: dict[str, Any] = {"scope": scope, "epoch": epoch, "size": {"width": width, "height": height},
+                               "asked": held["asked"]}  # fmt: skip
+        for role in sb.PLACE_ROLES:
+            out[role] = self._draft_or_none(held[role])
+        return out
+
+    def use_end_picture(self, scope: str, keyframe: str | None, *,
+                        size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+        """W86: the place's picture in use becomes ``keyframe`` (its unused result, or the one it has; None: Remove).
+        The one it replaces goes: the user cleared it."""
+        self._check_open()
+        if keyframe is not None and not kf.is_draft_id(keyframe):
+            raise SubmissionRejected("not an end picture's id")
+        with self._boards:
+            key, epoch = self._board_key(scope)
+            board = self._board(key)
+            held = sb.place_of(board)
+            if keyframe is not None:
+                if keyframe not in (held["keyframe"], held["result"]):
+                    raise SubmissionRejected(NOT_THIS_PLACE)
+                try:
+                    self._keyframes.draft(keyframe)
+                except kf.KeyframeMissing as exc:
+                    raise SubmissionRejected(words_or_raise(exc)) from None
+            old, held["keyframe"] = held["keyframe"], keyframe
+            if keyframe is not None and held["result"] == keyframe:
+                held["result"] = None
+            sb.set_place(board, held)
+            self._save_board(key, epoch, board)
+            held_now = sb.drafts_of(board)
+        if old is not None and old not in held_now:
+            self._let_go({old})
+        return self.end_picture_view(scope, size=size)
 
     # -- the new scene's starting picture -----------------------------------------------------------------------
 
@@ -615,14 +720,37 @@ class StoryboardMixin:
                 self.start_images.discard(start_image)  # the storyboard holds the picture now
             except Exception as exc:  # noqa: BLE001 - a leftover is the Storage tab's to clear
                 _log.warning("start image not discarded: %s: %s", type(exc).__name__, exc)
+        return self._hold_start(record["id"], how, (width, height))
+
+    def _hold_start(self, draft: str, how: Mapping[str, Any], size: tuple[int, int]) -> dict[str, Any]:
+        """The draft just stored becomes the next new scene's starting picture (released to the collector once the row
+        is saved); returns the new scene's storyboard view."""
         try:
             with self._boards:
                 board = self._board(sb.NEW)
-                board["start"] = {"draft": record["id"], **how}
+                board["start"] = {"draft": draft, **how}
                 self._save_board(sb.NEW, None, board)
-                return self._view(sb.NEW, sb.NEW, None, board, (width, height))
+                return self._view(sb.NEW, sb.NEW, None, board, size)
         finally:
-            self._keyframes.adopted(record["id"])  # the saved storyboard holds it now
+            self._keyframes.adopted(draft)  # the saved storyboard holds it now
+
+    def _save_or_drop(self, key: str, epoch: int | None, board: Mapping[str, Any]) -> None:
+        """Save the row, or drop it when nothing is left in it."""
+        if board.get("beats") or board.get("start") or board.get("deleted") or sb.place_drafts(board) or \
+                sb.place_of(board)["asked"]:  # fmt: skip
+            self._save_board(key, epoch, board)
+        else:
+            self.store.delete_storyboard(key)
+
+    def _next_scene_started(self) -> None:
+        """W86: a scene started from the starting-image panel, the one the next new scene's prepared pictures were for:
+        the opening's end-picture place empties (the picture sent stays with the opening's record)."""
+        from i_am_the_director_now.application.runtime_keyframes import Place
+
+        try:
+            self._empty_place(Place(sb.NEW, None), None)
+        except Exception as exc:  # noqa: BLE001 - the pictures stay; the user removes them
+            _log.warning("the next new scene's pictures were not cleared: %s: %s", type(exc).__name__, exc)
 
     # -- rendering ---------------------------------------------------------------------------------------------------
 
@@ -644,7 +772,8 @@ class StoryboardMixin:
         for i in indices:
             b = board["beats"][i]
             try:
-                revision = self.submit_instruction(b["text"], direct=direct, keyframe=b.get("keyframe"), split=False)
+                revision = self.submit_instruction(b["text"], direct=direct, keyframe=b.get("keyframe"), split=False,
+                                                   from_place=False)  # fmt: skip
             except SubmissionRejected as exc:
                 b["note"] = f"not sent: {words_or_raise(exc)}"
                 self._save_board(key, epoch, board)
@@ -759,6 +888,9 @@ class StoryboardMixin:
         stay planned and say why. ``own``: a beat whose own video failed; none after it is sent either."""
         kept = copy.deepcopy(dict(board))
         deleted = kept.pop("deleted", None)  # W44: a deleted beat is no longer put back
+        # W86: the row's end-picture place was prepared for the scene now starting (the next new scene's opening) or
+        # for a scene that can no longer be directed (a failed one): it does not become the new scene's next direction's.
+        kept.pop(sb.PLACE, None)
         beats, directions, blocked = kept["beats"], [], None
         for i, direct in behind:
             if blocked is None and own is not None and i > own:
@@ -880,24 +1012,28 @@ class StoryboardMixin:
             self._changed.notify_all()
 
     def _board_pictures_pending(self, epoch: int) -> bool:
-        """W83: whether scene ``epoch``'s storyboard has end pictures being made (they stop when it is left)."""
+        """W83: whether scene ``epoch``'s storyboard has end pictures being made that stop when it is left (W86: not one
+        whose image-model edit already runs)."""
         key = sb.scene_scope(epoch)
         with self._boards:
-            return any(task.key == key and task.state in _PENDING for task in self._beat_pictures.values())
+            return any(task.key == key and task.state in _PENDING and not self._edit_runs(task)
+                       for task in self._beat_pictures.values())  # fmt: skip
 
     def _stop_replaced_pictures(self, epoch: int, *, moved: bool = False) -> None:
         """W47s: a new starting picture replaced the scene ``epoch``: its storyboard's end pictures not made yet are for
         it, so they stop (the Owner's decision of 2026-11-29, ADR 0024). A request still waiting for an earlier picture
         or for the director is dropped (its thread finds it superseded at its next check); one whose image-model edit
-        was asked stops with that edit (:meth:`~.runtime_keyframes.KeyframesMixin._stop_replaced_keyframe_work`). Its
-        card shows nothing of it; a picture that still arrives is let go. The new scene's storyboard (``new``) is not
-        touched. W66: ``moved``, its storyboard is the new scene's now (it started again): the card says that the
-        picture was stopped, and Try again makes it there."""
+        was asked and waits stops with that edit (:meth:`~.runtime_keyframes.KeyframesMixin._stop_replaced_keyframe_work`).
+        Its card shows nothing of it. W86 (ruling C2): one whose edit klein already runs goes on, and its picture becomes
+        the beat's, as if the scene had not been left. The new scene's storyboard (``new``) is not touched. W66:
+        ``moved``, its storyboard is the new scene's now (it started again): the card says that the picture was stopped,
+        and Try again makes it there (a picture that still arrives is let go)."""
         if not epoch:
             return
         key = sb.scene_scope(epoch)
         with self._boards:
-            gone = [beat for beat, task in self._beat_pictures.items() if task.key == key and task.state in _PENDING]
+            gone = [beat for beat, task in self._beat_pictures.items()
+                    if task.key == key and task.state in _PENDING and (moved or not self._edit_runs(task))]  # fmt: skip
             for beat in gone:
                 task = self._beat_pictures.pop(beat)
                 self._gpu.release(task.claim)
@@ -907,6 +1043,12 @@ class StoryboardMixin:
         if gone:
             _log.info("%d end picture(s) of the replaced scene %d stopped", len(gone), epoch)
             self._picture_changed()
+
+    def _edit_runs(self, task: _BeatPicture) -> bool:
+        """W86 (ruling C2): whether the request's image-model edit already runs (it is kept when its scene is left:
+        ``_stop_replaced_keyframe_work`` stopped every edit of that scene that had not started)."""
+        job = self._keyframe_jobs.get(task.job_id) if task.job_id else None
+        return job is not None and job.stopped is None and job.state not in ("waiting", "done", "failed")
 
     def _current(self, task: _BeatPicture) -> bool:
         return self._beat_pictures.get(task.beat) is task
@@ -923,7 +1065,8 @@ class StoryboardMixin:
             task.slow = stills is not None and or_cannot(stills.loads_in_parts, False)
             self._picture_changed()
             job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=task.scope == sb.NEW,
-                                           size=task.size, scene_epoch=self._board_epoch(task))  # fmt: skip
+                                           size=task.size, scene_epoch=self._board_epoch(task),
+                                           beat=task.beat, beat_request=True)  # fmt: skip
             task.job_id = job["id"]
             done = self._wait_edit(job["id"])
             if done["state"] != "done" or not done.get("result"):
@@ -1038,26 +1181,26 @@ class StoryboardMixin:
                 self._changed.wait(0.05)
 
     def _attach_picture(self, task: _BeatPicture, draft: str, made_from: str | None) -> None:
-        """The made picture becomes the beat's end picture (and joins its history); a superseded request's picture,
-        or one whose beat is gone, is let go."""
+        """The made picture (W86: already in the beat's history, placed by its edit) becomes the beat's end picture; a
+        superseded request's picture, or one whose beat is gone, leaves the history and is let go."""
         dropped: list[str] = []
         attached = False
         with self._boards:
+            board = self._board(task.key)
+            try:
+                b = board["beats"][sb.index_of(board, task.beat)]
+            except KeyError:
+                b = None
             if self._current(task):
-                board = self._board(task.key)
-                try:
-                    b = board["beats"][sb.index_of(board, task.beat)]
-                except KeyError:
-                    b = None
                 if b is not None:
                     dropped = sb.set_picture(b, draft, made_from)
                     b["note"] = None
-                    with self._lock:
-                        self._unsent_keyframes.pop(draft, None)  # the storyboard holds it now
                     self._save_board(task.key, self._board_epoch(task), board)
                     attached = True
                 self._gpu.release(task.claim)  # before its state: whoever sees it made finds the GPU free of it
                 task.state = MADE
+            elif b is not None and sb.unjoin_picture(b, draft):
+                self._save_board(task.key, self._board_epoch(task), board)
         self._let_go(set(dropped) if attached else {draft})
 
     # -- Show tips (Settings > General) -----------------------------------------------------------------------------

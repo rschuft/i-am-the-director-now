@@ -35,6 +35,11 @@ request's last conditioning item: a guide at the render's last frame, strength 1
 the keyframe with the words. Without a keyframe a direction renders exactly as before. A keyframe lives exactly as
 long as its segment's media; a draft is kept while the page or a waiting, rendering or failed revision holds it.
 
+Amended by W86 (2026-12-02, ADR 0033): every picture made is kept at once in its scene's storyboard row (the
+end-picture place of the next direction or of the opening, or a beat's pictures) until the user removes it; a draft is
+kept while a row holds it or a direction record not made into a segment names it, in any scene (a failed, cleared or
+stopped direction keeps its end picture until its History entry or scene is deleted).
+
 ### Consequences
 
 * Good: the user decides the end pose; identity hold and a keyframe composed (until W49 removed identity hold).

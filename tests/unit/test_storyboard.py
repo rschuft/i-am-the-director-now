@@ -152,8 +152,10 @@ def test_a_storyboard_and_its_pictures_survive_a_restart(tmp_path: Path) -> None
 def test_the_new_scenes_render_all_opens_the_scene_and_queues_the_beats_in_order(brig: BoardRig) -> None:
     rt = brig.runtime
     rt.set_storyboard_start(size=SIZE, image=brig.real)
-    k1, k2 = brig.upload((200, 40, 40)), brig.upload((40, 200, 40))
+    # W86: an upload is the place's picture until it is given to a beat (the next upload would replace it).
+    k1 = brig.upload((200, 40, 40))
     rt.add_beat("new", text="sits on the rock", keyframe=k1, size=SIZE)
+    k2 = brig.upload((40, 200, 40))
     rt.add_beat("new", text="stands up", keyframe=k2, size=SIZE)
     rt.add_beat("new", text="walks away", size=SIZE)  # no keyframe: it renders freely
     gate = brig.renderer.gates["seeded_opening"] = threading.Event()
@@ -186,7 +188,8 @@ def test_render_from_here_and_edits_and_removals_while_beats_wait(brig: BoardRig
     rt.update_beat("scene", ids[1], keyframe=k)
     gate = brig.renderer.gates["continuation"] = threading.Event()
     view = rt.render_storyboard(start=ids[1])  # Render from here: beats 2-4 (beat 1 stays a draft)
-    assert [b["state"] for b in view["beats"]] == ["draft", "queued", "queued", "queued"]
+    states = [b["state"] for b in view["beats"]]  # beat 2 may already be dispatched when the view is read
+    assert states[0] == "draft" and states[1] in ("queued", "rendering") and states[2:] == ["queued", "queued"]
     rt.wait_until(lambda s: s.active is not None, TIMEOUT)  # beat 2 renders, held at the gate
     view = rt.storyboard_view("scene")
     assert view["beats"][1]["state"] == "rendering"
@@ -321,8 +324,9 @@ def test_an_edit_can_start_from_a_frame_of_a_published_segment(brig: BoardRig) -
 def test_suggest_the_movement_reads_the_previous_keyframe_and_this_one(brig: BoardRig) -> None:
     rt = brig.runtime
     rt.set_storyboard_start(size=SIZE, image=brig.real)
-    k1, k2 = brig.upload((200, 40, 40)), brig.upload((40, 200, 40))
+    k1 = brig.upload((200, 40, 40))  # W86: each given to its beat before the next upload replaces it
     a = rt.add_beat("new", text="", keyframe=k1, size=SIZE)["beats"][0]["id"]
+    k2 = brig.upload((40, 200, 40))
     b = rt.add_beat("new", text="", keyframe=k2, size=SIZE)["beats"][1]["id"]
     c = rt.add_beat("new", text="", size=SIZE)["beats"][2]["id"]
     out = rt.suggest_movement("new", b, size=SIZE)
@@ -410,13 +414,13 @@ def test_the_api_builds_a_new_scene_storyboard_and_renders_it(tmp_path: Path) ->
         start = c.put("/api/storyboard/start", files={"image": ("photo.png", _png(), "image/png")})
         assert start.status_code == 200, start.text
         assert start.json()["start"]["source"] == "start" and c.get(start.json()["start"]["url"]).status_code == 200
-        keys = []
-        for color in ((200, 30, 30), (30, 200, 30)):
-            up = c.post("/api/keyframes/upload", files={"image": ("k.png", _png(color=color), "image/png"),
-                                                        "opening": (None, "true")})  # fmt: skip
-            keys.append(up.json()["id"])
         ids = []
-        for text, key in (("sits on the rock", keys[0]), ("stands up", keys[1]), ("walks away", None)):
+        for text, color in (("sits on the rock", (200, 30, 30)), ("stands up", (30, 200, 30)), ("walks away", None)):
+            key = None  # W86: each upload is given to its beat before the next one replaces it in the place
+            if color is not None:
+                up = c.post("/api/keyframes/upload", files={"image": ("k.png", _png(color=color), "image/png"),
+                                                            "opening": (None, "true")})  # fmt: skip
+                key = up.json()["id"]
             view = c.post("/api/storyboard/beats", json={"scope": "new", "text": text, "keyframe": key})
             assert view.status_code == 200, view.text
             ids.append(view.json()["beats"][-1]["id"])

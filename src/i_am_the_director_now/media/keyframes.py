@@ -4,9 +4,10 @@
 
 * ``drafts\\<k_id>\\keyframe.png`` + ``keyframe.json`` - a keyframe the user set (by an image-model edit, Generate,
   an upload, a frame of a segment or of a preview), normalized like an upload to the scene's size
-  (``media/anchors.py`` ``normalize_upload``: metadata-free, cover-cropped, Lanczos), with how it was made. A draft
-  goes with the direction it was approved with: it is kept while that direction waits, renders or failed (a Retry
-  renders it again), and while the page holds it unsent (this launch); otherwise the media collector removes it.
+  (``media/anchors.py`` ``normalize_upload``: metadata-free, cover-cropped, Lanczos), with how it was made. W86 (ADR
+  0033): a draft is kept while a storyboard row holds it (a scene's or the next new scene's: its starting picture, a
+  beat's pictures, the end-picture place) or a direction record that was not made into a segment names it (in any
+  scene); otherwise the media collector removes it.
 * ``<job id>\\keyframe.png`` + ``keyframe.json`` - the keyframe a render was guided by, copied there when the render
   starts (its record names the request's source and hashes). It lives exactly as long as its segment's media (the S12
   lease and GC rules decide those): :meth:`KeyframeFiles.prune_jobs` removes a
@@ -171,6 +172,11 @@ class KeyframeFiles:
         """The caller holds the draft :meth:`store_draft` made (its own keep rules apply to it from now on)."""
         with self._lock:
             self._fresh.discard(draft_id)
+
+    def fresh(self) -> set[str]:
+        """The drafts stored and not yet adopted (W86: the collector reads them before what holds the others)."""
+        with self._lock:
+            return set(self._fresh)
 
     def draft(self, draft_id: str) -> dict[str, Any]:
         """A draft's record, its file verified (raises :class:`KeyframeMissing`)."""

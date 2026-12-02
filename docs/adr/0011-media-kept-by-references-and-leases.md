@@ -76,6 +76,12 @@ earlier scenes' media "under pressure, oldest first" are gone, and with them wha
 could remove part of a scene (a marked entry counting as gone for a continued scene, the notes and the count of
 segments "removed to save space"); new work stops at the free-space margin instead.
 
+Amended by W86 (2026-12-02, ADR 0033): the pictures a scene prepares (its end pictures not sent yet, an edit's result
+not used yet, its storyboard's pictures) are kept by their scene's storyboard row
+until the user removes them, and the end picture of a direction not made into a segment (a failed, cleared or stopped
+one) until its History entry or scene is deleted; the keyframe collector removes only drafts nothing holds. They need no
+free-space rule: the margin is for segments.
+
 ### Consequences
 
 * Good: the user's scenes are never shortened behind their back; a scene that is continued comes back whole.

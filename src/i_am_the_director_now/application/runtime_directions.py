@@ -45,13 +45,14 @@ class DirectionsMixin:
     """Takes directions, redos and take choices for :class:`~.runtime_core.SceneRuntime`."""
 
     def submit_instruction(self, text: str, *, direct: bool = False, keyframe: str | None = None,
-                           split: bool | None = None) -> int:
+                           split: bool | None = None, from_place: bool = True) -> int:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
 
         ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``keyframe`` (W41):
         the id of the direction's end keyframe (a draft at the scene's size), approved with the words: the render ends
         on it (a split direction's last part does). ``split`` (W42): False: never split (a storyboard beat); None: the
-        "Split directions into parts" setting. W85: refused while the drive is short of free space.
+        "Split directions into parts" setting. W85: refused while the drive is short of free space. W86:
+        ``from_place`` (the direction bar's): sending empties its end-picture place; a storyboard beat's is False.
         """
         self._check_open()
         self._check_renders()
@@ -61,9 +62,10 @@ class DirectionsMixin:
         with self._lock:  # only a director that can split is asked to
             split = (self._split if split is None else split) and self.director.splits_directions
             self._check_renders()  # again, in the step that accepts it: an exclusive job may have taken the GPU
+            epoch = self.snapshot().epoch
             step = self._deliver(InstructionSubmitted(text, self._clock(), direct, keyframe=request, split=split))
         assert step.revision is not None
-        self._sent(request)
+        self._sent(request, self._place_for(False, None, epoch) if from_place else None)  # W86: it empties the place
         return step.revision
 
     # -- the direction queue ---------------------------------------------------------------------

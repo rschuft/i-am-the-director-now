@@ -24,6 +24,9 @@ freely, as any direction.
   (``pictures``: each with the picture it was made ``from``) and the user can step back to one; a picture made from an
   earlier beat's picture that has changed since is marked, never remade automatically. A deleted beat can be put back
   until the storyboard's next change (``deleted``).
+* **Prepared pictures stay (W86, ADR 0033).** The row is the one durable home of a scene's prepared pictures: its
+  starting picture, its beats' pictures and the end-picture place (:data:`PLACE`, the next direction's or the opening's
+  end picture). They stay until the user removes them; leaving the scene, a restart or closing a panel removes nothing.
 
 This module is pure (no I/O): the storyboard's JSON, the beat operations and the states.
 """
@@ -255,10 +258,90 @@ def follow(b: dict[str, Any], made_from: str | None) -> None:
             p["from"] = made_from
 
 
+def join_picture(b: dict[str, Any], draft: str, *, trim: bool = True) -> list[str]:
+    """W86: ``draft`` (a picture asked for from the beat's card) joins the beat's history without becoming its end
+    picture; returns the drafts the history let go (the oldest beyond :data:`PICTURE_HISTORY`, never the current one
+    nor ``draft``). ``trim`` False: none yet (the beat's own request sets it as its picture next, or takes it out)."""
+    pictures = pictures_of(b)
+    if not any(p["draft"] == draft for p in pictures):
+        pictures.append({"draft": draft, "from": None})
+    dropped = []
+    while trim and len(pictures) > PICTURE_HISTORY:
+        oldest = next(p for p in pictures if p["draft"] not in (draft, b.get("keyframe")))
+        pictures.remove(oldest)
+        dropped.append(oldest["draft"])
+    b["pictures"] = pictures
+    return dropped
+
+
+def unjoin_picture(b: dict[str, Any], draft: str) -> bool:
+    """``draft`` leaves the beat's history unless it is the beat's end picture; whether it left."""
+    if b.get("keyframe") == draft:
+        return False
+    pictures = pictures_of(b)
+    kept = [p for p in pictures if p["draft"] != draft]
+    b["pictures"] = kept
+    return len(kept) != len(pictures)
+
+
+# -- W86: the end-picture place --------------------------------------------------------------------------------
+# A storyboard's row also keeps the end picture being prepared for the next direction (the scene's row: the direction
+# bar's; the next new scene's: its opening's), shaped like a beat without words: the picture in use (``keyframe``), an
+# image-model edit's result not used yet (``result``) and how the last edit was asked (``asked``). Nothing else holds it.
+
+PLACE = "end_picture"
+PLACE_ROLES = ("keyframe", "result")
+
+
+def place_of(board: Mapping[str, Any]) -> dict[str, Any]:
+    """The row's end-picture place (every key present; a malformed one reads as empty)."""
+    raw = board.get(PLACE)
+    raw = raw if isinstance(raw, Mapping) else {}
+    asked = raw.get("asked")
+    out: dict[str, Any] = {role: raw.get(role) if isinstance(raw.get(role), str) else None for role in PLACE_ROLES}
+    out["asked"] = dict(asked) if isinstance(asked, Mapping) else None
+    return out
+
+
+def set_place(board: dict[str, Any], place: Mapping[str, Any]) -> None:
+    """The row keeps ``place`` (an empty place is no key at all)."""
+    if any(place.get(k) is not None for k in (*PLACE_ROLES, "asked")):
+        board[PLACE] = {k: place.get(k) for k in (*PLACE_ROLES, "asked")}
+    else:
+        board.pop(PLACE, None)
+
+
+def place_drafts(board: Mapping[str, Any]) -> set[str]:
+    place = place_of(board)
+    return {place[role] for role in PLACE_ROLES if place[role] is not None}
+
+
+def take_from_place(board: dict[str, Any], draft: str | None) -> None:
+    """``draft`` was given to a beat of this storyboard: it is the beat's now, no longer the place's."""
+    if draft is None:
+        return
+    place = place_of(board)
+    if draft in (place["keyframe"], place["result"]):
+        for role in PLACE_ROLES:
+            if place[role] == draft:
+                place[role] = None
+        set_place(board, place)
+
+
+def only_place(board: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What a cleared storyboard keeps: its end-picture place alone (None: nothing, the row goes)."""
+    place = place_of(board)
+    if all(place[k] is None for k in (*PLACE_ROLES, "asked")):
+        return None
+    out = empty()
+    set_place(out, place)
+    return out
+
+
 def drafts_of(board: Mapping[str, Any]) -> set[str]:
     """The keyframe drafts a storyboard holds (its starting picture, its beats' end pictures and their history, and a
-    just deleted beat's, W44)."""
-    out = set()
+    just deleted beat's, W44; W86: its end-picture place)."""
+    out = place_drafts(board)
     start = board.get("start")
     if isinstance(start, Mapping) and isinstance(start.get("draft"), str):
         out.add(start["draft"])

@@ -54,7 +54,10 @@ Chosen: (a).
   and previews stop, and its end pictures not sent and its previews go; what is published and what is planned stays
   (storyboard beats read "Planned" again). Work for the next new scene runs on, and its end picture and preview in the
   starting-image panel stay. The coordinator does it in the continue's one step (`SceneResumed`); a render or director
-  call of the left scene stays stale, also once the user is back in that scene, so its outcome is discarded.
+  call of the left scene stays stale, also once the user is back in that scene, so its outcome is discarded. Amended by
+  W86 (2026-12-02, ADR 0033): the left scene's end pictures not sent stay in its storyboard row and are there when the
+  user comes back (only its previews go), an image-model edit already running finishes and is kept there, and the
+  confirmation no longer says that an end picture is let go.
 * **Models.** Video-model picks apply when a scene starts, is continued, or is restored at launch: a continue plans the
   pending picks first and adopts them in its accepted step (W66), and a refused continue leaves them pending. The
   scene's opening record (`sessions.model_json`) is never rewritten; each segment records its own bundle. W85

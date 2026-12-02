@@ -22,14 +22,18 @@ A keyframe is set in one of four ways, each giving a picture normalized to the s
   start at the scene's size and the length the segment would get, never published, kept until the direction is
   submitted or discarded.
 
-Lifetimes (the S12 rules, as the end-frame hold's stills): a draft is kept while the page holds it unsent (this
-launch) and while a revision of the live scene that names it waits, renders or failed (a Retry renders it again); a
+Lifetimes (W86, ADR 0033): every picture made is placed at once in its scene's storyboard row (:class:`Place`: the
+end-picture place of the next direction or of the next new scene's opening, or a beat's pictures) and stays there until
+the user removes it; sending it empties the place, and the direction's record holds it from then on, in any scene,
+until it is made into a segment (a failed, cleared or stopped direction keeps it: a Retry renders toward it) or its
+History entry or scene is deleted. Leaving a scene, a new scene, a restart or closing a panel lets no picture go. A
 render copies its keyframe into ``keyframes\\<job id>\\`` (kept exactly as long as its segment's media); previews go
 when the direction is submitted or discarded, at a scene change and at the next launch.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import secrets
 import threading
@@ -40,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.storyboard as sb
 from i_am_the_director_now import page_errors
 from i_am_the_director_now.domain.coordinator import SubmissionRejected, job_seed
 from i_am_the_director_now.application.runtime_gpu import GpuWork
@@ -50,7 +55,7 @@ from i_am_the_director_now.application.runtime_support import (
     clip_error,
     director_references,
 )
-from i_am_the_director_now.domain.types import EpochStatus, JobSpec, NotFound, Phase, RedoMode, RevisionKind
+from i_am_the_director_now.domain.types import EpochStatus, JobSpec, NotFound, RedoMode, RevisionKind
 from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import RenderCancelled
@@ -85,6 +90,21 @@ FRAME_FAILED = "that frame cannot be taken; choose another one"
 REPLACED = "A new starting picture replaced the scene this was for, so it was stopped."
 # W83: the same for a scene the user left to continue another one.
 LEFT_WORDS = "You went on with another scene, so this was stopped."
+# W86: a picture made for a scene or a beat deleted meanwhile (nothing is kept).
+PLACE_GONE = "its scene or its beat was deleted meanwhile, so the picture was not kept"
+NOT_THIS_PLACE = "that picture is not this end picture's any more: make it again"
+EDITING = "editing"  # an edit's state once klein runs it (W86, ruling C2: from then on it finishes and is kept)
+
+
+@dataclass(frozen=True)
+class Place:
+    """W86: where a picture made now is kept: the storyboard row ``key`` (``epoch``: its scene; None: the next new
+    scene's row) and in it the end-picture place, or the pictures of its beat ``beat``."""
+
+    key: str
+    epoch: int | None
+    beat: str | None = None
+    trim: bool = True  # False: a beat's own end-picture request (it sets the picture next and trims the history then)
 
 
 class _KeyframeGpu:
@@ -127,6 +147,7 @@ class _KeyframeJob:
     swapped: bool = False  # ADR 0031: the video model is unloaded for this edit and loads again for the next segment
     # W57: what the edit did to the video worker to make room (released its optional parts, or stopped it); None: nothing
     video_worker: dict[str, Any] | None = None
+    place: Place | None = None  # W86: where the edit's picture is kept (its scene's end-picture place, or a beat)
     started: float = field(default_factory=time.time)
     timings: dict[str, float] = field(default_factory=dict)
 
@@ -175,9 +196,9 @@ class KeyframesMixin:
 
     def _init_keyframes(self, media: Any) -> None:
         self._keyframes = kf.KeyframeFiles.for_media(media)
-        # Drafts the page holds (this launch) and previews it may still show, each with the scene it is for (0: the
-        # next new scene, the starting-image panel's). W83b: continuing another scene lets only the left scene's go.
-        self._unsent_keyframes: dict[str, int] = {}
+        # Previews the page may still show, each with the scene it is for (0: the next new scene, the starting-image
+        # panel's). W83b: continuing another scene lets only the left scene's go. (W86: pictures are kept by their
+        # storyboard row, never by this launch.)
         self._live_previews: dict[str, int] = {}
         self._scene_gone_why = REPLACED  # W83: why a scene's keyframe work stops (replaced, or left)
         self._keyframe_jobs: dict[str, _KeyframeJob] = {}
@@ -228,19 +249,20 @@ class KeyframesMixin:
     # The Owner's decision of 2026-11-29 (ADR 0024): queued renders finish unless the task is for the current item. A
     # new starting picture replaces the scene; an end picture or a video-model preview made for that scene (not for the
     # scene about to start: ``opening``) is for it, so it stops: dropped while it waits for the GPU lane or the director,
-    # cancelled per step (the W47 way, models kept) while its render runs. An image-model edit in flight is not
-    # stoppable mid-way (klein, seconds): it finishes and its picture is discarded with its work folder. Nothing of a
-    # stopped job is kept or shown; it ends failed with :data:`REPLACED`.
+    # cancelled per step (the W47 way, models kept) while its render runs. W86 (ruling C2, ADR 0033): an image-model
+    # edit klein already runs is not stopped: it finishes and its picture is kept in its place (its scene's row), shown
+    # when the user comes back. Nothing of a stopped job is kept or shown; it ends failed with :data:`REPLACED`.
 
     def _stop_replaced_keyframe_work(self, epoch: int, why: str = REPLACED) -> list[str]:
         """The scene ``epoch`` was replaced (inline in the scene start, never waiting; W83: or left for another scene,
-        ``why``): its keyframe jobs stop. Returns their ids."""
+        ``why``): its keyframe jobs that have not started stop (W86: an edit klein runs goes on). Returns their ids."""
         if not epoch:
             return []
         with self._lock:
             self._scene_gone_why = why
             jobs = [j for j in self._keyframe_jobs.values()
-                    if not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED)]  # fmt: skip
+                    if not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED)
+                    and not (j.kind == "edit" and j.state != "waiting")]  # fmt: skip
             for job in jobs:
                 job.stopped = why
             for job in jobs:
@@ -307,17 +329,42 @@ class KeyframesMixin:
         profile = self._keyframe_scene().profile
         return profile.width, profile.height
 
+    def _place_for(self, opening: bool, beat: str | None = None, epoch: int | None = None) -> Place:
+        """W86: where a picture asked for now is kept: the next new scene's row (``opening``) or the scene ``epoch``'s
+        (default: the current one); its end-picture place, or the beat ``beat``'s pictures."""
+        if beat is not None and not sb.is_beat_id(beat):
+            raise SubmissionRejected("not a beat's id")
+        if opening:
+            return Place(sb.NEW, None, beat)
+        scene = self.snapshot().epoch if epoch is None else int(epoch)
+        return Place(sb.scene_scope(scene), scene, beat)
+
     def _new_draft(self, picture: Path, width: int, height: int, source: str, made: Mapping[str, Any], *,
-                   opening: bool = False) -> dict[str, Any]:  # fmt: skip
-        """A new draft the page holds; ``opening``: it is for the next new scene (the starting-image panel's)."""
+                   place: Place, role: str = "keyframe") -> dict[str, Any]:  # fmt: skip
+        """A new draft, kept in ``place`` (W86): the end-picture place's ``role`` (``keyframe``: in use; ``result``: an
+        edit's result not used yet), or its beat's pictures. It is released to the collector only once its row is
+        saved (until then :meth:`~.media.keyframes.KeyframeFiles.store_draft` keeps it fresh)."""
         try:
             record = self._keyframes.store_draft(picture, width, height, made, source=source)
         except PictureRejected as exc:
             raise SubmissionRejected(f"unusable picture: {words_or_raise(exc)}") from None
-        with self._lock:
-            self._unsent_keyframes[record["id"]] = 0 if opening else self.snapshot().epoch
-        self._keyframes.adopted(record["id"])
+        try:
+            placed = self._place_draft(place, record["id"], role)
+        except BaseException:
+            self._keyframes.adopted(record["id"])
+            self._discard_unplaced(record["id"])
+            raise
+        self._keyframes.adopted(record["id"])  # its row holds it now (W86: never before the row is saved)
+        if not placed:
+            self._discard_unplaced(record["id"])
+            raise SubmissionRejected(PLACE_GONE)
         return draft_view(record)
+
+    def _discard_unplaced(self, draft_id: str) -> None:
+        try:
+            self._keyframes.discard_draft(draft_id)
+        except kf.KeyframeMissing:
+            pass
 
     def _opening_base(self, image: Path | None, start_image: str | None, frame: Mapping[str, Any] | None,
                       width: int, height: int, dest: Path) -> Path:  # fmt: skip
@@ -349,18 +396,22 @@ class KeyframesMixin:
 
     # -- the four sources -----------------------------------------------------------------------------
 
-    def keyframe_from_upload(self, picture: Path, *, opening: bool = False,
-                             size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
-        """(c) An uploaded picture as the keyframe (normalized to the scene's size, or the next scene's)."""
+    def keyframe_from_upload(self, picture: Path, *, opening: bool = False, size: tuple[int, int] | None = None,
+                             beat: str | None = None) -> dict[str, Any]:  # fmt: skip
+        """(c) An uploaded picture as the keyframe (normalized to the scene's size, or the next scene's). W86: it is the
+        end picture in use of its place at once (``beat``: it joins that storyboard beat's pictures instead)."""
         self._check_open()
         width, height = self._keyframe_size(opening, size)
-        return self._new_draft(Path(picture), width, height, kf.UPLOAD, {}, opening=opening)
+        return self._new_draft(Path(picture), width, height, kf.UPLOAD, {}, place=self._place_for(opening, beat),
+                               role="keyframe")  # fmt: skip
 
-    def keyframe_from_start_image(self, job_id: str, *, opening: bool = False,
-                                  size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
-        """(b) A Generate result (the starting images' job, made at this size) as the keyframe."""
+    def keyframe_from_start_image(self, job_id: str, *, opening: bool = False, size: tuple[int, int] | None = None,
+                                  beat: str | None = None) -> dict[str, Any]:  # fmt: skip
+        """(b) A Generate result (the starting images' job, made at this size) as the keyframe (W86: placed as an
+        upload is)."""
         self._check_open()
         width, height = self._keyframe_size(opening, size)
+        place = self._place_for(opening, beat)
         runner = self.start_images
         if runner is None:
             raise SubmissionRejected("pictures are not generated in this runtime")
@@ -373,14 +424,14 @@ class KeyframesMixin:
         view = self._new_draft(Path(made), width, height, kf.GENERATE,
                                {k: record.get(k) for k in ("mode", "text", "actors", "seed", "model", "attempt")
                                 if isinstance(record, Mapping) and record.get(k) is not None},
-                               opening=opening)  # fmt: skip
+                               place=place)  # fmt: skip
         try:
             runner.discard(job_id)  # the keyframe holds the picture now
         except Exception as exc:  # noqa: BLE001 - a leftover preview is the Storage tab's to clear
             _log.warning("generate result not discarded: %s: %s", type(exc).__name__, exc)
         return view
 
-    def keyframe_from_frame(self, bundle_id: str, frame: int) -> dict[str, Any]:
+    def keyframe_from_frame(self, bundle_id: str, frame: int, *, beat: str | None = None) -> dict[str, Any]:
         """(d) Frame ``frame`` (0-based) of a published segment of the current scene as the keyframe."""
         self._check_open()
         snap = self._keyframe_scene()
@@ -389,9 +440,10 @@ class KeyframesMixin:
         video = Path(self.media.published_root) / bundle_id / "action.mp4"
         if not video.is_file():
             raise SubmissionRejected("that segment has no video")
-        return self._frame_draft(video, frame, kf.FRAME, {"segment": bundle_id, "frame": int(frame)})
+        return self._frame_draft(video, frame, kf.FRAME, {"segment": bundle_id, "frame": int(frame)},
+                                 place=self._place_for(False, beat, snap.epoch))  # fmt: skip
 
-    def keyframe_from_preview(self, preview_id: str, frame: int) -> dict[str, Any]:
+    def keyframe_from_preview(self, preview_id: str, frame: int, *, beat: str | None = None) -> dict[str, Any]:
         """A frame of a video-model preview as the keyframe."""
         self._check_open()
         with self._lock:
@@ -403,11 +455,13 @@ class KeyframesMixin:
         made = {"preview": preview_id, "frame": int(frame)}
         if job is not None:
             made.update(prompt=job.prompt, text=job.text)
-        return self._frame_draft(video, frame, kf.PREVIEW_FRAME, made, opening=bool(job and job.opening),
+        opening = bool(job and job.opening)
+        place = self._place_for(opening, beat, None if job is None or opening else job.epoch)
+        return self._frame_draft(video, frame, kf.PREVIEW_FRAME, made, opening=opening, place=place,
                                  size=None if job is None else (job.width, job.height))  # fmt: skip
 
-    def _frame_draft(self, video: Path, frame: int, source: str, made: dict[str, Any], *, opening: bool = False,
-                     size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+    def _frame_draft(self, video: Path, frame: int, source: str, made: dict[str, Any], *, place: Place,
+                     opening: bool = False, size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
         if not self.media.extracts_frames:
             raise SubmissionRejected("frames cannot be taken from videos in this runtime")
         if not isinstance(frame, int) or isinstance(frame, bool) or frame < 0:
@@ -422,16 +476,15 @@ class KeyframesMixin:
             except AnchorError as exc:
                 page_errors.log_failure(_log, "a keyframe's frame", exc)
                 raise SubmissionRejected(FRAME_FAILED) from None
-            return self._new_draft(Path(still), width, height, source, made, opening=opening)
+            return self._new_draft(Path(still), width, height, source, made, place=place)
         finally:
             self._keyframes.discard_work(work_id)
 
     def discard_keyframe(self, draft_id: str) -> bool:
-        """The page let a keyframe go (Remove, Change, Redo, a discarded direction): it is removed now unless a waiting
-        direction still names it."""
+        """A keyframe no place holds any more goes now (W86: the runtime's own let-go of a replaced or removed picture;
+        the page deletes nothing): kept while a storyboard row holds it or a direction record names it."""
         self._check_open()
         with self._lock:
-            self._unsent_keyframes.pop(draft_id, None)
             named = draft_id in self._named_drafts()
         if named or draft_id in self._storyboard_drafts():  # W42: a storyboard's beat or starting picture holds it
             return False
@@ -489,7 +542,8 @@ class KeyframesMixin:
                             opening: bool = False, size: tuple[int, int] | None = None, image: Path | None = None,
                             start_image: str | None = None, frame: Mapping[str, Any] | None = None,
                             segment: str | None = None, segment_frame: int | None = None,
-                            scene_epoch: int | None = None) -> dict[str, Any]:  # fmt: skip
+                            scene_epoch: int | None = None, beat: str | None = None,
+                            beat_request: bool = False) -> dict[str, Any]:  # fmt: skip
         """Edit ``base`` (the keyframe ``keyframe``: the current one or, W42, any earlier beat's; the previous segment's
         last frame ``last``; the starting image ``start``; W42: frame ``segment_frame`` of the scene's published segment
         ``segment``, base ``frame``) into ``description`` with the image model; returns the job's view (poll
@@ -497,7 +551,8 @@ class KeyframesMixin:
         For a scene about to start (``opening``) the starting image is ``image`` (with its crop ``frame``) or the
         Fit / Generate result ``start_image``. Each edit takes a new seed (Redo). ``scene_epoch`` (W47s): the scene the
         edit was asked for (a storyboard picture of that scene's storyboard); refused when a new starting picture has
-        replaced it since."""
+        replaced it since. W86: the request is kept as its place's last one, and the picture made is its place's result
+        not used yet (``beat``: it joins that storyboard beat's pictures instead)."""
         self._check_open()
         self._check_gpu(GpuWork.END_PICTURE)  # W45 (F1): not while another job holds the GPU
         if base not in EDIT_BASES:
@@ -514,8 +569,11 @@ class KeyframesMixin:
             raise SubmissionRejected(note)
         width, height = self._keyframe_size(opening, size)
         epoch = 0 if opening else self.snapshot().epoch if scene_epoch is None else int(scene_epoch)
+        place = self._place_for(opening, beat, None if opening else epoch)
+        if beat_request:  # the storyboard's own request for the beat's picture (it sets it, or takes it out, next)
+            place = dataclasses.replace(place, trim=False)
         job = _KeyframeJob(kf.new_id("w"), "edit", epoch, opening, width, height, base=base,
-                           description=text.strip(), seed=secrets.randbits(63))  # fmt: skip
+                           description=text.strip(), seed=secrets.randbits(63), place=place)  # fmt: skip
         work = self._keyframes.work_dir(job.id)
         try:
             if base == "keyframe":
@@ -560,7 +618,16 @@ class KeyframesMixin:
             self._forget_keyframe_job(job)
             self._keyframes.discard_work(job.id)
             raise
-        return job.view()
+        view = job.view()  # as accepted (the lane may end it at once; the page follows it from this state)
+        if beat is None:  # W86: the edit panel reopens with its last request
+            asked = {"base": base, "description": job.description, "keyframe": keyframe if base == "keyframe" else None,
+                     "segment": segment if base == "frame" else None,
+                     "segment_frame": segment_frame if base == "frame" else None, "job": job.id}  # fmt: skip
+            try:
+                self._place_asked(place, asked)
+            except Exception as exc:  # noqa: BLE001 - the edit runs on; only its request is not remembered
+                _log.warning("the edit's request was not kept: %s: %s", type(exc).__name__, exc)
+        return view
 
     def _segment_frame_base(self, segment: str | None, index: int | None, work: Path) -> tuple[str, str]:
         """W42: frame ``index`` of the scene's published segment ``segment``, taken into the edit's work folder."""
@@ -585,7 +652,6 @@ class KeyframesMixin:
 
         work = self._keyframes.root / kf.WORK / job.id
         job.slow = or_cannot(self.stills.loads_in_parts, False)  # W51: always offloaded on it (the page says so)
-        job.state = "editing"
         self._set_activity(GPU_LOADING_IMAGE)
         started = self._clock()
         try:
@@ -603,31 +669,21 @@ class KeyframesMixin:
             # worker, after it released its optional parts, or in its place.
             made, job.video_worker = self._gpu.make_picture(make, "the image model's load", unloading)
             job.timings["edit_ms"] = self._elapsed(started)
-            if job.stopped:  # W47s: its scene was replaced while klein made it: the picture goes with the work folder
-                self._end_keyframe_job(job, FAILED, job.stopped)
-                return
+            # W86 (ruling C2): its scene may have been replaced or left while klein made it: it is kept all the same.
             out = made.output
             if out is None:
                 raise RuntimeError("the image model wrote no picture")
             base = {"kind": job.base, "sha256": job.base_sha256, "label": BASE_LABELS.get(str(job.base))}
-            result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, opening=job.opening, made={
+            place = job.place or self._place_for(job.opening, None, None if job.opening else job.epoch)
+            result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, place=place, role="result", made={
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
                 "load_s": made.load_s,
                 **({"retention": made.figures["retention"]} if made.figures.get("retention") else {}),
                 **({"video_worker": job.video_worker} if job.video_worker else {})})  # fmt: skip
-            with self._lock:  # W47s: made, or stopped by a scene start meanwhile (one or the other, never both)
-                if not job.stopped:
-                    job.result = result
-                    self._end_keyframe_job(job, DONE)
-            if job.stopped:
-                self._end_keyframe_job(job, FAILED, job.stopped)
-                with self._lock:
-                    self._unsent_keyframes.pop(result["id"], None)
-                try:
-                    self._keyframes.discard_draft(result["id"])
-                except kf.KeyframeMissing:
-                    pass
+            with self._lock:
+                job.result = result
+                self._end_keyframe_job(job, DONE)
         except Exception as exc:  # noqa: BLE001 - the page shows why
             if isinstance(exc, StillUnavailable):
                 job.error_code = exc.code
@@ -887,7 +943,11 @@ class KeyframesMixin:
                 self._release_keyframe(job)
             return
         try:
-            if job.stopped:  # W47s: its scene was replaced while it waited on the lane: dropped, nothing runs
+            with self._lock:  # W86 (C2): stopped while it waited, or running from here on (never both)
+                stopped = job.stopped is not None
+                if not stopped and job.kind == "edit":
+                    job.state = EDITING
+            if stopped:  # W47s: its scene was replaced while it waited on the lane: dropped, nothing runs
                 self._end_stopped(job)
                 return
             if job.kind == "edit":
@@ -927,11 +987,16 @@ class KeyframesMixin:
         return {"source": record["source"], "file": record["file"], "sha256": record["sha256"], "draft": record["id"],
                 "width": width, "height": height, "made": dict(record.get("made") or {})}  # fmt: skip
 
-    def _sent(self, request: Mapping[str, Any] | None) -> None:
-        """A submission took its keyframe: the page no longer holds it unsent; every preview goes."""
+    def _sent(self, request: Mapping[str, Any] | None, place: Place | None = None) -> None:
+        """A submission took its keyframe: every preview goes. W86: ``place``, the end-picture place it was sent from:
+        sending empties it when it held the picture sent (its direction's record holds that one now; an unused result
+        beside it goes with the send, ruling C6)."""
+        if place is not None and request is not None and request.get("draft"):
+            try:
+                self._empty_place(place, str(request["draft"]))
+            except Exception as exc:  # noqa: BLE001 - the place keeps it; the user removes it
+                _log.warning("the end picture's place was not emptied: %s: %s", type(exc).__name__, exc)
         with self._lock:
-            if request is not None and request.get("draft"):
-                self._unsent_keyframes.pop(str(request["draft"]), None)
             previews, self._live_previews = set(self._live_previews), {}
         for preview_id in previews:
             try:
@@ -978,26 +1043,28 @@ class KeyframesMixin:
     # -- what the collector keeps --------------------------------------------------------------------------
 
     def _named_drafts(self) -> set[str]:
-        """Drafts a revision of the live scene names while it waits, renders or failed (a Retry renders it again)."""
+        """Drafts a direction record names that was not made into a segment (W86: in any scene, the keyframe column
+        alone; a failed, cleared or stopped direction keeps its end picture until its History entry or its scene is
+        deleted), and those the live scene's waiting and running revisions name (accepted, perhaps not saved yet)."""
         snap = self.snapshot()
-        if not snap.epoch:
-            return set()
         names = set()
-        for rec in self.store.records(epoch=snap.epoch):
-            if rec.keyframe and rec.status not in (Phase.PUBLISHED, Phase.SUPERSEDED, Phase.REMOVED):
-                names.add(str(rec.keyframe.get("draft")))
         for revision in (snap.pending_revision, *snap.queued_revisions,
                          None if snap.active is None else snap.active.revision):  # fmt: skip
             rec = None if revision is None else snap.record(revision)
             if rec is not None and rec.keyframe:
                 names.add(str(rec.keyframe.get("draft")))
-        return names
+        return names | self.store.unmade_keyframe_drafts()
 
     def _prune_keyframes(self, live_jobs: set[str]) -> dict[str, int]:
         """The keyframes collector (inside the reclaimer run): job folders by the S12 rule, drafts nothing holds,
-        previews no page holds, leftover work folders (never one in flight)."""
+        previews no page holds, leftover work folders (never one in flight).
+
+        W86: the drafts kept are read in this order, so that a draft moving from one holder to the next is always seen
+        in one of them: those just stored and not placed yet (a place saves its row before it releases one), the bases
+        of running edits, every storyboard row's (a send names its draft in a record before it empties the place), then
+        the records'."""
+        keep_drafts = self._keyframes.fresh()
         with self._lock:
-            keep_drafts = set(self._unsent_keyframes)
             previews = set(self._live_previews)
             for job in self._keyframe_jobs.values():
                 if job.state not in (DONE, FAILED):
@@ -1005,12 +1072,12 @@ class KeyframesMixin:
                         previews.add(job.preview_id)
                     if job.base == "keyframe" and job.base_path:
                         keep_drafts.add(Path(job.base_path).parent.name)
-        keep_drafts |= self._named_drafts()
         try:
-            keep_drafts |= self._storyboard_drafts()  # W42: every picture a saved storyboard holds
+            keep_drafts |= self._storyboard_drafts()  # W42: every picture a saved storyboard holds (W86: and its place)
+            keep_drafts |= self._named_drafts()
             drafts = len(self._keyframes.prune_drafts(keep_drafts))
-        except Exception as exc:  # noqa: BLE001 - unread storyboards: no draft is removed this run
-            _log.warning("storyboards not read; keyframe drafts kept: %s: %s", type(exc).__name__, exc)
+        except Exception as exc:  # noqa: BLE001 - unread storyboards or records: no draft is removed this run
+            _log.warning("storyboards or records not read; keyframe drafts kept: %s: %s", type(exc).__name__, exc)
             drafts = 0
         return {"jobs": len(self._keyframes.prune_jobs(live_jobs)),
                 "drafts": drafts,
@@ -1018,13 +1085,11 @@ class KeyframesMixin:
                 "work": len(self._keyframes.prune_work())}  # fmt: skip
 
     def _keyframes_scene_changed(self, left: int | None = None) -> None:
-        """A new scene (or none): drafts made for the earlier one and every preview go (the next collector run). W83b:
-        ``left``, the user continued another scene: only scene ``left``'s go; the next new scene's (the starting-image
-        panel's end picture and preview) stay."""
+        """A new scene (or none): every preview goes (the next collector run). W83b: ``left``, the user continued
+        another scene: only scene ``left``'s go; the next new scene's (the starting-image panel's) stays. W86: no
+        picture goes: each stays in its scene's storyboard row."""
         with self._lock:
             if left is None:
-                self._unsent_keyframes.clear()
                 self._live_previews.clear()
             else:
-                self._unsent_keyframes = {k: e for k, e in self._unsent_keyframes.items() if e != left}
                 self._live_previews = {k: e for k, e in self._live_previews.items() if e != left}

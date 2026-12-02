@@ -75,7 +75,8 @@ scene's storyboard stop in the scene start's own step, never waiting
 * a running video-model preview: cancelled the W47 way (`RendererPort.cancel` with its job id, models kept); a renderer
   that cannot stop it lets it finish and nothing of it is kept;
 * a running image-model edit (klein, seconds, no stop point): it finishes and its picture is discarded with its work
-  folder (no draft kept);
+  folder (no draft kept); amended by W86 (2026-12-02, ADR 0033, ruling C2): it finishes and its picture is kept in its
+  place (the replaced or left scene's end-picture place, or its beat), shown when the user comes back to that scene;
 * each ends failed with one plain line ("A new starting picture replaced the scene this was for, so it was stopped.");
   a keyframe job asked for a scene already replaced is refused with it.
 

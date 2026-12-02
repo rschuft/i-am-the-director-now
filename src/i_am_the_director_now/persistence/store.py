@@ -950,6 +950,19 @@ class SqliteSceneStore:
         """Every saved storyboard (the keyframe collector keeps their pictures)."""
         return [_loads(row["storyboard_json"]) for row in self._query("SELECT storyboard_json FROM storyboards")]
 
+    def unmade_keyframe_drafts(self) -> set[str]:
+        """W86: the keyframe drafts that direction records of any scene name and that were not made into a segment
+        (the keyframe column alone: a failed, cleared or stopped direction keeps its end picture until its History entry
+        or its scene is deleted)."""
+        rows = self._query("SELECT keyframe_json FROM scenes WHERE keyframe_json IS NOT NULL AND status != ?",
+                           (str(Phase.PUBLISHED),))  # fmt: skip
+        out = set()
+        for row in rows:
+            keyframe = _loads(row["keyframe_json"])
+            if isinstance(keyframe, Mapping) and isinstance(keyframe.get("draft"), str):
+                out.add(keyframe["draft"])
+        return out
+
     def save_preferences(self, preferences: Mapping[str, Any]) -> None:
         with self._transaction() as db:
             db.executemany(

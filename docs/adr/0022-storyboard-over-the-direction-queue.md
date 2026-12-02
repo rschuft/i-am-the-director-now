@@ -92,6 +92,14 @@ Amended by ADR 0032: a scene's storyboard (scope `scene:<epoch>`) comes back wit
 it. Leaving a scene stops its storyboard's unfinished end pictures (as a new starting picture does, ADR 0024), and its
 beats that waited in the queue read "Planned" again; the next new scene's storyboard is not touched.
 
+### Amendment: a scene's prepared pictures stay with it (W86, 2026-12-02)
+
+Amended by ADR 0033: the storyboard row is the one home of a scene's prepared pictures. It also keeps the end-picture
+place of the next direction (in the next new scene's row: the opening's), which clearing the storyboard leaves alone; a
+picture asked from a beat's card joins that beat's pictures. An end picture whose image-model edit already runs when its
+scene is left (or replaced) is no longer let go: it finishes and becomes the beat's picture, as if the scene had not
+been left (ruling C2); one still waiting for an earlier picture, the director or the GPU lane stops as before.
+
 ### Confirmation
 
 `tests/unit/test_storyboard.py`, `tests/unit/test_storyboard_pictures.py`, `tests/contract/test_browser_storyboard.py`,

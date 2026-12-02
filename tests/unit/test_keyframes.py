@@ -409,18 +409,19 @@ def test_a_redo_keeps_its_takes_keyframe(krig: KeyframeRig) -> None:
 
 
 def test_keyframes_live_as_long_as_their_direction_and_their_segment(krig: KeyframeRig) -> None:
+    """W86 (ADR 0033) changed this test on purpose: a picture made is kept in its place (the scene's end-picture place)
+    until the user replaces or removes it, never "while the page holds it"; a new scene lets no picture go."""
     rt = krig.runtime
     _scene(krig)
-    unsent = rt.keyframe_from_upload(krig.real)
-    dropped = rt.keyframe_from_upload(krig.real)
-    sent = rt.keyframe_from_upload(krig.real)
-    assert rt.discard_keyframe(dropped["id"]) is True  # Remove / Change / Redo let it go now
+    replaced = rt.keyframe_from_upload(krig.real)
+    sent = rt.keyframe_from_upload(krig.real)  # Change: the picture it replaces goes (the user cleared it)
     rt.collect_media("timer")
     drafts = krig.keyframes_root / "drafts"
-    assert sorted(p.name for p in drafts.iterdir()) == sorted([unsent["id"], sent["id"]])  # unsent: the page holds it
+    assert sorted(p.name for p in drafts.iterdir()) == [sent["id"]] and rt.end_picture_view("scene")["keyframe"]["id"] == sent["id"]
     gate = threading.Event()
     krig.renderer.gates["continuation"] = gate
     revision = rt.submit_instruction("stands up", keyframe=sent["id"])
+    assert rt.end_picture_view("scene")["keyframe"] is None  # sending empties the place: its record holds it now
     deadline = time.monotonic() + TIMEOUT
     while not any(r.revision == revision for r in krig.renderer.requests):  # its render runs (held by the gate)
         assert time.monotonic() < deadline
@@ -431,17 +432,18 @@ def test_keyframes_live_as_long_as_their_direction_and_their_segment(krig: Keyfr
     gate.set()
     record = krig.published(revision)
     rt.collect_media("timer")
-    assert not (drafts / sent["id"]).exists()  # published: the segment's own copy holds it
+    assert not (drafts / sent["id"]).exists() and not (drafts / replaced["id"]).exists()  # the segment's copy holds it
     job_dir = krig.keyframes_root / record.job_id
     assert (job_dir / kf.FILE).is_file() and (job_dir / kf.RECORD).is_file()
     assert json.loads((job_dir / kf.RECORD).read_text(encoding="utf-8"))["job_id"] == record.job_id
     rt.delete("segment", epoch=record.epoch, slot=record.revision)  # its media goes: so does its keyframe
     rt.collect_media("timer")
     assert not job_dir.exists()
-    # A new scene: drafts made for the earlier one go (the page lets its slot go too).
+    # A new scene lets no picture go: one made and not sent stays in the scene's place.
+    unsent = rt.keyframe_from_upload(krig.real)
     krig.published(rt.submit_seed(krig.image, SEED))
     rt.collect_media("timer")
-    assert not (drafts / unsent["id"]).exists()
+    assert (drafts / unsent["id"]).is_dir()
 
 
 def test_delete_history_removes_every_keyframe(krig: KeyframeRig) -> None:
@@ -591,8 +593,12 @@ def test_the_api_sets_sends_shows_and_lets_go_of_keyframes(tmp_path: Path) -> No
         assert framed.status_code in (200, 409), framed.text  # this rig's media takes no frames: plainly refused
         if framed.status_code == 409:
             assert "frames cannot be taken" in framed.json()["detail"]
+        # W86 changed this on purpose: the place keeps an upload (the page deletes nothing); Remove clears it.
         k2 = c.post("/api/keyframes/upload", files={"image": ("k.png", _png(), "image/png")}).json()
-        assert c.post("/api/keyframes/discard", json={"id": k2["id"]}).json() == {"removed": True}
+        assert c.post("/api/keyframes/discard", json={"id": k2["id"]}).json() == {"removed": False}
+        assert c.get("/api/keyframes/place", params={"scope": "scene"}).json()["keyframe"]["id"] == k2["id"]
+        removed = c.put("/api/keyframes/place", json={"scope": "scene", "keyframe": None})
+        assert removed.status_code == 200 and removed.json()["keyframe"] is None, removed.text
         assert c.get(k2["url"]).status_code == 404
         # Plain refusals.
         assert c.post("/api/scene", json={"instruction": "x", "keyframe": "../etc"}).status_code == 422

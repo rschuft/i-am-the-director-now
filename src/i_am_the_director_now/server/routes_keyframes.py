@@ -1,7 +1,14 @@
 """End keyframes (post-S13 W41): the four ways to set one, the video-model preview, and their files.
 
 ``GET  /api/keyframes``                  what the keyframe menu can do now (each source, the preview's cost).
+``GET  /api/keyframes/place?scope=``     W86: the end-picture place of the current scene's next direction (``scene``) or
+                                         of the next new scene's opening (``new``): the picture in use, an edit's result
+                                         not used yet, the last edit's request.
+``PUT  /api/keyframes/place``            W86 ``{"scope", "keyframe"}``: use the place's result (or keep its picture);
+                                         ``null``: Remove (the picture replaced or removed goes).
 ``POST /api/keyframes/upload``           multipart ``image`` (+ ``opening``): an uploaded picture as the keyframe.
+                                         W86: every way below keeps the picture in its place at once (an edit's: as its
+                                         result); with ``beat`` it joins that storyboard beat's pictures instead.
 ``POST /api/keyframes/generated``        ``{"job_id", "opening"}``: a Generate result (``/api/seed/start-image`` with
                                          ``for=keyframe``) as the keyframe.
 ``POST /api/keyframes/frame``            ``{"bundle_id" | "preview_id", "frame"}``: a frame of a published segment of
@@ -42,6 +49,7 @@ from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.media.anchors import PictureRejected
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import (
+    EndPictureBody,
     KeyframeFrameBody,
     KeyframeGeneratedBody,
     KeyframeIdBody,
@@ -62,6 +70,7 @@ from i_am_the_director_now.server.routes_common import NO_STORE, RouteContext, _
 _JOB_RE = re.compile(r"^w_[0-9a-f]{12}$")
 _PREVIEW_RE = re.compile(r"^p_[0-9a-f]{12}$")
 _BUNDLE_RE = re.compile(r"^e\d{4,}-r\d{6,}-[A-Za-z0-9_-]{1,40}$")
+_BEAT_RE = re.compile(r"^b_[0-9a-f]{10}$")
 _FILE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
 
 
@@ -88,27 +97,53 @@ def register(app: FastAPI, context: RouteContext) -> None:
         except NotFound as exc:
             return 404, {"detail": words_or_raise(exc)}
 
+    def beat_field(parts: dict[str, Any]) -> str | None:
+        """W86: ``beat``, the storyboard beat whose card asked for the picture (it joins that beat's pictures)."""
+        beat = (_text_field(parts["beat"], "beat") if "beat" in parts else "").strip() or None
+        if beat is not None and not _BEAT_RE.match(beat):
+            raise HTTPException(422, "'beat' must be a storyboard beat's id")
+        return beat
+
     @app.get("/api/keyframes")
     def keyframes_state() -> JSONResponse:
         return _json(runtime().keyframes_view())
+
+    # -- W86: the end-picture place (the next direction's, or the next new scene's opening's) ------------------------
+
+    @app.get("/api/keyframes/place")
+    def place(scope: str = "scene") -> JSONResponse:
+        if scope not in ("new", "scene"):
+            raise HTTPException(422, "scope is new or scene")
+        rt = runtime()
+        status, out = refused(lambda: rt.end_picture_view(scope, size=opening_size(scope == "new")))
+        return _json(out, status)
+
+    @app.put("/api/keyframes/place")
+    def use_place(body: EndPictureBody) -> JSONResponse:
+        rt = runtime()
+        status, out = refused(lambda: rt.use_end_picture(body.scope, body.keyframe,
+                                                         size=opening_size(body.scope == "new")))  # fmt: skip
+        return _json(out, status)
 
     # -- (c) upload -----------------------------------------------------------------------------------
 
     @app.post("/api/keyframes/upload")
     async def upload(request: Request) -> JSONResponse:
         rt = runtime()
-        parts = dict(await read_multipart(request, files={"image": 1}, fields=("opening",),
+        parts = dict(await read_multipart(request, files={"image": 1}, fields=("opening", "beat"),
                                           route="POST /api/keyframes/upload", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         image = parts.get("image")
         if not image:
             raise HTTPException(422, "an 'image' file is required")
         opening = bool(_flag(parts, "opening"))
+        beat = beat_field(parts)
 
         def make() -> tuple[int, dict[str, Any]]:
             incoming = _incoming(rt)
             try:
                 incoming.write_bytes(image)
-                return refused(lambda: rt.keyframe_from_upload(incoming, opening=opening, size=opening_size(opening)))
+                return refused(lambda: rt.keyframe_from_upload(incoming, opening=opening, size=opening_size(opening),
+                                                               beat=beat))  # fmt: skip
             finally:
                 incoming.unlink(missing_ok=True)
 
@@ -121,7 +156,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def generated(body: KeyframeGeneratedBody) -> JSONResponse:
         rt = runtime()
         status, out = refused(lambda: rt.keyframe_from_start_image(body.job_id, opening=body.opening,
-                                                                   size=opening_size(body.opening)))  # fmt: skip
+                                                                   size=opening_size(body.opening), beat=body.beat))  # fmt: skip
         return _json(out, status)
 
     # -- (d) a frame -----------------------------------------------------------------------------------
@@ -132,9 +167,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if (body.bundle_id is None) == (body.preview_id is None):
             raise HTTPException(422, "name a segment ('bundle_id') or a preview ('preview_id')")
         if body.bundle_id is not None:
-            status, out = refused(lambda: rt.keyframe_from_frame(body.bundle_id, body.frame))
+            status, out = refused(lambda: rt.keyframe_from_frame(body.bundle_id, body.frame, beat=body.beat))
         else:
-            status, out = refused(lambda: rt.keyframe_from_preview(body.preview_id, body.frame))
+            status, out = refused(lambda: rt.keyframe_from_preview(body.preview_id, body.frame, beat=body.beat))
         return _json(out, status)
 
     # -- (a) edit and the preview ------------------------------------------------------------------------
@@ -172,7 +207,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
     async def edit(request: Request) -> JSONResponse:
         rt = runtime()
         form = await scene_to_be(request, "POST /api/keyframes/edit",
-                                 ("base", "description", "keyframe", "segment", "segment_frame"))  # fmt: skip
+                                 ("base", "description", "keyframe", "segment", "segment_frame", "beat"))  # fmt: skip
+        beat = (form["beat"] or "").strip() or None
+        if beat is not None and not _BEAT_RE.match(beat):
+            raise HTTPException(422, "'beat' must be a storyboard beat's id")
         base = (form["base"] or "").strip()
         keyframe = (form["keyframe"] or "").strip() or None
         if keyframe is not None and not KEYFRAME_RE.match(keyframe):
@@ -191,7 +229,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         def make(incoming: Any) -> dict[str, Any]:
             return rt.start_keyframe_edit(base, form["description"] or "", keyframe=keyframe, opening=form["opening"],
                                           size=opening_size(form["opening"]), image=incoming,
-                                          start_image=form["start_image"], frame=form["frame"], **located)  # fmt: skip
+                                          start_image=form["start_image"], frame=form["frame"], beat=beat,
+                                          **located)  # fmt: skip
 
         def run() -> tuple[int, dict[str, Any]]:
             # W16: the edit asks for the image model first when it is not installed (No: no edit is made).

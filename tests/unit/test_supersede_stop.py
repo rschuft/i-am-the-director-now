@@ -459,13 +459,14 @@ def test_a_running_preview_of_the_replaced_scene_is_cancelled_per_step_and_nothi
     assert rt.faults == [] and renderer.overlaps == 0
 
 
-def test_a_running_end_picture_of_the_replaced_scene_finishes_and_its_picture_is_discarded(tmp_path) -> None:  # noqa: ANN001
-    """An image-model edit (klein) of the replaced scene is not stoppable mid-way: it finishes (seconds), its picture is
-    discarded with its work folder and no draft is kept; the replacement's opening renders after it."""
+def test_a_running_end_picture_of_the_replaced_scene_finishes_and_its_picture_is_kept_in_its_place(tmp_path) -> None:  # noqa: ANN001
+    """An image-model edit (klein) of the replaced scene is not stoppable mid-way: it finishes (seconds); the
+    replacement's opening renders after it. W86 (ruling C2, ADR 0033) changed this test on purpose: the picture is no
+    longer discarded but kept in its place, the replaced scene's end-picture place (its result not used yet)."""
     rig, renderer, stills = _keyframe_rig(tmp_path)
     rt = rig.runtime
     try:
-        _scene(rig)
+        first = _scene(rig)
         drafts = rig.keyframes_root / "drafts"
         before = set() if not drafts.exists() else {p.name for p in drafts.iterdir()}
         stills.hold = threading.Event()
@@ -474,13 +475,18 @@ def test_a_running_end_picture_of_the_replaced_scene_finishes_and_its_picture_is
         r_new = rt.submit_seed(rig.image, SEED, direct=True)
         assert rt.keyframe_job(edit["id"])["state"] == "editing"  # klein is not stopped mid-way
         stills.hold.set()
-        _replaced(rt, edit["id"])
+        done = rt.wait_keyframe_job(edit["id"], TIMEOUT)
+        assert done["state"] == "done" and done["result"] is not None, done
         opening = rig.published(r_new)
         assert len(stills.jobs) == 1 and renderer.cancels == []
         assert opening.status is Phase.PUBLISHED
         rt.wait_reclaimed()
+        rt.collect_media("test")
         after = set() if not drafts.exists() else {p.name for p in drafts.iterdir()}
-        assert after == before and _work_left(rig) == []  # nothing of the stopped edit is kept
+        assert after == before | {done["result"]["id"]} and _work_left(rig) == []  # kept, its work folder gone
+        place = sb.place_of(rt.store.load_storyboard(sb.scene_scope(first.epoch)))
+        assert place["result"] == done["result"]["id"] and place["asked"]["description"] == "she stands by the window"
+        assert rt.end_picture_view("scene")["result"] is None  # the new scene's place is its own
     finally:
         if stills.hold is not None:
             stills.hold.set()
@@ -505,8 +511,10 @@ def test_a_keyframe_job_asked_for_a_scene_that_was_replaced_meanwhile_is_refused
 
 
 def test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storyboard_goes_on(tmp_path) -> None:  # noqa: ANN001
-    """The replaced scene's storyboard: beat 1's end picture is being made (klein finishes it; it is let go), beat 2's
-    waits for it (dropped: never made). The new scene's storyboard picture, behind them on the lane, is made."""
+    """The replaced scene's storyboard: beat 1's end picture is being made (klein finishes it), beat 2's waits for it
+    (dropped: never made). The new scene's storyboard picture, behind them on the lane, is made. W86 (ruling C2, ADR
+    0033) changed this test on purpose: beat 1's picture, whose edit already ran, is no longer let go: it becomes beat
+    1's end picture in the replaced scene's storyboard."""
     rig = PictureRig(tmp_path)
     rt = rig.start()
     try:
@@ -532,13 +540,18 @@ def test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storybo
             with rt._changed:  # noqa: SLF001 - the runtime's own signal
                 rt._changed.wait(0.05)  # noqa: SLF001
         r_new = rt.submit_seed(rig.image, SEED, direct=True)
-        assert set(rt._beat_pictures) == {c}  # noqa: SLF001 - the replaced scene's requests are gone
+        assert set(rt._beat_pictures) == {a, c}  # noqa: SLF001 - beat 2's request is gone; beat 1's edit runs on
         rig.stills.hold.set()
         assert rt.wait_beat_picture(c, TIMEOUT)["state"] == "made"  # the new scene's storyboard goes on
+        assert rt.wait_beat_picture(a, TIMEOUT)["state"] == "made"
         rig.published(r_new)
+        rt.wait_reclaimed()
+        rt.collect_media("test")
         old = sb.checked(rt.store.load_storyboard(sb.scene_scope(first.epoch)))
-        assert [x.get("keyframe") for x in old["beats"]] == [None, None]  # nothing of the stopped pictures is kept
-        assert len(rig.stills.jobs) == 2  # beat 1 (finished, let go) and the new scene's; beat 2 never started
+        kept = old["beats"][0].get("keyframe")
+        assert kept is not None and old["beats"][1].get("keyframe") is None  # beat 1's picture kept; beat 2's never made
+        assert (rig.keyframes_root / "drafts" / kept).is_dir()
+        assert len(rig.stills.jobs) == 2  # beat 1 (finished, kept) and the new scene's; beat 2 never started
         assert rt.storyboard_view("new", size=SIZE)["beats"][0]["keyframe"] is not None
         assert rt.training_busy_reason() is None  # no claim of the stopped pictures is left on the GPU
     finally:
