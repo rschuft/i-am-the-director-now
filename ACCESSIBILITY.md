@@ -49,6 +49,7 @@ We found these by reading the page's code. They are not a complete list, because
 - **The edges of text boxes are faint,** so it can be hard to see where they are. The main text colours have strong
   contrast with the page background, but we haven't checked every colour or state.
 - **Keyboard focus can leave an open window,** such as Settings or Cast, and move to the page behind it.
+- **The Tab key skips the Scenes and History sections.**
 - **The page has no main heading, and some headings skip a level.** This can make it harder to move around with a
   screen reader.
 - **The app doesn't always follow the setting for less movement.** Its busy indicators keep moving, and some preview
