@@ -337,6 +337,9 @@ function EditPanel({
     }
   };
   const max = view?.max_description_chars ?? 500;
+  // The slot sits in the new scene's form and in the direction bar's: Enter in its fields never sends those (Start
+  // scene, Direct). In the description it makes the edit, as Edit does (nothing when Edit cannot be pressed).
+  const editButton = useRef<HTMLButtonElement>(null);
   return (
     <div className="keyframe-edit">
       <div className="keyframe-row">
@@ -355,9 +358,15 @@ function EditPanel({
           placeholder="What the picture should show, e.g. she stands by the window"
           aria-label="What the edited picture shows"
           onChange={(e) => setDescription(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            editButton.current?.click();
+          }}
           data-testid={`${testId}-description`}
         />
         <button
+          ref={editButton}
           type="button"
           className="secondary"
           disabled={running || !description.trim()}
@@ -388,6 +397,7 @@ function EditPanel({
               className="keyframe-frame-number"
               value={String(segmentFrame)}
               onChange={(e) => setSegmentFrame(Math.max(1, Number.parseInt(e.target.value, 10) || 1))}
+              onKeyDown={(e) => e.key === "Enter" && e.preventDefault()} // never the surrounding form's
               data-testid={`${testId}-base-frame-number`}
             />
           </label>
