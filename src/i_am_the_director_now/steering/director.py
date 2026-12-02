@@ -1360,9 +1360,9 @@ class Director:
         try:
             data, mime = read_image(path)
         except DirectorInputError:
-            return None, "its image cannot be read", 0.0
+            return None, "input: its image cannot be read", 0.0
         if hashlib.sha256(data).hexdigest() != sha256:
-            return None, "its image does not match its SHA-256", 0.0
+            return None, "input: its image does not match its SHA-256", 0.0
         data, mime = scaled_for_director(data, mime, area or DEFAULT_IMAGE_AREA)  # up to 2048 px: about the scene's
         described = self._describe(system_prompt, image_data_url(data, mime), timeout_s, DESCRIBE_TEXT[role])
         if described.stored is not None:
@@ -1389,8 +1389,9 @@ class Director:
             text, failure, spent = self._describe_one(system_prompt, Path(ref.path), ref.sha256, role, cache,
                                                       timeout_s, area)  # fmt: skip
             ms += spent
-            if text is None:
-                failures.append(f"reference {ref.slot}: {failure}")
+            if text is None:  # its kind first, as every failure of a director request (``failure_words``)
+                kind, _, detail = str(failure).partition(":")
+                failures.append(f"{kind}: reference {ref.slot}" + (f":{detail}" if detail else ""))
                 continue
             descriptions[ref.sha256] = _text_sha(text)
             if role == FACE_ONLY_ROLE:  # the code rule: no clothing from this picture, whatever the reply says

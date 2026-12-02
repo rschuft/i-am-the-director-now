@@ -306,6 +306,30 @@ def test_a_failed_reference_description_is_left_out_and_retried_later(scene) -> 
     assert result.appearance_references.startswith("partial:")  # not the set: the next direction describes again
 
 
+def test_a_failed_reference_description_says_its_kind_first_like_every_director_failure(scene, tmp_path) -> None:
+    """A reference's failure starts with its kind ("guard", "input", "timeout", "server_error"), as every failure of a
+    director request does, then which reference and why. It is still not shown to the user (the scene's proposal does
+    not carry it)."""
+    import dataclasses
+
+    from i_am_the_director_now.domain.types import Proposal
+    from i_am_the_director_now.steering.director import failure_words
+
+    director, transport, references, images = scene
+    sha = director._prompts.current().sha256
+    transport.descriptions[references[1].sha256] = "{json}"  # the guard rejects it
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"not a picture")
+    unreadable = DirectorReference(3, "background", "Kitchen", broken, hashlib.sha256(b"not a picture").hexdigest())
+    result = director.resolve_opening(images["frame"][0], "they greet", sha,
+                                      references=(references[0], references[1], unreadable))  # fmt: skip
+    guard, read = result.appearance_failure.split("; ")
+    assert guard.startswith("guard: reference 2: ") and read == "input: reference 3: its image cannot be read"
+    assert failure_words(guard) == "its answer could not be used" and failure_words(read) == (
+        "a picture or the words could not be read")  # fmt: skip
+    assert "appearance_failure" not in {f.name for f in dataclasses.fields(Proposal)}
+
+
 def test_a_subject_description_leaves_out_the_reference_photos_surroundings() -> None:
     text = compose_reference_appearance([
         ("subject", "Ben", "One man with a full beard and glasses. The setting is indistinct. The light is bright."),
