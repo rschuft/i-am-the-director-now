@@ -4,10 +4,12 @@
 
 Run it with the Python of an installed ``.venv`` (``scripts\\bootstrap.ps1 -Dev``), from the clone it is for (or
 name the clone with ``--checkout``). It makes ``<clone>\\.venv`` with ``python -m venv --without-pip`` and one
-``.pth`` file whose two lines put ``<clone>\\src`` first and that installed ``.venv``'s ``site-packages`` second,
+``.pth`` file whose first two lines put ``<clone>\\src`` first and that installed ``.venv``'s ``site-packages`` second,
 so the tests and every ``python -I -m i_am_the_director_now...`` child (the GPU worker, the image and training
-drivers) import the clone's code, never the one the installed ``.venv``'s editable install points at. Nothing is
-downloaded and the installed ``.venv`` is only read.
+drivers) import the clone's code, never the one the installed ``.venv``'s editable install points at. Its third line
+loads the GPU tests' path guard in a process whose environment names it (``IATDN_TEST_PATH_GUARD``, set by a guarded
+GPU test or smoke: ``tests\\windows_gpu\\guard.py``) and does nothing otherwise. Nothing is downloaded and the
+installed ``.venv`` is only read.
 
 A ``.venv`` this script made is replaced on the next run; any other ``.venv`` is left alone (the command fails).
 For a clone that should own its packages, run ``scripts\\bootstrap.ps1 -Dev`` in it instead.
@@ -28,6 +30,24 @@ MARKER = "iatdn-checkout-venv.json"
 PTH = "iatdn_checkout.pth"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROBE = "import i_am_the_director_now, sys; sys.stdout.write(i_am_the_director_now.__file__)"
+# The GPU tests' path guard in every Python child of a guarded test or smoke (tests\windows_gpu\guard.py): only in a
+# process whose environment names a guard file; a guard that cannot be installed stops that process.
+GUARD_HOOK = """\
+guard = os.environ.get("IATDN_TEST_PATH_GUARD")
+if guard:
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("iatdn_path_guard", guard)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        module.install_here()
+    except BaseException as exc:
+        sys.stderr.write(f"PATH GUARD could not be installed from {guard} ({exc!r}); this process stops\\n")
+        sys.stderr.flush()
+        os._exit(70)
+"""
+GUARD_LINE = f"import os, sys; exec({GUARD_HOOK!r}, {{'os': os, 'sys': sys}})"
 
 
 def _site_packages(venv: Path) -> Path:
@@ -58,7 +78,7 @@ def make(checkout: Path, shared: Path) -> Path:
         shutil.rmtree(venv)
     base = Path(getattr(sys, "_base_executable", sys.executable))
     subprocess.run([str(base), "-I", "-m", "venv", "--without-pip", str(venv)], check=True, creationflags=NO_WINDOW)
-    lines = [str(checkout / "src"), str(_site_packages(shared))]
+    lines = [str(checkout / "src"), str(_site_packages(shared)), GUARD_LINE]
     (_site_packages(venv) / PTH).write_text("\n".join(lines) + "\n", encoding="utf-8")
     (venv / MARKER).write_text(json.dumps({"checkout": str(checkout), "packages_from": str(shared)}, indent=1),
                                encoding="utf-8")  # fmt: skip

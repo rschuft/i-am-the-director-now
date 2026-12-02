@@ -78,6 +78,7 @@ testpaths = ["tests"]
 addopts = ["--import-mode=importlib", "-p", "no:cacheprovider", "-m", "not windows_gpu and not director_live"]
 markers = [
     "windows_gpu: real RTX 5090 / CUDA contract; run explicitly with -m windows_gpu",
+    "links(*folders): the .local folders a windows_gpu test needs linked from the main checkout besides the downloaded models (tests/windows_gpu/conftest.py)",
     "director_live: real CPU llama-server + Gemma director bundle; run explicitly with -m director_live",
     "serial: must not share the machine with other tests (browser timing, process census); left out of -n runs, run with -m serial",
 ]

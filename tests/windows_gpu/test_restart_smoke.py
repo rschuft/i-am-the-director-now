@@ -36,7 +36,11 @@ from i_am_the_director_now.settings import load_settings
 
 from .scratch_roots import ScratchSettings, scratch_settings
 
-pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows app")]
+pytestmark = [
+    pytest.mark.windows_gpu,
+    pytest.mark.links("tools"),  # the director runs from .local\tools\llama
+    pytest.mark.skipif(sys.platform != "win32", reason="Windows app"),
+]
 
 REPO = Path(__file__).resolve().parents[2]
 IMAGE = REPO / "tests" / "fixtures" / "images" / "person_beside_table.jpg"

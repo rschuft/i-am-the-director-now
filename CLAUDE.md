@@ -159,10 +159,14 @@ line when it stops being true, and keep each memory file short enough to read in
   `.local/models` itself or any folder that holds a `trained` folder (LoRAs trained from the user's cast), and never
   copy `model-hashes.json` (the app checks that every path it lists exists, private ones too). Use
   `IATDN_DISABLE_OVERRIDES=1` unless the run is about an override.
-- The smokes that call `smoke_links.check` need `tools` and refuse a link to `upstream`, or any other unsafe or unneeded
-  link they check. Their `guard.py` refuses private paths in their own process only, not in the processes they start.
-  A driver or test that doesn't use both has no such checks: set its links up the same way.
-- Remove those links (`cmd /c rmdir`, never a recursive delete) before any pytest run and before deleting the clone.
+- The smokes and every `windows_gpu` pytest test (`tests/windows_gpu/conftest.py`) install `guard.py` and run
+  `smoke_links.check` before they start: a smoke needs `tools`, a test the folders its `links` marker names, and any
+  other unsafe or unneeded link (`upstream`) is refused. The guard refuses private paths in its process and in every
+  Python child it starts (the clone's `.venv` from `tests/checkout_venv.py` loads it there; another `.venv` stops the
+  run); a native child (llama-server, FFmpeg) is only refused a private path in its command line or working folder.
+  A driver that uses neither has no such checks: set its links up the same way.
+- Remove those links (`cmd /c rmdir`, never a recursive delete) before any other pytest run and before deleting the
+  clone.
   While a link exists, run nothing recursive (a search, a listing, a size count, a delete) at or above it. Evidence
   from such a run is handed over as exact file names, never as a folder to search.
 - Drive GPU work through `start_scene_runtime(scratch_settings(...))`, never with

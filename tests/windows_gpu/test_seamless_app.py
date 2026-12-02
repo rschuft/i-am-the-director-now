@@ -30,7 +30,11 @@ from i_am_the_director_now.settings import load_settings
 
 from .scratch_roots import scratch_settings
 
-pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker")]
+pytestmark = [
+    pytest.mark.windows_gpu,
+    pytest.mark.links("tools"),  # the director runs from .local\tools\llama
+    pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker"),
+]
 
 REPO = Path(__file__).resolve().parents[2]
 SEED = "The person rests a hand on the table and slowly looks around the room."

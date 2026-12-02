@@ -431,6 +431,7 @@ def _log_tail(path: Path) -> str:
 
 
 @pytest.mark.windows_gpu
+@pytest.mark.links("tools")  # its app starts the director
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_ctrl_c_stops_the_app_and_director_and_no_gpu_worker_starts_at_launch(tmp_path) -> None:
     port = _free_port()

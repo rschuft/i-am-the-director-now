@@ -88,6 +88,13 @@ def local(checkout: str, *parts: str) -> str:
     return os.path.join(checkout, ".local", *parts)
 
 
+def no_children(guard: types.ModuleType, monkeypatch) -> list:
+    """Record, instead of doing, the guard's step for its Python children (it starts one and sets a variable)."""
+    calls: list = []
+    monkeypatch.setattr(guard, "_guard_children", lambda: calls.append(True))
+    return calls
+
+
 @pytest.mark.parametrize("folder", STATE)
 @pytest.mark.parametrize("place", SIDE)
 def test_every_checkout_around_the_clone_is_protected(place, folder) -> None:
@@ -213,9 +220,10 @@ def test_a_clone_whose_path_hides_its_drive_stops_the_run(monkeypatch) -> None:
     hooks: list = []
     monkeypatch.setattr(sys, "addaudithook", hooks.append)
     guard = guard_at(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\made-up\clone")
+    children = no_children(guard, monkeypatch)
     with pytest.raises(RuntimeError, match="own check failed"):
         guard.install()
-    assert hooks == []
+    assert hooks == [] and children == []
 
 
 @pytest.mark.parametrize("place", PLACES)
@@ -224,8 +232,9 @@ def test_main_is_the_outermost_checkout_and_every_place_passes_the_guards_own_ch
     hooks: list = []
     monkeypatch.setattr(sys, "addaudithook", hooks.append)
     guard = guard_at(clone)
+    children = no_children(guard, monkeypatch)
     guard.install()
-    assert len(hooks) == 1
+    assert len(hooks) == 1 and children == [True]
     assert guard.MAIN == os.path.normcase((*around, clone)[0])
 
 
@@ -267,15 +276,17 @@ def test_the_guards_own_check_stops_the_run_when_the_guard_is_broken(broken, mon
     guard = guard_at(PLACES["a clone in a clone"][0])
     name, replacement = BREAKS[broken]
     setattr(guard, name, replacement(guard))
+    children = no_children(guard, monkeypatch)
     with pytest.raises(RuntimeError, match="own check failed"):
         guard.install()
-    assert hooks == []
+    assert hooks == [] and children == []
 
 
 CHILD = r"""
 import glob, os, shutil, sys
 sys.path.insert(0, sys.argv[1])
 import guard
+guard._guard_children = lambda: None  # this made-up clone has no .venv (test_windows_gpu_run_guard.py makes one)
 guard.install()
 app, clone = sys.argv[2], sys.argv[3]
 secret = os.path.join(app, ".local", "cast", "photo.txt")
@@ -330,3 +341,148 @@ def test_the_installed_guard_refuses_real_calls_in_a_clone_in_a_work_folder(tmp_
     assert any(str(app / ".local" / "cast" / "photo.txt") in line for line in refusals)
     said = re.sub(re.escape(str(tmp_path)), "", done.stderr, flags=re.IGNORECASE)
     assert not re.search(r"\b[A-Z]\d{1,3}[a-z]?\b", said), said  # no task code
+
+
+# --- the children a guarded process starts (names only; ``tests/unit/test_windows_gpu_run_guard.py`` runs them) ---
+
+SIDE_CLONE = PLACES["a work folder"][0]
+PYTHON = os.path.join(SIDE_CLONE, ".venv", "Scripts", "python.exe")
+FFMPEG = r"X:\made-up\tools\ffmpeg.exe"
+SCRATCH = local(SIDE_CLONE, "work", "tmp", "root")
+
+
+@pytest.fixture
+def child_guard(monkeypatch) -> types.ModuleType:
+    """The guard of a clone in a work folder, in a process whose children it guards (the variable it sets)."""
+    guard = guard_at(SIDE_CLONE)
+    monkeypatch.setenv(guard.CHILDREN, guard.GUARD_FILE)
+    return guard
+
+
+def _env(**values: str) -> dict[str, str]:
+    return {"PATH": r"X:\made-up\bin", **values}
+
+
+# (executable, args, cwd, env) of a child; "{guard}" in an environment value is the guard's own file.
+STARTED = {
+    "the clone's python": (None, [PYTHON, "-I", "-m", "i_am_the_director_now.inference.worker"], None, None),
+    "the clone's pythonw": (None, [PYTHON[:-4] + "w.exe", "-I", "-c", "pass"], None, None),
+    "the clone's python as the executable": (PYTHON, ["anything", "-I"], SCRATCH, None),
+    "the clone's python in capitals with slashes": (None, [PYTHON.upper().replace("\\", "/"), "-I"], None, None),
+    "an option value that looks like -S": (None, [PYTHON, "-X", "S", "-W", "S", "-c", "pass"], None, None),
+    "-S after the code": (None, [PYTHON, "-I", "-c", "pass", "-S"], None, None),
+    "-S after the module": (None, [PYTHON, "-m", "x", "-S"], None, None),
+    "-S after the script": (None, [PYTHON, "-I", "script.py", "-S"], None, None),
+    "an environment naming the guard in another case": (None, [PYTHON, "-I"], None,
+                                                        _env(iatdn_test_path_guard="{guard}")),
+    "a command line": (None, f'"{PYTHON}" -I -c "print(1)"', None, None),
+    "a native tool with scratch paths": (None, [FFMPEG, "-i", os.path.join(SCRATCH, "a.mp4"),
+                                                "-report=" + os.path.join(SCRATCH, "r.log")], SCRATCH, _env()),
+    "a native tool given the clone's FFmpeg record": (None, [FFMPEG, local(SIDE_CLONE, "config", "ffmpeg.json")],
+                                                      None, None),
+}  # fmt: skip
+REFUSED = {
+    "another python": (None, [r"X:\made-up\Python312\python.exe", "-I", "-c", "pass"], None, None),
+    "another python as the executable": (r"X:\made-up\Python312\python.exe", [PYTHON, "-I"], None, None),
+    "a python found on PATH": (None, ["python", "-I"], None, None),
+    "a versioned python": (None, [r"X:\made-up\python3.12.exe", "-I"], None, None),
+    "the py launcher": (None, ["py.exe", "-3.12"], None, None),
+    "another python in a command line": (None, r'"X:\made-up\Python312\python.exe" -I -c "print(1)"', None, None),
+    "-S": (None, [PYTHON, "-S", "-c", "pass"], None, None),
+    "-S among other flags": (None, [PYTHON, "-IBS", "-c", "pass"], None, None),
+    "-S after an option value": (None, [PYTHON, "-X", "utf8", "-S", "-c", "pass"], None, None),
+    "-S after a long option value": (None, [PYTHON, "--check-hash-based-pycs", "always", "-S"], None, None),
+    "-S in a command line": (None, f'"{PYTHON}" -S -c "print(1)"', None, None),
+    "an environment without the guard": (None, [PYTHON, "-I"], None, _env()),
+    "an environment naming another guard": (None, [PYTHON, "-I"], None,
+                                            _env(IATDN_TEST_PATH_GUARD=r"X:\elsewhere\guard.py")),
+    "a protected program": (None, [local(APP, "data", "tool.exe")], None, None),
+    "a protected argument": (None, [FFMPEG, "-i", local(APP, "media", "a.mp4")], None, _env()),
+    "the clone's own protected state": (None, [FFMPEG, local(SIDE_CLONE, "logs", "a.log")], None, None),
+    "a protected option value": (None, [FFMPEG, "-report=" + local(APP, "logs", "r.log")], None, None),
+    "a protected path as bytes": (None, [FFMPEG, os.fsencode(local(APP, "cast", "a.png"))], None, None),
+    "a protected path in another spelling": (None, [FFMPEG, "\\\\?\\" + local(APP, "cast", "a.png")], None, None),
+    "a trained folder": (None, [FFMPEG, local(APP, "models", "overrides", "video", "m", "trained", "a")], None, None),
+    "a protected working folder": (None, [FFMPEG, "-version"], local(APP, "cast"), None),
+    "a protected path in a command line": (None, f'"{FFMPEG}" -i "{local(APP, "cast", "a.png")}"', None, None),
+    "a command line that cannot be read": (None, f'"{FFMPEG}" -i "unclosed', None, None),
+}  # fmt: skip
+
+
+def _filled(guard: types.ModuleType, child: tuple) -> tuple:
+    executable, args, cwd, env = child
+    if env is not None:
+        env = {k: v.replace("{guard}", guard.GUARD_FILE) for k, v in env.items()}
+    return executable, args, cwd, env
+
+
+@pytest.mark.parametrize("child", STARTED)
+def test_a_guarded_process_starts_a_guarded_python_or_a_tool_with_plain_paths(child, child_guard) -> None:
+    assert child_guard.child_refusal(*_filled(child_guard, STARTED[child])) is None
+
+
+@pytest.mark.parametrize("child", REFUSED)
+def test_a_guarded_process_never_starts_an_unguarded_python_or_names_a_protected_path(child, child_guard) -> None:
+    reason = child_guard.child_refusal(*_filled(child_guard, REFUSED[child]))
+    assert reason, child
+    assert not re.search(r"\b[A-Z]\d{1,3}[a-z]?\b", reason), reason  # no task code
+
+
+def test_a_python_child_is_refused_once_this_process_lost_the_guards_variable(child_guard, monkeypatch) -> None:
+    monkeypatch.delenv(child_guard.CHILDREN)
+    assert child_guard.child_refusal(None, [PYTHON, "-I"], None, None)
+    assert child_guard.child_refusal(None, [FFMPEG, "-version"], None, None) is None  # a tool has no Python hook
+
+
+def test_the_hook_refuses_a_child_process_with_the_reason(child_guard, capsys) -> None:
+    with pytest.raises(child_guard.ProtectedPath, match="path guard: .*python"):
+        child_guard._hook("subprocess.Popen", (None, ["python", "-I"], None, None))
+    child_guard._hook("subprocess.Popen", (None, [PYTHON, "-I"], None, None))
+    assert "PATH GUARD refused" in capsys.readouterr().err
+
+
+class _Done:
+    def __init__(self, stdout: str) -> None:
+        self.stdout, self.stderr, self.returncode = stdout, "", 0
+
+
+@pytest.fixture
+def no_guard_variable(monkeypatch) -> None:
+    """The variable is absent now and after the test, whatever ``install`` sets."""
+    monkeypatch.setenv("IATDN_TEST_PATH_GUARD", "set by the test")
+    monkeypatch.delenv("IATDN_TEST_PATH_GUARD")
+
+
+@pytest.mark.parametrize("answer", ["the clone", "nothing", "another clone"])
+def test_install_guards_this_process_only_when_a_python_child_reports_the_guard(answer, monkeypatch,
+                                                                               no_guard_variable) -> None:
+    hooks: list = []
+    monkeypatch.setattr(sys, "addaudithook", hooks.append)
+    guard = guard_at(SIDE_CLONE)
+    started: list = []
+
+    def run(args, **options):
+        started.append((args, options["env"] if "env" in options else os.environ.get(guard.CHILDREN)))
+        return _Done({"the clone": guard.CLONE, "nothing": "", "another clone": r"x:\elsewhere"}[answer] + "\n")
+
+    monkeypatch.setattr(guard, "subprocess", types.SimpleNamespace(run=run, CREATE_NO_WINDOW=0x08000000))
+    monkeypatch.setattr(guard.sys, "executable", PYTHON)
+    if answer == "the clone":
+        guard.install()
+        assert len(hooks) == 1 and os.environ[guard.CHILDREN] == guard.GUARD_FILE
+    else:
+        with pytest.raises(RuntimeError, match="a Python child of this process would run without the path guard"):
+            guard.install()
+        assert hooks == [] and guard.CHILDREN not in os.environ
+    (args, seen), = started
+    assert args[0] == PYTHON and args[1] == "-I" and seen == guard.GUARD_FILE  # the child sees the variable
+
+
+def test_install_refuses_a_process_that_is_not_the_clones_python(monkeypatch, no_guard_variable) -> None:
+    hooks: list = []
+    monkeypatch.setattr(sys, "addaudithook", hooks.append)
+    guard = guard_at(SIDE_CLONE)
+    monkeypatch.setattr(guard.sys, "executable", r"X:\made-up\Python312\python.exe")
+    with pytest.raises(RuntimeError, match="not this clone's .venv"):
+        guard.install()
+    assert hooks == [] and guard.CHILDREN not in os.environ
