@@ -25,6 +25,8 @@ alternatives.
 - No general-purpose plugin framework, message broker, ComfyUI, chat framework, custom diffusion, TensorRT
   conversion or additional runtime. No comparative frameworks, runtime bake-offs, exploratory research matrices,
   custom model training or large harnesses to find an ideal architecture.
+- One exception to "no custom model training": the Cast trains an actor's identity LoRAs, video and image, with
+  pinned upstream trainers (ADR 0018). Nothing else is trained.
 - When an exact integration is blocked, inspect the pinned upstream implementation, make the smallest necessary
   compatibility adaptation, and continue on the product path.
 - The official Windows FP8 path is the default. NVFP4 transformer files are an option the user picks, kept 4-bit;
@@ -51,6 +53,10 @@ alternatives.
 - Only validated, atomic action+anchor bundles are published.
 - Never discard active or leased media; do not leak tokens, weights or uploads.
 - All image and video rendering stays local: no cloud or hosted generation API.
+- Downloads: a permissive licence (MIT, BSD, Apache-2.0 or similar), or the project owner decides first (never
+  copyleft, non-commercial, research-only, unclear or unusual terms without that). Each download is pinned
+  (repository, revision, SHA-256 of the bytes), asked for first, checked for free space first and kept in the app's
+  own folders. Accepting a gated licence and signing in stay the user's own acts.
 
 ## Working practice
 

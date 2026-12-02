@@ -1,6 +1,6 @@
 """The check before a push: nothing private in what would be pushed.
 
-    python -I scripts\\check_outgoing.py <clone> && git -C <clone> push origin HEAD:main
+    python -I scripts\\check_outgoing.py <clone> && git -C <clone> push origin HEAD:refs/heads/<branch>
 
 It reads every line of ``git diff origin/main..HEAD`` in the clone: added, context and deleted lines, and the diff's
 own headers. These are findings:
