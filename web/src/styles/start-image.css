@@ -130,6 +130,7 @@
 
 .seed-actions {
   justify-content: flex-end;
+  flex-wrap: wrap; /* a narrow window: the note and the buttons take more rows, never past the left edge */
 }
 
 .seed-actions .field-note {

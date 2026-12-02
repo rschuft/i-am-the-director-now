@@ -14,6 +14,8 @@ Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the sc
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _spec = importlib.util.spec_from_file_location("browser_player", Path(__file__).with_name("test_browser_player.py"))
 player = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(player)
@@ -87,4 +89,33 @@ def test_the_direction_bar_button_opens_and_closes_the_panel_with_a_scene(edge, 
         toggle.click()
         expect(panel).to_have_count(0)
         expect(toggle).to_have_attribute("aria-expanded", "false")
+        page.close()
+
+
+# Each part of the new-scene panel's last row (its note and its buttons) that lies outside the window, sideways.
+OUTSIDE = """(row) => [...row.children].flatMap((el) => {
+  const r = el.getBoundingClientRect();
+  return r.left < 0 || r.right > window.innerWidth ? [`${el.textContent.trim()}: ${r.left}..${r.right}`] : [];
+})"""
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_new_scene_buttons_stay_in_the_window(edge, clips, tmp_path, width) -> None:  # noqa: ANN001
+    """With a scene, the new-scene panel's note, Cancel, Storyboard and Start scene all fit the window's width."""
+    with App(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": width, "height": 844})
+        page.goto(app.base + "/")
+        player._upload(page)
+        app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
+        page.get_by_test_id("seed-toggle").click()
+        row = page.locator(".seed-actions")
+        expect(row.get_by_test_id("seed-start")).to_be_visible()
+        expect(row.get_by_test_id("seed-cancel")).to_be_visible()
+        row.evaluate("(el) => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        player._shot(page, f"w79-q25-new-scene-buttons-{width}")
+        assert row.evaluate(OUTSIDE) == []
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        for name in ("seed-cancel", "seed-storyboard", "seed-start"):
+            expect(row.get_by_test_id(name)).to_be_in_viewport(ratio=0.99)
         page.close()
