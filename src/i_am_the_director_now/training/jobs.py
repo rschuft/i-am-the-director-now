@@ -97,6 +97,10 @@ PAUSED_NOTE = "Rendering is paused while {name}'s LoRA trains (about {minutes} m
 INTERRUPTED = "Interrupted: the app stopped while this LoRA trained. Press Train to start again."
 LOG_NAME = "training.log"
 TRAIN_AGAIN = "Press Train again; if it fails again, restart the app."  # user-facing
+# A job's stats say that its message is words for the page (every job this build starts). A failed job of an earlier
+# build has technical text there (a class, an exit code, a log's path): the page gets these words instead.
+PAGE_MESSAGE = "page_message"
+EARLIER_FAILURE = f"Training failed. {TRAIN_AGAIN}"
 CHECK_FAILED = "the training setup did not pass its check, so nothing was trained; restart the app, then train again"
 # User-facing: a step's process of before may still be there, so the next step starts none beside it (ADR 0031).
 STEP_STUCK = "the training step before could not be ended, so this step did not start; restart the app"
@@ -737,7 +741,7 @@ class TrainingRunner:
                     raise ModelsNeeded(exc.offer) from None
                 return {"download": view}
             job_id = f"train_{uuid.uuid4().hex[:16]}"
-            self.rows.insert(job_id, actor_id, recipe.recipe_summary(self.steps))
+            self.rows.insert(job_id, actor_id, recipe.recipe_summary(self.steps), {PAGE_MESSAGE: True})
             live = _Live(job_id, actor_id, actor["name"], actor["trigger"], total=self.steps)
             self._live = live
             self._thread = threading.Thread(target=self._run, args=(live,), name="lora-training", daemon=True)
@@ -1023,7 +1027,8 @@ class TrainingRunner:
                 "loss_last50_mean": round(sum(tail) / len(tail), 4) if tail else None,
                 "loss_curve": losses[::stride], "memory": live.memory, "handoff": live.handoff,
                 "samples": [{k: v for k, v in s.items() if k != "file"} for s in live.samples],
-                "validation_setup_s": live.validation_setup_s, "samples_added_s": samples_added_s(live)}  # fmt: skip
+                "validation_setup_s": live.validation_setup_s, "samples_added_s": samples_added_s(live),
+                PAGE_MESSAGE: True}  # fmt: skip
 
     @contextmanager
     def _step(self, live: _Live, args: list[str], **kwargs: Any) -> Iterator[Any]:
@@ -1337,9 +1342,18 @@ def current_name(live: _Live | None) -> str:
     return live.name if live is not None else "an actor"
 
 
+def shown_message(job: dict[str, Any]) -> str | None:
+    """What the page shows of a stored job's ``message``: it as it is, unless the job failed in an earlier build, whose
+    message may be technical (see :data:`PAGE_MESSAGE`; a job the app's stop cut off says :data:`INTERRUPTED`)."""
+    message = job["message"]
+    if job["state"] != "failed" or message == INTERRUPTED or (job.get("stats") or {}).get(PAGE_MESSAGE) is True:
+        return message
+    return EARLIER_FAILURE
+
+
 def _row_view(job: dict[str, Any]) -> dict[str, Any]:
     return {"job_id": job["job_id"], "actor_id": job["actor_id"], "state": job["state"], "label": LABELS[job["state"]],
             "step": job["step"], "total": job["total"], "loss": _finite(job["loss"]), "health": None, "eta_s": None,
-            "elapsed_s": None, "message": job["message"], "lora_id": job["lora_id"], "running": job["state"] in ACTIVE,
-            "rendering_paused": False, "finished_at": job["finished_at"]}  # fmt: skip
+            "elapsed_s": None, "message": shown_message(job), "lora_id": job["lora_id"],
+            "running": job["state"] in ACTIVE, "rendering_paused": False, "finished_at": job["finished_at"]}  # fmt: skip
 

@@ -475,6 +475,32 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     assert rig.settings.trained_lora_dir == rig.settings.state_root / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
 
 
+# How a training job of a build before the page's one rule for errors ended: technical text, made up here.
+EARLIER = ("Training failed while training: the train step stopped (exit 0xC0000005): KeyError: 'made_up'; "
+           "see logs\\training.log")  # fmt: skip
+
+
+def test_the_cast_shows_a_stored_training_failure_only_in_words_written_for_it(job_rig) -> None:
+    """A job that failed in an earlier build kept technical text as its message: the Cast gets plain words instead. A
+    failure of this build keeps its words once the job has ended (the view reads it from the store), and so does a job
+    the app's stop cut off."""
+    rig = job_rig
+    rows, old, cut = TrainingRows(rig.store), rig.actor(name="Old"), rig.actor(name="Cut")
+    rows.insert("train_0000000000000001", old, recipe.recipe_summary(rig.steps))  # as an earlier build wrote it
+    rows.update("train_0000000000000001", {"state": "failed", "message": EARLIER})
+    rows.insert("train_0000000000000002", cut, recipe.recipe_summary(rig.steps))  # left running by an earlier build
+    rig.runner = rig.make_runner()  # the next launch marks it interrupted
+    now = rig.actor(name="Now")
+    rig.runner._assets = lambda settings: (_ for _ in ()).throw(jobs.TrainingFailed("the made-up lamp is off"))  # noqa: SLF001
+    rig.runner.start(now)
+    assert rig.wait()["state"] == "failed"
+    last = rig.runner.view()["last"]
+    assert "KeyError" not in json.dumps(last) and "training.log" not in json.dumps(last), last[old]
+    assert last[old]["message"] == "Training failed. Press Train again; if it fails again, restart the app."
+    assert last[cut]["message"] == jobs.INTERRUPTED
+    assert last[now]["message"] == "Training failed while preparing the training set: the made-up lamp is off"
+    assert rows.jobs(old)[0]["message"] == EARLIER  # the record keeps what it was
+
 def test_the_view_says_rendering_is_paused_only_while_the_job_holds_the_gpu(job_rig) -> None:
     """Until it takes the GPU a training only prepares and scenes render as usual; a take that is refused pauses
     nothing, and once it gave the GPU back nothing is paused either."""

@@ -1,7 +1,8 @@
 """Actor LoRA training jobs' rows (migration 11), on the scene store's connection.
 
 Written only by :class:`~..training.jobs.TrainingRunner` (one job at a time). Metadata only: no captions, no paths of
-the user's photos; ``message`` is the user-facing text.
+the user's photos; ``message`` is the user-facing text (a failed job's only when its ``stats`` say that the page's rule
+wrote it: an earlier build wrote technical text there, ``training/jobs.py`` ``shown_message``).
 """
 
 from __future__ import annotations
@@ -27,11 +28,14 @@ class TrainingRows:
     def _now(self) -> str:
         return self.store._now()
 
-    def insert(self, job_id: str, actor_id: str, recipe: Mapping[str, Any]) -> None:
+    def insert(self, job_id: str, actor_id: str, recipe: Mapping[str, Any],
+               stats: Mapping[str, Any] | None = None) -> None:  # fmt: skip
         now = self._now()
+        stats_json = None if stats is None else _json(dict(stats))
         with self.store._transaction() as db:
-            db.execute("INSERT INTO training_jobs (job_id, actor_id, state, recipe_json, created_at, updated_at) "
-                       "VALUES (?, ?, 'queued', ?, ?, ?)", (job_id, actor_id, _json(dict(recipe)), now, now))  # fmt: skip
+            db.execute("INSERT INTO training_jobs (job_id, actor_id, state, recipe_json, stats_json, created_at, "
+                       "updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)",
+                       (job_id, actor_id, _json(dict(recipe)), stats_json, now, now))  # fmt: skip
 
     def update(self, job_id: str, changes: Mapping[str, Any]) -> None:
         unknown = set(changes) - _EDITABLE
