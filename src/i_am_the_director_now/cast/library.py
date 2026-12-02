@@ -676,7 +676,7 @@ class CastLibrary:
                 self.rows.update_photo(photo_id, {"caption": text, "caption_origin": "drafted", "caption_error": None})
             else:
                 _log.warning("caption draft failed: %s", error)
-                said = page_errors.words(error)
+                said = page_errors.stored_words(error)
                 self.rows.update_photo(photo_id, {"caption_error": f"no caption drafted{f' ({said})' if said else ''}"[:300]})
                 self._batch["failed"] += 1
 

@@ -438,8 +438,8 @@ STORED = [
 def test_a_stored_error_of_any_build_reads_by_the_same_rule(error, words, short) -> None:  # noqa: ANN001
     from i_am_the_director_now import page_errors
 
-    assert (page_errors.words(error), page_errors.out_of_memory(error)) == (words, short)
-    assert page_errors.page_text(error, "It failed.") == (words or "It failed.")
+    assert (page_errors.stored_words(error), page_errors.stored_out_of_memory(error)) == (words, short)
+    assert page_errors.stored_page_text(error, "It failed.") == (words or "It failed.")
 
 
 def test_the_worker_s_own_code_decides_about_its_out_of_memory() -> None:
@@ -447,8 +447,8 @@ def test_the_worker_s_own_code_decides_about_its_out_of_memory() -> None:
 
     for code, short in (("OOM", True), ("INTERNAL", False)):
         error = WorkerJobError(ErrorMessage("j", code, "CUDA out of memory", False))
-        assert page_errors.out_of_memory(error) is page_errors.out_of_memory(f"WorkerJobError: {error}") is short
-        assert page_errors.words(error) == page_errors.words(f"WorkerJobError: {error}")
+        assert page_errors.out_of_memory(error) is page_errors.stored_out_of_memory(f"WorkerJobError: {error}") is short
+        assert page_errors.words(error) == page_errors.stored_words(f"WorkerJobError: {error}")
     assert not page_errors.out_of_memory(still.StillUnavailable("OOM", "the image model's never counts"))
 
 

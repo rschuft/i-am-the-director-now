@@ -367,8 +367,7 @@ def test_the_models_of_a_folder_say_an_error_s_words(tmp_path, monkeypatch, capl
     monkeypatch.setattr(lora, "_validate_file", failing(odd(lora.LoraRejected, way)))
     (found,) = lora.collect_loras(tmp_path, dict, str)
     assert found.reason == words
-    for reason in (formats.refusal(error), overrides._plain_format(error, dict).removeprefix("refused: ")):  # noqa: SLF001
-        assert reason == words
+    assert formats.refusal(error) == words
     outcome = picks.run_chain(["made-up"], None, failing(odd(overrides.SlotRejected, way)), (overrides.SlotRejected,),
                               reason=formats.refusal)  # fmt: skip
     assert outcome.refused == (("made-up", words),) and outcome.notes[0] == f"made-up is refused: {words}"

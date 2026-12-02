@@ -914,10 +914,8 @@ def _part_identity(role: str, slot: str, part: Any, hashes: HashCache, fmt: Weig
 
 
 def _plain_format(validated: Any, default_header: Callable[[], SafetensorsHeader]) -> str:
-    """A candidate's format in plain words: what it was detected as, or why it is refused; ``None``: the default's
-    own file (read as stored)."""
-    if isinstance(validated, BaseException):
-        return f"refused: {refusal(validated)}"
+    """A usable candidate's format in plain words: what it was detected as; ``None``: the default's own file (read as
+    stored)."""
     if validated is None:
         dtypes = "/".join(sorted({t.dtype for t in default_header().tensors.values()}))
         return plain_words(f"native {dtypes}")
@@ -1014,7 +1012,9 @@ def select_video(
             # S14: every candidate's format is detected first (header only; nothing is hashed), so each one is shown
             # in plain words and the fallback tries the kept-4-bit (NVFP4) ones last: without a pick the slot keeps
             # what it used before NVFP4 was readable (a pick chooses NVFP4).
+            # The two kinds stay apart: what a usable file was found to be, and why each other one is refused (words).
             validated: dict[str, Any] = {}
+            unusable: dict[str, str] = {}
             for n, part in by.items():
                 if part.lock:
                     continue
@@ -1023,31 +1023,31 @@ def select_video(
                     validated[n] = validate_ltx_file(slot, part.path, headers,
                                                      manifest_path if manifest_path.is_file() else None)  # fmt: skip
                 except (SlotRejected, OSError) as exc:
-                    validated[n] = exc
+                    unusable[n] = refusal(exc)
             # W39 (the Owner: every usable candidate, the official file included): beside a usable file of yours the
             # lock's file is a choice too, tried last (after the 4-bit ones), exactly where the chain ended before: a
             # selection without a pick is unchanged; with none of yours usable it stays the chain's end.
             lock_last = None
-            if lock_part is not None and not beside and any(not isinstance(v, BaseException) for v in validated.values()):
+            if lock_part is not None and not beside and validated:
                 offered = [*offered, lock_part]
                 by = {p.name: p for p in offered}
                 lock_last = lock_part.name
-            kept_4bit = {n for n, v in validated.items() if not isinstance(v, BaseException) and v[1].kept}
+            kept_4bit = {n for n, v in validated.items() if v[1].kept}
             order = [n for n in by if n not in kept_4bit and n != lock_last] + [n for n in by if n in kept_4bit]
             order += [lock_last] if lock_last is not None else []
 
-            def check(n: str, slot: str = slot, role: str = role, by: dict = by,
-                      validated: dict = validated) -> tuple[FileIdentity, Any]:  # fmt: skip
+            def check(n: str, slot: str = slot, role: str = role, by: dict = by, validated: dict = validated,
+                      unusable: dict = unusable) -> tuple[FileIdentity, Any]:  # fmt: skip
                 part = by[n]
                 if part.lock:
                     return lock[role], None
-                if isinstance(validated[n], BaseException):
-                    raise validated[n]
+                if n in unusable:
+                    raise SlotRejected(unusable[n])
                 manifest, fmt, borrow = validated[n]
                 return _part_identity(role, slot, part, hashes, fmt, lock[role].path if borrow else None), manifest
 
-            formats = tuple((n, _plain_format(validated.get(n), headers[slot]) if not by[n].lock
-                             else _plain_format(None, headers[slot])) for n in by)  # fmt: skip
+            formats = tuple((n, f"refused: {unusable[n]}" if n in unusable
+                             else _plain_format(validated.get(n), headers[slot])) for n in by)  # fmt: skip
             outcome = picks_module.run_chain(order, picks.get(slot), check, (SlotRejected, OSError), reason=refusal,
                                              keep_order=True)  # fmt: skip
             several = len(by) > 1 or outcome.picked is not None
@@ -1061,7 +1061,7 @@ def select_video(
             refused_override = any(by[n].source == layout.OVERRIDE for n, _ in outcome.refused)
             status = REJECTED if refused_override and chosen.source != layout.OVERRIDE else SELECTED
             reason = _chain_reason(outcome) if status == REJECTED else None
-            usable = tuple(n for n in by if by[n].lock or not isinstance(validated.get(n), BaseException))
+            usable = tuple(n for n in by if n not in unusable)
             short = tuple((n, _short_format(validated.get(n), headers[slot]) if not by[n].lock
                            else _short_format(None, headers[slot])) for n in usable)  # fmt: skip
             reports.append(SlotReport(slot, status, tuple(by), reason, manifest,

@@ -58,9 +58,9 @@ def queue_view(snap: SceneSnapshot) -> dict[str, Any]:
 
 
 def failure_view(error: str | None) -> dict[str, Any]:
-    """What the page says of a revision's ``error`` (``page_errors.words``; None: nothing but that it failed), and
+    """What the page says of a revision's ``error`` (``page_errors.stored_words``; None: nothing but that it failed), and
     whether its render ran out of the card's memory (the page says what may help)."""
-    return {"error_text": page_errors.words(error), "out_of_memory": page_errors.out_of_memory(error)}
+    return {"error_text": page_errors.stored_words(error), "out_of_memory": page_errors.stored_out_of_memory(error)}
 
 
 def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False,
@@ -85,7 +85,7 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "resolved_prompt": record.resolved_prompt,
         "direction_mode": None if record.direction_mode is None else str(record.direction_mode),
         "direct": record.direction_mode == "direct",  # the director was off: rendered as typed
-        "director_failure": page_errors.words(record.director_failure),
+        "director_failure": page_errors.stored_words(record.director_failure),
         "error": record.error,
         **failure_view(record.error),
         "media": bundle,
@@ -113,7 +113,7 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
 def last_error_text(error: str | None) -> str | None:
     """The same of the session's last error (``revision N stage: error``, or one without a revision)."""
     found = re.match(r"revision \d+ \w+: ", error or "")
-    return page_errors.words(error if found is None else error[found.end():])  # type: ignore[index]
+    return page_errors.stored_words(error if found is None else error[found.end():])  # type: ignore[index]
 
 
 def scene_models_of(rt: Any) -> dict[int, dict[str, Any] | None]:
@@ -191,7 +191,7 @@ def part_view(part: dict[str, Any] | None) -> dict[str, Any] | None:
     split = (part or {}).get("split")
     if not isinstance(split, dict) or not split.get("failure"):
         return part
-    return {**part, "split": {**split, "failure": page_errors.words(str(split["failure"]))}}  # type: ignore[dict-item]
+    return {**part, "split": {**split, "failure": page_errors.stored_words(split["failure"])}}  # type: ignore[dict-item]
 
 
 def length_view(record: SessionRecord) -> dict[str, Any] | None:
@@ -204,8 +204,8 @@ def length_view(record: SessionRecord) -> dict[str, Any] | None:
     keys = ("frames", "seconds", "source", "predicted_s", "reason", "head", "ms", "longest_s")
     view = {k: length.get(k) for k in keys if k in length}
     if view.get("reason"):  # with a head, the reason is that head's own error
-        own = None if view.get("head") else str(view["reason"])
-        view["reason"] = page_errors.page_text(own, "the prediction failed")
+        own = None if view.get("head") else view["reason"]
+        view["reason"] = page_errors.stored_page_text(own, "the prediction failed")
     return view
 
 

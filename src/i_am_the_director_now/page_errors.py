@@ -11,8 +11,11 @@ place that reports it knows (``otherwise``). The class, its message, codes, path
 
 That ``error`` is text (:func:`recorded`): ``Class: message`` (the worker's own errors ``WorkerJobError: CODE:
 message``, a check of the coordinator's own ``Unexpected: message``), the app's own words without a class, or
-:data:`INTERRUPTED` and why. :func:`words` and :func:`out_of_memory` take it as they take an error, so a record from
-any build reads by the same rule: the message of the few user errors :func:`_classes` names is their words."""
+:data:`INTERRUPTED` and why. A director's failure is text of the same form. Such text has functions of its own
+(:func:`stored_words`, :func:`stored_page_text`, :func:`stored_out_of_memory`), which read a record from any build by
+the same rule: the message of the few user errors :func:`_classes` names is their words. A live error and stored text
+never share a function: :func:`words`, :func:`page_text` and :func:`out_of_memory` read only a live error's data, and
+neither kind of function shows anything of a value of the other kind."""
 
 from __future__ import annotations
 
@@ -53,42 +56,38 @@ def _said(text: str) -> str | None:
     return text if any(c.isalnum() for c in text) else None
 
 
-def _first_line(error: str | None) -> str:
-    return next((line.strip() for line in (error or "").splitlines() if line.strip()), "")
-
-
-def _stored(error: str) -> tuple[str | None, str]:
-    """A stored error's class (None: the app's own words) and what comes after it."""
-    line = _first_line(error)
-    found = _CLASS.match(line)
-    return (None, line) if found is None else (found.group(1), line[found.end():])
-
-
-def words(error: BaseException | str | None, again: str = "") -> str | None:
-    """What the page may show of ``error`` (see the module), or None when it is technical or says nothing. ``again``:
-    what to do next, after words that only say what happened."""
-    if error is None:
-        return None
-    if isinstance(error, BaseException):
-        fixed, said = getattr(error, "page_words", None), words_or_none(error)
-    elif _first_line(error).startswith(INTERRUPTED):
-        return STOPPED
-    else:
-        name, message = _stored(error)
-        if name is None:
-            return _said(message)
-        if out_of_memory(error):
-            return f"{OUT_OF_MEMORY_WORDS} {again}".strip()
-        kind = _classes().get(name)
-        fixed, said = getattr(kind, "page_words", None), message if _says_its_words(name) else None
+def _shown(fixed: str | None, said: str | None, again: str) -> str | None:
+    """Fixed words of what happened with ``again`` (what to do next) after them, else ``said``, words for the user
+    (``_said``); None: neither says anything. Both are words already taken from an error's data or a record."""
     if fixed:
         return f"{fixed} {again}".strip()
     return None if said is None else _said(said)
 
 
+# --- a live error: only its data ---------------------------------------------------------------------------------
+
+
+def words(error: BaseException, again: str = "") -> str | None:
+    """What the page may show of the live ``error`` (see the module), or None when it is technical or says nothing.
+    ``again``: what to do next, after words that only say what happened. Anything but an error has nothing to show."""
+    return _shown(getattr(error, "page_words", None), words_or_none(error), again)
+
+
+def page_text(error: BaseException, otherwise: str, again: str = "") -> str:
+    """What the page shows of the live ``error``: its :func:`words`, else ``otherwise`` (what failed and what to do
+    next)."""
+    return words(error, again) or otherwise
+
+
+def out_of_memory(error: BaseException) -> bool:
+    """Whether a video render ran out of the card's memory, by the worker's own code for it (the image model's failures
+    never carry it)."""
+    return getattr(error, "code", None) == OUT_OF_MEMORY and getattr(error, "page_words", None) is not None
+
+
 def recorded(error: BaseException) -> str:
     """``error`` as a record keeps it: its class, and its words for the user or else its technical text. After a class
-    whose stored message is shown (:func:`words`) comes nothing but words, also when this error has none."""
+    whose stored message is shown (:func:`stored_words`) comes nothing but words, also when this error has none."""
     name = type(error).__name__
     said = words_or_none(error)
     if said is None and _says_its_words(name):
@@ -96,21 +95,51 @@ def recorded(error: BaseException) -> str:
     return f"{name}: {error if said is None else said}"
 
 
-def page_text(error: BaseException | str | None, otherwise: str, again: str = "") -> str:
-    """What the page shows of ``error``: its :func:`words`, else ``otherwise`` (what failed and what to do next)."""
-    return words(error, again) or otherwise
-
-
-def out_of_memory(error: BaseException | str | None) -> bool:
-    """Whether a video render ran out of the card's memory, by the worker's own code for it (the image model's failures
-    never carry it)."""
-    if isinstance(error, BaseException):
-        return getattr(error, "code", None) == OUT_OF_MEMORY and getattr(error, "page_words", None) is not None
-    name, message = _stored(error or "")
-    code = message.partition(":")[0].strip() if name == WORKER_ERROR else name
-    return code == OUT_OF_MEMORY
-
-
 def log_failure(log: logging.Logger, what: str, error: BaseException) -> None:
     """The full technical error, with its traceback unless the page shows what it says."""
     log.warning("%s: %s: %s", what, type(error).__name__, error, exc_info=None if words(error) else error)
+
+
+# --- stored text: a record's error, a director's failure --------------------------------------------------------------
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
+
+
+def _stored(text: str) -> tuple[str | None, str]:
+    """A stored error's class (None: the app's own words) and what comes after it."""
+    line = _first_line(text)
+    found = _CLASS.match(line)
+    return (None, line) if found is None else (found.group(1), line[found.end():])
+
+
+def stored_words(text: str | None, again: str = "") -> str | None:
+    """What the page may show of a stored error ``text`` (see the module), or None when it is technical or says nothing
+    (also for anything that is not text). ``again``: what to do next, after words that only say what happened."""
+    if not isinstance(text, str):
+        return None
+    if _first_line(text).startswith(INTERRUPTED):
+        return STOPPED
+    name, message = _stored(text)
+    if name is None:
+        return _said(message)
+    if stored_out_of_memory(text):
+        return f"{OUT_OF_MEMORY_WORDS} {again}".strip()
+    fixed = getattr(_classes().get(name), "page_words", None)
+    return _shown(fixed, message if _says_its_words(name) else None, again)
+
+
+def stored_page_text(text: str | None, otherwise: str, again: str = "") -> str:
+    """What the page shows of a stored error ``text``: its :func:`stored_words`, else ``otherwise``."""
+    return stored_words(text, again) or otherwise
+
+
+def stored_out_of_memory(text: str | None) -> bool:
+    """Whether a stored error ``text`` says that a video render ran out of the card's memory, by the worker's own code
+    (``WorkerJobError: OOM: ...``, or ``OOM: ...`` of an earlier build)."""
+    if not isinstance(text, str):
+        return False
+    name, message = _stored(text)
+    code = message.partition(":")[0].strip() if name == WORKER_ERROR else name
+    return code == OUT_OF_MEMORY

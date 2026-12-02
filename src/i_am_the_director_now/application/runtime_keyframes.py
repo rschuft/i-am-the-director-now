@@ -753,7 +753,7 @@ class KeyframesMixin:
             result = self.director.resolve_direction(AnchorRef(anchor.anchor_id, Path(anchor.path), anchor.revision),
                                                      str(job.text), snap.context, snap.director_prompt_sha256, **extra)  # fmt: skip
         job.timings["director_ms"] = self._elapsed(started)
-        job.director = {"enhanced": bool(result.enhanced), "failure": page_errors.words(result.failure_reason)}
+        job.director = {"enhanced": bool(result.enhanced), "failure": page_errors.stored_words(result.failure_reason)}
         return str(result.prompt)
 
     def _preview_job(self, job: _KeyframeJob) -> JobSpec:

@@ -297,9 +297,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
             bundle_id = event.data.get("bundle_id")
             return {"media": lib.bundle_view(bundle_id), "segment": lib.segment_view(bundle_id, event.revision)}
         if event.kind == "revision.phase" and event.data.get("error"):
-            return failure_view(str(event.data["error"]))
+            return failure_view(event.data["error"])
         if event.kind == "direction.split":
-            return {"data": {**event.data, "failure": page_errors.words(event.data.get("failure"))}}
+            return {"data": {**event.data, "failure": page_errors.stored_words(event.data.get("failure"))}}
         if event.kind == "scene.epoch":
             preview = holder["runtime"].snapshot().preview
             if preview is not None and preview.sha256 == event.data.get("upload_sha256"):

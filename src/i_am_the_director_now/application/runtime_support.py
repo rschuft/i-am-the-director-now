@@ -258,7 +258,7 @@ def device_free_gib() -> float | None:
 
 def director_failure(exc: Exception) -> str:
     """Why a director call failed, for its record: the plain words of a director that could not be started at its first
-    use as they are, anything else with its class. The page shows ``page_errors.words`` of it."""
+    use as they are, anything else with its class. The page shows ``page_errors.stored_words`` of it."""
     from i_am_the_director_now.domain.coordinator import SubmissionRejected
 
     words = words_or_none(exc) if isinstance(exc, SubmissionRejected) else None

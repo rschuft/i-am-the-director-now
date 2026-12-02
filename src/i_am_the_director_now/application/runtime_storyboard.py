@@ -186,7 +186,7 @@ class StoryboardMixin:
             rec = sb.current_record(lookup, b.get("revision"))
             state, note = sb.state_of(rec)
             if state == sb.FAILED:  # what the page may say of the record's error (None: nothing but that it failed)
-                note = page_errors.words(rec.error)
+                note = page_errors.stored_words(rec.error)
             out.append((state, note, rec))
         return out
 
@@ -226,7 +226,7 @@ class StoryboardMixin:
                 "keyframe_missing": b.get("keyframe") is not None and keyframe is None,
                 "keyframe_other_size": other_size, "state": state, "state_label": sb.STATE_LABELS[state],
                 "note": note if note is not None else b.get("note"),
-                "out_of_memory": rec is not None and state == sb.FAILED and page_errors.out_of_memory(rec.error),
+                "out_of_memory": rec is not None and state == sb.FAILED and page_errors.stored_out_of_memory(rec.error),
                 "revision": None if rec is None else rec.revision, "job_id": None if rec is None else rec.job_id,
                 "segment": None if rec is None or rec.status is not Phase.PUBLISHED else rec.result.bundle_id,
                 "opening": scope == sb.NEW and i == 0 or (rec is not None and str(rec.kind) == "seeded_opening"),

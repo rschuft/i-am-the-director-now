@@ -161,6 +161,6 @@ def test_what_a_record_keeps_of_an_error() -> None:
     without = HostMemoryError(WORDS, "ram", {})
     without.user_words = None
     for error in (same_name, without):
-        assert recorded(error) == "HostMemoryError:" and page_errors.words(recorded(error)) is None
+        assert recorded(error) == "HostMemoryError:" and page_errors.stored_words(recorded(error)) is None
     assert director_failure(SubmissionRejected(WORDS, TECHNICAL)) == WORDS
-    assert page_errors.words(director_failure(SubmissionRejected(None, TECHNICAL))) is None
+    assert page_errors.stored_words(director_failure(SubmissionRejected(None, TECHNICAL))) is None
