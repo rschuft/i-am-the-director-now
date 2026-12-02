@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from i_am_the_director_now.domain.user_error import words_or_none
 from i_am_the_director_now.media import export as ex
 from i_am_the_director_now.media.ffmpeg import ffmpeg_args, run_tool
 
@@ -168,9 +169,12 @@ def test_clips_with_other_stream_parameters_are_re_encoded_with_the_same_frames(
 def test_a_clip_that_does_not_hold_its_recorded_frames_fails_the_export(tmp_path) -> None:
     clip = _clip(tmp_path / "c1.mp4", 1, 48)
     wrong = ex.ExportClip(clip.bundle_id, 1, clip.path, 50, FPS, clip.bytes)
-    with pytest.raises(ex.ExportError, match="holds 48 frames, not the 50"):
+    with pytest.raises(ex.ExportError, match="holds 48 frames, not the 50") as refused:
         ex.join_clips(TOOLS, [wrong], tmp_path / "scene.mp4")
     assert not (tmp_path / "scene.mp4").exists() and not (tmp_path / "scene.part.mp4").exists()
+    # The page's words name the segment by its place in the scene, never its bundle id (the log has that).
+    assert words_or_none(refused.value) == "segment 1 holds 48 frames, not the 50 the scene recorded"
+    assert clip.bundle_id in str(refused.value)
 
 
 def test_the_size_cap_refuses_an_oversized_export(tmp_path) -> None:

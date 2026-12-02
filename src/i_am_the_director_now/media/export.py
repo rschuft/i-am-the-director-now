@@ -283,10 +283,10 @@ def join_clips(
     work = output.parent
     expected = sum(clip.frames for clip in clips)
     streams = [probe_streams(tools, clip.path, work) for clip in clips]
-    for clip, info in zip(clips, streams):
+    for place, (clip, info) in enumerate(zip(clips, streams), start=1):
         if info.video_packets != clip.frames:
-            raise ExportError(f"segment {clip.bundle_id} holds {info.video_packets} frames, not the {clip.frames} "
-                              "the scene recorded")  # fmt: skip
+            said = f"segment {place} holds {info.video_packets} frames, not the {clip.frames} the scene recorded"
+            raise ExportError(said, f"{said} (bundle {clip.bundle_id})")  # the page's words name no bundle id
     copy_video = copy_compatible(streams) and not force_encode
     if copy_video and sum(clip.bytes for clip in clips) > cap_bytes:
         raise ExportError(too_large_text(sum(clip.bytes for clip in clips), cap_bytes))
