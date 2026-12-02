@@ -18,7 +18,7 @@ import {
 
 function scene(patch: Partial<SceneSummary> = {}): SceneSummary {
   return {
-    epoch: 2, current: false, view_only: true, status: "ready", mode: "seeded_opening", started_at: "2026-11-23T10:00:00+00:00",
+    epoch: 2, current: false, continue: { can: true, why: null }, status: "ready", mode: "seeded_opening", started_at: "2026-11-23T10:00:00+00:00",
     title: "he waves", size: { width: 768, height: 448 }, segments: 5, missing: 0, frames: 1440, fps: 24, duration_s: 60,
     directions: 4, preview: null, ...patch,
   };

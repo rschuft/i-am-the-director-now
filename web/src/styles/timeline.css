@@ -136,6 +136,25 @@ a.primary.small {
   background: var(--panel);
 }
 
+.viewing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* W83: on a phone the banner's words take the width and its actions go under them. */
+@media (max-width: 600px) {
+  .viewing-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .viewing-actions {
+    justify-content: flex-start;
+  }
+}
+
 .viewing-banner .field-note {
   margin: 4px 0 0;
 }

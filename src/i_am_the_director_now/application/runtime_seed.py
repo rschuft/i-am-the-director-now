@@ -245,6 +245,90 @@ class SeedMixin:
         self._keyframes_scene_changed()  # drafts not sent and previews go, unless a storyboard holds them
         return scene.epoch
 
+    def continue_refusal(self, session: Any) -> str | None:
+        """W83: why the scene list cannot offer to continue scene ``session`` (None: it can, or it is the current one).
+        Cheap (no hashing): a scene that never opened, or a last segment no longer on disk or marked; the continue
+        itself verifies the last segment whole (:meth:`_continuable`)."""
+        if session.status is not EpochStatus.READY:
+            return CONTINUE_NEVER_OPENED
+        head = session.head_bundle_id
+        if head is None or self.media_hidden(head) or not (Path(self.media.published_root) / head).is_dir():
+            return CONTINUE_HEAD_GONE
+        return None
+
+    def continue_view(self, epoch: int) -> dict[str, Any]:
+        """W83: what continuing scene ``epoch`` would do, for the page's confirmation (nothing changes): ``can`` and
+        ``why`` (its refusal in plain words), and ``notes``, one specific sentence for each thing that stops or is
+        gone; no notes: no confirmation is needed. Raises ``NotFound`` for an unknown scene."""
+        with self._lock:
+            snap = self.snapshot()
+            try:
+                scene = self._continuable(int(epoch), snap)
+            except NotFound:
+                raise
+            except SubmissionRejected as exc:
+                return {"epoch": int(epoch), "can": False, "why": words_or_raise(exc), "notes": []}
+            notes = [*self._leaving_notes(snap), *self._entering_notes(scene)]
+        return {"epoch": scene.epoch, "can": True, "why": None, "notes": notes}
+
+    def _leaving_notes(self, snap: SceneSnapshot) -> list[str]:
+        """What stops in the scene the user leaves (inside the lock)."""
+        if snap.epoch_status is EpochStatus.NONE or not snap.epoch:
+            return []
+        left, notes = snap.epoch, []
+        if snap.epoch_status is not EpochStatus.READY:  # Start again is offered for the current scene only
+            notes.append(f"Scene {left} never opened: once you leave it, it can no longer be continued or started "
+                         "again.")  # fmt: skip
+        elif snap.active is not None and not snap.active.stale and snap.active.epoch == left:
+            notes.append(f"The segment being made in Scene {left} stops; nothing of it is kept.")
+        waiting = {r for r in (snap.pending_revision, *snap.queued_revisions) if r is not None}
+        count = len({(r.part or {}).get("direction", r.revision) for r in snap.records
+                     if r.revision in waiting and r.redo is None})  # fmt: skip
+        if count:
+            notes.append(f"{'The direction' if count == 1 else f'The {count} directions'} waiting in Scene {left} "
+                         f"{'is' if count == 1 else 'are'} cleared; History keeps the words.")  # fmt: skip
+        if self._left_pictures(left):
+            notes.append(f"The end pictures and previews being made for Scene {left} stop.")
+        if self._unsent_keyframes:
+            notes.append("An end picture you made and did not send yet is let go.")
+        return notes
+
+    def _entering_notes(self, scene: RestoredScene) -> list[str]:
+        """What of the scene the user continues is gone or changes (inside the lock)."""
+        epoch, notes = scene.epoch, []
+        gone = [r for r in scene.references if r.status != "ok"]
+        if gone:
+            notes.append(f"{len(gone)} reference picture{'s' if len(gone) > 1 else ''} of Scene {epoch} "
+                         f"{'are' if len(gone) > 1 else 'is'} gone: new segments leave "
+                         f"{'them' if len(gone) > 1 else 'it'} out.")  # fmt: skip
+        start = Path(scene.preview.path)
+        if not start.is_file() or self.media_hidden(start.stem):
+            notes.append(f"The starting picture of Scene {epoch} is gone, so its first segment cannot be made again.")
+        marked = self._marked_media()
+        removed = sum(1 for bundle in self.store.epoch_bundles(epoch)
+                      if f"bundle:{bundle}" in marked or not (Path(self.media.published_root) / bundle).is_dir())
+        if removed:
+            notes.append(f"{removed} segment{'s' if removed > 1 else ''} of Scene {epoch} "
+                         f"{'were' if removed > 1 else 'was'} removed to save space and cannot be played.")  # fmt: skip
+        session = self.store.session(epoch)
+        opened = scene_models.SceneModel.from_json(None if session is None else session.model)
+        ctx = self.models_context
+        planned = ctx.planned if ctx is not None and ctx.dirty and ctx.planned is not None else None
+        now = planned.bundle_id if planned is not None else self._plain_bundle
+        if opened is not None and now and opened.bundle_id != now:
+            notes.append(f"Scene {epoch} opened with other model files than the ones chosen now: its new segments "
+                         "use the ones chosen now (History notes it).")  # fmt: skip
+        return notes
+
+    def _left_pictures(self, epoch: int) -> bool:
+        """Whether end pictures or previews are being made for scene ``epoch`` (its keyframe jobs, its storyboard's
+        pictures): they stop when it is left."""
+        from i_am_the_director_now.application.runtime_keyframes import DONE, FAILED
+
+        if any(not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED) for j in self._keyframe_jobs.values()):
+            return True
+        return self._board_pictures_pending(epoch)
+
     def _marked_media(self) -> frozenset[str]:
         """W83: the asset ids the reclaimer marked (``retiring``; gone: ``deleted``) or hid: gone for a scene that is
         continued, whatever is still on disk (a plan marks first and removes after the lock; ADR 0011 as amended)."""

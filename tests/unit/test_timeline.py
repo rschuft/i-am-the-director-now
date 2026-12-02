@@ -1,4 +1,4 @@
-"""The timeline (post-S13 D7): the scene list, earlier scenes view-only, history per scene or across all scenes,
+"""The timeline (post-S13 D7): the scene list, another scene (watched, or continued: W83), history per scene or across all scenes,
 and the scene export - its FFmpeg command, its job lifecycle (leases, temporary file) and its API.
 
 No FFmpeg runs here: the export's join is a fake that writes bytes (the real join, frame for frame, is
@@ -273,13 +273,13 @@ def _until_done(client, app, export_id: str) -> dict:
     return client.get(f"/api/exports/{export_id}").json()
 
 
-def test_the_scene_list_has_every_scene_newest_first_and_earlier_ones_view_only(app_client, rig) -> None:
+def test_the_scene_list_has_every_scene_newest_first_and_says_which_can_be_continued(app_client, rig) -> None:
     made = _two_scenes(app_client, rig)
     body = app_client.get("/api/scenes").json()
     assert body["current"] == 2
     two, one = body["scenes"]
-    assert (two["epoch"], two["current"], two["view_only"]) == (2, True, False)
-    assert (one["epoch"], one["current"], one["view_only"]) == (1, False, True)
+    assert (two["epoch"], two["current"], two["continue"]) == (2, True, None)
+    assert (one["epoch"], one["current"], one["continue"]) == (1, False, {"can": True, "why": None})
     assert one["title"] == SEED and one["mode"] == "seeded_opening" and one["directions"] == 2
     assert (one["segments"], one["missing"], one["frames"], one["fps"], one["duration_s"]) == (3, 0, 864, 24, 36.0)
     assert two["title"] == "the new scene goes on" and two["mode"] == "literal_anchor"
@@ -292,7 +292,7 @@ def test_the_scene_list_has_every_scene_newest_first_and_earlier_ones_view_only(
 def test_an_earlier_scene_opens_with_its_segments_and_history(app_client, rig) -> None:
     made = _two_scenes(app_client, rig)
     body = app_client.get("/api/scenes/1").json()
-    assert body["scene"]["view_only"] is True and body["missing"] == []
+    assert body["scene"]["continue"] == {"can": True, "why": None} and body["missing"] == []
     assert [s["bundle_id"] for s in body["segments"]] == [r.result.bundle_id for r in made["first"]]
     first = body["segments"][0]
     tag = first["action_url"].split("/")[3]  # post-S13 MC1: the action's content tag, which the remux carries too
@@ -301,9 +301,71 @@ def test_an_earlier_scene_opens_with_its_segments_and_history(app_client, rig) -
     assert all(r["segment"] is True and r["bundle_id"] for r in body["revisions"])
     assert all(r["media"] is None for r in body["revisions"])  # history lists never hash media
     assert app_client.get("/api/scenes/9").status_code == 404
-    # Earlier scenes are view-only: a direction always goes to the current scene.
+    # Watching another scene is playback only: a direction goes to the scene being directed.
     revision = app_client.post("/api/scene", json={"instruction": "more"}).json()
     assert revision["epoch"] == 2
+
+
+# --- W83: continuing another scene ------------------------------------------------------------------------
+
+
+def test_another_scene_is_continued_through_the_api_and_the_state_follows(app_client, rig) -> None:
+    made = _two_scenes(app_client, rig)
+    view = app_client.get("/api/scenes/1/continue").json()
+    assert view == {"epoch": 1, "can": True, "why": None, "notes": []}  # nothing stops, nothing is gone: no dialog
+    before = app_client.get("/api/state").json()
+    done = app_client.post("/api/scenes/1/continue")
+    assert done.status_code == 200 and done.json() == {"epoch": 1}
+    state = app_client.get("/api/state").json()
+    assert state["epoch"] == 1 and state["epoch_status"] == "ready" and state["removed_segments"] == 0
+    assert [s["bundle_id"] for s in state["segments"]] == [r.result.bundle_id for r in made["first"]]
+    assert {r["epoch"] for r in state["revisions"]} == {1} and state["seq"] > before["seq"]
+    events = rig.runtime.events_after(before["seq"])
+    assert [e.kind for e in events if e.kind == "scene.resumed"] == ["scene.resumed"]
+    revision = app_client.post("/api/scene", json={"instruction": "she lights a candle"}).json()
+    assert revision["epoch"] == 1
+    record = rig.wait_published(revision["revision"])
+    assert record.boundary_anchor_sha256 == made["first"][-1].result.next_anchor_sha256
+    body = app_client.get("/api/scenes").json()
+    assert body["current"] == 1 and body["scenes"][0]["continue"] == {"can": True, "why": None}
+    # Refusals in plain words: the current scene, no such scene.
+    again = app_client.post("/api/scenes/1/continue")
+    assert again.status_code == 409 and again.json()["detail"] == "This is already the scene you are directing."
+    assert app_client.get("/api/scenes/1/continue").json()["can"] is False
+    assert app_client.post("/api/scenes/9/continue").status_code == 404
+    assert app_client.get("/api/scenes/9/continue").status_code == 404
+
+
+def test_the_confirmation_names_what_stops_and_what_is_gone(app_client, rig) -> None:
+    made = _two_scenes(app_client, rig)
+    rig.renderer.gates["continuation"] = gate = threading.Event()
+    try:
+        app_client.post("/api/scene", json={"instruction": "he sits down", "direct": True})
+        rig.runtime.wait_until(lambda s: s.active is not None, TIMEOUT)
+        app_client.post("/api/scene", json={"instruction": "he waves", "direct": True})
+        app_client.post("/api/scene", json={"instruction": "he nods", "direct": True})
+        Path(rig.runtime.store.session(1).upload.path).unlink()  # scene 1's starting picture is gone
+        shutil.rmtree(rig.media.published_root / made["first"][1].result.bundle_id)  # and one of its segments
+        view = app_client.get("/api/scenes/1/continue").json()
+        assert view["can"] is True and view["notes"] == [
+            "The segment being made in Scene 2 stops; nothing of it is kept.",
+            "The 2 directions waiting in Scene 2 are cleared; History keeps the words.",
+            "The starting picture of Scene 1 is gone, so its first segment cannot be made again.",
+            "1 segment of Scene 1 was removed to save space and cannot be played.",
+        ]
+        assert app_client.post("/api/scenes/1/continue").status_code == 200
+        state = app_client.get("/api/state").json()
+        assert state["removed_segments"] == 1 and state["preview"] is None  # T9, T8: said, never served
+    finally:
+        gate.set()
+    shutil.rmtree(rig.media.published_root / made["first"][-1].result.bundle_id)  # scene 1's last segment
+    app_client.post("/api/scenes/2/continue")
+    listed = {s["epoch"]: s["continue"] for s in app_client.get("/api/scenes").json()["scenes"]}
+    assert listed[1] == {"can": False, "why": "The video of this scene's last segment was removed to save space, so "
+                                             "the scene cannot be continued. You can still watch and export what is "
+                                             "left of it."}  # fmt: skip
+    refused = app_client.post("/api/scenes/1/continue")
+    assert refused.status_code == 409 and refused.json()["detail"] == listed[1]["why"]
 
 
 def test_history_across_all_scenes(app_client, rig) -> None:

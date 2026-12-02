@@ -2,9 +2,10 @@
 // progress, collapsed history, and a Settings window (prompts and the render size).
 // No model screen, no chat, no inference knobs.
 //
-// The timeline: the scene list opens an earlier scene view-only in the same player (its own
-// playback state; the live scene keeps receiving its segments meanwhile), the history shows this scene or
-// every scene, and the player bar exports the scene on screen.
+// The timeline: the scene list opens another scene in the same player (its own playback state; the scene being
+// directed keeps receiving its segments meanwhile), the history shows this scene or every scene, and the player bar
+// exports the scene on screen. W83 (ADR 0032): the scene on screen can be continued (made the one being directed): a
+// confirmation first, only when something stops or is gone; every open page then shows that scene.
 
 import {
   useCallback,
@@ -21,7 +22,9 @@ import {
 } from "react";
 import {
   clearQueue,
+  fetchContinue,
   fetchScene,
+  postContinue,
   postScene,
   postSeed,
   postStartAgain,
@@ -37,6 +40,7 @@ import {
   type QueueClearReason,
   type QueueView,
   type QueueWait,
+  type ContinueView,
   type StartAgainBoard,
   type SceneDetail,
   type StateSnapshot,
@@ -75,6 +79,8 @@ import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment
 import { currentSegment } from "./playback/machine";
 import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
+import { ContinueDialog } from "./Continue";
+import { needsConfirmation, removedText } from "./continueRules";
 import { advance, progressFor, type ProgressView } from "./progress";
 import {
   failedOpening,
@@ -147,7 +153,7 @@ function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: 
 
 export function App() {
   const live = usePlayback(); // the current scene
-  const archive = usePlayback(); // an earlier scene, watched view-only
+  const archive = usePlayback(); // another scene, watched (not the one being directed)
   const [model, dispatch] = useSceneFeed(live.send);
   useEffect(() => {
     // A model download finished and what waited for it ran (a switch turned on, a scene started): read the scene again.
@@ -312,7 +318,7 @@ export function App() {
     [snapshot, dispatch],
   );
 
-  // Watch an earlier scene (view-only), optionally from one of its segments.
+  // Watch another scene, optionally from one of its segments (playback only: generation goes on behind it).
   const openScene = useCallback(
     async (epoch: number, from: string | null = null) => {
       if (snapshot && epoch === snapshot.epoch) {
@@ -345,7 +351,7 @@ export function App() {
     [shownEpoch, playback, openScene],
   );
 
-  // After a delete the lists re-read; an earlier scene on screen closes (deleted) or reloads (changed).
+  // After a delete the lists re-read; another scene on screen closes (deleted) or reloads (changed).
   // The current scene's player follows the server's ``history.deleted`` event (model.ts).
   const onDeleted = useCallback(
     (report: DeleteReport) => {
@@ -377,6 +383,58 @@ export function App() {
     },
     [onDeleted, dispatch],
   );
+
+  // W83: continue the scene on screen. The server says what would stop or is gone; only then the user is asked. Done,
+  // the scene event resets and syncs every open page's player (feed.ts), and this one shows the directed scene.
+  const [continuing, setContinuing] = useState<ContinueView | null>(null);
+  const [continueBusy, setContinueBusy] = useState(false);
+  const [continueError, setContinueError] = useState<string | null>(null);
+  const sendContinue = useCallback(
+    async (epoch: number) => {
+      setContinueBusy(true);
+      setContinueError(null);
+      try {
+        await postContinue(epoch);
+        setContinuing(null);
+        setViewing(null);
+        setViewError(null);
+        dispatch({ type: "resync" });
+      } catch (err) {
+        setContinueError(errorText(err));
+      } finally {
+        setContinueBusy(false);
+      }
+    },
+    [dispatch],
+  );
+  const askContinue = useCallback(
+    async (epoch: number) => {
+      setContinueError(null);
+      try {
+        const view = await fetchContinue(epoch);
+        if (!view.can) setContinueError(view.why);
+        else if (needsConfirmation(view)) setContinuing(view);
+        else await sendContinue(epoch);
+      } catch (err) {
+        setContinueError(errorText(err));
+      }
+    },
+    [sendContinue],
+  );
+  const cancelContinue = useCallback(() => {
+    setContinuing(null);
+    setContinueError(null);
+  }, []);
+  useEffect(() => setContinueError(null), [viewing?.scene.epoch]);
+  // Another scene opened (Watch, Play from here) from the lists below the player: its banner and the player come into
+  // view, with the banner's one action ("Continue Scene N").
+  const banner = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (viewing === null) return;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    banner.current?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+  }, [viewing?.scene.epoch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const removed = viewing ? null : removedText(snapshot?.removed_segments);
 
   const failed = viewing ? null : failedOpening(snapshot);
   const barShown = showsDirectionBar(hasScene, viewing !== null); // W6: nothing to direct without a scene
@@ -435,14 +493,33 @@ export function App() {
         />
       )}
       <main className="main">
-        {viewing && <ViewingBanner detail={viewing} onBack={backToCurrent} />}
+        {viewing && (
+          <ViewingBanner
+            boxRef={banner}
+            detail={viewing}
+            current={hasScene && snapshot ? snapshot.epoch : null}
+            busy={continueBusy}
+            error={continuing ? null : continueError}
+            onBack={backToCurrent}
+            onContinue={() => void askContinue(viewing.scene.epoch)}
+          />
+        )}
+        {continuing && (
+          <ContinueDialog
+            view={continuing}
+            busy={continueBusy}
+            error={continueError}
+            onConfirm={() => void sendContinue(continuing.epoch)}
+            onCancel={cancelContinue}
+          />
+        )}
         {viewError && <p className="field-error">{viewError}</p>}
         <Player
           state={playback.state}
           send={playback.send}
           onMode={setMode}
           previewLabel={viewing ? `Scene ${viewing.scene.epoch}` : "Starting image"}
-          previewNote={viewing ? "An earlier scene, view only." : previewNote}
+          previewNote={viewing ? "Another scene: its starting picture." : previewNote}
           tools={<ExportControl epoch={shownEpoch} segments={playback.state.segments.length} />}
           empty={
             <div className="empty">
@@ -453,6 +530,11 @@ export function App() {
             </div>
           }
         />
+        {removed && (
+          <p className="field-note" data-testid="removed-segments">
+            {removed}
+          </p>
+        )}
         {barShown && directorOn !== null && (
           <DirectionBar
             model={model}
@@ -495,7 +577,7 @@ export function App() {
           </p>
         )}
         {failed && <StartAgain view={failed} board={snapshot?.start_again ?? null} paused={paused} onStarted={started} />}
-        {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
+        {/* Also while another scene is watched: the scene being directed keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
           wait={snapshot?.queue_wait ?? null}
@@ -944,7 +1026,7 @@ function QueueStrip({
 interface DirectionBarProps {
   model: Model;
   enabled: boolean;
-  viewOnly: boolean; // an earlier scene is on screen
+  viewOnly: boolean; // another scene is on screen (W83: it can be continued)
   seedOpen: boolean;
   onToggleSeed: () => void;
   directorOn: boolean;
@@ -1074,7 +1156,7 @@ function DirectionBar({
           disabled={!enabled}
           placeholder={
             viewOnly
-              ? "Watching an earlier scene (view only): go back to the current scene to direct"
+              ? "Watching another scene: continue it to direct it"
               : !enabled
                 ? "Add a starting image first"
                 : directorOn

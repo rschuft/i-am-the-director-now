@@ -319,6 +319,16 @@ def director_context_view(snap: SceneSnapshot) -> dict[str, Any]:
     }
 
 
+def removed_segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> int:
+    """T9 (W83): how many segments of the current scene lost their video to the media cap (a scene continued after
+    it was reclaimed in part); the player skips them, the page says how many."""
+    if not snap.epoch:
+        return 0
+    active = rt.active_takes(snap.epoch)  # the take rows' columns only, never whole records (W46b, F8)
+    playing = [row for row in rt.scene_takes(snap.epoch) if row.revision == active.get(row.slot_id, row.slot_id)]
+    return sum(1 for row in playing if lib.segment_timing(row.bundle_id) is None)
+
+
 def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str, Any]]:
     """Every playable segment of the current scene, oldest first (the player's whole timeline)."""
     bundle_ids = rt.scene_bundle_ids()
@@ -327,7 +337,7 @@ def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str,
     return [view for view in views if view is not None]
 
 
-# --- the timeline: every scene, earlier ones view-only, and the scene export ------------
+# --- the timeline: every scene (another one is watched, or continued: W83), and the scene export ------------
 
 
 def _segment_records(records: Sequence[SessionRecord], active: Mapping[int, int] | None = None) -> list[SessionRecord]:
@@ -375,8 +385,10 @@ def _scene_title(row: Any, records: Sequence[SessionRecord]) -> str | None:
 
 
 def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequence[SessionRecord],
-                  current_epoch: int, active: Mapping[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
-    """One entry of the scene list (cheap: segment files are checked, not hashed)."""
+                  current_epoch: int, active: Mapping[int, int] | None = None,
+                  refusal: str | None = None) -> dict[str, Any]:  # fmt: skip
+    """One entry of the scene list (cheap: segment files are checked, not hashed). W83: ``refusal``, why another scene
+    cannot be continued (None: it can)."""
     frames = fps = available = missing = 0
     for record in _segment_records(records, active):
         timing = lib.segment_timing(record.result.bundle_id or "")
@@ -392,7 +404,8 @@ def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequenc
     return {
         "epoch": row.epoch,
         "current": row.epoch == current_epoch,
-        "view_only": row.epoch != current_epoch,  # continuing an earlier scene is not offered
+        # W83: another scene can be continued (made the one being directed), unless this says why not.
+        "continue": None if row.epoch == current_epoch else {"can": refusal is None, "why": refusal},
         "status": str(row.status),
         "mode": str(row.mode),
         "started_at": started_at,

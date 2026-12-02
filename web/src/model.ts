@@ -100,6 +100,9 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
           : { revision: event.revision, stage: event.data.stage, kind: current?.kind ?? "continuation", progress: null };
       return { ...snapshot, rendering: { ...snapshot.rendering, active } };
     }
+    case "scene.resumed":
+      // W83: another scene is directed now; the snapshot re-read brings the rest of it.
+      return { ...snapshot, epoch: event.epoch, epoch_status: "ready", current: null };
     case "bundle.published": {
       if (!event.media || event.epoch !== snapshot.epoch) return snapshot;
       if (event.data.redo === "body") return snapshot; // an earlier segment's take; the head stays
@@ -165,8 +168,12 @@ export function playbackSegment(view: SegmentView | null | undefined, epoch: num
   return { bundleId: view.bundle_id, epoch, revision: view.revision, url: view.stream_url, duration: view.duration_s };
 }
 
-/** Playback inputs an SSE event implies (``bundle.published``, ``scene.epoch``, ``take.selected``, ``history.deleted``). */
+/** Playback inputs an SSE event implies (``bundle.published``, ``scene.epoch``, ``take.selected``, ``history.deleted``,
+ * ``scene.resumed``). */
 export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
+  // W83: another scene is continued, maybe an older one: the player's epochs only grow, so it starts afresh (the
+  // feed's sync of the whole snapshot follows).
+  if (event.kind === "scene.resumed") return [{ type: "reset" }];
   if (event.kind === "scene.epoch") {
     return [{ type: "epoch", epoch: event.epoch, previewUrl: event.preview?.url ?? null }];
   }

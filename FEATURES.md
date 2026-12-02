@@ -26,8 +26,10 @@ feature is in [USAGE.md](USAGE.md).
 - **No cuts between segments.** Each segment starts from the real last frame of the one before, and the player joins
   them without a gap. A join is continuous but not always invisible: fine detail can change slightly across it.
 - **Export the whole scene** as one MP4, joined exactly as the player plays it.
-- **Pick up where you left off.** After a restart the scene plays again and the next direction continues it; a
-  direction cut off by a stop or a crash runs again.
+- **Pick up where you left off.** After a restart the scene you were directing plays again and the next direction
+  continues it; a direction cut off by a stop or a crash runs again.
+- **Go back to another scene.** Continue any scene you made: its history, takes and storyboard come back, and new
+  segments continue from its last one.
 - **Try again without starting over.** Redo a segment for a new take, and switch between takes. Redoing an earlier
   segment can show a small step where its kept last second begins.
 
@@ -69,7 +71,7 @@ feature is in [USAGE.md](USAGE.md).
 
 - **Everything is made on your PC.** No cloud service makes your pictures or videos, and the page is served only on
   this PC (`127.0.0.1`), never to another computer.
-- **Storage that looks after itself.** Older scenes' videos are kept under a 2 GiB ceiling, and *Settings* > *Storage*
+- **Storage that looks after itself.** Other scenes' videos are kept under a 2 GiB ceiling, and *Settings* > *Storage*
   shows what your work takes, with clean-ups that say what they free before they run.
 
 ## Fits the PC it runs on

@@ -39,7 +39,9 @@ restart resume?
 Chosen: (a).
 
 * **One scene is edited at a time.** Any scene that opened can be made the edited one again by the user's explicit
-  action (`SceneRuntime.continue_scene`); playback never switches it.
+  action (`SceneRuntime.continue_scene`; the page's *Continue Scene N*, `POST /api/scenes/{epoch}/continue`);
+  playback never switches it. The scene on screen offers it; a confirmation appears only when something stops or
+  is gone (`GET /api/scenes/{epoch}/continue`: one sentence each), and every open page then shows that scene.
 * **What comes back.** The scene's committed state as a restart restores it, by one shared function
   (`persistence/recovery.py` `restored_scene`): its head, active takes, scene description and director context, its
   reference frame (re-derived; none when its bundle is gone), its reference pictures (re-verified; a missing one keeps
@@ -85,7 +87,9 @@ order in which the media cap reclaims (the project owner may change it later; th
 current one again), `tests/unit/test_continue_scene.py` (the runtime: the first rule, "a restart continues the restored
 scene on the launch's selection, with a pick made before it"; picks, refusals, the publish window, the GPU place, the
 left scene's end pictures and previews, the reclaimer's marks, a partly reclaimed scene, a restart after a continue, the
-length model's "No").
+length model's "No"), `tests/unit/test_timeline.py` (the routes), `tests/contract/test_browser_continue.py` (the
+page at 1280 and 390 px: continue, direct, switch back with the confirmation, restart, removed segments), the page's
+rules in `web/src/continueRules.test.ts` and `web/src/model.test.ts` (the player's reset, then its sync).
 
 ## More Information
 

@@ -52,7 +52,7 @@ def slot_views(rows: Sequence[TakeRow], active: Mapping[int, int], head_slot: in
     """Per segment slot, in order: its position, whether it is the scene's latest, and its published takes
     (``rows``: :func:`take_rows`, or the store's ``published_takes``).
 
-    ``live``: the scene can be changed (the current scene); an earlier scene's takes are listed, never switchable.
+    ``live``: the scene can be changed (the current scene); another scene's takes are listed, never switchable.
     """
     by_slot: dict[int, list[TakeRow]] = {}
     for row in sorted(rows, key=lambda r: r.revision):

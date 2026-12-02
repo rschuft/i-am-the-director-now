@@ -164,7 +164,7 @@ gets) and its **end picture** (the moment the beat ends on, made by the image mo
 - Made beats are segments in the History. *Redo segment N* on a made beat's card opens the same redo form as the
   History's.
 - A new starting picture replaces the scene: its segment being made, and the previews and end pictures made for it,
-  stop.
+  stop. Going on with another scene (*Continue Scene N*, below) stops them the same way.
 - A storyboard is kept when you close the app, until you clear it (*Clear the storyboard*) or delete its scene.
 
 ## References
@@ -211,7 +211,12 @@ people who agreed, or fictional characters.
 
 ## Scenes and History
 
-- **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.
+- **Scenes**: every scene you made. *Watch* opens another scene in the player: play it from any segment, export it,
+  or **Continue Scene N** to direct it again. Its directions, history, takes and storyboard come back, and new
+  segments continue from its last one. When something stops or is gone, a short list says what first (the segment
+  being made, the directions waiting, an end picture not sent, other model files, pictures or segments that were
+  removed); otherwise it switches at once. A scene whose opening never finished, or whose last segment was removed to
+  save space, says why it cannot be continued. The app restarts on the scene you were directing.
 - **History**: each direction as typed, the prompt it was made with, what happened, and the video model and your own
   model files the scene used. From here you can **Redo** a segment (a new take: the latest freely; an earlier one keeps
   its start and end, and only that segment is made again), switch takes, play from any segment, and **Delete** segments
@@ -226,7 +231,8 @@ people who agreed, or fictional characters.
   Face, with *Sign in* and *Sign out*.
 - **Models**: the **Video** tab shows the **Model file** (*Automatic* first), a **Text encoder** choice when there is
   one, the file's notes, and **LoRAs with this model file** (a switch and a strength each; switches are kept per model
-  file). Everything else waits under **More**. Model files and switches apply from the next scene; a video LoRA's
+  file). Everything else waits under **More**. Model files and switches apply from the next scene (or when you continue
+  another scene); a video LoRA's
   strength from the next segment (the video model loads again, so that segment starts later), an image LoRA's from the
   next picture.
 - **Prompts**: edit the director's instructions; *Restore original* brings back the shipped text. An edit of the
@@ -256,8 +262,9 @@ access is enough); if the license is not accepted yet, it says which one. *Check
 
 ## Storage and cleanup
 
-- **Scenes** are kept under a 2 GiB ceiling. The current scene, everything the player holds and the render in progress
-  are always kept; older scenes' videos go first, oldest first, and their history stays. This cleanup never touches
+- **Scenes** are kept under a 2 GiB ceiling. The scene you are directing, everything the player holds and the render
+  in progress are always kept; other scenes' videos go first, oldest first, and their history stays. A scene you
+  continue keeps what it still has; the page says how many of its segments were removed. This cleanup never touches
   models, the Cast, training, settings or logs.
 - **Settings** > **Storage** shows what your work takes on disk, one tab per kind (*Actors & LoRAs*, *Scenes &
   history*, *Logs*, *Caches & leftovers*), with its clean-ups: *Delete all actors*, *Remove retired LoRA versions*,

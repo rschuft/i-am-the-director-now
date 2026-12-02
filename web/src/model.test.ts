@@ -244,6 +244,33 @@ describe("events drive playback", () => {
   it("a publication without a segment view is not playable", () => {
     expect(feed({ seq: 1, kind: "bundle.published", epoch: 1, revision: 1, data: {}, media: null })).toEqual([]);
   });
+
+  it("W83: another scene continued, an older one too, resets the player and its sync then shows that scene", () => {
+    // The player shows scene 5; the user continues scene 3. Without the reset a sync of epoch 3 is ignored (T4).
+    const five = { ...SEG2, bundle_id: "e5", stream_url: "/media/e5/action.fmp4" };
+    let s = reducePlayback(initialPlayback, playbackSyncFor(snapshot({ epoch: 5, epoch_status: "ready", segments: [five] })));
+    expect(s.epoch).toBe(5);
+    const three = snapshot({ epoch: 3, epoch_status: "ready", segments: [SEG2], preview: PREVIEW });
+    expect(reducePlayback(s, playbackSyncFor(three))).toBe(s); // ignored: the epochs only grow
+    const inputs = feed({ seq: 9, kind: "scene.resumed", epoch: 3, revision: 2, data: { left: 5 } });
+    expect(inputs).toEqual([{ type: "reset" }]);
+    s = [...inputs, playbackSyncFor(three)].reduce(reducePlayback, s);
+    expect(s.epoch).toBe(3);
+    expect(s.segments.map((x) => x.bundleId)).toEqual(["rev2"]);
+    expect(nextSegment(s)?.url).toBe("/media/rev2/action.fmp4");
+    // A segment published for it afterwards joins its timeline.
+    const next = { ...SEG2, bundle_id: "rev9", revision: 9, stream_url: "/media/rev9/action.fmp4" };
+    s = feed({ seq: 10, kind: "bundle.published", epoch: 3, revision: 9, data: {}, media: B2, segment: next }).reduce(reducePlayback, s);
+    expect(s.segments.map((x) => x.bundleId)).toEqual(["rev2", "rev9"]);
+  });
+
+  it("W83: the model follows the continued scene at once, before its snapshot is read again", () => {
+    let m = apply(initialModel, { type: "snapshot", snapshot: snapshot({ epoch: 5, epoch_status: "ready", seq: 3 }) });
+    m = apply(m, event(4, "scene.resumed", { epoch: 3, revision: 2, data: { left: 5 } }));
+    expect(m.snapshot?.epoch).toBe(3);
+    expect(m.snapshot?.epoch_status).toBe("ready");
+    expect(m.refetch).toBeGreaterThan(0); // the rest of the scene comes with the re-read
+  });
 });
 
 describe("the media cap", () => {

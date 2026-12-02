@@ -1,4 +1,4 @@
-"""The timeline: the scene list, earlier scenes, history, exports and deleting."""
+"""The timeline: the scene list, another scene (watched, or continued: W83), history, exports and deleting."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
     library = context.library
 
-    # -- the timeline: the scene list, earlier scenes view-only, history, export -------------
+    # -- the timeline: the scene list, another scene (watched or continued), history, export -------------
 
     def exports() -> ExportJobs:
         runtime()
@@ -59,7 +59,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         for record in rt.scene_records():
             by_epoch.setdefault(record.epoch, []).append(record)
         chosen = active_takes(rt)
-        items = [scene_summary(lib, row, started, by_epoch.get(row.epoch, []), current, chosen)
+        items = [scene_summary(lib, row, started, by_epoch.get(row.epoch, []), current, chosen,
+                               None if row.epoch == current else rt.continue_refusal(row))
                  for row, started in rt.scene_list()]  # fmt: skip
         return _json({"current": current, "scenes": items[::-1]})  # newest first
 
@@ -73,15 +74,41 @@ def register(app: FastAPI, context: RouteContext) -> None:
         snap = rt.snapshot()
         current = epoch == snap.epoch
         return _json({
-            "scene": scene_summary(lib, row, started, records, snap.epoch, chosen),
+            "scene": scene_summary(lib, row, started, records, snap.epoch, chosen,
+                                   None if current else rt.continue_refusal(row)),
             "segments": segments,  # every playable segment, oldest first (the player's timeline)
             "missing": [m.to_json() for m in missing],  # published segments whose video is gone
             "revisions": _with_takes([_revision_view(r, lib, light=True, scene_model=row_model(row))
                                       for r in records], chosen),  # fmt: skip
-            # Each segment's takes (an earlier scene's are listed, never switched).
+            # Each segment's takes (another scene's are listed, never switched, until it is continued).
             "takes": takes.slot_views(takes.take_rows(records), chosen, snap.head_slot if current else None,
                                       live=current and str(snap.epoch_status) == "ready"),
         })  # fmt: skip
+
+    # -- W83 (ADR 0032): continue another scene ------------------------------------------------------
+
+    @app.get("/api/scenes/{epoch}/continue")
+    def continue_preview(epoch: int) -> JSONResponse:
+        """What continuing scene ``epoch`` would stop and what of it is gone (the page's confirmation); nothing
+        changes."""
+        try:
+            return _json(runtime().continue_view(epoch))
+        except NotFound as exc:
+            return _json({"detail": words_or_raise(exc)}, 404)
+
+    @app.post("/api/scenes/{epoch}/continue")
+    def continue_scene(epoch: int) -> JSONResponse:
+        """Make scene ``epoch`` the one being directed (its work goes on from its last segment; the current scene's
+        work in progress stops). 409 with the reason in plain words when it cannot be done now."""
+        try:
+            done = runtime().continue_scene(epoch)
+        except NotFound as exc:
+            return _json({"detail": words_or_raise(exc)}, 404)
+        except SubmissionRejected as exc:
+            return _json({"detail": words_or_raise(exc)}, 409)
+        except RuntimeClosed:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"epoch": done})
 
     @app.get("/api/history")
     def history(limit: int = HISTORY_LIMIT) -> JSONResponse:

@@ -1,4 +1,4 @@
-"""Earlier scenes and deleting them: the scene list, records, and deleting scenes, segments and entries."""
+"""Every scene and deleting them: the scene list, records, and deleting scenes, segments and entries."""
 
 from __future__ import annotations
 
@@ -47,10 +47,10 @@ class HistoryMixin:
             epoch = self.snapshot().epoch
             return self.store.epoch_bundles(epoch) if epoch else []
 
-    # -- the timeline: every scene, read-only -------------------------------------
+    # -- the timeline: every scene (another one is made current by continue_scene) -------------------------------
 
     def scene_list(self) -> list[tuple[SessionRow, str]]:
-        """Every scene epoch, oldest first, with the time it started (earlier scenes are view-only)."""
+        """Every scene epoch, oldest first, with the time it started (W83: another scene can be continued)."""
         return self.store.scene_list()
 
     def scene_session(self, epoch: int) -> SessionRow | None:

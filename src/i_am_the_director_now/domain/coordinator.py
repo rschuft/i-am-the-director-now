@@ -122,7 +122,7 @@ What it owns:
   epoch 0 and the start state, exactly as before the first upload (the next upload opens the next epoch). Deleting the
   live scene's latest segments makes the segment before them the head again exactly as its publish left it (its anchor,
   the director context committed after it, the scene reference frame it had), committed with a new context revision.
-  For an earlier scene the same head fallback rewrites its stored head only.
+  For another scene the same head fallback rewrites its stored head only.
 * **Render progress and prompt revisions**. The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).

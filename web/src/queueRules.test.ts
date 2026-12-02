@@ -78,6 +78,9 @@ describe("the direction queue", () => {
     expect(clearedText({ ...cleared, count: 1 })).toBe("Cleared 1 waiting direction (Stop).");
     expect(clearedText({ ...cleared, reason: "delete" })).toBe("Cleared 3 waiting directions (the scene was deleted).");
     expect(clearedText({ ...cleared, reason: "new_scene" })).toBe("Cleared 3 waiting directions (a new scene started).");
+    expect(clearedText({ ...cleared, reason: "other_scene" })).toBe(
+      "Cleared 3 waiting directions (you went on with another scene).",
+    ); // W83
     expect(clearedText({ ...cleared, reason: "opening_failed", count: 2 })).toBe("The opening failed: 2 waiting directions could not be made.");
     expect(clearedText({ ...cleared, count: 0 })).toBeNull();
     expect(freshCleared(view({ cleared }), 39)).toEqual(cleared);

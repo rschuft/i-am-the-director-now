@@ -512,6 +512,15 @@ def test_a_marked_entry_of_the_edited_scene_is_gone_at_a_restart_and_never_held(
     assert rt.faults == []
 
 
+def test_a_storyboard_beat_cleared_by_leaving_its_scene_reads_planned_with_its_reason() -> None:
+    """T6: the beat's note names the switch, not a new starting picture."""
+    import i_am_the_director_now.domain.storyboard as sb
+    from types import SimpleNamespace
+
+    record = SimpleNamespace(status=Phase.SUPERSEDED, queue={"cleared": "other_scene"})
+    assert sb.state_of(record) == (sb.DRAFT, "Stopped when you went on with another scene, before its video was made.")
+
+
 # --- a restart after a continue ----------------------------------------------------------------------------------
 
 

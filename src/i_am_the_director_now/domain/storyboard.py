@@ -154,6 +154,8 @@ def state_of(rec: Any) -> tuple[str, str | None]:
         return DRAFT, "Taken out of the video queue before its video was made."
     if queue.get("cleared") == "stop":
         return DRAFT, "Stopped before its video was made."
+    if queue.get("cleared") == "other_scene":  # W83: the user went on with another scene
+        return DRAFT, "Stopped when you went on with another scene, before its video was made."
     return DRAFT, "Cleared from the video queue before its video was made."
 
 

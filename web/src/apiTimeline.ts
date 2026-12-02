@@ -1,15 +1,16 @@
-// The timeline: every scene, earlier ones view-only, history, export and deleting.
+// The timeline: every scene (another one is watched, or continued: W83), history, export and deleting.
 
 import { call, JSON_HEADERS } from "./apiCore";
 import type { PreviewView, RevisionView, SceneModelView, SegmentView, Size, SlotView } from "./apiState";
 
-// --- the timeline: every scene, earlier ones view-only, history, export ------------------
+// --- the timeline: every scene, history, export ------------------
 
 /** One scene of the scene list (GET /api/scenes), newest first. */
 export interface SceneSummary {
   epoch: number;
   current: boolean;
-  view_only: boolean; // an earlier scene: it can be watched and exported, not continued
+  // W83: another scene can be continued (made the one being directed); null for the current scene.
+  continue: { can: boolean; why: string | null } | null;
   status: "initializing" | "ready" | "failed";
   mode: string;
   started_at: string;
@@ -90,6 +91,27 @@ export function fetchHistory(): Promise<HistoryView> {
 
 export function postExport(epoch: number): Promise<ExportView> {
   return call<ExportView>(`/api/scenes/${epoch}/export`, {
+    method: "POST",
+    body: "{}", // a state-changing request declares its body (the loopback guard)
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** W83: what continuing a scene would do (GET /api/scenes/{epoch}/continue): whether it can be continued (and why
+ * not), and one sentence for each thing that stops or is gone (none: no confirmation is needed). */
+export interface ContinueView {
+  epoch: number;
+  can: boolean;
+  why: string | null;
+  notes: string[];
+}
+
+export function fetchContinue(epoch: number): Promise<ContinueView> {
+  return call<ContinueView>(`/api/scenes/${epoch}/continue`);
+}
+
+export function postContinue(epoch: number): Promise<{ epoch: number }> {
+  return call<{ epoch: number }>(`/api/scenes/${epoch}/continue`, {
     method: "POST",
     body: "{}", // a state-changing request declares its body (the loopback guard)
     headers: { "Content-Type": "application/json" },

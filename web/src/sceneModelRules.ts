@@ -1,7 +1,8 @@
 // The GPU bundle a scene renders on (pure).
 //
 // Every scene renders on the scene's usual bundle (the video model with the user's own files, the overrides), chosen
-// when the scene starts and never changed inside it. The page shows: a cast change's switch in the progress bar
+// when the scene starts; pending picks apply when a scene starts, is continued (W83) or is restored at launch, never
+// inside a segment, and the opening's record is never rewritten. The page shows: a cast change's switch in the progress bar
 // ("switching model…") and, in the history, each scene's bundle on its opening (and a segment's own bundle where it
 // differs). W48a removed the readers of the records Ingredients (removed in W37) left.
 //

@@ -180,7 +180,7 @@ def test_playback_never_clears_the_queue(edge, clips, tmp_path) -> None:
         _shot(page, "queue-after-replay-and-play-from")
         timeline._open(page, "scenes")
         page.get_by_test_id("scene-open-1").click()
-        expect(page.get_by_test_id("view-only")).to_be_visible(timeout=UI_MS)
+        expect(page.get_by_test_id("other-scene")).to_be_visible(timeout=UI_MS)
         expect(items).to_have_count(2)  # the current scene's queue stays on screen while scene 1 is watched
         _shot(page, "queue-while-watching-scene-1")
         assert page.get_by_test_id("queue-cleared").count() == 0

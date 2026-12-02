@@ -2,7 +2,7 @@
 and the real :class:`SceneRuntime`, with the synthetic clips and fake services of ``test_browser_player.py``.
 
 Pause and resume (the Pause button and the space bar), Replay and play from any segment, the scene list, the
-history of this scene or of every scene, an earlier scene opened view-only, and the scene export: running, done
+history of this scene or of every scene, another scene opened in the player, and the scene export: running, done
 (the download holds exactly the frames the player shows, bit-identical to the segments), the temporary file
 removed after the download, and an export with a missing segment reported plainly.
 
@@ -115,7 +115,7 @@ def _framemd5(path: Path) -> list[str]:
     return [line.rsplit(",", 1)[1].strip() for line in out.splitlines() if line and not line.startswith("#")]
 
 
-def test_pause_play_from_scene_list_history_and_an_earlier_scene_view_only(edge, clips, tmp_path) -> None:
+def test_pause_play_from_scene_list_history_and_another_scene_on_screen(edge, clips, tmp_path) -> None:
     with App(tmp_path, clips) as app:
         page = edge.new_page()
         page.goto(app.base + "/")
@@ -159,13 +159,15 @@ def test_pause_play_from_scene_list_history_and_an_earlier_scene_view_only(edge,
         order = player._wait_order(page, seen + 3)
         assert order[seen + 2] == second[0]
 
-        # The scene list: both scenes, the current one marked, the earlier one view-only.
+        # The scene list: both scenes, the one being directed marked; the other can be continued (W83: nothing says
+        # "view only" any more, and no reason why it cannot be).
         _open(page, "scenes")
         items = page.get_by_test_id("scene-item")
         expect(items).to_have_count(2)
         expect(items.nth(0)).to_have_attribute("data-epoch", "2")
         expect(items.nth(0)).to_contain_text("current")
-        expect(items.nth(1)).to_contain_text("view only")
+        expect(items.nth(1)).not_to_contain_text("view only")
+        expect(items.nth(1).get_by_test_id("scene-continue-why")).to_have_count(0)
         expect(items.nth(1).get_by_test_id("scene-line")).to_contain_text("2 segments · 0:06")
         _shot(page, "scene-list")
 
@@ -180,9 +182,11 @@ def test_pause_play_from_scene_list_history_and_an_earlier_scene_view_only(edge,
         expect(history.locator(".history-item")).to_have_count(5)
         _shot(page, "history-all-scenes")
 
-        # An earlier scene, view-only: its own segments in the same player; directions stay with the current one.
+        # Another scene on screen: its own segments in the same player; directions stay with the one being directed
+        # until the user continues the one on screen (test_browser_continue.py).
         page.get_by_test_id("scene-open-1").click()
-        expect(page.get_by_test_id("view-only")).to_be_visible()
+        expect(page.get_by_test_id("other-scene")).to_be_visible()
+        expect(page.get_by_test_id("continue-scene")).to_have_text("Continue Scene 1")
         expect(page.get_by_test_id("direction")).to_be_disabled()
         player._wait_playing(page, first[0])
         player._wait_playing(page, first[1])
@@ -190,7 +194,7 @@ def test_pause_play_from_scene_list_history_and_an_earlier_scene_view_only(edge,
         leased = app.runtime.leases.leased()
         assert any(m.startswith(first[1]) for m in leased), leased  # the page holds what it plays
         page.evaluate("() => window.scrollTo(0, 0)")
-        _shot(page, "earlier-scene-view-only")
+        _shot(page, "another-scene-on-screen")
         # Play from here in the history of the earlier scene.
         page.get_by_test_id("history-scope-scene").click()
         expect(history.locator(".history-item")).to_have_count(2)
@@ -198,8 +202,9 @@ def test_pause_play_from_scene_list_history_and_an_earlier_scene_view_only(edge,
         history.locator(".history-item").last.get_by_test_id("history-play-from").click()  # its opening
         assert player._wait_order(page, seen + 1)[seen] == first[0]
 
+        expect(page.get_by_test_id("view-current")).to_have_text("Back to Scene 2")
         page.get_by_test_id("view-current").click()
-        expect(page.get_by_test_id("view-only")).to_have_count(0)
+        expect(page.get_by_test_id("other-scene")).to_have_count(0)
         expect(page.get_by_test_id("direction")).to_be_enabled()
         page.wait_for_function(  # the current scene plays again, from where it was
             "(ids) => ids.includes(document.querySelector('[data-testid=player]').dataset.bundle)", arg=second,

@@ -1,8 +1,8 @@
-// The timeline: the scene list, the view-only banner of an earlier scene, the scene export
-// and the history (this scene, or every scene). Earlier scenes can be watched, played from any segment and
-// exported; continuing one is not offered.
+// The timeline: the scene list, the banner over another scene on screen, the scene export and the history (this
+// scene, or every scene). Another scene can be watched, played from any segment and exported, and (W83, ADR 0032)
+// continued: the banner offers "Continue Scene N", or says why it cannot be.
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import {
   fetchExport,
   fetchHistory,
@@ -34,6 +34,7 @@ import { isWaiting, WAITING_DIRECTION } from "./downloadRules";
 import { useModelsGate } from "./ModelsGate";
 import { greyedOut, usePauseRefusal } from "./PauseLine";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeLocked, takeOf } from "./takeRules";
+import { continueBlocked, continueLabel, watchingText } from "./continueRules";
 import {
   exportActive,
   exportText,
@@ -118,19 +119,18 @@ export function ScenesPanel({ shownEpoch, refreshKey, onOpen }: ScenesPanelProps
                 <div className="scene-text">
                   <div className="scene-head">
                     <strong>Scene {scene.epoch}</strong>
-                    {scene.current ? (
-                      <span className="pill pill-current">current</span>
-                    ) : (
-                      <span className="pill" title="Earlier scenes can be watched and exported, not continued">
-                        view only
-                      </span>
-                    )}
+                    {scene.current && <span className="pill pill-current">current</span>}
                     <span className="muted scene-started">{startedText(scene.started_at)}</span>
                   </div>
                   <p className="scene-title">{sceneTitle(scene)}</p>
                   <p className="field-note" data-testid="scene-line">
                     {sceneLine(scene)}
                   </p>
+                  {continueBlocked(scene) && (
+                    <p className="field-note" data-testid="scene-continue-why">
+                      {continueBlocked(scene)}
+                    </p>
+                  )}
                 </div>
                 <div className="scene-actions">
                   <button
@@ -160,29 +160,53 @@ export function ScenesPanel({ shownEpoch, refreshKey, onOpen }: ScenesPanelProps
   );
 }
 
-// --- an earlier scene, view-only ---------------------------------------------------------------------
+// --- another scene on screen: watched, or continued (W83) ---------------------------------------------------
 
-export function ViewingBanner({ detail, onBack }: { detail: SceneDetail; onBack: () => void }) {
+interface ViewingBannerProps {
+  boxRef?: RefObject<HTMLDivElement | null>; // the page brings the banner into view when another scene opens
+  detail: SceneDetail;
+  current: number | null; // the scene being directed (null: none)
+  busy: boolean; // a continue is on its way
+  error: string | null; // why the last continue was refused (its words)
+  onBack: () => void;
+  onContinue: () => void;
+}
+
+export function ViewingBanner({ boxRef, detail, current, busy, error, onBack, onContinue }: ViewingBannerProps) {
   const scene = detail.scene;
   const missing = missingText(detail.missing, detail.segments.length, "player");
+  const blocked = continueBlocked(scene);
   return (
-    <div className="viewing-banner" role="status" data-testid="view-only" data-epoch={scene.epoch}>
+    <div ref={boxRef} className="viewing-banner" role="status" data-testid="other-scene" data-epoch={scene.epoch}>
       <div>
-        <strong>Watching Scene {scene.epoch}</strong> <span className="pill">view only</span>
+        <strong>Watching Scene {scene.epoch}</strong>
         <span className="muted"> · started {startedText(scene.started_at)} · {sceneLine(scene)}</span>
-        <p className="field-note">
-          This is an earlier scene: you can watch it, play it from any segment and export it. Continuing it is not
-          available; new directions go to the current scene.
+        <p className="field-note" data-testid="other-scene-note">
+          {blocked ?? watchingText(current)}
         </p>
         {missing && (
           <p className="field-note" data-testid="view-missing">
             {missing}
           </p>
         )}
+        {error && (
+          <p className="field-error" data-testid="continue-refused">
+            {error}
+          </p>
+        )}
       </div>
-      <button type="button" className="primary small" data-testid="view-current" onClick={onBack}>
-        Back to the current scene
-      </button>
+      <div className="viewing-actions">
+        {blocked === null && (
+          <button type="button" className="primary small" data-testid="continue-scene" disabled={busy} onClick={onContinue}>
+            {busy ? "Continuing…" : continueLabel(scene.epoch)}
+          </button>
+        )}
+        {current !== null && current > 0 && (
+          <button type="button" className="secondary small" data-testid="view-current" onClick={onBack}>
+            Back to Scene {current}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -294,6 +318,7 @@ const CLEARED_TEXT: Record<string, string> = {
   new_scene: "a new scene started",
   delete: "the scene was deleted",
   opening_failed: "the opening failed",
+  other_scene: "you went on with another scene",
 };
 
 /** The history's note on what the queue did with a direction (null: nothing). */
@@ -795,8 +820,8 @@ export function HistoryPanel({
   // Re-read the stored history when the live scene's records change (a status, a new direction).
   const liveKey = live.map((r) => `${r.revision}:${r.status}`).join(",");
   const request = useRef(0);
-  // The current scene's segments can be redone and their takes switched; an earlier scene's takes are
-  // listed only (earlier scenes are view-only).
+  // The current scene's segments can be redone and their takes switched; another scene's takes are listed only
+  // (continuing it, W83, makes them the current scene's).
   const liveScene = viewing === null && shownEpoch !== null && shownEpoch === current;
   const slots = liveScene ? snapshot?.takes : viewing?.scene.epoch === shownEpoch ? viewing?.takes : undefined;
   // A switch or a published redo changes the take lists: re-read the stored history too.
@@ -812,7 +837,7 @@ export function HistoryPanel({
     }
     if (scope === "scene" && viewing !== null && viewing.scene.epoch === shownEpoch) {
       ++request.current;
-      setStored(viewing.revisions); // an earlier scene does not change (a delete reloads it)
+      setStored(viewing.revisions); // a scene on screen that is not directed does not change (a delete reloads it)
       setError(null);
       return undefined;
     }
@@ -905,7 +930,7 @@ export function HistoryPanel({
             <section className="history-group" key={group.epoch} data-testid="history-group" data-epoch={group.epoch}>
               <h3 className="history-group-head">
                 Scene {group.epoch}
-                {group.current ? <span className="pill pill-current">current</span> : <span className="pill">view only</span>}
+                {group.current && <span className="pill pill-current">current</span>}
                 {group.epoch !== shownEpoch && (
                   <button type="button" className="link" onClick={() => onOpenScene(group.epoch)}>
                     {group.current ? "Back to it" : "Watch"}

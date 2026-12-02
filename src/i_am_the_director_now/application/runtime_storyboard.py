@@ -878,6 +878,12 @@ class StoryboardMixin:
         with self._changed:
             self._changed.notify_all()
 
+    def _board_pictures_pending(self, epoch: int) -> bool:
+        """W83: whether scene ``epoch``'s storyboard has end pictures being made (they stop when it is left)."""
+        key = sb.scene_scope(epoch)
+        with self._boards:
+            return any(task.key == key and task.state in _PENDING for task in self._beat_pictures.values())
+
     def _stop_replaced_pictures(self, epoch: int, *, moved: bool = False) -> None:
         """W47s: a new starting picture replaced the scene ``epoch``: its storyboard's end pictures not made yet are for
         it, so they stop (the Owner's decision of 2026-11-29, ADR 0024). A request still waiting for an earlier picture

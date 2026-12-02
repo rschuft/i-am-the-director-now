@@ -40,6 +40,8 @@ export const EVENT_KINDS = [
   "queue.changed",
   // W17: the director started after its model was downloaded (the page re-reads the state: its director id).
   "director.adopted",
+  // W83: another scene became the one being directed (every open page resets its player, then syncs that scene).
+  "scene.resumed",
 ] as const;
 
 const RETRY_MS = 2000;
@@ -105,6 +107,9 @@ export function useSceneFeed(sendPlayback: (input: PlaybackInput) => void): [Mod
       const launch = message.lastEventId.split(".")[0] || stream || "";
       dispatch({ type: "event", event, stream: launch });
       for (const input of playbackInputsForEvent(event)) sendPlayback(input);
+      // W83: the player was reset (its epochs only grow: a sync of an older scene would be ignored); the whole
+      // snapshot of the scene now being directed follows, with its segments.
+      if (event.kind === "scene.resumed") void load(true);
     };
 
     const open = (after: number) => {

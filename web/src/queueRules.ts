@@ -2,8 +2,8 @@
 //
 // Directions wait first in, first out: each becomes its own segment, in the order typed. The page shows the waiting
 // directions near the direction bar (their words, their place in line, a Remove control), the failed direction the
-// queue waits behind, and how many waiting directions a Stop, a new scene or a delete cleared (playback
-// never clears the queue). The server decides everything; these helpers only word it.
+// queue waits behind, and how many waiting directions a Stop, a new scene, going on with another scene or a delete
+// cleared (playback never clears the queue). The server decides everything; these helpers only word it.
 
 import type { QueueCleared, QueueEntry, QueueView, QueueWait } from "./api";
 
@@ -14,6 +14,7 @@ const REASON_TEXT: Record<string, string> = {
   new_scene: "a new scene started",
   delete: "the scene was deleted",
   opening_failed: "the opening failed",
+  other_scene: "you went on with another scene",
 };
 
 /** Something waits in line (or a failed direction holds the queue). */

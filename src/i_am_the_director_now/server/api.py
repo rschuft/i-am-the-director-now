@@ -139,7 +139,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``GET /api/scenes``      The timeline: every scene epoch, newest first (words, starting image,
                          playable and missing segments, duration); ``GET /api/scenes/{epoch}`` one scene's
                          segments (as the player loads them), missing segments and history; ``GET /api/history``
-                         every scene's history. Earlier scenes are view-only (watched and exported, never continued).
+                         every scene's history. Another scene is watched in the player. W83: GET and POST
+                         ``/api/scenes/{epoch}/continue`` say what continuing it would do, and do it.
 ``POST /api/scenes/{epoch}/export``  Join a scene into one temporary MP4 exactly as the player joins it
                          (:mod:`..media.export`); ``GET /api/exports/{id}`` follows it (expected and verified frames,
                          missing segments); ``GET /api/exports/{id}/file`` downloads it, after which it is removed.
