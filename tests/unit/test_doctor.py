@@ -152,7 +152,7 @@ def test_a_missing_ltx_bundle_is_a_warning_the_app_asks_for_not_a_failure(tmp_pa
     assert hf.status == WARN and "not logged in" in hf.detail
 
 
-def test_hf_login_is_only_an_exit_code_with_output_discarded(tmp_path) -> None:
+def test_hub_login_is_only_an_exit_code_with_output_discarded(tmp_path) -> None:
     root = _clone(tmp_path)
     runner = Runner({"hf.exe": CommandResult(0, "")})
     ctx = _ctx(root, runner)
