@@ -180,10 +180,22 @@ patterns), written for this app; no trainer source is copied. The packages train
 | pandas | 3.1.1 | BSD-3-Clause |
 | python-dateutil | 4.0.0 | BSD-3-Clause |
 | tzdata | 2026.6 | Apache-2.0 |
-| pillow-heif | 1.8.1 | BSD-3-Clause. The Windows wheel bundles libheif and libde265 (LGPL-3.0) and x265 (GPL-2.0) DLLs; the trainer imports it at module level, the app's training never decodes HEIF (its stills are PNG). |
 
 The trainer's other declared dependencies (wandb, openai, google-genai, bitsandbytes, scenedetect, soundfile,
-torchcodec, imageio, sentencepiece and their own) are not installed; wandb is replaced by a stub module.
+torchcodec, imageio, sentencepiece, pillow-heif and their own) are not installed; wandb and pillow-heif are replaced by
+stub modules (pillow-heif's Windows wheel bundles LGPL-3.0 and GPL-2.0 libraries; the trainer imports it at module
+level, and the app's training never opens a HEIF picture: its stills are PNG).
+
+**The picture LoRA's trainer** (W87) is diffusers' `examples/dreambooth/train_dreambooth_lora_flux2_klein.py`
+(Apache-2.0) at diffusers v0.43.0, commit 423ab90580b2847998591669b8326f47b6d14d8b, 87,383 bytes, SHA-256
+`abb165f73fe31190370759a799836af6c7eb779640af3033c7a3c568eb684d56` (`components.lock.toml` `[picture_trainer]`): fetched
+pinned into `.local\tools\picture-trainer\`, never committed, and run unchanged in the same environment with the app's
+own diffusers (`training/picture_driver.py` loads it as a module and calls its own functions; no source is copied). It
+starts from the FLUX.2 [klein] **base** 4B transformer, `transformer/diffusion_pytorch_model.safetensors` and
+`transformer/config.json` of `black-forest-labs/FLUX.2-klein-base-4B` (Apache-2.0, not gated) at
+a3b4f4849157f664bdbc776fd7453c2783562f4d, 7,751,109,744 + 531 bytes (SHA-256 in `models.lock.json`, the safetensors
+equal to the Hub's LFS record and the config to its Git blob, confirmed against the bytes 2026-12-02), in
+`.local\models\downloaded\image\flux2-klein-4b\training\transformer\`.
 
 ## Test fixtures
 
