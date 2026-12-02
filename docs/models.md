@@ -101,6 +101,11 @@ against its model: an LTX LoRA in the klein model's `lora\` is not used, and Set
 belongs. FLUX.2 [klein] is the one image family: a model or LoRA of another image model placed by hand is refused
 like any file the app cannot run, with the reason.
 
+**A model folder can only name the classes the app uses.** The app loads each part of an image model with a class
+written in its own code. A `model_index.json` that names another class or module for a part (or a part FLUX.2
+[klein] does not have), or a `text_encoder\config.json` of another model type or with code of its own (`auto_map`),
+is refused with the reason, and the app imports nothing from such a folder.
+
 **Old layouts keep working.** The video model's files in `.local\models\downloaded\ltx\`, the director's in
 `downloaded\director\`, the slot folders `overrides\transformer\`, `text_encoder\`, `video_vae\`, `audio_vae\`,
 `spatial_upscaler\` (parts of `ltx-2.5`) and `overrides\director\` (the override of `gemma-4-E2B`; a pair per

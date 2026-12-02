@@ -144,11 +144,13 @@ def test_the_lora_folder_is_never_a_pipeline_component(tmp_path) -> None:
     models = tmp_path / "models"
     klein = system(models) / KLEIN
     fakes.klein_lora(klein / "lora")
-    index = klein / "model_index.json"
-    index.write_text(index.read_text(encoding="utf-8").replace('"vae":', '"lora": ["diffusers", "X"], "vae":'),
-                     encoding="utf-8")  # fmt: skip  # even an index naming "lora" does not make it a part
     (model,) = detect.scan_installed(models).models
     assert "lora" not in parts(model) and model.layout == detect.DIFFUSERS
+    index = klein / "model_index.json"
+    index.write_text(index.read_text(encoding="utf-8").replace('"vae":', '"lora": ["diffusers", "X"], "vae":'),
+                     encoding="utf-8")  # fmt: skip  # an index naming a class for "lora" names code the app never loads
+    found = detect.scan_installed(models)
+    assert found.models == () and "for a part FLUX.2 [klein] does not have (lora)" in found.rejected[0].reason
 
 
 def test_override_models_come_first_so_the_first_found_prefers_an_override(tmp_path) -> None:

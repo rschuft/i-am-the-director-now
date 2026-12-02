@@ -640,6 +640,7 @@ def test_an_offloaded_klein_runs_layer_by_layer(monkeypatch) -> None:
     monkeypatch.setattr(driver, "klein_transformer", lambda folder, events, device: f"transformer@{device}")
     monkeypatch.setattr(driver, "klein_text_encoder", lambda folder, events, device: f"text_encoder@{device}")
     monkeypatch.setattr(driver, "elsewhere", lambda model, extra, dtype, device: {})
+    monkeypatch.setattr(driver, "check_model_code", lambda model: None)  # no files here (test_image_model_code)
     monkeypatch.setattr(driver, "part", lambda model, name: Path("klein") / name)
     monkeypatch.setattr(driver, "memory", lambda: {})
     events = type("E", (), {"emit": lambda self, *a, **k: None})()

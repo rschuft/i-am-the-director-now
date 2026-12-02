@@ -20,6 +20,7 @@ FLUX_INDEX = {"_class_name": "Flux2KleinPipeline", "is_distilled": True,
               "transformer": ["diffusers", "Flux2Transformer2DModel"], "vae": ["diffusers", "AutoencoderKLFlux2"]}  # fmt: skip
 FLUX_CONFIG = {"_class_name": "Flux2Transformer2DModel", "attention_head_dim": 4, "num_attention_heads": 2,
                "num_layers": 1, "num_single_layers": 1}  # fmt: skip
+TEXT_ENCODER_CONFIG = {"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 8}
 KLEIN_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 COMMIT = "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
 LFS_SHA = "42426ded4e25fd22879d9e198b857556445ef4ca56e8da3246d0345155bb6765"
@@ -60,6 +61,7 @@ def diffusers_folder(root: Path, name: str, index: dict, config: dict, *, revisi
         (folder / part).mkdir(parents=True, exist_ok=True)
     (folder / "model_index.json").write_text(json.dumps(index), encoding="utf-8")
     (folder / "transformer" / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (folder / "text_encoder" / "config.json").write_text(json.dumps(TEXT_ENCODER_CONFIG), encoding="utf-8")
     write_safetensors(folder / "transformer" / "diffusion_pytorch_model.safetensors", keys or klein_transformer_keys())
     if revision:
         record = folder / ".cache" / "huggingface" / "download" / "model_index.json.metadata"

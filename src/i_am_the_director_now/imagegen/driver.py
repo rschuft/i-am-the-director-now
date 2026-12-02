@@ -69,11 +69,16 @@ choice is the child's, so the job files are the same either way; its answer and 
 part comes from (``overrides\\image\\<model>\\<part>`` or the system copy's); every part is read from there
 (:func:`part`). The pipeline's other components (VAE, tokenizer, scheduler) load from the ``model_index.json``
 folder, each one that the overlay takes from elsewhere explicitly from its own folder.
+
+**Code.** A model folder can only name the classes the app uses: before anything of the model is imported or loaded,
+its ``model_index.json`` and its text encoder's ``config.json`` are checked against the classes written in the code
+(``detect.check_code``, :func:`check_model_code`); a folder naming anything else fails the job with the reason (a
+``refused`` event, or ``refused`` in serve's answer). The components loaded here take their classes from
+:func:`component_classes`, never from a name the folder gives.
 """
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import sys
@@ -84,7 +89,14 @@ from typing import Any
 
 from i_am_the_director_now import device_memory, host_memory
 from i_am_the_director_now.host_memory import FULL, LEAN
-from i_am_the_director_now.imagegen.detect import part_path
+from i_am_the_director_now.imagegen.detect import (
+    FAMILIES,
+    KLEIN_FAMILY,
+    ImageModelRejected,
+    check_code,
+    index_refusal,
+    part_path,
+)
 from i_am_the_director_now.imagegen.still import (
     CARD,
     HOST,
@@ -100,6 +112,7 @@ from i_am_the_director_now.inference import vram_cap
 from i_am_the_director_now.training.driver import Events, memory
 
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
+KLEIN = FAMILIES[KLEIN_FAMILY]  # the one family this driver loads (its classes: component_classes)
 RESULT_MARK = "RESULT "  # serve mode: one line per job (imagegen/still.py)
 STREAM_CHUNK_BYTES = 64 * 2**20  # W58: how much of a tensor :class:`FileWeights` holds in host RAM at once
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
@@ -290,9 +303,9 @@ def klein_text_encoder(folder: Path, events: Events, device: str = "cuda") -> An
     ``device`` (W51: ``cpu`` when it loads offloaded); its tied output head is tied after."""
     import torch
     from accelerate import init_empty_weights
-    from transformers import AutoConfig, AutoModelForCausalLM
+    from transformers import AutoModelForCausalLM, Qwen3Config
 
-    config = AutoConfig.from_pretrained(str(folder))
+    config = Qwen3Config.from_pretrained(str(folder))  # its model_type checked (check_model_code): Qwen3ForCausalLM
     with init_empty_weights():
         model = AutoModelForCausalLM.from_config(config, dtype=torch.bfloat16)
     missing = load_positional(model, sorted(Path(folder).glob("*.safetensors")), dtype=torch.bfloat16,
@@ -368,9 +381,9 @@ def klein_streamed_text_encoder(folder: Path, device: Any) -> Any:
     import torch
     from accelerate import init_empty_weights
     from accelerate.hooks import AlignDevicesHook, add_hook_to_module, attach_align_device_hook
-    from transformers import AutoConfig, AutoModelForCausalLM
+    from transformers import AutoModelForCausalLM, Qwen3Config
 
-    config = AutoConfig.from_pretrained(str(folder))
+    config = Qwen3Config.from_pretrained(str(folder))  # its model_type checked (check_model_code): Qwen3ForCausalLM
     with init_empty_weights():
         model = AutoModelForCausalLM.from_config(config, dtype=torch.bfloat16)
     model.tie_weights()  # the output head shares the input embedding (tie_word_embeddings)
@@ -386,23 +399,48 @@ def part(model: dict[str, Any], name: str) -> Path:
     return part_path(model, name)
 
 
-def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device: str = "cuda") -> dict[str, Any]:
-    """The pipeline components the overlay takes from another folder than the ``model_index.json`` one
-    , each loaded from its own folder with the class the index names (models in ``dtype`` on ``device``: the GPU, or
-    the CPU for an offloaded load)."""
-    from diffusers import ModelMixin
+def component_classes() -> dict[tuple[str, str], Any]:
+    """The classes klein's components load with, by the ``[library, class]`` its ``model_index.json`` names
+    (``detect`` ``Family.components``): imported here by name in the code, never by a name a model folder gives."""
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler, Flux2Transformer2DModel
+    from transformers import Qwen2Tokenizer, Qwen2TokenizerFast, Qwen3ForCausalLM
 
+    return {("diffusers", "FlowMatchEulerDiscreteScheduler"): FlowMatchEulerDiscreteScheduler,
+            ("transformers", "Qwen3ForCausalLM"): Qwen3ForCausalLM,
+            ("transformers", "Qwen2TokenizerFast"): Qwen2TokenizerFast,
+            ("transformers", "Qwen2Tokenizer"): Qwen2Tokenizer,
+            ("diffusers", "Flux2Transformer2DModel"): Flux2Transformer2DModel,
+            ("diffusers", "AutoencoderKLFlux2"): AutoencoderKLFlux2}  # fmt: skip
+
+
+def check_model_code(model: dict[str, Any]) -> None:
+    """Refuse (``detect.ImageModelRejected``, words for the user) a job's model whose ``model_index.json`` or text
+    encoder names code the app does not load (``detect.check_code``); called before anything of the model is imported
+    or loaded."""
+    check_code(KLEIN, part(model, "model_index.json"), part(model, "text_encoder"))
+
+
+def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any, device: str = "cuda") -> dict[str, Any]:
+    """The pipeline components the overlay takes from another folder than the ``model_index.json`` one, each loaded
+    from its own folder with the class the app uses for it (:func:`component_classes`; an index naming any other is
+    refused first; models in ``dtype`` on ``device``: the GPU, or the CPU for an offloaded load)."""
     index_file = part(model, "model_index.json")
     home = index_file.parent
     index = json.loads(index_file.read_text(encoding="utf-8"))
+    words = index_refusal(KLEIN, index)
+    if words is not None:
+        raise ImageModelRejected(words)
+    from diffusers import ModelMixin
+
+    classes = component_classes()
     out: dict[str, Any] = {}
-    for name, spec in index.items():
-        if name in passed or not isinstance(spec, list) or len(spec) != 2 or spec[0] is None:
+    for name, _ in KLEIN.components:
+        if name in passed:
             continue
         where = part(model, name)
         if where == home / name:
             continue
-        cls = getattr(importlib.import_module(spec[0]), spec[1])
+        cls = classes[tuple(index[name])]
         if isinstance(cls, type) and issubclass(cls, ModelMixin):
             out[name] = cls.from_pretrained(str(where), torch_dtype=dtype, use_safetensors=True).to(device)
         else:
@@ -417,10 +455,11 @@ class Flux2Klein:
     in its files (see the module)."""
 
     def __init__(self, job: dict[str, Any], events: Events, *, offload: bool = False, lean: bool = False) -> None:
+        model = job["model"]
+        check_model_code(model)  # before anything is imported: the folder names only the classes the app uses
         import torch
         from diffusers import Flux2KleinPipeline, Flux2Transformer2DModel
 
-        model = job["model"]
         bf16 = torch.bfloat16
         device = "cpu" if offload else "cuda"
         self._lean = lean
@@ -563,6 +602,9 @@ def render(job_path: Path, events: Events) -> None:
     events.emit("phase", phase="loading", vram_cap_gib=limit_vram(card), **figures, **extra, **memory())
     try:
         _render_job(job, events, started, mode, retention)
+    except ImageModelRejected as exc:  # the model names code the app does not load: the job's failure says why
+        events.emit("refused", reason=str(exc))
+        raise
     except torch.cuda.OutOfMemoryError:  # W48b2: named for the job's plain failure; the traceback goes to the log
         events.emit("out_of_memory", vram_total_gib=total, **memory())
         raise
@@ -693,6 +735,8 @@ def serve(lines: Any, protocol: Any) -> int:
         except Exception as exc:  # noqa: BLE001 - reported; the loop ends (a half-loaded model is not reused)
             short = ran_out(exc)
             out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:800], **({"ran_out": short} if short else {})}
+            if isinstance(exc, ImageModelRejected):  # the model names code the app does not load: the page says why
+                out["refused"] = str(exc)[:800]
             failed = True
         protocol.write(RESULT_MARK + json.dumps(out) + "\n")
         protocol.flush()

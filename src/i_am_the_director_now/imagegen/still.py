@@ -783,6 +783,9 @@ class KleinStills:
             if result.get("ran_out") in RAN_OUT:
                 _log.warning("the still job failed: %s", error)
                 raise StillStopped(RAN_OUT[result["ran_out"]])
+            if isinstance(result.get("refused"), str) and result["refused"].strip():  # the model names other code
+                _log.warning("the still job was refused: %s", error)
+                raise StillStopped(f"the image model was not loaded: {result['refused']}")
             raise StillFailed(error)
         if not loaded:
             self._mode = OFFLOAD if result.get("mode") == OFFLOAD else WHOLE

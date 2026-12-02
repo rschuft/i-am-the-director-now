@@ -12,7 +12,10 @@ each is; nothing is ever written into those folders. The old places (U5's top-le
 override folders and flagged "move to <new path>".
 
 * **A diffusers folder** (``model_index.json``): its family from ``_class_name`` (:data:`FAMILIES`), its parts from
-  the folder (a ``transformer`` with ``config.json`` and weights, ``vae``, ``text_encoder``, ``scheduler``).
+  the folder (a ``transformer`` with ``config.json`` and weights, ``vae``, ``text_encoder``, ``scheduler``). A model
+  folder can only name the classes the app uses: each component in ``model_index.json`` names the class the app loads
+  it with, and the text encoder's ``config.json`` its model type (:attr:`Family.components`); a folder that names any
+  other code is refused (:func:`check_code`), and the image driver checks it again before it imports anything.
 * **A single ``.safetensors`` file** (alone in its folder, a README and Hugging Face's ``.cache`` aside), read by
   its header only:
 
@@ -120,6 +123,11 @@ class Family:
     width_keys: tuple[str, ...]  # a key whose shape[0] is the transformer's inner width (by layout)
     lora_markers: tuple[str, ...]  # module-name parts only this family's transformer has
     min_diffusers: str  # the diffusers release that first runs this family as the app does
+    # The pipeline's components and the classes the app loads each with: (name, ((library, class), ...)). The driver
+    # imports exactly these (``imagegen/driver.py`` ``component_classes``); a model_index.json naming anything else
+    # is refused before anything is imported (:func:`index_refusal`).
+    components: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    text_encoder_types: tuple[str, ...] = ()  # the text encoder's config.json model_type
 
 
 FAMILIES: dict[str, Family] = {
@@ -134,10 +142,18 @@ FAMILIES: dict[str, Family] = {
             ("single_transformer_blocks", "to_qkv_mlp_proj", "double_stream_modulation", "single_blocks", "linear1",
              "double_blocks"),
             "0.37.0",
+            # The official files name Qwen2TokenizerFast; transformers 5 saves the same class as Qwen2Tokenizer.
+            (("scheduler", (("diffusers", "FlowMatchEulerDiscreteScheduler"),)),
+             ("text_encoder", (("transformers", "Qwen3ForCausalLM"),)),
+             ("tokenizer", (("transformers", "Qwen2TokenizerFast"), ("transformers", "Qwen2Tokenizer"))),
+             ("transformer", (("diffusers", "Flux2Transformer2DModel"),)),
+             ("vae", (("diffusers", "AutoencoderKLFlux2"),))),
+            ("qwen3",),
         ),
     )
 }  # fmt: skip
 PIPELINE_FAMILY = {p: f.id for f in FAMILIES.values() for p in f.pipelines}
+KLEIN_FAMILY = "flux2-klein"
 
 
 def lora_family_of_modules(modules: Iterable[str]) -> str | None:
@@ -457,6 +473,57 @@ def transformer_dir_shape(transformer: Path) -> tuple[int, int]:
     return blocks, width
 
 
+def _named(value: Any) -> str:
+    """A model_index.json entry as the refusal shows it (short)."""
+    if isinstance(value, list) and len(value) == 2 and all(isinstance(v, str) for v in value):
+        return f"{value[0]}.{value[1]}"
+    return value[:80] if isinstance(value, str) else json.dumps(value)[:80]
+
+
+def index_refusal(fam: Family, index: Mapping[str, Any]) -> str | None:
+    """Why the app does not load a model whose ``model_index.json`` is ``index``, or None: each component of ``fam``
+    must name one of the classes the app loads it with (:attr:`Family.components`), and no other entry may name a
+    class (``[null, null]``, an absent optional part, names none). Nothing is imported here or before this check."""
+    allowed = dict(fam.components)
+    for name, classes in fam.components:
+        spec = index.get(name)
+        if not (isinstance(spec, list) and tuple(spec) in classes):
+            want = " or ".join(f"{lib}.{cls}" for lib, cls in classes)
+            said = "nothing" if spec is None else _named(spec)
+            return (f"its model_index.json names {said} for the {name}; a {fam.label} model uses {want} there, and "
+                    "the app loads no other code")  # fmt: skip
+    for name, spec in index.items():
+        if name in allowed or name.startswith("_") or not isinstance(spec, list) or spec == [None, None]:
+            continue
+        return (f"its model_index.json names {_named(spec)} for a part {fam.label} does not have ({name}); the app "
+                f"loads only {', '.join(allowed)}")  # fmt: skip
+    return None
+
+
+def text_encoder_refusal(fam: Family, folder: Path) -> str | None:
+    """Why the app does not load the text encoder in ``folder``, or None: its ``config.json`` must name the model type
+    the app builds (:attr:`Family.text_encoder_types`) and no code of its own (``auto_map``)."""
+    if not (Path(folder) / "config.json").is_file():
+        return "its text_encoder folder has no config.json"
+    config = _json(Path(folder) / "config.json")
+    model_type = config.get("model_type")
+    if model_type not in fam.text_encoder_types:
+        return (f"its text_encoder/config.json names the model type {_named(model_type)}; a {fam.label} text encoder is "
+                f"{' or '.join(fam.text_encoder_types)}, and the app loads no other code")  # fmt: skip
+    if "auto_map" in config:
+        return "its text_encoder/config.json names code of its own (auto_map), which the app never loads"
+    return None
+
+
+def check_code(fam: Family, index_path: Path, text_encoder: Path) -> None:
+    """Refuse (:class:`ImageModelRejected`) a model whose ``model_index.json`` or text encoder names code the app does
+    not load (:func:`index_refusal`, :func:`text_encoder_refusal`). The image driver calls it before it imports or
+    loads anything of the model, so a folder changed after its detection is refused too."""
+    words = index_refusal(fam, _json(Path(index_path))) or text_encoder_refusal(fam, Path(text_encoder))
+    if words is not None:
+        raise ImageModelRejected(words)
+
+
 def part_path(model: ImageModel | Mapping[str, Any], name: str) -> Path:
     """Where one part (``transformer``, ``vae``, ..., ``model_index.json``) of a model is: its overlay ``parts``,
     else the folder its components come from."""
@@ -493,6 +560,9 @@ def diffusers_model(name: str, index: tuple[Path, str] | None, parts: Mapping[st
         raise ImageModelRejected("transformer/ holds no .safetensors weights")
     if str(data["transformer"][-1]) != fam.transformer:
         raise ImageModelRejected(f"its transformer is {data['transformer'][-1]}, not {fam.transformer}")
+    words = index_refusal(fam, data) or text_encoder_refusal(fam, parts["text_encoder"][0])
+    if words is not None:
+        raise ImageModelRejected(words)
     transformer_dir_shape(transformer)
     used = {k: v for k, v in parts.items() if isinstance(data.get(k), list)}  # the components the index names
     partial = [p.name for folder, _ in used.values() for p in folder.rglob("*")
