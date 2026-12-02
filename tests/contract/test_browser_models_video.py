@@ -113,7 +113,7 @@ def test_pick_a_model_file_and_switch_its_two_loras_off(edge, clips, tmp_path, l
         expect(section.get_by_test_id("video-loras-note")).to_have_count(1)
         expect(section.get_by_test_id("models-panel")).not_to_contain_text("(default)")
         expect(section.get_by_test_id("video-memory")).to_have_count(0)
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "w39-01-video")
 
         # Task (a): pick Sturgeon. Saved at once, said beside the dropdown; with LoRAs on, the 4-bit memory line.
@@ -139,7 +139,7 @@ def test_pick_a_model_file_and_switch_its_two_loras_off(edge, clips, tmp_path, l
         assert {k: v for k, v in app.runtime.model_picks().items() if k.startswith("lora-with:")} == {
             f"lora-with:ltx-2.5:{STURGEON}:driftwood": "off", f"lora-with:ltx-2.5:{STURGEON}:sunbeam-2-base": "off"}
         expect(section.get_by_test_id("video-memory")).to_have_count(0)
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "w39-02-sturgeon-loras-off")
 
         # Remembered per model file: automatic (REEDMix) has them on; Sturgeon again, off.

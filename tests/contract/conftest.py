@@ -6,9 +6,34 @@ them (a test that needs one sets it). The opt-in live and GPU contracts build th
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 import pytest
 
 INHERITED = ("IATDN_DISABLE_OVERRIDES", "IATDN_MODEL_PICKS")
+
+
+@pytest.fixture(autouse=True)
+def _no_csp_violation(request: pytest.FixtureRequest):  # noqa: ANN201
+    """W78: a browser test fails when a page reported a Content-Security-Policy violation while it ran (the ``edge``
+    fixture of ``test_browser_player.py`` collects them). ``IATDN_EVIDENCE_DIR`` gets one line per browser test in
+    ``csp-violations.jsonl``."""
+    context = request.getfixturevalue("edge") if "edge" in request.fixturenames else None
+    seen = getattr(context, "csp_violations", None)
+    viewer = getattr(context, "csp_blob_documents", [])
+    start, viewer_start = (len(seen) if seen is not None else 0), len(viewer)
+    yield
+    if seen is None:
+        return
+    new = list(seen[start:])
+    folder = os.environ.get("IATDN_EVIDENCE_DIR")
+    if folder:
+        with open(Path(folder) / "csp-violations.jsonl", "a", encoding="utf-8") as log:
+            log.write(json.dumps({"test": request.node.nodeid, "violations": new,
+                                  "blob_documents": list(viewer[viewer_start:])}) + "\n")  # fmt: skip
+    assert not new, f"the page reported Content-Security-Policy violations: {new}"
 
 
 @pytest.fixture(autouse=True)

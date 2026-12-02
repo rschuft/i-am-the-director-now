@@ -113,7 +113,7 @@ class App(kmod.App):
 
 
 def _settle(page) -> None:  # noqa: ANN001
-    page.wait_for_function("document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
+    page.wait_for_function("() => document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
 
 
 def test_a_picture_takes_the_video_models_place_and_the_next_segment_brings_it_back(edge, clips, tmp_path) -> None:

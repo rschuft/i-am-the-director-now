@@ -98,7 +98,7 @@ def _picture_made(page, i: int) -> None:  # noqa: ANN001
 
 
 def _settle(page) -> None:  # noqa: ANN001
-    page.wait_for_function("document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
+    page.wait_for_function("() => document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
 
 
 def test_a_new_scene_storyboard_built_in_pictures_then_made_into_video(edge, clips, tmp_path) -> None:  # noqa: ANN001

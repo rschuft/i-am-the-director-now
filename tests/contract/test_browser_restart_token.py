@@ -49,7 +49,7 @@ def test_after_a_restart_the_open_page_fetches_the_new_token_and_a_direction_is_
         app.__enter__()
     try:
         assert fetched.value.method == "GET"
-        page.wait_for_function("window.__w43SamePage === true")  # the same page: no reload happened
+        page.wait_for_function("() => window.__w43SamePage === true")  # the same page: no reload happened
         renewed = next(c for c in page.context.cookies(app.base) if c["name"] == f"iatdn_token_{port}")
         assert renewed["value"] != cookie and renewed["httpOnly"] and renewed["sameSite"] == "Strict"
         player._direct(page, "after the restart")
@@ -90,5 +90,5 @@ def test_a_direction_refused_in_the_race_says_so_plainly_and_the_next_one_is_acc
         for route in held:
             route.continue_()
         player._wait_playing(page, fresh)
-        page.wait_for_function("window.__w43SamePage === true")
+        page.wait_for_function("() => window.__w43SamePage === true")
         page.close()

@@ -80,6 +80,7 @@ def _edge(profile: Path, temp: Path):
             )  # fmt: skip
         except player.PlaywrightError as exc:
             pytest.skip(f"system Microsoft Edge could not be launched: {str(exc).splitlines()[0]}")
+        player._watch_csp(context)  # noqa: SLF001 - W78: its pages report policy violations
         try:
             yield context
         finally:
@@ -120,6 +121,7 @@ def test_a_fresh_state_on_the_same_port_plays_its_own_segment_not_the_earlier_st
                           "clip_on_screen": _clip_on_screen(page)}  # fmt: skip
             player._quiet_log(page)  # noqa: SLF001
             page.close()
+            assert context.csp_violations == [], context.csp_violations  # W78: none under the page's policy
     player._evidence("mc1-media-cache", seen)  # noqa: SLF001
 
     # The precondition of the Owner's case: both fresh states give their first segment the same id.

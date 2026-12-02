@@ -182,7 +182,7 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         expect(section.get_by_test_id("models-tab-video")).not_to_have_attribute("data-attention", "true")
         expect(section.locator(".models-panel .field-error")).to_have_count(0)
         vae.scroll_into_view_if_needed()
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "u5-02-picked-pending")
         page.get_by_test_id("settings-close").click()
 
@@ -205,7 +205,7 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         expect(vae.get_by_test_id("model-video_vae-notes")).to_contain_text("the picked b-vae.safetensors is not there any more")
         expect(section.get_by_test_id("models-bundle-video")).to_contain_text("has these files loaded")
         vae.scroll_into_view_if_needed()
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "u5-03-fallback")
         page.close()
 
@@ -231,14 +231,14 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         expect(fit).to_have_attribute("aria-checked", "false")
         stills = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-use-stills")
         expect(stills).to_be_enabled()  # W52: every use's model can take every LoRA
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "l8-01-lora-uses")
         fit.click()
         expect(fit).to_have_text("Fit: on")
         expect(fit).to_have_attribute("aria-checked", "true")
         expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2gloss-use-generate")).to_have_text("Generate: on")
         assert app.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2gloss:fit": "on"}
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "l8-02-fit-on")
         page.close()
 
@@ -295,7 +295,7 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         expect(part_rows.get_by_test_id("model-video_vae-picker")).to_be_visible()
         video_model = _details(section, "video-model:ltx-2.5")
         expect(video_model.get_by_test_id("model-video-model:ltx-2.5-parts")).to_have_count(0)  # not listed twice
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "s1-02-video-one-row")
 
         # The keyboard: arrows move selection and focus, wrapping; Home and End; the main tabs stay where they are.
@@ -313,7 +313,7 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         expect(section.get_by_test_id("models-panel").locator(".models-row")).to_have_count(1)
         expect(section.get_by_test_id("models-panel")).not_to_contain_text("Director model")
         expect(section.get_by_test_id("model-model.gguf-loaded")).to_have_text("loaded")
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "s1-01-language-one-row")
         expect(section.get_by_test_id("models-tab-video")).to_have_attribute("tabindex", "-1")
         page.keyboard.press("End")
@@ -340,7 +340,7 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         expect(style).to_contain_text("Other LoRA style")
         expect(style.get_by_role("switch")).to_have_count(3)
         expect(style.get_by_test_id("model-lora-on:flux2-klein-4b:style-path")).to_be_hidden()
-        page.wait_for_function("document.getAnimations().length === 0")
+        page.wait_for_function("() => document.getAnimations().length === 0")
         player._shot(page, "u1-01-image-group")
 
         # Remembered by this browser, across a reload; the main tab too.

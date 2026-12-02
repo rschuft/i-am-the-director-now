@@ -251,7 +251,7 @@ from i_am_the_director_now.server.routes_common import NO_STORE, PROFILES, Route
 from i_am_the_director_now.server.routes_page import FAVICON_FILE
 from i_am_the_director_now.server.routes_scene import RECENT_REVISIONS
 from i_am_the_director_now.server.routes_timeline import HISTORY_LIMIT
-from i_am_the_director_now.server.security import LoopbackGuard, new_launch_token
+from i_am_the_director_now.server.security import LoopbackGuard, new_launch_token, page_headers
 from i_am_the_director_now.server.views import (
     active_takes,
     context_health,
@@ -314,6 +314,13 @@ class PageFiles(StaticFiles):
         if self.directory is None or inside(self.directory, *path.split(os.sep)) is None:
             return "", None
         return super().lookup_path(path)
+
+    def file_response(self, full_path: Any, stat_result: os.stat_result, scope: Any, status_code: int = 200) -> Any:
+        """A file of the page; the page itself (``/index.html``) with the headers ``GET /`` sends it with."""
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if str(full_path).lower().endswith(".html"):
+            response.headers.update(page_headers())
+        return response
 
 
 def create_app(

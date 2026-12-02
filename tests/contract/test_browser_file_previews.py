@@ -132,7 +132,8 @@ def test_a_preview_is_the_picture_its_bytes_say_also_in_its_own_tab(edge, clips,
             page.wait_for_function("(n) => watched.made.length > n", arg=number)
             address = page.evaluate("watched.live().at(-1).url")
             expect(shown).to_have_attribute("src", address)
-            assert page.evaluate("async (a) => (await (await fetch(a)).blob()).type", address) == TYPES[fmt]
+            # The blob behind the address (the page's policy lets it fetch nothing but the app: no fetch of it here).
+            assert page.evaluate("(a) => watched.made.find((m) => m.url === a).type", address) == TYPES[fmt]
             assert _as_a_tab(edge, page, address) == (TYPES[fmt], None)
         page.close()
 
@@ -247,8 +248,8 @@ def test_changing_the_file_quickly_shows_only_the_last_one_and_keeps_one_address
         page = _open(edge, app, WATCH)
         for path in files:
             shown = _choose(page, "seed-file", path)
-        page.wait_for_function("document.querySelector('.seed-frame-stage img')?.naturalWidth === 644")
-        page.wait_for_function("watched.live().length === 1")
+        page.wait_for_function("() => document.querySelector('.seed-frame-stage img')?.naturalWidth === 644")
+        page.wait_for_function("() => watched.live().length === 1")
         assert page.evaluate("watched.live()[0]") == {"url": shown.get_attribute("src"), "type": "image/jpeg"}
         page.close()
 
@@ -260,14 +261,14 @@ def test_one_files_preview_is_never_shown_for_another(edge, clips, tmp_path) -> 
         page.route("**/api/uploads/limits", lambda route: route.abort())  # only the preview reads the first bytes
         page.reload()
         shown = _choose(page, "seed-file", first)
-        page.wait_for_function("document.querySelector('.seed-frame-stage img')?.naturalWidth === 640")
+        page.wait_for_function("() => document.querySelector('.seed-frame-stage img')?.naturalWidth === 640")
         _choose(page, "seed-file", second)
-        page.wait_for_function("window.reading > 0")  # the second file's type is not known yet
+        page.wait_for_function("() => window.reading > 0")  # the second file's type is not known yet
         expect(page.locator(".seed-file").first).to_have_text("held.png")
         expect(shown).to_have_count(0)
         assert page.evaluate("watched.live()") == []  # the first file's address is gone already
         page.evaluate("letGo()")
-        page.wait_for_function("document.querySelector('.seed-frame-stage img')?.naturalWidth === 800")
+        page.wait_for_function("() => document.querySelector('.seed-frame-stage img')?.naturalWidth === 800")
         assert len(page.evaluate("watched.live()")) == 1
         page.close()
 
@@ -280,17 +281,17 @@ def test_a_preview_closed_before_its_type_is_known_makes_no_address(edge, clips,
         page.reload()
         _choose(page, "seed-reference-files", held)
         item = page.get_by_test_id("draft-item")
-        page.wait_for_function("window.reading > 0")
+        page.wait_for_function("() => window.reading > 0")
         item.get_by_role("button", name="Remove").click()
         expect(item).to_have_count(0)
         page.evaluate("letGo()")
         # A later file's whole way to its preview: the closed one's answer came before.
         shown = _choose(page, "seed-reference-files", plain)
-        page.wait_for_function("document.querySelector('[data-testid=draft-item] img')?.naturalWidth === 800")
+        page.wait_for_function("() => document.querySelector('[data-testid=draft-item] img')?.naturalWidth === 800")
         assert page.evaluate("watched.made") == [{"url": shown.get_attribute("src"), "type": "image/png"}]
         item.get_by_role("button", name="Remove").click()  # and a shown one's address goes with it
         expect(item).to_have_count(0)
-        page.wait_for_function("watched.live().length === 0")
+        page.wait_for_function("() => watched.live().length === 0")
         page.close()
 
 
@@ -301,7 +302,7 @@ def test_a_row_keeps_its_preview_and_label_while_it_is_typed_in_and_moved(edge, 
         _choose(page, "seed-reference-files", *files)
         rows = page.get_by_test_id("draft-item")
         expect(rows).to_have_count(2)
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=draft-item] img')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=draft-item] img')]"
                                ".map((img) => img.naturalWidth).join() === '640,700'")  # fmt: skip
         before = page.evaluate("watched.made.map((m) => m.type)")
         label = rows.nth(0).get_by_test_id("draft-label")
@@ -325,14 +326,14 @@ def test_a_normal_preview_fits_the_window(edge, clips, tmp_path, size) -> None: 
         shown = _choose(page, "seed-file", start)
         _choose(page, "seed-reference-files", *extra)
         expect(page.get_by_test_id("draft-item")).to_have_count(2)
-        page.wait_for_function("[...document.querySelectorAll('.seed-frame-stage img, [data-testid=draft-item] img')]"
+        page.wait_for_function("() => [...document.querySelectorAll('.seed-frame-stage img, [data-testid=draft-item] img')]"
                                ".filter((img) => img.complete && img.naturalWidth > 0).length === 3")  # fmt: skip
         expect(page.get_by_test_id("seed-frame-note")).not_to_contain_text("Finding the faces")
         expect(page.get_by_test_id("preview-problem")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         box = shown.bounding_box()
         assert 0 < box["height"] <= 320 and abs(box["width"] / box["height"] - 1.6) < 0.02
-        page.wait_for_function("document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
+        page.wait_for_function("() => document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
         player._shot(page, f"normal-preview-{size[0]}")
         page.get_by_test_id("draft-item").first.scroll_into_view_if_needed()
         player._shot(page, f"normal-drafts-{size[0]}")

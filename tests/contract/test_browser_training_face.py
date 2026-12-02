@@ -108,7 +108,7 @@ def test_face_and_hair_only_on_the_actor_screen(edge, clips, tmp_path) -> None:
         images = after.get_by_test_id("train-prepared-image")
         expect(images).to_have_count(8)
         expect(images.nth(0).locator("figcaption")).to_have_text(re.compile(r"^face and hair \d+% · rest ignored$"))
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=train-prepared-image] img')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=train-prepared-image] img')]"
                                ".every(i => i.complete && i.naturalWidth >= 448)")  # fmt: skip
         after.scroll_into_view_if_needed()
         shots(page, "w14-03-left-out-after-training")

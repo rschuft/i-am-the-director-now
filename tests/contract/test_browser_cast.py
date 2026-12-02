@@ -133,7 +133,7 @@ def _images(tmp_path: Path) -> dict[str, Path]:
 
 def _settle(page) -> None:
     """Wait until no CSS transition or animation is running (a screenshot then shows the final state)."""
-    page.wait_for_function("document.getAnimations().length === 0")
+    page.wait_for_function("() => document.getAnimations().length === 0")
 
 
 def _shot(page, name: str) -> None:
@@ -225,7 +225,7 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         page.mouse.down()
         page.mouse.move(box["x"] + box["width"] / 2 + 40, box["y"] + box["height"] / 2, steps=6)
         page.mouse.up()
-        page.wait_for_function(f"!document.querySelectorAll('[data-testid=cast-photo]')[2]"
+        page.wait_for_function(f"() => !document.querySelectorAll('[data-testid=cast-photo]')[2]"
                                f".querySelector('.cast-box.dragging')")  # fmt: skip
         app.runtime.cast.wait_captions(player.TIMEOUT)
         assert app.runtime.cast.rows.photos()[2]["box_json"] != before

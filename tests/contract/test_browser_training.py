@@ -275,7 +275,7 @@ def test_train_an_actor_lora(edge, clips, tmp_path, monkeypatch) -> None:
             got = page.request.get(app.base + src)
             assert got.status == 200 and got.headers["content-type"] == "video/mp4"
         assert page.request.get(app.base + f"/training/results/ada-0001/result.json").status == 404  # samples only
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=train-compare] video')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=train-compare] video')]"
                                ".every(v => v.readyState >= 2)")  # fmt: skip
         expect(page.get_by_test_id("train-sample")).to_have_count(2)
         expect(page.get_by_test_id("train-loss")).to_contain_text("loss 0.590 → ")

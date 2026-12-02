@@ -52,7 +52,7 @@ def test_reference_labels_take_every_key(edge, clips, tmp_path) -> None:  # noqa
         page.get_by_test_id("seed-reference-files").set_input_files([str(images["ben"]), str(images["room"])])
         drafts = page.get_by_test_id("draft-item")
         expect(drafts).to_have_count(2)
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=draft-item] img')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=draft-item] img')]"
                                ".every((img) => img.complete && img.naturalWidth > 0)")  # fmt: skip
         before = _thumbs(page)
         _type(page, drafts.nth(0).get_by_test_id("draft-label"), "Benjamin")

@@ -359,7 +359,9 @@ def test_a_user_who_scrolled_away_stays_there(edge, clips, tmp_path, place, size
         page = edge.new_page()
         page.set_viewport_size({"width": size[0], "height": size[1]})
         open_place(app, page, place)
-        page.add_style_tag(content=".gpu-indicator { display: none !important }")
+        page.evaluate("""() => { const sheet = new CSSStyleSheet();  // a constructed sheet: the page's policy refuses <style>
+            sheet.replaceSync(".gpu-indicator { display: none !important }");
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
         for source in ("edit", "generate", "frame"):
             button = buttons(app, page, place, source)[0]
             for away in (-1, 1):

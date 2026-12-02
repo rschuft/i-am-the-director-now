@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from i_am_the_director_now import __version__
 from i_am_the_director_now.server.routes_common import RouteContext, _json
-from i_am_the_director_now.server.security import token_cookie_header
+from i_am_the_director_now.server.security import page_headers, token_cookie_header
 
 
 _PLACEHOLDER_PAGE = """<!doctype html>
@@ -33,8 +33,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         headers = {
             "Set-Cookie": token_cookie_header(settings.port, token),
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "frame-ancestors 'none'",
-            "X-Content-Type-Options": "nosniff",
+            **page_headers(),  # the Content-Security-Policy (security.PAGE_CSP) and nosniff
         }
         if index_file.is_file():
             return FileResponse(index_file, media_type="text/html", headers=headers)

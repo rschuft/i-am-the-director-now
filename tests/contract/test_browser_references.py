@@ -169,14 +169,14 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         expect(page.get_by_test_id("ref-item").nth(0).get_by_test_id("ref-label")).to_have_value("Benjamin")
         page.get_by_test_id("ref-item").nth(2).get_by_role("button", name="Move earlier").click()
         expect(page.get_by_test_id("ref-item").nth(1)).to_have_attribute("data-role", "subject")
-        page.wait_for_function("document.querySelectorAll('[data-testid=ref-item]')[1]"
+        page.wait_for_function("() => document.querySelectorAll('[data-testid=ref-item]')[1]"
                                ".querySelector('input').value === 'Anna'")  # fmt: skip
         before = app.runtime.snapshot().references[1].sha256
         page.get_by_test_id("ref-item").nth(1).get_by_test_id("ref-replace-file").set_input_files(str(images["plain"]))
         app.runtime.wait_until(lambda s: s.references[1].sha256 != before, player.TIMEOUT)
         assert [(r.label, r.role) for r in app.runtime.snapshot().references] == [
             ("Benjamin", "subject"), ("Anna", "subject"), ("Room", "background")]  # fmt: skip
-        page.wait_for_function("document.querySelectorAll('[data-testid=ref-item] img').length === 3")
+        page.wait_for_function("() => document.querySelectorAll('[data-testid=ref-item] img').length === 3")
         _shot(page, "i4-04-added-labelled-reordered-replaced")
 
         # 4. A refused name (the background cannot take a person's name, post-S13 U3) and all five slots in use.
@@ -209,7 +209,7 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         expect(room_subject).to_be_disabled()
         expect(room_subject).to_have_text(
             "Subject (not now: this scene already has 4 people; name this photo like one of them)")
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=ref-role] option')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=ref-role] option')]"
                                ".every(o => !o.disabled || o.textContent.includes('(not now: '))")  # fmt: skip
 
         # 5. A direction now records the change (applies from the next segment); the history says so.

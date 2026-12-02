@@ -29,6 +29,11 @@ requests; no CORS):
   route's body limit (413), checked before any body byte is read.
 
 No CORS headers are ever emitted, so cross-origin scripts cannot read any response.
+
+* **The page's policy.** Every response that serves the page sends a Content-Security-Policy (:data:`PAGE_CSP`) that
+  lets it load only the app's own script, stylesheet, pictures, media and API, plus ``blob:`` pictures and media (a
+  picture shown before it is uploaded, the player's Media Source timeline): no inline script or style, no eval, no
+  other origin, no plugin, no ``<base>``, no form the browser sends, and no framing by another page.
 """
 
 from __future__ import annotations
@@ -45,6 +50,32 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 ALLOWED_FETCH_SITES = frozenset({"same-origin", "none"})
 TOKEN_DETAIL = "missing or invalid request token; reload the app page"
 TOKEN_REFUSED = "launch_token"  # the refusal's code: the page fetches the page again (web/src/apiCore.ts)
+
+
+# The page's Content-Security-Policy: what the built page (web/dist) loads, and nothing else. Every response that serves
+# the page sends it (routes_page.py ``/``, and api.py ``PageFiles`` for an .html file).
+PAGE_CSP: dict[str, tuple[str, ...]] = {
+    "default-src": ("'none'",),  # whatever is not named below: fonts, frames, workers, manifests, prefetches
+    "script-src": ("'self'",),  # the built page's one module script; no inline script, no eval
+    "style-src": ("'self'",),  # its one stylesheet; React's style props are set through the CSSOM, which CSP allows
+    "img-src": ("'self'", "blob:"),  # the app's pictures and icon; blob: a picture shown before it is uploaded
+    "media-src": ("'self'", "blob:"),  # the clips; blob: the player's Media Source timeline
+    "connect-src": ("'self'",),  # the API and its event stream
+    "object-src": ("'none'",),
+    "base-uri": ("'none'",),
+    "form-action": ("'none'",),  # the page's forms are sent by its scripts, never by the browser
+    "frame-ancestors": ("'none'",),  # no other page may frame it
+}
+
+
+def content_security_policy() -> str:
+    """The ``Content-Security-Policy`` header value of :data:`PAGE_CSP`."""
+    return "; ".join(f"{name} {' '.join(sources)}" for name, sources in PAGE_CSP.items())
+
+
+def page_headers() -> dict[str, str]:
+    """The security headers of every response that serves the page."""
+    return {"Content-Security-Policy": content_security_policy(), "X-Content-Type-Options": "nosniff"}
 
 
 def new_launch_token() -> str:

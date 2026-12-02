@@ -103,7 +103,7 @@ class App(models_tests.App):
 
 
 def _settled(page) -> None:  # noqa: ANN001
-    page.wait_for_function("document.getAnimations().length === 0")
+    page.wait_for_function("() => document.getAnimations().length === 0")
 
 
 
@@ -130,7 +130,7 @@ def _stored(page, app, key: str, expected: str | None) -> None:  # noqa: ANN001
         page.wait_for_timeout(25)  # polls the stored value: the save is the page's own request
         deadline -= 25
     assert app.runtime.model_picks().get(key) == expected, (key, app.runtime.model_picks())
-    page.wait_for_function("[...document.querySelectorAll('.lora-strength input')].every(x => !x.disabled)")
+    page.wait_for_function("() => [...document.querySelectorAll('.lora-strength input')].every(x => !x.disabled)")
 
 
 def test_settings_models_offers_a_strength_field_for_every_lora(edge, clips, tmp_path, lora_structures) -> None:  # noqa: ANN001, ARG001

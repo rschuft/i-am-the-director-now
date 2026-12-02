@@ -328,9 +328,37 @@ def _edge_processes(marker: str) -> list[int]:
     return [r["ProcessId"] for r in rows if marker.lower() in (r.get("CommandLine") or "").lower()]
 
 
+# W78: every page of the browser tests reports a Content-Security-Policy violation as a console error; the browser
+# says it in its own words too. ``edge`` collects both in ``context.csp_violations``, and tests/contract/conftest.py
+# fails the test during which one arrived. A picture's blob: address opened as a tab of its own (only
+# test_browser_file_previews.py does that) is the browser's picture viewer, not the page: it inherits the page's
+# policy, which refuses the viewer's own inline style (the picture still shows). Those go to ``csp_blob_documents``.
+CSP_WATCH = """
+document.addEventListener("securitypolicyviolation", (e) => console.error(
+  `CSP violation: ${e.effectiveDirective} refused ${e.blockedURI || "inline"} (${e.disposition}) at ${location.href}` +
+  ` from ${e.sourceFile || "?"}:${e.lineNumber}:${e.columnNumber}${e.sample ? " sample " + e.sample : ""}`));
+"""
+
+
+def _watch_csp(context) -> None:  # noqa: ANN001
+    context.csp_violations = []
+    context.csp_blob_documents = []
+
+    def seen(message) -> None:  # noqa: ANN001
+        text = message.text
+        if message.type == "error" and ("CSP violation:" in text or "Content Security Policy" in text):
+            where = message.page.url if message.page is not None else "?"
+            viewer = where.startswith("blob:") or " at blob:" in text
+            (context.csp_blob_documents if viewer else context.csp_violations).append(f"[{where}] {text}")
+
+    context.add_init_script(CSP_WATCH)
+    context.on("console", seen)
+
+
 @pytest.fixture(scope="module")
 def edge(tmp_path_factory):
-    """One headless Edge (persistent profile in tmp) for the module; Playwright's temp files too."""
+    """One headless Edge (persistent profile in tmp) for the module; Playwright's temp files too. Its pages report
+    Content-Security-Policy violations (:func:`_watch_csp`)."""
     root = tmp_path_factory.mktemp("edge")
     profile, temp = root / "profile", root / "temp"
     temp.mkdir()
@@ -345,6 +373,7 @@ def edge(tmp_path_factory):
             )  # fmt: skip
         except PlaywrightError as exc:
             pytest.skip(f"system Microsoft Edge could not be launched: {str(exc).splitlines()[0]}")
+        _watch_csp(context)
         yield context
         context.close()
     finally:

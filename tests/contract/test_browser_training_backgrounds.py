@@ -111,7 +111,7 @@ def test_prepared_training_images_before_and_after_training(edge, clips, tmp_pat
             f"Training on {ready} photos on a plain grey studio background")  # fmt: skip
         images = page.get_by_test_id("train-prepared-image")
         expect(images).to_have_count(ready)
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=train-prepared-image] img')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=train-prepared-image] img')]"
                                ".every(i => i.complete && i.naturalWidth > 0)")  # fmt: skip
         src = images.nth(0).locator("img").get_attribute("src")
         assert src.startswith("/training/jobs/train_") and "/prepared/photo_" in src, src
@@ -177,7 +177,7 @@ def test_masked_training_shows_each_crop_with_its_mask_overlay(edge, clips, tmp_
             r" · prepared in \d+ s$"))  # fmt: skip
         images = page.get_by_test_id("train-prepared-image")
         expect(images).to_have_count(ready)
-        page.wait_for_function("[...document.querySelectorAll('[data-testid=train-prepared-image] img')]"
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=train-prepared-image] img')]"
                                ".every(i => i.complete && i.naturalWidth >= 448)")  # fmt: skip
         expect(images.nth(0).locator("figcaption")).to_have_text(re.compile(r"^person \d+% · rest ignored$"))
         expect(images.nth(1)).to_have_attribute("data-guarded", "true")
