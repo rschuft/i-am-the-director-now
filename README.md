@@ -137,8 +137,10 @@ needs). On a larger card the image model loads whole beside the video model, whi
 missing, a video model that keeps all its parts gives them back (8.5 GiB, about 1 s) and continues the lean way until it
 next starts; only when that is not enough is it unloaded.
 
-**What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) stops when `py -3.12` or Git
-is missing, or Node.js when the page is not built yet, verifies every download against its pinned SHA-256, and runs `pip check`. The doctor
+**What setup and the doctor check, and what you check.** Setup (`scripts\bootstrap.ps1`) first names everything that
+is missing before it changes or downloads anything: `py -3.12` when `.venv` must be made, Git, and Node.js when the page
+must be built. It verifies every download against its pinned SHA-256, runs `pip check`, and runs the doctor when it
+changed something. The doctor
 (`scripts\doctor.ps1`) checks Python (64-bit 3.12), that `.venv` matches `uv.lock`, the pinned tools, the page build,
 the GPU (an NVIDIA driver, the name and memory of the card the app uses; on a smaller card it warns with what the app does there: the
 image model loading in parts, the two models taking turns, or refusing to change pictures, and training that cannot run), the RAM (below 52 GiB it

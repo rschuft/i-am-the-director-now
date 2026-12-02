@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from i_am_the_director_now import ops
 
 
@@ -67,6 +69,21 @@ def test_web_stamp_cli_check_and_write(tmp_path, monkeypatch) -> None:
     assert ops.main(["web-stamp", "check", "--node", "v24"]) == 0
     (web / "dist" / "index.html").unlink()
     assert ops.main(["web-stamp", "check", "--node", "v24"]) == 1
+
+
+def test_one_node_version_form_and_a_check_without_node_asks_only_whether_to_build(tmp_path) -> None:
+    web = _web(tmp_path, {"package.json": "{}", "src/main.tsx": "one", "dist/index.html": "x"})
+    stamp = ops.write_web_stamp(tmp_path, "v24.19.0")  # as node --version prints it
+    assert stamp["node"] == "24.19.0"
+    state = ops.web_build_state(tmp_path)
+    assert state.current_for("v24.19.0") and state.current_for("24.19.0") and not state.current_for("24.20.0")
+    # --repo names the clone; check without --node: built from the current sources, whatever Node built it.
+    assert ops.main(["web-stamp", "check", "--repo", str(tmp_path)]) == 0
+    assert ops.main(["web-stamp", "check", "--repo", str(tmp_path), "--node", "v24.20.0"]) == 1
+    (web / "src" / "main.tsx").write_text("two", encoding="utf-8")
+    assert ops.main(["web-stamp", "check", "--repo", str(tmp_path)]) == 1  # the page must be built: Node is needed
+    with pytest.raises(SystemExit):
+        ops.main(["web-stamp", "write", "--repo", str(tmp_path)])  # write names the Node that built
 
 
 def test_change_summary_groups_paths_by_area() -> None:

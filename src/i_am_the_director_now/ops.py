@@ -1,10 +1,13 @@
 """Install-time helpers for the PowerShell scripts (stdlib only; never imported by the app).
 
-``python -I -m i_am_the_director_now.ops web-stamp check|write --node <version>``
+``python -I -m i_am_the_director_now.ops web-stamp check|write [--node <version>] [--repo <clone>]``
     The browser build stamp. ``web\\dist`` is current when ``index.html`` exists and the stamp
     in ``.local\\cache\\web-build.json`` records the same source digest (every build input:
-    path + SHA-256) and Node version. ``check`` exits 0 when current, 1 otherwise; ``write``
-    records the stamp after a successful build (bootstrap.ps1).
+    path + SHA-256) and, when ``--node`` is given, the same Node version (``v24.19.0`` and
+    ``24.19.0`` are the same version). ``check`` exits 0 when current, 1 otherwise; ``write``
+    (``--node`` required) records the stamp after a successful build (bootstrap.ps1). Without
+    ``--node``, ``check`` asks only whether the page must be built (bootstrap.ps1's prerequisites:
+    Node.js is needed then). ``--repo`` names the clone (default: the one holding this code).
 
 ``python -I -m i_am_the_director_now.ops changes <old> <new>``
     What an update changed between two commits, in plain lines (update.ps1).
@@ -73,8 +76,13 @@ def read_web_stamp(root: Path) -> dict[str, str] | None:
     return {k: str(data.get(k, "")) for k in ("sources", "node")}
 
 
+def node_version(text: str | None) -> str | None:
+    """One form for a Node.js version: ``node --version`` prints ``v24.19.0``, people write ``24.19.0``."""
+    return None if text is None else text.strip().removeprefix("v")
+
+
 def write_web_stamp(root: Path, node: str) -> dict[str, str]:
-    stamp = {"schema": WEB_STAMP_SCHEMA, "sources": web_sources_digest(root / "web"), "node": node}
+    stamp = {"schema": WEB_STAMP_SCHEMA, "sources": web_sources_digest(root / "web"), "node": node_version(node)}
     path = web_stamp_file(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -91,7 +99,8 @@ class WebBuildState:
 
     def current_for(self, node: str | None) -> bool:
         """Current for bootstrap: built, same sources, and (when known) the same Node version."""
-        return self.built and self.sources_current and (node is None or node == self.built_with_node)
+        return self.built and self.sources_current and (node is None or node_version(node) ==
+                                                        node_version(self.built_with_node))  # fmt: skip
 
 
 def web_build_state(root: Path) -> WebBuildState:
@@ -159,18 +168,22 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     stamp = commands.add_parser("web-stamp", help="check or record the web\\dist build stamp")
     stamp.add_argument("action", choices=("check", "write"))
-    stamp.add_argument("--node", required=True, help="the Node.js version that builds (node --version)")
+    stamp.add_argument("--node", default=None, help="the Node.js version that builds (node --version); write needs it")
+    stamp.add_argument("--repo", type=Path, default=None, help="the clone (default: the one holding this code)")
     changes = commands.add_parser("changes", help="summarize what changed between two commits")
     changes.add_argument("old")
     changes.add_argument("new")
     args = parser.parse_args(argv)
 
-    root = repo_root()
     if args.command == "web-stamp":
+        root = args.repo if args.repo is not None else repo_root()
         if args.action == "write":
+            if not args.node:
+                parser.error("web-stamp write needs --node <version>")
             write_web_stamp(root, args.node)
             return 0
         return 0 if web_build_state(root).current_for(args.node) else 1
+    root = repo_root()
     paths = _git(root, "diff", "--name-only", args.old, args.new).splitlines()
     for line in change_summary(paths):
         print(line)

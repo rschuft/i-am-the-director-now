@@ -89,7 +89,7 @@ line when it stops being true, and keep each memory file short enough to read in
 - Browser contracts skip without `web/dist` and serve whatever it holds: after any change under `web/src`, rebuild it
   (`vite build`) before running them; copy the main `web/dist` only when web source is unchanged.
 - After a web build, write the web stamp: `python -I -m i_am_the_director_now.ops web-stamp write --node <version>`
-  (the bare version, `24.19.0`, not `v24.19.0`); otherwise the doctor's `web` check fails.
+  (`24.19.0` or `v24.19.0`: the stamp keeps the bare version); otherwise the doctor's `web` check fails.
 - FFmpeg for tests: `IATDN_TEST_FFMPEG_DIR=<folder with ffmpeg.exe and ffprobe.exe>` (`tests/checkout.py`);
   the FFmpeg setup records one with `python -I -m i_am_the_director_now.media.ffmpeg_setup --repo <clone> --dir <folder>`
   (with `--dir` it never downloads). `tests/checkout.py` never looks on PATH: with the variable unset and no record in

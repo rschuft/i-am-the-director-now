@@ -12,7 +12,8 @@ GPU test or smoke: ``tests\\windows_gpu\\guard.py``) and does nothing otherwise.
 installed ``.venv`` is only read.
 
 A ``.venv`` this script made is replaced on the next run; any other ``.venv`` is left alone (the command fails).
-For a clone that should own its packages, run ``scripts\\bootstrap.ps1 -Dev`` in it instead.
+Setup (``scripts\\bootstrap.ps1``) never touches a ``.venv`` this script made (its
+:data:`MARKER` file): a clone that should own its packages deletes that ``.venv`` and runs ``scripts\\bootstrap.ps1 -Dev``.
 """
 
 from __future__ import annotations

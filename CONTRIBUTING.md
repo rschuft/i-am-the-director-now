@@ -48,7 +48,7 @@ also need Microsoft Edge. You need an NVIDIA card only to run the AI models. The
 
 3. Create a branch for your change.
 
-Always include `-Dev` when you run `bootstrap.ps1` again: without it, setup removes the test tools. If something goes
+Once the test tools are installed, setup keeps them, also when you run it without `-Dev`. If something goes
 wrong, run `scripts\doctor.ps1`. It checks your setup and suggests fixes, but doesn't install or repair
 anything.
 
