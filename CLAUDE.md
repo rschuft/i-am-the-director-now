@@ -313,15 +313,18 @@ step that fails.
 
 1. Nothing listens on the app's port, and `git status --porcelain --untracked-files=no` is empty.
 2. `git pull --ff-only`: check its exit code and the new HEAD.
-3. When `uv.lock` or `pyproject.toml` changed: `uv sync --locked --offline`, then the same with `--check`. Use uv
+3. With the checkout's `.venv` Python: `-I -m i_am_the_director_now.doctor --install-check` (read-only and offline).
+   Exit 0 with no output means the next start runs no setup; report anything else as what will happen at the next
+   start.
+4. When `uv.lock` or `pyproject.toml` changed: `uv sync --locked --offline`, then the same with `--check`. Use uv
    from `components.lock.toml` `[uv] install_dir`, with `UV_PROJECT_ENVIRONMENT=<checkout>\.venv`,
    `UV_CACHE_DIR=<checkout>\.local\cache\uv` and `UV_PYTHON_DOWNLOADS=never`. A changed `pyproject.toml` needs it
    too: without it the doctor's `venv-sync` check fails.
-4. When the web changed, in `web`: `npm ci --prefer-offline --no-audit --no-fund` with
+5. When the web changed, in `web`: `npm ci --prefer-offline --no-audit --no-fund` with
    `npm_config_cache=<checkout>\.local\cache\npm` (never `--offline`: it empties `node_modules` and then fails),
    `npm run build`, then `ops web-stamp write --node <bare version>`.
-5. `ops web-stamp check --node <bare version>`.
-6. With the checkout's `.venv` Python and `-I`, import every `i_am_the_director_now.server` and
+6. `ops web-stamp check --node <bare version>`.
+7. With the checkout's `.venv` Python and `-I`, import every `i_am_the_director_now.server` and
    `i_am_the_director_now.application` submodule, `__main__` and each changed module that never needs torch.
    `git status --porcelain --untracked-files=no` is still empty.
 
