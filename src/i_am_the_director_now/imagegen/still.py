@@ -821,12 +821,18 @@ class KleinStills:
         return outcome
 
     def close(self) -> None:
-        """The app is stopping. An edit or a preload in progress holds the lock while it waits for its result (up to
-        ``timeout_s``): its process's tree is ended here, without that lock, so it stops waiting and fails. From now on
-        no process starts; then klein is released as at any release (its exit confirmed, else it is kept)."""
+        """The app is stopping: from now on no process starts, and klein is released as at any release (its exit
+        confirmed, else it is kept). An edit or a preload in progress holds the lock while it waits for its result (up
+        to ``timeout_s``): then its process's tree is ended first, without that lock, so it stops waiting and fails."""
         with self._starting:
             self._closing = True
             child = self._child
+        if self._lock.acquire(blocking=False):  # nothing in progress: one release, as before
+            try:
+                self.release(APP_STOPPING)
+            finally:
+                self._lock.release()
+            return
         if child is not None:
             end_confirmed(child)
         self.release(APP_STOPPING)

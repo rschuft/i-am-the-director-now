@@ -392,11 +392,12 @@ class SceneRuntime(
             self.training.close()  # a running training's process tree is killed first
         if self.start_images is not None:
             self.start_images.close()  # and a starting image's
+        stills_closed = False
         if self.stills is not None:
             # An end picture klein is making on the GPU lane is cut off now: the lane's join below never waits for it
-            # (the edit itself waits up to 600 s for its result).
+            # (the edit itself waits up to 600 s for its result). Its close releases klein too.
             try:
-                or_cannot(self.stills.close, None)
+                stills_closed = or_cannot(lambda: (self.stills.close(), True)[1], False)
             except Exception as exc:  # noqa: BLE001 - a defect is surfaced, never fatal
                 self._fault(f"image model close: {type(exc).__name__}: {exc}"[:1000])
         with self._changed:
@@ -417,7 +418,8 @@ class SceneRuntime(
                 support._log.warning("GPU worker not stopped at close: %s: %s", type(exc).__name__, exc)
         for lane in (self._director_lane, self._gpu_lane):
             lane.thread.join(timeout_s)
-        self._release_stills("the app is stopping")
+        if not stills_closed:
+            self._release_stills("the app is stopping")
         if self.cast is not None:
             self.cast.close()  # its caption thread ends before the director it drafts with
         for close in reversed(self._owned):
