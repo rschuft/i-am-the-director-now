@@ -14,8 +14,8 @@ A keyframe is set in one of four ways, each giving a picture normalized to the s
   segment's last frame or the starting image from a short description (``imagegen/still.py`` ``KEYFRAME_PROMPT``),
   on the GPU lane, beside the idle LTX worker or in its place (``GpuOwner.make_picture``, ADR 0031); a new seed each
   time (Redo).
-* **generate** (:meth:`KeyframesMixin.keyframe_from_start_image`): the starting images' Generate job (its actors and
-  cut-out options) made at the scene's size, taken as the keyframe.
+* **generate** (:meth:`KeyframesMixin.keep_generated`): the starting images' Generate job (its actors and cut-out
+  options) made at the scene's size, kept in its place when it is made (W86), as an edit's result is.
 * **upload** (:meth:`KeyframesMixin.keyframe_from_upload`).
 * **frame** (:meth:`KeyframesMixin.keyframe_from_frame`): a frame of any published segment of the scene; or a frame
   of a **preview** (:meth:`KeyframesMixin.start_keyframe_preview`): an unheld render of the typed action from the real
@@ -413,31 +413,17 @@ class KeyframesMixin:
         return self._new_draft(Path(picture), width, height, kf.UPLOAD, {}, place=self._place_for(opening, beat),
                                role="keyframe")  # fmt: skip
 
-    def keyframe_from_start_image(self, job_id: str, *, opening: bool = False, size: tuple[int, int] | None = None,
-                                  beat: str | None = None) -> dict[str, Any]:  # fmt: skip
-        """(b) A Generate result (the starting images' job, made at this size) as the keyframe (W86: placed as an
-        upload is)."""
-        self._check_open()
-        width, height = self._keyframe_size(opening, size)
-        place = self._place_for(opening, beat)
-        runner = self.start_images
-        if runner is None:
-            raise SubmissionRejected("pictures are not generated in this runtime")
-        from i_am_the_director_now.imagegen.start_jobs import StartRejected
-
-        try:
-            made, record = runner.take(job_id, (width, height))
-        except StartRejected as exc:
-            raise SubmissionRejected(words_or_raise(exc)) from None
-        view = self._new_draft(Path(made), width, height, kf.GENERATE,
-                               {k: record.get(k) for k in ("mode", "text", "actors", "seed", "model", "attempt")
-                                if isinstance(record, Mapping) and record.get(k) is not None},
-                               place=place)  # fmt: skip
-        try:
-            runner.discard(job_id)  # the keyframe holds the picture now
-        except Exception as exc:  # noqa: BLE001 - a leftover preview is the Storage tab's to clear
-            _log.warning("generate result not discarded: %s: %s", type(exc).__name__, exc)
-        return view
+    def keep_generated(self, path: Path, record: Mapping[str, Any], size: tuple[int, int], *, opening: bool,
+                       beat: str | None = None, epoch: int | None = None) -> dict[str, Any]:  # fmt: skip
+        """(b) W86: a Generate picture made for an end picture (the starting images' job, ``for=keyframe`` or
+        ``opening-keyframe``) is placed when it is made, as an edit's is: the place's result not used yet (Use makes it
+        the one in use), or with ``beat`` that beat's pictures; ``epoch``: the scene it was asked for. Returns the draft's
+        view (the job's ``kept``)."""
+        width, height = int(size[0]), int(size[1])
+        made = {k: record.get(k) for k in ("mode", "text", "actors", "seed", "model", "attempt")
+                if isinstance(record, Mapping) and record.get(k) is not None}  # fmt: skip
+        return self._new_draft(Path(path), width, height, kf.GENERATE, made,
+                               place=self._place_for(opening, beat, None if opening else epoch), role="result")  # fmt: skip
 
     def keyframe_from_frame(self, bundle_id: str, frame: int, *, beat: str | None = None) -> dict[str, Any]:
         """(d) Frame ``frame`` (0-based) of a published segment of the current scene as the keyframe."""
@@ -689,6 +675,7 @@ class KeyframesMixin:
                 "load_s": made.load_s,
                 **({"retention": made.figures["retention"]} if made.figures.get("retention") else {}),
                 **({"video_worker": job.video_worker} if job.video_worker else {})})  # fmt: skip
+            self._keyframes.discard_work(job.id)  # before it says done: whoever sees it done finds nothing left
             with self._lock:
                 job.result = result
                 self._end_keyframe_job(job, DONE)
@@ -696,8 +683,9 @@ class KeyframesMixin:
             if isinstance(exc, StillUnavailable):
                 job.error_code = exc.code
             page_errors.log_failure(_log, "keyframe edit failed", exc)
+            self._keyframes.discard_work(job.id)
             self._end_keyframe_job(job, FAILED, clip_error(failed_text(exc)))
-        finally:
+        finally:  # (again, for an exit by anything else: nothing is left either way)
             self._keyframes.discard_work(job.id)
             self._set_activity(None)
 

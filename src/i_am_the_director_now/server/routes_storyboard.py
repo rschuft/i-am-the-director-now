@@ -212,7 +212,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": words_or_raise(exc)}, 409)
 
         def send() -> dict[str, Any]:
-            return rt.render_storyboard(start=None if body.start is None else beat_id(body.start), direct=body.direct)
+            return rt.render_storyboard(start=None if body.start is None else beat_id(body.start), direct=body.direct,
+                                        without_undone=body.without_undone)  # fmt: skip
 
         try:
             status, result = gated(lambda: rt.models_gate(gates, body.download, send) if gates else send(),

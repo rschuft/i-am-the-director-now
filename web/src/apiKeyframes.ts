@@ -98,6 +98,8 @@ export interface EndPicturePlace {
   keyframe: KeyframeView | null; // the picture in use (sent with the words)
   result: KeyframeView | null; // an edit's result not used yet
   asked: AskedEdit | null;
+  // W86 (slice 3): which of them is undone (its file), and whether the last request never finished.
+  undone?: { keyframe: "file" | "source" | null; result: "file" | "source" | null; request: "unfinished" | null };
 }
 
 function withSceneToBe(form: FormData, opening: SceneToBe | null): void {
@@ -188,13 +190,6 @@ export function postKeyframeFrame(
   return call<KeyframeView>("/api/keyframes/frame", { method: "POST", body: JSON.stringify(body), headers: JSON_HEADERS });
 }
 
-export function postKeyframeGenerated(jobId: string, opening: boolean, beat: string | null = null): Promise<KeyframeView> {
-  return call<KeyframeView>("/api/keyframes/generated", {
-    method: "POST",
-    body: JSON.stringify({ job_id: jobId, opening, ...(beat ? { beat } : {}) }),
-    headers: JSON_HEADERS,
-  });
-}
 
 // W86 (ADR 0033): the page lets no picture go by itself; the server keeps each in its place until the user removes it.
 

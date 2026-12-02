@@ -1,6 +1,8 @@
 // (the Owner's requests of 2026-11-24): three ways to begin a scene. Pure rules of the starting-image
 // panel: which modes can be picked, what the buttons say, when Start scene is possible and what the progress line says.
 
+import type { KeyframeView } from "./apiKeyframes";
+
 export type StartMode = "fill" | "fit" | "generate";
 // (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides needs no image model;
 // outpaint: the image model paints them. (the Owner's decision of 2026-11-25): the server says which is in
@@ -50,6 +52,7 @@ export interface StartJobView {
   cut_done: number | null;
   cut_total: number | null;
   fit_mode?: FitMode | null;
+  kept?: KeyframeView | null; // W86: the picture its job kept in its place (an end picture's, made by Generate)
 }
 
 export interface StartResultView {
@@ -184,6 +187,32 @@ export function keptResult(start: { id: string; url: string; sha256: string; wid
     fit_mode: record.fit_mode === "outpaint" || record.fit_mode === "blurred" ? record.fit_mode : null,
     notes: Array.isArray(record.selection_notes) ? (record.selection_notes as string[]) : [],
     sha256: start.sha256,
+  };
+}
+
+/** W86: a Generate picture kept in an end-picture place (``picture``: the job's ``kept``, or the place's result not used
+ * yet) as the Generate panel shows a made picture; ``job``: the job that made it now (its input decides whether it is
+ * shown), null for one made before. */
+export function generatedResult(picture: KeyframeView, job: StartJobView | null): StartResultView {
+  const made = picture.made as Record<string, unknown>;
+  const model = made.model as { id?: unknown; family?: unknown } | null | undefined;
+  return {
+    job_id: job?.job_id ?? "",
+    kept: picture.id,
+    mode: "generate",
+    url: picture.url,
+    size: [picture.width, picture.height],
+    attempt: typeof made.attempt === "number" ? made.attempt : 0,
+    seed: typeof made.seed === "number" ? made.seed : null,
+    model: model && typeof model.id === "string" ? { id: model.id, family: String(model.family ?? "") } : null,
+    prompt: null,
+    text: typeof made.text === "string" ? made.text : null,
+    actors: Array.isArray(made.actors) ? made.actors.filter((a): a is string => typeof a === "string") : [],
+    box: null,
+    exact: false,
+    fit_mode: null,
+    notes: [],
+    sha256: picture.sha256,
   };
 }
 

@@ -933,9 +933,9 @@ def test_the_fit_mode_over_the_api_a_preference_that_never_changes_the_requests_
 
 
 def test_a_preview_the_owner_did_not_use_is_removed_when_the_panel_is_closed(start_client) -> None:
-    """W7: a Generate preview the Owner closed the panel on stayed until the next launch. W86 (ruling C4) changed this
-    test on purpose: the panel's starting picture is kept when the panel is closed, and goes on Remove; a picture made
-    for an end picture (``for``) is still the runner's preview, removed when its panel is closed."""
+    """W7: a Generate preview the Owner closed the panel on stayed until the next launch. W86 changed this test on
+    purpose: no picture stays the runner's: the panel's starting picture is kept (ruling C4) and goes on Remove, and a
+    picture made for an end picture (``for``) is kept in its end-picture place as its result not used yet."""
     client, rig = start_client
     kept = _made(client, rig, mode="generate", text="A red barn in snow.", attempt="0")
     assert kept["text"] == "A red barn in snow." and client.get(kept["url"]).status_code == 200
@@ -947,16 +947,32 @@ def test_a_preview_the_owner_did_not_use_is_removed_when_the_panel_is_closed(sta
                                                               **{"for": "opening-keyframe"}))  # fmt: skip
     assert response.status_code == 202, response.text
     _wait(rig.runtime.start_images)
-    result = client.get("/api/seed/start-image").json()["result"]
-    folder = rig.runtime.start_images.result_file(result["job_id"]).parent
-    assert folder.is_dir() and client.get("/api/storyboard", params={"scope": "new"}).json()["start"] is None
-    gone = client.post("/api/seed/start-image/discard", json={"job_id": result["job_id"]})
-    assert gone.status_code == 200 and gone.json()["result"] is None and not folder.exists()
-    assert client.get(result["url"]).status_code == 404
-    again = client.post("/api/seed/start-image/discard", json={"job_id": result["job_id"]})  # nothing left: no error
-    assert again.status_code == 200
-    assert client.post("/api/seed/start-image/discard", json={"job_id": "../x"}).status_code == 422
+    view = client.get("/api/seed/start-image").json()
+    assert view["result"] is None and view["last"]["kept"]["source"] == "generate"  # no stray result
+    place = client.get("/api/keyframes/place", params={"scope": "new"}).json()
+    assert place["result"]["id"] == view["last"]["kept"]["id"]
+    assert client.get("/api/storyboard", params={"scope": "new"}).json()["start"] is None
+    assert client.post("/api/seed/start-image/discard", json={"job_id": "x"}).status_code in (404, 405)  # gone
 
+
+def test_a_generate_picture_for_a_storyboard_beat_joins_that_beats_pictures_when_it_is_made(start_client) -> None:
+    """W86b: every way of making a picture places it in its row: Generate for a beat's card (``beat``) is kept in that
+    beat's pictures by its job (no runner result is left, Use only makes it the beat's end picture)."""
+    client, rig = start_client
+    beat = client.post("/api/storyboard/beats", json={"scope": "new", "text": "she waves"}).json()["beats"][0]["id"]
+    response = client.post("/api/seed/start-image", files=mp(mode="generate", text="A red barn in snow.", attempt="0",
+                                                              beat=beat, **{"for": "opening-keyframe"}))  # fmt: skip
+    assert response.status_code == 202, response.text
+    _wait(rig.runtime.start_images)
+    view = client.get("/api/seed/start-image").json()
+    kept = view["last"]["kept"]
+    assert view["result"] is None and kept["source"] == "generate"
+    board = client.get("/api/storyboard", params={"scope": "new"}).json()
+    assert [p["id"] for p in board["beats"][0]["pictures"]] == [kept["id"]] and board["beats"][0]["keyframe"] is None
+    assert client.get("/api/keyframes/place", params={"scope": "new"}).json()["result"] is None  # not the bar's
+    for wrong in ({"beat": "../x", "for": "opening-keyframe"}, {"beat": beat}):
+        refused = client.post("/api/seed/start-image", files=mp(mode="generate", text="x", attempt="0", **wrong))
+        assert refused.status_code == 422 and "beat" in refused.json()["detail"], refused.text
 
 def test_generate_over_the_api_and_the_refusals(start_client) -> None:
     client, rig = start_client

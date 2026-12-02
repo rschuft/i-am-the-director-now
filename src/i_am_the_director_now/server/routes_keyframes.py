@@ -9,8 +9,8 @@
 ``POST /api/keyframes/upload``           multipart ``image`` (+ ``opening``): an uploaded picture as the keyframe.
                                          W86: every way below keeps the picture in its place at once (an edit's: as its
                                          result); with ``beat`` it joins that storyboard beat's pictures instead.
-``POST /api/keyframes/generated``        ``{"job_id", "opening"}``: a Generate result (``/api/seed/start-image`` with
-                                         ``for=keyframe``) as the keyframe.
+W86: a Generate picture for an end picture (``/api/seed/start-image`` with ``for=keyframe``) is kept in its place by
+that job when it is made.
 ``POST /api/keyframes/frame``            ``{"bundle_id" | "preview_id", "frame"}``: a frame of a published segment of
                                          the scene, or of a preview.
 ``POST /api/keyframes/edit``             multipart ``base`` (keyframe | last | start | frame), ``description``,
@@ -26,7 +26,7 @@
                                          image-to-video render (approximate: a storyboard beat whose start is not
                                          rendered yet).
 ``GET  /api/keyframes/jobs/{id}``        an edit's or a preview's state and result.
-``POST /api/keyframes/discard``          ``{"id"}``; ``POST /api/keyframes/previews/discard`` ``{"id"}``.
+``POST /api/keyframes/previews/discard`` ``{"id"}``.
 ``PUT  /api/keyframes/prepare``          ``{"opening"}``: an edit was opened: the image model may load early.
 ``GET  /api/keyframes/{id}/keyframe.png``, ``/api/keyframes/job/{job_id}/keyframe.png``,
 ``GET  /api/keyframes/previews/{id}/preview.mp4``: the files (``no-cache``; an ETag).
@@ -51,8 +51,6 @@ from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.server.bodies import (
     EndPictureBody,
     KeyframeFrameBody,
-    KeyframeGeneratedBody,
-    KeyframeIdBody,
     KeyframePrepareBody,
     PreviewIdBody,
 )
@@ -149,15 +147,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
         status, body = await run_in_threadpool(make)
         return _json(body, status)
-
-    # -- (b) generate ---------------------------------------------------------------------------------
-
-    @app.post("/api/keyframes/generated")
-    def generated(body: KeyframeGeneratedBody) -> JSONResponse:
-        rt = runtime()
-        status, out = refused(lambda: rt.keyframe_from_start_image(body.job_id, opening=body.opening,
-                                                                   size=opening_size(body.opening), beat=body.beat))  # fmt: skip
-        return _json(out, status)
 
     # -- (d) a frame -----------------------------------------------------------------------------------
 
@@ -293,13 +282,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         status, out = refused(lambda: {"gpu": rt.prepare_keyframe_edit(opening_size(body.opening))})
         return _json(out, status)
 
-    # -- letting go -----------------------------------------------------------------------------------------
-
-    @app.post("/api/keyframes/discard")
-    def discard(body: KeyframeIdBody) -> JSONResponse:
-        rt = runtime()
-        status, out = refused(lambda: {"removed": rt.discard_keyframe(body.id)})
-        return _json(out, status)
+    # -- letting go of a preview ------------------------------------------------------------------------
 
     @app.post("/api/keyframes/previews/discard")
     def discard_preview(body: PreviewIdBody) -> JSONResponse:

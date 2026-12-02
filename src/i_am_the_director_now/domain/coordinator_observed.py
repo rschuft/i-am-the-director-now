@@ -14,6 +14,7 @@ from i_am_the_director_now.domain.types import (
     EpochStatus,
     GpuBundleRequested,
     GpuWorkerObserved,
+    PicturesObserved,
     JobSpec,
     ReferenceImage,
     ReferencesChanged,
@@ -83,6 +84,12 @@ class ObservedMixin:
         if not isinstance(ev.state, str) or not ev.state:
             raise SubmissionRejected("a GPU worker state is required")
         self._emit("gpu.worker", None, state=ev.state)
+
+    def _on_pictures_observed(self, ev: PicturesObserved) -> None:
+        """W86: display only (every open page reads its end-picture places again); nothing is recorded."""
+        if not isinstance(ev.scope, str) or not ev.scope:
+            raise SubmissionRejected("a storyboard scope is required")
+        self._emit("pictures.changed", None, scope=ev.scope)
 
     def _render_bundle(self, images: tuple[ReferenceImage, ...]) -> str:
         """The bundle a render with the reference set ``images`` uses: the scene's base bundle with the identity LoRAs

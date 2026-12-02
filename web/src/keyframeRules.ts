@@ -14,6 +14,27 @@ export const KEYFRAME_TITLE =
   "toward it. Describe the movement that leads to it in your words: with little movement the video stays put and the " +
   "picture fades in at the end.";
 
+/** W86 (slice 3): why the end-picture place shows nothing it was asked for (null: nothing is undone), and whether
+ * Remake can make it again (the place's recorded edit, resolved now). A result not used yet that is undone is only
+ * left out. */
+export function placeUndone(place: {
+  keyframe: unknown;
+  result: unknown;
+  asked: { description: string } | null;
+  undone?: { keyframe: "file" | "source" | null; request: "unfinished" | null } | null;
+} | null): { text: string; remake: boolean; error: boolean } | null {
+  const undone = place?.undone;
+  if (!place || !undone) return null;
+  const remake = place.asked !== null && place.asked.description.trim() !== "";
+  const next = remake ? ": remake it, or choose another." : ": choose another.";
+  if (undone.keyframe === "file") return { text: `The end picture's file is missing or changed${next}`, remake, error: true };
+  if (undone.keyframe === "source") return { text: `The end picture was made from a picture that is gone${next}`, remake, error: true };
+  if (undone.request === "unfinished" && place.keyframe === null && place.result === null) {
+    return { text: `The end picture you asked for was not finished${next}`, remake, error: false }; // a note: nothing broke
+  }
+  return null;
+}
+
 /** The four ways to set a keyframe, in the menu's order. */
 export const SOURCES: { id: KeyframeSource; label: string }[] = [
   { id: "edit", label: "Edit with the image model" },

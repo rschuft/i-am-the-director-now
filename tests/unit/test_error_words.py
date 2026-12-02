@@ -153,7 +153,7 @@ def _gate(m: pytest.MonkeyPatch, rt: Any, error: Exception) -> None:
 
 def _second_look(m: pytest.MonkeyPatch, rt: Any, error: Exception) -> None:
     looks = iter([lambda: {"text": "she waves"}, failing(error)])
-    m.setattr(rt, "storyboard_opening", lambda size: next(looks)())
+    m.setattr(rt, "storyboard_opening", lambda size, **kw: next(looks)())
 
 
 def _prompt(m: pytest.MonkeyPatch, rt: Any, error: Exception) -> None:
@@ -208,8 +208,6 @@ ANSWERS: list[tuple[str, dict, str, Any, list[tuple[type, int, str]]]] = [
      [(downloads.ModelsNeeded, 409, ""), (SubmissionRejected, 409, "")]),
     ("POST /api/downloads/director", YES, "director", _set("download_director"), [(SubmissionRejected, 409, "")]),
     ("POST /api/downloads/detection", YES, "detector", _set("download_detector"), [(SubmissionRejected, 409, "")]),
-    ("POST /api/keyframes/discard", {"json": {"id": DRAFT}}, "keyframe", _set("discard_keyframe"),
-     [(SubmissionRejected, 409, ""), (PictureRejected, 422, PIC), (NotFound, 404, "")]),
     ("POST /api/playback", {"json": {"holder": "h", "action": "heartbeat"}}, "playback", _set("playback_heartbeat"),
      [(LeaseRefused, 429, "")]),
     ("PATCH /api/references/r", {"json": {"label": "x"}}, "reference", _set("edit_reference"),
@@ -300,7 +298,6 @@ WRAPPED = [
     ("PUT /api/storyboard/start", {"files": PICTURE}, _set("_keyframes.store_draft"), PictureRejected, 409, PIC),
     ("POST /api/keyframes/upload", {"files": {**PICTURE, "opening": (None, "true")}}, _set("_keyframes.store_draft"),
      PictureRejected, 409, PIC),
-    ("POST /api/keyframes/discard", {"json": {"id": DRAFT}}, _set("_keyframes.discard_draft"), KeyframeMissing, 409, ""),
     (f"PATCH /api/storyboard/beats/{BEAT}", {"json": {"scope": "new", "keyframe": DRAFT}},
      _set("_keyframes.draft"), KeyframeMissing, 409, ""),
     ("POST /api/storyboard/beats", {"json": {"scope": "new", "text": "x"}},
@@ -534,7 +531,7 @@ def test_a_beat_keeps_an_error_s_words(prig: PictureRig, way) -> None:  # noqa: 
     rt._describe_end = failing(odd(SubmissionRejected, way))  # noqa: SLF001 - before the image model
     rt.make_beat_picture("new", beats[0], size=BOARD_SIZE)
     assert rt.wait_beat_picture(beats[0], TIMEOUT)["error"] == (WORDS if way == "words" else PICTURE_FAILED)
-    revision, _ = _start_new_scene(rt)
+    revision, _ = _start_new_scene(rt, without_undone=True)  # W86 (C1): beat 1's picture never came: go on
     prig.published(revision)
     view = rt.add_beat("scene", text="she sits")
     rt.submit_instruction = failing(odd(SubmissionRejected, way))
@@ -852,8 +849,6 @@ CALLS: list[tuple[str, Any, type, Any]] = [
     ("a preview let go", _set("_keyframes.discard_preview"), KeyframeMissing, lambda rt: rt.discard_preview("p")),
     ("a keyframe's size", lambda m, rt, e: m.setattr(recipe, "check_size", failing(e)), recipe.ChoiceRejected,
      lambda rt: rt._keyframe_size(True, (768, 448))),
-    ("a keyframe from a starting image", _start_image, start_jobs.StartRejected,
-     lambda rt: rt.keyframe_from_start_image("x", opening=True)),
     ("an opening's starting image", _start_image, start_jobs.StartRejected,
      lambda rt: rt._opening_base(None, "x", None, 768, 448, Path("made-up.png"))),
     ("a storyboard's starting image", _start_image, start_jobs.StartRejected,

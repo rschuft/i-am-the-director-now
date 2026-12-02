@@ -40,10 +40,11 @@ Chosen: (a).
   beat without words: the picture in use (`keyframe`), an image-model edit's result not used yet (`result`) and how the
   last edit was asked (`asked`). Unknown keys were always kept on read, and the row goes in its scene's delete, so no
   schema change is needed.
-* **Every way of making a picture places it.** An upload, a Generate result or a picked frame becomes its place's
-  picture in use at once; an edit's picture is its place's unused result (Use makes it the one in use); a picture asked
-  from a storyboard beat's card joins that beat's pictures instead (`beat`). A draft is released to the collector only
-  once its row is saved (`application/runtime_keyframes.py` `_new_draft`).
+* **Every way of making a picture places it.** An upload or a picked frame becomes its place's picture in use at once;
+  an edit's picture, and a Generate picture (kept by its job when it is made, `keep_generated`), is its place's unused
+  result (Use makes it the one in use); a picture asked from a storyboard beat's card joins that beat's pictures
+  instead (`beat`). A draft is released to the collector only once its row is saved (`application/runtime_keyframes.py`
+  `_new_draft`). No route deletes a picture any more, and no picture is left as a job's result.
 * **What the collector keeps.** Every draft a row names; every draft a direction record names that was not made into a
   segment, in any scene, read from the keyframe column alone (`persistence/store.py` `unmade_keyframe_drafts`): a
   failed direction keeps its end picture, and so does one cleared by Stop or by leaving its scene, until its History
@@ -60,7 +61,8 @@ Chosen: (a).
 * **An edit already running when its scene is left** (ruling C2): it finishes and its picture is kept in its place
   (the left scene's end-picture place, or its beat), shown when the user comes back. An edit still waiting for the GPU
   lane is dropped, as before. ADR 0024's discard of such a picture is amended.
-* **The page** reads each place from the server (`GET /api/keyframes/place`) when it shows it and after each change,
+* **The page** reads each place from the server (`GET /api/keyframes/place`) when it shows it, after each change and
+  whenever a place changed anywhere (the display-only event `pictures.changed` and `pictures_seq` in `GET /api/state`),
   makes every change on the server (`PUT /api/keyframes/place`), and deletes nothing by itself. The edit panel reopens
   with its last request and its unused result. A restart, another tab or a closed panel shows the same.
 * **The next new scene's starting picture** (ruling C4): a finished Fit or Generate picture of the starting-image panel
@@ -70,15 +72,35 @@ Chosen: (a).
   `start_picture`; the scene's first frame is that picture, the same SHA-256); Remove clears it
   (`POST /api/storyboard/start/remove`).
 
-Not decided here: what a picture whose source was deleted, or one only partly made, shows as (ruling C1 is open);
-remaking a place's picture from its recorded request.
+* **Workable or undone, by lineage** (W86b, slice 3; `domain/storyboard.py` `undone`). Computed when a view is built,
+  never stored (Undo of a beat delete brings pictures back). A picture is workable when its own file verifies at the
+  scene's size and its source, if it has one, is still held by the storyboard and workable itself, down the chain. Its
+  source is the picture its place started from when the storyboard's own request made it: an earlier beat's picture,
+  the next new scene's starting picture, or a frame of the scene's last segment (that segment is recorded with the
+  picture; older pictures without it stay untracked). An upload, a picked frame, a generated picture and an edit asked
+  from a card have none. An earlier picture or the starting picture counts as deleted when no place of the storyboard
+  holds it; a segment's frame when the scene no longer has that segment. A source only replaced (still in its beat's
+  history) keeps W44's mark (Remake or Keep it). **Undone:** asked for and never finished (stopped when its scene was
+  left, failed, cut off by a close or a crash), unless a usable picture stays in the place; its own file missing,
+  changed or of another size; its source deleted. What a beat starts from skips undone pictures.
+* **Made again, never resumed.** One action, Remake, on the card and on the bar: a beat's request again from what it
+  starts from now (its words; its "Ends on" when that was written for those words, the user's own included, else the
+  director writes it), the bar's recorded edit (its description and base, resolved now), each with a new seed, the
+  image-model files chosen now and the scene's size. Nothing starts by itself: a continue, a restart or opening a
+  panel starts no edit, no director call and no early image-model load.
+* **Make the video with an undone end picture** (ruling C1, the project owner's decision): its confirmation names the
+  beats whose end picture is undone, for every reason; the user goes back to remake them, or goes on, and those beats
+  are made without an end picture, their request byte for byte what a beat that never had one sends
+  (`without_undone`). Start again sends them without it too, and says so (`bare`). This replaces W66's hold-back of a
+  beat whose end picture was gone or of another size (ADR 0022): only a picture still being made holds a beat back.
 
 ### Consequences
 
 * Good: what the user prepared is there after a continue, a restart or in another tab, until the user removes it.
 * Good: a Retry after leaving and coming back renders toward its end picture.
 * Bad: pictures of failed, cleared or stopped directions take disk space until their History entry or scene is deleted.
-* Bad: a picture whose file is missing or changed on disk still shows as missing, as before (the undone rule waits).
+* Good: an undone picture says why where it is, and one action makes it again; a video is never held back by one.
+* Bad: the lineage is read on every view (each held picture's record once); a storyboard holds a few dozen at most.
 
 ### Confirmation
 
@@ -91,15 +113,22 @@ API), `tests/unit/test_kept_start.py` (C4: a restart, Start scene's SHA-256, Rem
 continue, a restart and a second tab, then sent; no delete request at any step),
 `tests/unit/test_supersede_stop.py::test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storyboard_goes_on`,
 `tests/contract/test_browser_start_image.py::test_a_made_starting_picture_is_kept_when_the_panel_closes_and_after_a_restart_and_remove_clears_it`,
-`web/src/startRules.test.ts`.
+`web/src/startRules.test.ts`; W86b: `tests/unit/test_undone_pictures.py` (the lineage rule, a deleted segment, Remake,
+the user's "Ends on", nothing starts by itself, C1 and its request byte for byte, the event),
+`tests/unit/test_start_again_storyboard.py::test_an_undone_end_picture_is_left_out_not_held_back`,
+`tests/unit/test_start_images.py::test_a_generate_picture_for_a_storyboard_beat_joins_that_beats_pictures_when_it_is_made`,
+`tests/contract/test_browser_undone_pictures.py` (the card's and the bar's Remake, the confirmation, an edit's result
+in view, a second tab live, an ended job's first view), `web/src/storyboardRules.test.ts`, `web/src/keyframeRules.test.ts`.
 
 ## More Information
 
-* Authority: the project owner's request (W86) and the supervisor's rulings C2, C3, C4 and C6; `docs/architecture.html`
+* Authority: the project owner's request (W86), his decision C1 and the supervisor's rulings C2, C3, C4 and C6;
+  `docs/architecture.html`
   "Keyframe directions", "Storyboard". It amends ADR 0011, ADR 0021, ADR 0022, ADR 0024 and ADR 0032.
 * Code: `domain/storyboard.py` (`PLACE`, `place_of`, `drafts_of`, `join_picture`), `application/runtime_keyframes.py`
   (`Place`, `_new_draft`, `_named_drafts`, `_prune_keyframes`, `_stop_replaced_keyframe_work`),
   `application/runtime_storyboard.py` (`_place_draft`, `_empty_place`, `end_picture_view`, `use_end_picture`,
-  `keep_start_image`, `kept_start`), `imagegen/start_jobs.py` (`keep`), `persistence/store.py`
-  (`unmade_keyframe_drafts`), `web/src/usePlace.ts`.
-* W86 (2026-12-02).
+  `keep_start_image`, `kept_start`, `_workable`, `_check_beats`), `imagegen/start_jobs.py` (`keep`, `kept`),
+  `persistence/store.py` (`unmade_keyframe_drafts`), `web/src/usePlace.ts`, `web/src/storyboardRules.ts`
+  (`UNDONE_LINES`, `undoneToSend`, `makeVideoConfirm`), `web/src/keyframeRules.ts` (`placeUndone`).
+* W86 (2026-12-02); W86b, slice 3 and C1 (2026-12-02).

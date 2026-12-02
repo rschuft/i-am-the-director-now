@@ -6,7 +6,7 @@
 // ends on -> write the next beat. Every line here states the current fact and what to do next, or says nothing.
 
 import type { SlotView, StateSnapshot } from "./apiState";
-import type { BeatView, StoryboardView } from "./apiStoryboard";
+import type { BeatView, StoryboardView, Undone } from "./apiStoryboard";
 import { canRetry, outOfMemoryHelp } from "./crashRules";
 import { failed, TRY_AGAIN, withoutTryAgain } from "./errorWords";
 import { jobWords, SWAP_NOTE } from "./keyframeRules";
@@ -63,7 +63,7 @@ export function picturePending(beat: BeatView): boolean {
 export interface CardLine {
   text: string;
   tone: "note" | "busy" | "error";
-  action?: "make" | "retry" | "remake" | "upload"; // upload: the card's Upload link is the fix (no Try again)
+  action?: "make" | "retry" | "remake" | "undone" | "upload"; // upload: the card's Upload link is the fix (no Try again)
 }
 
 export interface VideoProgress {
@@ -159,12 +159,10 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
     const why = failed("The end picture failed", picture.error, TRY_AGAIN);
     return { text: paused ? withoutTryAgain(why) : why, tone: "error", action: "retry" };
   }
-  // W66: a beat that was not sent for its end picture: the card offers it again.
-  if (beat.note && (beat.keyframe_missing || beat.keyframe_other_size)) return { text: paused ? beat.note : `${beat.note} Make the picture again, then the video.`, tone: "error", action: "make" };
   if (beat.note) return { text: paused ? beat.note : `${beat.note} Make the video again when the story is ready.`, tone: "note" };
+  // W86: an undone end picture (never stored: by lineage) is made again by one action, Remake.
+  if (beat.undone) return { text: paused ? `${UNDONE_LINES[beat.undone]}.` : `${UNDONE_LINES[beat.undone]}: ${REMAKE_NEXT}`, tone: "error", action: "undone" };
   if (beat.stale) return { text: `${staleText(beat.stale)}: ${paused ? "keep it, or remake it later." : "remake it, or keep it."}`, tone: "note", action: "remake" };
-  if (beat.keyframe_missing) return { text: paused ? "Its end picture is gone." : "Its end picture is gone: make it again.", tone: "error", action: "make" };
-  if (beat.keyframe_other_size) return { text: paused ? "Its end picture is another size." : "Its end picture is another size: make it again.", tone: "error", action: "make" };
   if (!beat.keyframe) {
     if (view.pictures_available) return { text: `${view.pictures_available} Without one, the video ends wherever the video model takes it.`, tone: "note" };
     if (paused) return { text: "No end picture.", tone: "note", action: "make" };
@@ -172,6 +170,16 @@ export function beatLine(beat: BeatView, view: StoryboardView, progress: VideoPr
   }
   return null;
 }
+
+/** W86: why an end picture is undone, as its card says it. */
+export const UNDONE_LINES: Record<Undone, string> = {
+  unfinished: "Its end picture was not finished",
+  file: "Its end picture's file is missing or changed",
+  source: "Its end picture was made from a picture that is gone",
+};
+/** W86: what Remake does (a new seed, with the image model chosen now; never by itself). */
+export const REMAKE_NEXT = "remake it, or the video ends wherever the video model takes it.";
+export const REMAKE_TITLE = "Make it again from what the beat starts from now: a new seed, with the image model chosen now";
 
 /** What a marked end picture was made from, and what it follows now. */
 export function staleText(stale: NonNullable<BeatView["stale"]>): string {
@@ -244,9 +252,7 @@ export function makeVideoBlocked(view: StoryboardView, paused: string | null = n
   if (pending) return `Beat ${pending.index}'s end picture is being made: wait for it.`;
   const empty = beats.find((b) => !b.text.trim());
   if (empty) return `Beat ${empty.index} has no words yet: write what happens.`;
-  const other = beats.find((b) => b.keyframe_other_size || b.keyframe_missing);
-  if (other) return `Beat ${other.index}'s end picture must be made again (${other.keyframe_missing ? "it is gone" : "it is another size"}).`;
-  return null;
+  return null; // W86 (ruling C1): an undone end picture does not hold Make the video back: its confirmation names it
 }
 
 /** Every beat it sends has its end picture: Make the video is then the panel's primary action. */
@@ -255,14 +261,32 @@ export function makeVideoReady(view: StoryboardView, paused: string | null = nul
   return makeVideoBlocked(view, paused) === null && view.beats.filter((b) => sending.has(b.index)).every((b) => b.keyframe !== null);
 }
 
-/** The one-line confirmation before anything goes to the video model: what starts, and about how long it takes. */
+/** The beats a confirmed Make the video sends (1-based): all it sends, or those from beat ``from`` on. */
+function sending(view: StoryboardView, from: number | null): number[] {
+  return from === null ? toSend(view) : view.beats.filter((b) => b.index >= from && !SENT.has(b.state)).map((b) => b.index);
+}
+
+/** W86 (ruling C1): the beats it sends whose end picture is undone (1-based): they go without one when the user goes on. */
+export function undoneToSend(view: StoryboardView, from: number | null = null): number[] {
+  const numbers = sending(view, from);
+  return view.beats.filter((b) => numbers.includes(b.index) && b.undone).map((b) => b.index);
+}
+
+/** The one-line confirmation before anything goes to the video model: what starts, and about how long it takes. W86
+ * (ruling C1): it names the beats whose end picture is undone (for any reason): Not yet goes back to remake them, Make
+ * the video makes them without one. */
 export function makeVideoConfirm(view: StoryboardView, from: number | null = null): string {
-  const numbers = from === null ? toSend(view) : view.beats.filter((b) => b.index >= from && !SENT.has(b.state)).map((b) => b.index);
+  const numbers = sending(view, from);
   const per = view.video_estimate?.seconds_per_10s ?? null;
   const time = per !== null ? ` The video model takes about ${durationText(per)} per 10 s of video on this PC.` : "";
-  const bare = view.beats.filter((b) => numbers.includes(b.index) && !b.keyframe).map((b) => b.index);
+  const undone = undoneToSend(view, from);
+  const bare = view.beats.filter((b) => numbers.includes(b.index) && !b.keyframe && !b.undone).map((b) => b.index);
   const note = bare.length ? ` ${bare.length === 1 ? `Beat ${bare[0]} has` : `${beatList(bare).replace(/^b/, "B")} have`} no end picture: the video ends wherever the video model takes it.` : "";
-  return `Make the video of ${beatList(numbers)}, in order?${time}${note}`;
+  const it = undone.length === 1 ? "it" : "them";
+  const gone = undone.length
+    ? ` ${undone.length === 1 ? `Beat ${undone[0]}'s end picture is` : `The end pictures of ${beatList(undone)} are`} not done: go back to remake ${it}, or make the video without ${it}.`
+    : "";
+  return `Make the video of ${beatList(numbers)}, in order?${time}${note}${gone}`;
 }
 
 /** The panel's status line: the one fact that matters now and what to do, or nothing (Make the video speaks). */
@@ -292,6 +316,8 @@ export function boardStatus(view: StoryboardView, snapshot: StateSnapshot | null
   if (empty) return `Beat ${empty.index} has no words yet: write what happens on its card.`;
   const stale = beats.find((b) => b.stale && (b.state === "draft" || b.state === "failed"));
   if (stale) return `Beat ${stale.index}'s end picture was made from an earlier picture: ${paused ? "keep it on its card, or remake it later." : "remake it or keep it on its card."}`;
+  const undone = beats.find((b) => b.undone && (b.state === "draft" || b.state === "failed"));
+  if (undone) return `Beat ${undone.index}: ${UNDONE_LINES[undone.undone!].charAt(0).toLowerCase()}${UNDONE_LINES[undone.undone!].slice(1)}${paused ? "." : ": remake it on its card."}`;
   if (beats.length > 0 && beats.every((b) => b.state === "done")) return "Every beat's video is made: write a new beat to continue the story.";
   return null;
 }

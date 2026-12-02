@@ -42,6 +42,8 @@ export const EVENT_KINDS = [
   "director.adopted",
   // W83: another scene became the one being directed (every open page resets its player, then syncs that scene).
   "scene.resumed",
+  // W86: a prepared picture's place changed (every open page reads its end pictures and its kept starting picture).
+  "pictures.changed",
 ] as const;
 
 const RETRY_MS = 2000;

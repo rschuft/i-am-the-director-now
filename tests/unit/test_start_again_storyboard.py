@@ -116,7 +116,7 @@ def test_start_again_moves_the_board_and_sends_every_beat_again(rig: PictureRig,
     failed = _opening_fails(rig, direct=direct)
     assert [b["state"] for b in failed["beats"]] == ["failed"] * 3
     said, view = _again(rig)
-    assert said == {"beats": [1, 2, 3], "planned": [], "blocked": None, "directed": not direct}
+    assert said == {"beats": [1, 2, 3], "planned": [], "blocked": None, "directed": not direct, "bare": []}
     assert [b["id"] for b in view["beats"]] == [b["id"] for b in failed["beats"]]
     assert [b["opening"] for b in view["beats"]] == [True, False, False]
     records = _done(rig, view)
@@ -200,7 +200,7 @@ def test_what_the_user_took_out_changed_or_never_sent_stays_planned(rig: Picture
     view = _opening_fails(rig, meanwhile=meanwhile)
     rt.update_beat("scene", view["beats"][4]["id"], text="changed")
     said, view = _again(rig)
-    assert said == {"beats": [1, 3, 4], "planned": [2, 5, 6], "blocked": None, "directed": True}
+    assert said == {"beats": [1, 3, 4], "planned": [2, 5, 6], "blocked": None, "directed": True, "bare": []}
     assert [b["state"] for b in view["beats"] if b["index"] in (2, 5, 6)] == ["draft"] * 3
     assert [r.instruction for r in _done(rig, view)] == [OPENING, "edited in line", "waits"]
 
@@ -228,30 +228,40 @@ def test_each_beat_keeps_its_own_director_setting(rig: PictureRig) -> None:
     assert [r.direction_mode == "direct" for r in _done(rig, view)] == [True, True, False]
 
 
-@pytest.mark.parametrize("why", ["gone", "being made", "another size"])
-def test_a_beat_that_cannot_be_sent_stays_planned_with_its_reason_and_nothing_goes_ahead_of_it(rig: PictureRig,
-                                                                                               why: str) -> None:  # fmt: skip
-    from i_am_the_director_now.application.runtime_storyboard import MAKING, _BeatPicture
+@pytest.mark.parametrize("why", ["gone", "another size"])
+def test_an_undone_end_picture_is_left_out_not_held_back(rig: PictureRig, why: str) -> None:
+    """W86 (ruling C1, replacing W66's hold-back): Start again sends a beat whose end picture is undone (its file gone,
+    changed or of another size, or its source gone) without it, exactly as a beat that never had one, and says so."""
+    import json
 
-    rt = rig.runtime
     keys = _board(rig, (*WORDS, "comes back"), pictures=4)
-    view = _opening_fails(rig)
-    third = view["beats"][2]["id"]
+    _opening_fails(rig)
     if why == "gone":
         shutil.rmtree(rig.keyframes_root / "drafts" / keys[2])
-        reason = "its end picture is gone"
-    elif why == "being made":
-        rt._beat_pictures[third] = _BeatPicture("t", "scene", "scene:1", third, WORDS[2], None, True, None, MAKING)  # noqa: SLF001
-        reason = "its end picture is still being made"
     else:
-        import json
-
         record = rig.keyframes_root / "drafts" / keys[2] / "keyframe.json"
         record.write_text(json.dumps({**json.loads(record.read_text(encoding="utf-8")), "width": 1024, "height": 576}),
                           encoding="utf-8")  # fmt: skip
-        reason = "its end picture is for another size"
     said, view = _again(rig)
-    assert said == {"beats": [1, 2], "planned": [3, 4], "blocked": {"beat": 3, "reason": reason}, "directed": True}
+    assert said == {"beats": [1, 2, 3, 4], "planned": [], "blocked": None, "directed": True, "bare": [3]}
+    records = [rig.runtime.wait_for_revision(b["revision"], TIMEOUT) for b in view["beats"][1:]]
+    assert [r.keyframe is None for r in records] == [False, True, False]  # beat 3 went without its picture
+    assert all(b["note"] is None for b in view["beats"])
+
+def test_a_beat_that_cannot_be_sent_stays_planned_with_its_reason_and_nothing_goes_ahead_of_it(rig: PictureRig) -> None:
+    """W86 changed this test on purpose: only a picture being made still holds a beat back; an undone one (gone,
+    changed, another size: ruling C1) no longer does (``test_an_undone_end_picture_is_left_out_not_held_back``)."""
+    from i_am_the_director_now.application.runtime_storyboard import MAKING, _BeatPicture
+
+    rt = rig.runtime
+    _board(rig, (*WORDS, "comes back"), pictures=4)
+    view = _opening_fails(rig)
+    third = view["beats"][2]["id"]
+    rt._beat_pictures[third] = _BeatPicture("t", "scene", "scene:1", third, WORDS[2], None, True, None, MAKING)  # noqa: SLF001
+    reason = "its end picture is still being made"
+    said, view = _again(rig)
+    assert said == {"beats": [1, 2], "planned": [3, 4], "blocked": {"beat": 3, "reason": reason}, "directed": True,
+                    "bare": []}  # fmt: skip
     assert [b["state"] for b in view["beats"][2:]] == ["draft", "draft"]
     assert [b["note"] for b in view["beats"][2:]] == [f"Not sent to the video model: {reason}.",
                                                       "Not sent to the video model: beat 3 comes before it."]
@@ -449,7 +459,7 @@ def test_start_again_waits_for_its_model_and_then_continues_the_storyboard(make_
         _api_board(rig, c, direct=True)
         rt = rig.runtime
         app_path(rig.settings, "duration-head").unlink()
-        said = {"beats": [1, 2], "planned": [], "blocked": None, "directed": False}
+        said = {"beats": [1, 2], "planned": [], "blocked": None, "directed": False, "bare": []}
         assert c.get("/api/state").json()["start_again"] == said
         assert c.get("/api/storyboard", params={"scope": "scene"}).json()["start_again"] == [1, 2]
         before = rt.store.load_storyboard("scene:1")
@@ -525,7 +535,7 @@ def test_nothing_goes_ahead_of_a_beat_whose_own_video_failed(rig: PictureRig) ->
         rt._coordinator._revisions.pop(own)  # noqa: SLF001 - as the store has it now
     said, view = _again(rig)
     assert said == {"beats": [1], "planned": [2, 3, 4], "blocked": {"beat": 2, "reason": "its own video failed"},
-                    "directed": False}  # fmt: skip
+                    "directed": False, "bare": []}  # fmt: skip
     assert [b["state"] for b in view["beats"][1:]] == ["failed", "draft", "draft"]
     assert view["beats"][2]["note"] == "Not sent to the video model: beat 2 comes before it."
 

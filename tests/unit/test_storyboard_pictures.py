@@ -239,10 +239,6 @@ def test_a_picture_made_from_an_earlier_picture_that_changed_is_marked_never_rem
     assert _beat(view, 1)["stale"]["beat"] == 1 and _beat(view, 1)["stale"]["from_beat"] == 1
     view = _made(rt, "new", b)  # Remake: made from beat 1's picture now
     assert _beat(view, 1)["stale"] is None
-    # The starting picture changes: beat 1 follows it no more.
-    view = rt.set_storyboard_start(size=SIZE, image=_picture(prig.images / "other.png", (900, 600), (9, 99, 9)))
-    assert _beat(view, 0)["stale"] == {"beat": None, "source": "start", "from_beat": None, "from_start": False}
-    assert _beat(view, 1)["stale"] is None
     # A beat inserted before beat 2: beat 3 (was 2) was made from beat 1's picture and follows the new beat 2 now.
     c = rt.add_beat("new", text="she pauses", after=a, size=SIZE)["beats"][1]["id"]
     view = _made(rt, "new", c)
@@ -250,9 +246,14 @@ def test_a_picture_made_from_an_earlier_picture_that_changed_is_marked_never_rem
     rt.delete_beat("new", c, size=SIZE)
     view = rt.storyboard_view("new", size=SIZE)
     assert _beat(view, 1)["stale"] is None  # it follows beat 1's picture again
-    # A picture set another way (an upload) follows nothing.
+    # W86 (slice 3) changed this on purpose: the starting picture replaced is gone from the storyboard, so the pictures
+    # made from it are undone, down the chain (no longer only marked: the mark stays for a source only replaced).
+    view = rt.set_storyboard_start(size=SIZE, image=_picture(prig.images / "other.png", (900, 600), (9, 99, 9)))
+    assert [_beat(view, i)["undone"] for i in (0, 1)] == ["source", "source"]
+    assert [_beat(view, i)["stale"] for i in (0, 1)] == [None, None]
+    # A picture set another way (an upload) follows nothing: workable, and what beat 2 follows again is workable.
     view = rt.update_beat("new", a, keyframe=prig.upload((1, 2, 3)), size=SIZE)
-    assert _beat(view, 0)["stale"] is None
+    assert _beat(view, 0)["stale"] is None and _beat(view, 0)["undone"] is None
 
 
 def test_a_deleted_beat_can_be_put_back_until_the_next_change(prig) -> None:  # noqa: ANN001

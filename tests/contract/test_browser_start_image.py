@@ -348,9 +348,18 @@ def test_a_made_starting_picture_is_kept_when_the_panel_closes_and_after_a_resta
         page.get_by_test_id("seed-toggle").click()
         expect(page.get_by_test_id("start-mode-fit")).to_have_attribute("aria-checked", "true")
         expect(preview := page.get_by_test_id("start-preview")).to_have_attribute("data-job", kept["job_id"])
+        # W86b: beside the kept picture neither the "Choose a photo" hint nor "No image chosen" shows (the page holds no
+        # photo now): the file line says the kept picture is in use.
+        expect(page.get_by_test_id("seed-file-name")).to_have_text("Using the kept picture below")
+        expect(page.get_by_test_id("seed-panel")).not_to_contain_text("Choose a photo")
+        expect(page.get_by_test_id("seed-panel")).not_to_contain_text("No image chosen")
         player._shot(page, f"w86-{width}-kept-start-after-restart")
         shown = page.request.get(app.base + kept["url"]).body()
-        page.get_by_test_id("seed-start").click()
+        # W86b: the start's answer is the point where the kept picture has left the row (its record shows earlier: under
+        # load the opening was once published before the row was saved).
+        with page.expect_response(lambda r: r.url.endswith("/api/seed") and r.request.method == "POST") as started:
+            page.get_by_test_id("seed-start").click()
+        assert started.value.ok
         opening = app.record(lambda r: r.kind == "literal_anchor" and r.epoch == 2)
         app.published(opening.revision)
         assert app.runtime.snapshot().preview.sha256 == _sha(shown) == kept["sha256"]

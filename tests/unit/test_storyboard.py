@@ -62,9 +62,9 @@ def _ids(view) -> list[str]:  # noqa: ANN001
     return [b["id"] for b in view["beats"]]
 
 
-def _start_new_scene(rt, direct: bool = False):  # noqa: ANN001, ANN202
+def _start_new_scene(rt, direct: bool = False, without_undone: bool = False):  # noqa: ANN001, ANN202
     """What ``POST /api/seed`` with ``storyboard=new`` does (routes_seed.start_seed)."""
-    view = rt.start_storyboard(SIZE, direct=direct)
+    view = rt.start_storyboard(SIZE, direct=direct, without_undone=without_undone)
     return view["queued"][0], view
 
 

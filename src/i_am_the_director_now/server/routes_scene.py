@@ -253,6 +253,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "gpu": gpu_view(rt),  # switching early, loading the image model early, restarting after a crash
                 # Why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": rt.renders_paused,
+                # W86: bumped whenever a prepared picture's place changes (the page reads its places again).
+                "pictures_seq": rt.pictures_seq,
                 # W45 (F3): why nothing new can start after a failed database write, or None.
                 "storage_fault": rt.storage_fault,
                 "segments": _segments(rt, lib, snap),

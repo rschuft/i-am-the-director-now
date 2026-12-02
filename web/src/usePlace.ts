@@ -8,9 +8,10 @@ import { fetchStoryboard, removeStoryboardStart } from "./apiStoryboard";
 import { keptResult, type StartResultView } from "./startRules";
 
 /** The end-picture place ``scope`` (``scene``: the current scene's next direction; ``new``: the next new scene's
- * opening), read again whenever ``key`` changes (the scene; null: there is none, nothing is read). ``use`` makes a
+ * opening), read again whenever ``key`` changes (the scene and the server's ``pictures_seq``, W86: another tab's change
+ * too; null: there is none, nothing is read). ``use`` makes a
  * picture the one in use (or null: Remove) on the server; it rejects when the server refused (nothing changed). */
-export function usePlace(scope: "scene" | "new", key: number | null): {
+export function usePlace(scope: "scene" | "new", key: string | number | null): {
   place: EndPicturePlace | null;
   reload: () => Promise<void>;
   use: (next: KeyframeView | null) => Promise<void>;
@@ -46,7 +47,7 @@ export function usePlace(scope: "scene" | "new", key: number | null): {
 
 /** W86 (ruling C4): the kept starting picture (the next new scene's storyboard ``start``, made by Fit or Generate), as
  * the starting-image panel shows a made picture; ``remove`` is the user's Remove. */
-export function useKeptStart(): { kept: StartResultView | null; reload: () => Promise<void>; remove: () => Promise<void> } {
+export function useKeptStart(seq = 0): { kept: StartResultView | null; reload: () => Promise<void>; remove: () => Promise<void> } {
   const [kept, setKept] = useState<StartResultView | null>(null);
   const turn = useRef(0);
   const reload = useCallback(async () => {
@@ -60,7 +61,7 @@ export function useKeptStart(): { kept: StartResultView | null; reload: () => Pr
   }, []);
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [reload, seq]); // read again when another tab (or the server) changed it
   const remove = useCallback(async () => {
     const mine = ++turn.current;
     const board = await removeStoryboardStart();

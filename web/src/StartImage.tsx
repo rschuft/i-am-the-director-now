@@ -135,9 +135,10 @@ interface Props {
   paused: string | null; // why rendering is paused
   kept?: StartResultView | null; // W86 (C4): the kept starting picture (the server keeps the panel's finished picture)
   onRemoveKept?: () => void; // W86: Remove it (the user's clear)
+  beat?: string | null; // W86: an end picture for this storyboard beat (the server keeps it in its pictures)
 }
 
-export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start", paused, kept = null, onRemoveKept }: Props) {
+export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start", paused, kept = null, onRemoveKept, beat = null }: Props) {
   const [text, setText] = useState("");
   // W86: Generate's words come from the kept picture's record (until the user types other words).
   const keptText = kept?.mode === "generate" ? kept.text : null;
@@ -177,7 +178,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
       try {
         // Generate and Fit's outpaint ask for the models they need first (no: no picture is made).
         const next = await gate((download) =>
-          postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode }, download, purpose),
+          postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode }, download, purpose, beat),
         );
         if (next === null) return;
         if (isWaiting(next)) setError({ text: WAITING_PICTURE, downloading: true });
@@ -188,7 +189,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
         setError({ text: errorText(err), downloading: false });
       }
     },
-    [key, mode, file, text, cast, fitMode, setView, gate, purpose, lastId],
+    [key, mode, file, text, cast, fitMode, setView, gate, purpose, lastId, beat],
   );
 
   // Why the app would refuse to make it now: its image model needs the GPU a job has (blurred sides need no model, and
@@ -255,8 +256,8 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
           {caveat}
         </p>
       )}
-      {mode === "fit" && !file && (
-        <p className="field-note">
+      {mode === "fit" && !file && !shown && ( // W86: not beside a kept picture (it was made from a photo)
+        <p className="field-note" data-testid="start-fit-hint">
           {fitMode === "blurred"
             ? "Choose a photo: all of it is kept, and its sides are a blurred copy of it."
             : "Choose a photo: all of it is kept, and the image model paints the sides."}

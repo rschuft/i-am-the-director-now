@@ -231,6 +231,7 @@ class _Live:
     host_short: dict[str, Any] | None = None  # W51: an offloaded load found too little host RAM (its figures)
     card_short: float | None = None  # ADR 0031: not even an offloaded load fitted the card (its free GiB)
     keep: Callable[[Any], Any] | None = None  # W86 (C4): who keeps the finished picture (it is then no result here)
+    kept: dict[str, Any] | None = None  # W86: what the keeper made of it (an end picture's draft view; the job's ``kept``)
 
 
 @dataclass(frozen=True)
@@ -512,7 +513,7 @@ class StartImageRunner:
                 "elapsed_s": round(time.time() - live.started, 1), "running": live.state in ACTIVE,
                 "rendering_paused": live.state in ACTIVE and live.state not in ("queued", "preparing"),
                 "cut_done": live.cut_done, "cut_total": live.cut_total, "size": list(live.size),
-                "fit_mode": live.fit_mode}  # fmt: skip
+                "fit_mode": live.fit_mode, "kept": live.kept}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The modes (available or why not), the running job, the last job of this launch and the latest result."""
@@ -656,7 +657,8 @@ class StartImageRunner:
         if result is None or result.job_id != live.job_id:
             return
         try:
-            live.keep(result)
+            kept = live.keep(result)
+            live.kept = kept if isinstance(kept, dict) else None
         except Exception as exc:  # noqa: BLE001 - the picture stays the runner's result (the panel shows it as before)
             _log.warning("start image job %s: the picture was not kept: %s: %s", live.job_id, type(exc).__name__, exc)
             return

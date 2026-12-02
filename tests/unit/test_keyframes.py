@@ -185,6 +185,28 @@ def test_an_edit_follows_the_description_from_its_base_with_a_new_seed_each_time
     assert opening.status is Phase.PUBLISHED and krig.renderer.overlaps == 0
 
 
+def test_an_edit_leaves_no_work_folder_once_it_says_it_is_done(krig: KeyframeRig) -> None:
+    """W86b: an edit said done (or failed) before its work folder was removed, so whoever saw it done could still find
+    the folder (a flaky check above). It is removed first now: the state is read at the exact step."""
+    rt = krig.runtime
+    _scene(krig)
+    seen: dict[str, str] = {}  # each job's state when its work folder was first removed
+    discard = rt._keyframes.discard_work  # noqa: SLF001
+
+    def spy(work_id: str) -> None:
+        job = rt._keyframe_jobs.get(work_id)  # noqa: SLF001
+        if job is not None:
+            seen.setdefault(work_id, job.state)
+        discard(work_id)
+
+    rt._keyframes.discard_work = spy  # noqa: SLF001
+    made = rt.start_keyframe_edit("last", "she stands by the window")
+    assert rt.wait_keyframe_job(made["id"], TIMEOUT)["state"] == "done"
+    krig.stills.raise_ = RuntimeError("the image model stopped")
+    failed = rt.start_keyframe_edit("last", "she sits")
+    assert rt.wait_keyframe_job(failed["id"], TIMEOUT)["state"] == "failed"
+    assert seen == {made["id"]: "editing", failed["id"]: "editing"}
+
 def test_an_edit_that_does_not_fit_beside_the_video_worker_lets_the_worker_go_first(krig: KeyframeRig) -> None:
     """The Owner's rule (W18): "just wait if it doesn't have room and run sequentially": the worker stops (the next
     render starts it again) and the edit runs."""
@@ -330,14 +352,16 @@ class FakeStartImages:
         pass
 
 
-def test_generate_takes_a_start_image_jobs_picture_at_the_scenes_size(krig: KeyframeRig) -> None:
+def test_generate_keeps_its_picture_in_its_place_when_it_is_made(krig: KeyframeRig) -> None:
+    """W86 changed this test on purpose: a Generate picture made for an end picture is kept by its job when it is made
+    (``keep_generated``), as an edit's result is; the route that took it from the runner at Use is gone."""
     rt = krig.runtime
-    _scene(krig)
+    first = _scene(krig)
     rt.start_images = FakeStartImages(_picture(krig.images / "made.png", SIZE))
-    view = rt.keyframe_from_start_image("start_0123456789abcdef")
+    record = {"mode": "generate", "text": "she stands by the window", "seed": 7, "model": {"id": "k"}}
+    view = rt.keep_generated(krig.images / "made.png", record, SIZE, opening=False, epoch=first.epoch)
     assert view["source"] == "generate" and view["made"]["text"] == "she stands by the window"
-    assert rt.start_images.taken == [("start_0123456789abcdef", SIZE)]
-    assert rt.start_images.discarded == ["start_0123456789abcdef"]  # the keyframe holds the picture now
+    assert rt.end_picture_view("scene")["result"]["id"] == view["id"]  # its result not used yet
     assert rt.keyframes_view()["generate"]["available"] is True
 
 
@@ -593,9 +617,8 @@ def test_the_api_sets_sends_shows_and_lets_go_of_keyframes(tmp_path: Path) -> No
         assert framed.status_code in (200, 409), framed.text  # this rig's media takes no frames: plainly refused
         if framed.status_code == 409:
             assert "frames cannot be taken" in framed.json()["detail"]
-        # W86 changed this on purpose: the place keeps an upload (the page deletes nothing); Remove clears it.
+        # W86 changed this on purpose: the place keeps an upload (no route deletes a picture); Remove clears it.
         k2 = c.post("/api/keyframes/upload", files={"image": ("k.png", _png(), "image/png")}).json()
-        assert c.post("/api/keyframes/discard", json={"id": k2["id"]}).json() == {"removed": False}
         assert c.get("/api/keyframes/place", params={"scope": "scene"}).json()["keyframe"]["id"] == k2["id"]
         removed = c.put("/api/keyframes/place", json={"scope": "scene", "keyframe": None})
         assert removed.status_code == 200 and removed.json()["keyframe"] is None, removed.text

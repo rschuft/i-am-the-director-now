@@ -124,7 +124,8 @@ under the box has four ways to set one:
 - **Edit with the image model**: the image model changes the last frame so far, the starting image or this end picture
   from a short description, such as "she stands by the window". *Redo* tries another seed, *Use* takes it. If the
   face matters, ask for a closer framing: the image model keeps a small face less faithfully.
-- **Generate with the image model**: a new picture from words, at the scene's size.
+- **Generate with the image model**: a new picture from words, at the scene's size. It is kept as soon as it is made;
+  *Use* takes it.
 - **Upload a picture**.
 - **Pick a frame** of any segment of the scene, or of a **Preview with the video model**: it makes the typed action
   once from the real start, never added to the scene, and takes about as long as a segment. A frame from a preview of
@@ -156,10 +157,16 @@ gets) and its **end picture** (the moment the beat ends on, made by the image mo
   *Suggest the movement*, *Duplicate*, *Insert a beat after* and moving a beat earlier or later.
 - **Changing the story**: when an earlier picture changes, or beats are inserted, moved or deleted, a later picture
   made from the old one is marked on its card ("Made from …: remake it, or keep it"). It is never remade by itself.
+- **A picture that is not done**: when an end picture was not finished (you went on with another scene, it failed,
+  the app closed), its file is missing or changed, or the picture it was made from is gone (a deleted segment, a
+  replaced starting picture), its card says so with *Remake*: the picture is made again from what the beat starts
+  from now, with a new seed and the image model chosen now. Nothing is remade by itself. The direction bar's end
+  picture says the same, with *Remake* (its edit again).
   *Delete* can be undone at once with *Undo*, until the next change.
 - **Make the video (n beats)** says what starts and about how long the video model takes per 10 s of video on this PC,
-  and sends nothing until you confirm. The beats go, in order, into the direction queue, and each beat's video ends on
-  its end picture. *Make the video from here* (under *More*) sends one beat and the ones after it. Each beat starts from
+  and sends nothing until you confirm. It names any beat whose end picture is not done: *Not yet* lets you remake it,
+  *Make the video* makes it without one. The beats go, in order, into the direction queue, and each beat's video ends
+  on its end picture. *Make the video from here* (under *More*) sends one beat and the ones after it. Each beat starts from
   the real last frame of the segment before it.
 - **While it is made** each card says where its beat is ("In the video queue", "Video being made: about 20 s left",
   "Video made"). A waiting beat can still be edited or deleted; a beat being made cannot be changed, and a made one is

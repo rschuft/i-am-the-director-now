@@ -19,6 +19,7 @@ import {
   makeVideoBlocked,
   makeVideoConfirm,
   makeVideoLabel,
+  undoneToSend,
   makeVideoReady,
   staleText,
   storyboardRefreshKey,
@@ -121,7 +122,9 @@ describe("Make the video", () => {
     );
     expect(makeVideoBlocked(board([beat(1, "done"), beat(2, "rendering")]))).toBe("Beat 2's video is being made: wait for it.");
     expect(makeVideoBlocked(board([beat(1, "draft", { picture: making })]))).toBe("Beat 1's end picture is being made: wait for it.");
-    expect(makeVideoBlocked(board([beat(1, "draft", { keyframe_other_size: true })]))).toContain("another size");
+    // W86 (ruling C1) changed this on purpose: an undone end picture (another size, gone, ...) no longer holds Make
+    // the video back: the confirmation names it.
+    expect(makeVideoBlocked(board([beat(1, "draft", { keyframe_other_size: true, undone: "file" })]))).toBeNull();
     expect(makeVideoBlocked(board([beat(1, "draft")], { can_render: false }))).toContain("opening failed");
     expect(makeVideoBlocked(board([beat(1, "draft"), beat(2, "queued")]))).toBeNull();
   });
@@ -139,6 +142,24 @@ describe("Make the video", () => {
       "Make the video of beats 1–3, in order? The video model takes about 25 s per 10 s of video on this PC. Beat 3 has no end picture: the video ends wherever the video model takes it.",
     );
     expect(makeVideoConfirm(board([beat(1, "done"), beat(2, "draft", { keyframe: kf("k") })]), 2)).toBe("Make the video of beat 2, in order?");
+  });
+
+  it("names the beats whose end picture is undone, for every reason, and lets the user go on without it (W86, C1)", () => {
+    const go = "go back to remake";
+    for (const undone of ["unfinished", "file", "source"] as const) {
+      const view = board([beat(1, "draft", { keyframe: kf("k_1") }), beat(2, "draft", { keyframe: null, undone })]);
+      expect(makeVideoBlocked(view)).toBeNull();
+      expect(undoneToSend(view)).toEqual([2]);
+      expect(makeVideoConfirm(view)).toBe(
+        `Make the video of beats 1–2, in order? Beat 2's end picture is not done: ${go} it, or make the video without it.`,
+      );
+    }
+    const two = board([beat(1, "draft", { undone: "source", keyframe: kf("k_1") }), beat(2, "draft", { keyframe: null }), beat(3, "draft", { undone: "file" })]);
+    expect(makeVideoConfirm(two)).toBe(
+      `Make the video of beats 1–3, in order? Beat 2 has no end picture: the video ends wherever the video model takes it. The end pictures of beats 1 and 3 are not done: ${go} them, or make the video without them.`,
+    );
+    expect(undoneToSend(two, 3)).toEqual([3]);
+    expect(undoneToSend(board([beat(1, "draft", { keyframe: kf("k_1") })]))).toEqual([]);
     expect(durationText(150)).toBe("2.5 min");
     expect(durationText(40)).toBe("40 s");
   });
@@ -294,8 +315,9 @@ describe("a beat whose video failed", () => {
     expect(says(empty, scene([failed(5)], { count: 1 }))).toEqual(both("Beat 2 has no words yet: write what happens. Then make the video again."));
     expect(says(empty, scene([failed(5)]))).toEqual(both("Retry it in History."));
     expect(says(empty, scene([failed(5)], { count: 1, held: 5 }))).toEqual(both("Retry it in the queue."));
-    const gone = one({ keyframe_missing: true });
-    expect(says(gone, null)).toEqual(both("Beat 1's end picture must be made again (it is gone). Then make the video again."));
+    // W86 (ruling C1) changed this on purpose: an undone end picture keeps nothing greyed out.
+    const gone = one({ keyframe_missing: true, undone: "file" });
+    expect(says(gone, null)).toEqual(both("Make the video again (you can change the beat first)."));
   });
 
   it("names Start again for a failed opening and the beats behind it, whatever the page knows by then", () => {
@@ -354,8 +376,10 @@ describe("a beat whose video failed", () => {
       const again = { state: "failed", error: "it could not be made; try again, and restart the app if it fails again", after: null };
       expect(line({ picture: again as unknown as BeatView["picture"] })[0]).toBe("The end picture failed: it could not be made.");
       expect(line({ keyframe: null })[0]).toBe("No end picture.");
-      expect(line({ keyframe_missing: true })[0]).toBe("Its end picture is gone.");
-      expect(line({ keyframe_other_size: true })[0]).toBe("Its end picture is another size.");
+      // W86 changed this on purpose: one undone line for every reason (W66's gone / another size lines are gone).
+      expect(line({ keyframe: null, undone: "file" })[0]).toBe("Its end picture's file is missing or changed.");
+      expect(line({ undone: "source" })[0]).toBe("Its end picture was made from a picture that is gone.");
+      expect(line({ keyframe: null, undone: "unfinished" })[0]).toBe("Its end picture was not finished.");
       expect(line({ note, keyframe_missing: true })[0]).toBe(note);
       const before = "Not sent to the video model: beat 1 comes before it.";
       expect(line({ note: before })[0]).toBe(before);
@@ -363,7 +387,7 @@ describe("a beat whose video failed", () => {
       expect(card).toBe("Made from an earlier starting picture: keep it, or remake it later."); // Keep it works
       expect(status).toContain("keep it on its card, or remake it later.");
       const none = { state: "failed", error: null, after: null } as unknown as BeatView["picture"];
-      for (const extra of [{ picture }, { picture: none }, { keyframe: null }, { keyframe_missing: true }, { note, keyframe_missing: true }, { stale }]) {
+      for (const extra of [{ picture }, { picture: none }, { keyframe: null }, { undone: "file" as const }, { note, keyframe_missing: true }, { stale }]) {
         expect(line(extra).join()).not.toContain("paused");
         expect(line(extra).join(" ").replaceAll("Not sent to the video model", "")).not.toMatch(FORBIDDEN);
       }
@@ -377,10 +401,18 @@ describe("a beat whose video failed", () => {
     });
   });
 
-  it("offers the end picture of a beat that was not sent for it", () => {
-    const note = "Not sent to the video model: its end picture is gone.";
-    const gone = board([beat(1, "draft", { note, keyframe: null, keyframe_missing: true })]);
-    expect(beatLine(gone.beats[0], gone)).toEqual({ text: `${note} Make the picture again, then the video.`, tone: "error", action: "make" });
+  it("offers Remake for an undone end picture, and says why a beat was not sent", () => {
+    // W86 changed this on purpose: W66 held back a beat whose end picture was gone; now one rule for every undone
+    // reason: its card offers Remake (a new seed, with the image model chosen now), and the video can go without it.
+    const gone = board([beat(1, "draft", { keyframe: null, keyframe_missing: true, undone: "file" })]);
+    expect(beatLine(gone.beats[0], gone)).toEqual({
+      text: "Its end picture's file is missing or changed: remake it, or the video ends wherever the video model takes it.",
+      tone: "error",
+      action: "undone",
+    });
+    const stale = { beat: null, source: "start", from_beat: null, from_start: true } as unknown as NonNullable<BeatView["stale"]>;
+    const both = board([beat(1, "draft", { undone: "source", stale })]);
+    expect(beatLine(both.beats[0], both)?.action).toBe("undone"); // undone wins over the W44 mark
     const other = board([beat(1, "draft", { note: "Not sent to the video model: beat 1 comes before it." })]);
     expect(beatLine(other.beats[0], other)?.text).toBe(
       "Not sent to the video model: beat 1 comes before it. Make the video again when the story is ready.",

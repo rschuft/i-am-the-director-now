@@ -113,6 +113,8 @@ import { PICKER_ACCEPT } from "./uploadSizing";
 import { addLine, CAMERA_MOVES, castChange, castLine, EMPTY_DRAFT, sent, type DirectionDraft } from "./directionLines";
 
 const MAX_TEXT = 2000;
+// W86: beside a kept Fit picture (made from a photo the page no longer holds) the file line says what is in use.
+const KEPT_FIT_PICTURE = "Using the kept picture below";
 
 // --- the director switch (per submission; the last choice is remembered in this browser) ------
 
@@ -1071,7 +1073,8 @@ function DirectionBar({
   // server keeps it in the scene's end-picture place (with the edit panel's unused result): leaving the scene, a restart
   // or another tab shows it as it is; the page lets nothing go.
   const epoch = model.snapshot?.epoch ?? 0;
-  const { place, reload: reloadPlace, use: setKeyframe } = usePlace("scene", enabled && epoch > 0 ? epoch : null);
+  const seq = model.snapshot?.pictures_seq ?? 0; // W86: another tab's change is read too
+  const { place, reload: reloadPlace, use: setKeyframe } = usePlace("scene", enabled && epoch > 0 ? `${epoch}:${seq}` : null);
   const keyframe = place !== null && place.epoch === epoch ? place.keyframe : null;
   const queueWaits = Boolean(model.snapshot?.queue_wait); // W66: what is sent now waits with the queue
   const gate = useModelsGate();
@@ -1362,7 +1365,8 @@ function SeedPanel({
   const [castFaceOnly, setCastFaceOnly] = useState<string[]>([]); // the chosen actors with Face & hair on
   // W41: the opening's optional end keyframe, sent with the opening action (made at the new scene's size). W86: the
   // server keeps it in the next new scene's end-picture place: closing the panel or a restart lets nothing go.
-  const { place, reload: reloadPlace, use: setKeyframe } = usePlace("new", 0);
+  const seq = snapshot?.pictures_seq ?? 0; // W86: another tab's change is read too
+  const { place, reload: reloadPlace, use: setKeyframe } = usePlace("new", seq);
   const keyframe = place?.keyframe ?? null;
   const gate = useModelsGate();
   const [mode, setMode] = useState<StartMode>("fill"); // Fill (the cut), Fit or Generate
@@ -1372,7 +1376,7 @@ function SeedPanel({
   const [made, setMade] = useState<StartResultView | null>(null); // the Fit / Generate picture shown
   // W86 (ruling C4): the kept starting picture (the server keeps a finished Fit / Generate picture of this panel): the
   // panel opens on it with its mode, and Generate's words and actors from its record.
-  const { kept, reload: reloadKept, remove: removeKept } = useKeptStart();
+  const { kept, reload: reloadKept, remove: removeKept } = useKeptStart(seq);
   const keptId = kept?.kept ?? null;
   const shownKept = useRef<string | null>(null);
   useEffect(() => {
@@ -1465,12 +1469,12 @@ function SeedPanel({
   };
 
   // W42: Render all of the new scene's storyboard starts the scene from it, with this panel's references and cast.
-  const renderBoard = async () => {
+  const renderBoard = async (withoutUndone = false) => {
     if (draftProblem) throw new PageError(draftProblem);
     setError(null);
     const direct = !directorOn;
     const accepted = await gate(
-      (download) => postSeed(null, "", direct, drafts, cast, null, null, null, download, castFaceOnly, true),
+      (download) => postSeed(null, "", direct, drafts, cast, null, null, null, download, castFaceOnly, true, null, withoutUndone),
       { declineSends: true },
     );
     if (accepted === null) return;
@@ -1517,7 +1521,9 @@ function SeedPanel({
           <button ref={chooseRef} type="button" className="secondary" onClick={() => fileInput.current?.click()}>
             {file ? "Change image" : "Choose image"}
           </button>
-          <span className="seed-file">{preparing ? "Preparing the image…" : file ? file.name : "No image chosen"}</span>
+          <span className="seed-file" data-testid="seed-file-name">
+            {preparing ? "Preparing the image…" : file ? file.name : made?.kept && mode === "fit" ? KEPT_FIT_PICTURE : "No image chosen"}
+          </span>
         </span>
       </div>
       {mode !== "generate" && <UploadNotes notes={[fileNote]} problems={[fileProblem]} testId="seed-file-reduced" />}
@@ -1562,7 +1568,8 @@ function SeedPanel({
       <KeyframeSlot
         value={keyframe}
         onChange={setKeyframe}
-        disabled={!prompt.trim() || (mode === "fill" ? !file : !made)}
+        // W86: a picture to add needs the opening's picture and words; one kept can always be changed or removed.
+        disabled={!keyframe && (!prompt.trim() || (mode === "fill" ? !file : !made))}
         view={keyframesView}
         opening={seedPicture}
         text={prompt}

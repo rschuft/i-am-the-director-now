@@ -431,8 +431,8 @@ class SeedMixin:
     def start_again_view(self) -> dict[str, Any] | None:
         """W66: what Start again sends of the failed scene's storyboard (None: no failed opening, or no storyboard):
         the numbers of the ``beats`` it sends (its opening's too) and of those that stay ``planned``, the beat that is
-        ``blocked`` with its reason (None: none), and whether any beat behind the opening is ``directed``. The same rule
-        decides what is sent."""
+        ``blocked`` with its reason (None: none), whether any beat behind the opening is ``directed``, and (W86, ruling
+        C1) the ``bare`` beats it sends without their end picture, which is undone. The same rule decides what is sent."""
         found = self._failed_opening()
         start = None if found is None else self._again_start(*found)
         if start is None:
@@ -440,4 +440,5 @@ class SeedMixin:
         sent = sorted(i + 1 for i in (*(() if start.opening is None else (start.opening,)), *(i for i, _ in start.behind)))
         return {"beats": sent, "planned": [n for n in range(1, len(start.board["beats"]) + 1) if n not in sent],
                 "blocked": None if start.blocked is None else {"beat": start.blocked[0] + 1, "reason": start.blocked[1]},
-                "directed": any(not d.direct for _, d in start.behind)}  # fmt: skip
+                "directed": any(not d.direct for _, d in start.behind),
+                "bare": [i + 1 for i in start.bare]}  # fmt: skip

@@ -4,6 +4,10 @@
 
 import { call, JSON_HEADERS } from "./apiCore";
 import type { KeyframeView } from "./apiKeyframes";
+
+/** W86: why a prepared picture is undone: asked for and never finished, its own file missing, changed or of another
+ * size, or made from a picture (or a segment's frame) that is gone. */
+export type Undone = "unfinished" | "file" | "source";
 import type { QueueView } from "./apiScene";
 
 export type StoryboardScope = "new" | "scene";
@@ -79,6 +83,8 @@ export interface BeatView {
   // W44: its end picture was made from a picture it no longer follows: ``beat`` the beat it follows now (null: the
   // starting picture or nothing), ``from_beat`` the beat whose picture it was made from (null: none in the storyboard).
   stale: { beat: number | null; source: "beat" | "start" | "gone"; from_beat: number | null; from_start: boolean } | null;
+  // W86: why its end picture is undone (never stored): not finished, its own file, or the picture it was made from.
+  undone?: Undone | null;
 }
 
 export interface StoryboardView {
@@ -86,7 +92,7 @@ export interface StoryboardView {
   key: string;
   epoch: number | null;
   size: { width: number; height: number };
-  start: (KeyframeView & { other_size: boolean }) | null;
+  start: (KeyframeView & { other_size: boolean; undone?: Undone | null }) | null;
   beats: BeatView[];
   max_beats: number;
   render_all: string[];
@@ -172,9 +178,15 @@ export function putStoryboardStart(picture: { file: File | null; frame: unknown;
 }
 
 /** Make the video (``start`` null: every beat not made or on its way) or Make the video from here, of the current
- * scene's storyboard. */
-export function renderStoryboard(start: string | null, direct: boolean, download: boolean | null = null): Promise<StoryboardView> {
-  return post("/api/storyboard/render", { ...(start ? { start } : {}), direct, ...(download !== null ? { download } : {}) });
+ * scene's storyboard. ``withoutUndone`` (W86, ruling C1): the user went on: beats whose end picture is undone are made
+ * without one. */
+export function renderStoryboard(start: string | null, direct: boolean, download: boolean | null = null, withoutUndone = false): Promise<StoryboardView> {
+  return post("/api/storyboard/render", {
+    ...(start ? { start } : {}),
+    direct,
+    ...(download !== null ? { download } : {}),
+    ...(withoutUndone ? { without_undone: true } : {}),
+  });
 }
 
 // --- Show tips (Settings > General) -------------------------------------------------------------------------

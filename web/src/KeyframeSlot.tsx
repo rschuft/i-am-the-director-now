@@ -5,7 +5,7 @@
 // place, or a storyboard beat's pictures) at once; the slot shows what the server keeps and never lets a picture go by
 // itself: Change, Remove and Use are the user's, and the parent makes them on the server.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { prepareImage } from "./api";
 import { errorText } from "./errorWords";
 import {
@@ -14,7 +14,6 @@ import {
   fetchKeyframeJob,
   postKeyframeEdit,
   postKeyframeFrame,
-  postKeyframeGenerated,
   postKeyframePreview,
   putKeyframePrepare,
   type KeyframeJob,
@@ -38,6 +37,7 @@ import {
   KEYFRAME_TITLE,
   keyframeCaption,
   type KeyframeSource,
+  placeUndone,
   SOURCES,
   timeOf,
 } from "./keyframeRules";
@@ -46,16 +46,21 @@ import { greyedOut } from "./PauseLine";
 import { useModelsGate } from "./ModelsGate";
 import { StartImage, useStartView } from "./StartImage";
 import { Tip } from "./Tip";
-import type { StartResultView } from "./startRules";
+import { generatedResult, type StartResultView } from "./startRules";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
 const POLL_MS = 300;
 
-/** Poll an edit or preview job until it finishes. */
+/** Poll an edit or preview job until it finishes. W86: a job that has already ended when its first view arrives (the
+ * server answers after the lane made it) is reported at once, as one that ends while it is polled. */
 function useJob(onDone: (job: KeyframeJob) => void): [KeyframeJob | null, (job: KeyframeJob | null) => void] {
-  const [job, setJob] = useState<KeyframeJob | null>(null);
+  const [job, setJobState] = useState<KeyframeJob | null>(null);
   const done = useRef(onDone);
   done.current = onDone;
+  const setJob = useCallback((next: KeyframeJob | null) => {
+    setJobState(next);
+    if (next && jobFinished(next.state)) done.current(next);
+  }, []);
   useEffect(() => {
     if (!job || jobFinished(job.state)) return;
     let stopped = false;
@@ -64,9 +69,8 @@ function useJob(onDone: (job: KeyframeJob) => void): [KeyframeJob | null, (job: 
         .then((next) => {
           if (stopped) return;
           setJob(next);
-          if (jobFinished(next.state)) done.current(next);
         })
-        .catch(() => !stopped && setJob({ ...job }));
+        .catch(() => !stopped && setJobState({ ...job }));
     }, POLL_MS);
     return () => {
       stopped = true;
@@ -144,8 +148,35 @@ export function KeyframeSlot({
       attempt.fail(errorText(err));
     }
   };
+  // W86 (slice 3): an undone end picture is made again by Remake only (its recorded edit, resolved now: a new seed,
+  // the image model chosen now); the edit panel opens to follow it.
+  const undone = placeUndone(place);
+  const remakeGate = useModelsGate();
+  const [remade, setRemade] = useState<KeyframeJob | null>(null);
+  const remake = async (button: HTMLElement) => {
+    const asked = place?.asked;
+    if (!asked) return;
+    const attempt = failures.begin("slot", button);
+    try {
+      const located = asked.base === "frame" && asked.segment ? { segment: asked.segment, frame: asked.segment_frame ?? 0 } : null;
+      const next = await remakeGate((download) =>
+        postKeyframeEdit(asked.base, asked.description, asked.keyframe, opening, download, located, beat),
+      );
+      if (next === null) return;
+      if (isWaiting(next)) {
+        attempt.fail("Downloading the image model; remake it when it is ready.", true);
+        return;
+      }
+      setRemade(next); // the edit panel opens and follows this job
+      setSource("edit");
+      onPlaced?.(); // the place now names this request
+    } catch (err) {
+      attempt.fail(errorText(err));
+    }
+  };
   const open = (s: KeyframeSource) => {
     setMenu(false);
+    setRemade(null);
     setSource(s);
     reset();
     if (s === "edit") {
@@ -198,6 +229,23 @@ export function KeyframeSlot({
         )}
       </div>
       <FailureLine failures={failures} at="slot" testId={`${testId}-error`} paused={paused} />
+      {undone && !value && !source && ( // not while a panel is open (its own line says how its try went; nothing moves)
+        <p className={`${undone.error ? "field-error" : "field-note"} keyframe-undone`} data-testid={`${testId}-undone`}>
+          {undone.text}
+          {undone.remake && (
+            <button
+              type="button"
+              className="secondary small"
+              disabled={disabled || paused !== null}
+              title="Make it again from its words and its base as they are now: a new seed, with the image model chosen now"
+              onClick={(e) => void remake(e.currentTarget)}
+              data-testid={`${testId}-remake`}
+            >
+              Remake
+            </button>
+          )}
+        </p>
+      )}
       {value && !source && <Tip id="keyframe-movement" />}
       {source && (
         <div className="keyframe-panel" data-testid={`${testId}-panel`} data-source={source}>
@@ -216,9 +264,10 @@ export function KeyframeSlot({
               beat={beat}
               place={place}
               onPlaced={onPlaced}
+              remade={remade}
             />
           )}
-          {source === "generate" && <GeneratePanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} beat={beat} />}
+          {source === "generate" && <GeneratePanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} beat={beat} place={place} />}
           {source === "upload" && <UploadPanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} beat={beat} />}
           {source === "frame" && (
             <FramePanel
@@ -240,7 +289,15 @@ export function KeyframeSlot({
               beat={beat}
             />
           )}
-          <button type="button" className="link" onClick={() => setSource(null)} data-testid={`${testId}-close`}>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setRemade(null);
+              setSource(null);
+            }}
+            data-testid={`${testId}-close`}
+          >
             Close
           </button>
         </div>
@@ -298,7 +355,9 @@ function EditPanel({
   beat,
   place,
   onPlaced,
+  remade = null,
 }: PanelProps & {
+  remade?: KeyframeJob | null; // W86: the slot's Remake asked this edit: the panel follows it (and shows how it went)
   value: KeyframeView | null;
   view: KeyframesView | null | undefined;
   sources: EditSource[] | null;
@@ -342,20 +401,34 @@ function EditPanel({
     if (done.state === "failed") attempt.current?.fail(done.error);
     else if (done.result) {
       setShown(done.result as KeyframeView); // the server keeps it in the place (a failed Redo leaves the earlier one)
+      reveal.current = true; // brought into view (again once it has loaded)
+      window.requestAnimationFrame(() => reveal.current && bringIntoView());
       onPlaced?.();
     }
   });
-  // An edit asked before the panel closed (this launch) may still run: the panel follows it again.
-  const resumed = useRef(false);
+  // W86: a picture this panel's job made (an edit, a Redo, the bar's Remake) is brought into view: it is shown below the
+  // panel's fields, often below the window's end. Again once it has loaded (its height is known then). A picture the
+  // place shows otherwise (reopened, another tab) moves nothing.
+  const figure = useRef<HTMLElement>(null);
+  const reveal = useRef(false);
+  const bringIntoView = () => figure.current?.scrollIntoView({ block: "nearest" });
+  // The slot's Remake: followed from its first view, as an edit of this panel's own (a failure is said here).
   useEffect(() => {
-    if (resumed.current || !asked?.job) return;
-    resumed.current = true;
+    if (!remade) return;
+    attempt.current = failures.begin("edit", editButton.current ?? document.body);
+    setJob(remade);
+  }, [remade?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // An edit asked before the panel closed (this launch) may still run: the panel follows it again.
+  const resumed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!asked?.job || resumed.current === asked.job || job?.id === asked.job || remade?.id === asked.job) return;
+    resumed.current = asked.job;
     fetchKeyframeJob(asked.job)
       .then((running) => {
         if (!jobFinished(running.state)) setJob(running);
       })
       .catch(() => undefined); // an earlier launch's job: nothing runs
-  }, [asked?.job, setJob]);
+  }, [asked?.job, setJob]); // eslint-disable-line react-hooks/exhaustive-deps
   const running = job !== null && !jobFinished(job.state);
   // Without its model, an edit only asks to download it: the app does that during a pause too.
   const waits = view?.edit.available !== false ? paused : null;
@@ -452,8 +525,18 @@ function EditPanel({
       <Tip id="keyframe-face" />
       {view && !view.edit.available && <p className="field-note">{view.edit.note}</p>}
       {shown && (
-        <figure className="keyframe-result">
-          <img src={shown.url} alt="The edited picture" data-testid={`${testId}-result`} data-seed={shown.made.seed ?? ""} />
+        <figure className="keyframe-result" ref={figure}>
+          <img
+            src={shown.url}
+            alt="The edited picture"
+            data-testid={`${testId}-result`}
+            data-seed={shown.made.seed ?? ""}
+            onLoad={() => {
+              if (!reveal.current) return;
+              reveal.current = false;
+              bringIntoView();
+            }}
+          />
           <div className="keyframe-row">
             <button
               type="button"
@@ -484,21 +567,31 @@ function EditPanel({
   );
 }
 
-function GeneratePanel({ opening, onUse, failures, testId, paused, beat }: PanelProps) {
+function GeneratePanel({ opening, onUse, failures, testId, paused, beat, place }: PanelProps & { place: EndPicturePlace | null }) {
   const [view, setView] = useStartView(paused);
   const [made, setMade] = useState<StartResultView | null>(null);
   const use = useUse(failures, onUse);
   const onResult = useCallback((r: StartResultView | null) => setMade(r), []);
   const { clear } = failures;
   useEffect(() => clear(), [made?.job_id, clear]); // a message about another picture
+  // W86: the job keeps its picture in its place when it is made (``kept``); one made before (the place's unused result)
+  // shows when the panel opens again. Use makes it the one in use.
+  const last = view?.last ?? null;
+  const fresh = last !== null && last.state === "done" && last.kept ? last.kept : null;
+  const earlier = !beat && place?.result?.source === "generate" ? place.result : null;
+  const kept = useMemo(() => {
+    const picture = fresh ?? earlier;
+    return picture ? generatedResult(picture, fresh ? last : null) : null;
+  }, [fresh, earlier, last]);
+  const picture = made?.kept ? [fresh, earlier].find((p) => p?.id === made.kept) ?? null : null;
   return (
     <div className="keyframe-generate">
-      <StartImage active mode="generate" view={view} setView={setView} file={null} cast={[]} onResult={onResult} purpose={opening ? "opening-keyframe" : "keyframe"} paused={paused} />
-      {made && (
+      <StartImage active mode="generate" view={view} setView={setView} file={null} cast={[]} onResult={onResult} purpose={opening ? "opening-keyframe" : "keyframe"} paused={paused} kept={kept} beat={beat} />
+      {picture && (
         <button
           type="button"
           className="primary small"
-          onClick={(e) => void use(e.currentTarget, () => postKeyframeGenerated(made.job_id, opening !== null, beat))}
+          onClick={(e) => void use(e.currentTarget, async () => picture)}
           data-testid={`${testId}-use`}
         >
           Use

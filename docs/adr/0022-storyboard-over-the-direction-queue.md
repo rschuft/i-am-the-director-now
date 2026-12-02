@@ -81,8 +81,9 @@ one by one: an opening that failed at once (a refused memory check, say) left th
   each.
 * Start again continues what the failure took down and nothing else: the failed opening's beat and the beats dropped
   only with it, in order. What the user took out, stopped, changed or never sent stays planned, so a planned beat
-  between two sent ones is left out, as it was. Nothing goes ahead of a beat that cannot be sent or whose own video
-  failed. The opening itself always starts; if its end picture is gone it renders without one, as Start again did before.
+  between two sent ones is left out, as it was. Nothing goes ahead of a beat whose end picture is still being made or
+  whose own video failed. A beat whose end picture is undone (gone, changed, of another size, or made from a picture
+  that is gone) is sent without it and the text says so (W86b, ruling C1, ADR 0033); the opening itself always starts.
 * The board's unfinished end pictures stop with the failed scene (ADR 0024). Their cards say so and offer Try again.
 * The button's count and the text beside it are that rule's answer, never the page's own copy of it.
 
@@ -98,7 +99,10 @@ Amended by ADR 0033: the storyboard row is the one home of a scene's prepared pi
 place of the next direction (in the next new scene's row: the opening's), which clearing the storyboard leaves alone; a
 picture asked from a beat's card joins that beat's pictures. An end picture whose image-model edit already runs when its
 scene is left (or replaced) is no longer let go: it finishes and becomes the beat's picture, as if the scene had not
-been left (ruling C2); one still waiting for an earlier picture, the director or the GPU lane stops as before.
+been left (ruling C2); one still waiting for an earlier picture, the director or the GPU lane stops as before. W86b
+(ruling C1): Make the video's confirmation names the beats whose end picture is undone; the user goes back to remake
+them or goes on, and they are made without one. W66's hold-back of a beat whose end picture was gone or of another size
+is replaced by that one rule.
 
 ### Confirmation
 

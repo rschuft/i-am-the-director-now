@@ -7,6 +7,7 @@ import {
   GREEN_OUTPAINT_HELP,
   inputKey,
   jobLine,
+  generatedResult,
   keptResult,
   makeLabel,
   modeChoices,
@@ -238,5 +239,28 @@ describe("the kept starting picture", () => {
     expect(shownResult(view(), kept, "fit", mine, "fit:b", true)).toBeNull();
     const own = result({ job_id: "start_0000000000000002" });
     expect(shownResult(view({ result: own }), kept, "fit", { start_0000000000000002: "fit:a" }, "fit:a", true)).toBe(own);
+  });
+});
+
+describe("a Generate picture kept in an end-picture place (W86)", () => {
+  const picture = {
+    id: "k_0123456789abcdef",
+    source: "generate" as const,
+    source_label: "Generated",
+    sha256: "ab",
+    width: 768,
+    height: 448,
+    url: "/media/k.png",
+    made: { text: "she stands by the window", seed: 7, attempt: 1, model: { id: "klein", family: "flux" }, actors: ["a_1"] } as never,
+  };
+
+  it("shows as the panel's made picture, from its record; the job that made it decides when it shows", () => {
+    const shown = generatedResult(picture, null);
+    expect(shown).toMatchObject({ job_id: "", kept: picture.id, mode: "generate", url: picture.url, size: [768, 448], seed: 7, attempt: 1 });
+    expect(shown.text).toBe("she stands by the window");
+    expect(shown.actors).toEqual(["a_1"]);
+    expect(shown.model).toEqual({ id: "klein", family: "flux" });
+    const job = { job_id: "start_0000000000000009" } as never;
+    expect(generatedResult(picture, job).job_id).toBe("start_0000000000000009");
   });
 });

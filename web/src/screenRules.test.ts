@@ -28,10 +28,22 @@ describe("Start again with a storyboard (W66)", () => {
   });
 
   it("says why a beat is not sent, and that those after it stay planned", () => {
-    expect(startAgainHint(board([1, 2], [3, 4], { beat: 3, reason: "its end picture is gone" }))).toBe(
+    // W86 (ruling C1) changed this on purpose: only a picture still being made holds a beat back now.
+    expect(startAgainHint(board([1, 2], [3, 4], { beat: 3, reason: "its end picture is still being made" }))).toBe(
       `${SAME}, with its storyboard. Beats 1–2 are sent to the video model, in order. ` +
-        `Beat 3 is not sent: its end picture is gone. Beat 4 stays planned. ${OTHER}`,
+        `Beat 3 is not sent: its end picture is still being made. Beat 4 stays planned. ${OTHER}`,
     );
+  });
+
+  it("names the beats it sends without their end picture, which is undone (W86, C1)", () => {
+    expect(startAgainHint({ ...board([1, 2, 3]), bare: [2] })).toBe(
+      `${SAME}, with its storyboard. Beats 1–3 are sent to the video model, in order. ` +
+        `Beat 2 goes without its end picture, which is not done. ${OTHER}`,
+    );
+    expect(startAgainHint({ ...board([1, 2, 3]), bare: [1, 3] })).toContain(
+      "Beats 1 and 3 go without their end pictures, which are not done.",
+    );
+    expect(startAgainHint({ ...board([1, 2]), bare: [] })).toBe(startAgainHint(board([1, 2])));
   });
 
   it("sends the opening alone when none of its beats goes along", () => {

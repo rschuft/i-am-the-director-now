@@ -592,6 +592,16 @@ class GpuWorkerObserved:
 
 
 @dataclass(frozen=True)
+class PicturesObserved:
+    """W86: a scene's prepared pictures changed in its storyboard row (``scope``: ``new`` or ``scene:<epoch>``): an
+    end-picture place or the next new scene's starting picture. Display only: the coordinator records nothing and emits
+    ``pictures.changed``, so every open page reads its places again."""
+
+    scope: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
 class ActorLorasObserved:
     """The driver saw which identity LoRA each cast actor is given now (``(actor_id, lora_id)``
     pairs): a LoRA is fused only into the segments of the actor that has it; a loaded non-trained LoRA no actor has is

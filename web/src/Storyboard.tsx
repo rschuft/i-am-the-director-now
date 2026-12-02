@@ -60,6 +60,8 @@ import {
   MAKE_VIDEO_FROM_HERE,
   makeVideoBlocked,
   makeVideoConfirm,
+  REMAKE_TITLE,
+  undoneToSend,
   makeVideoLabel,
   makeVideoReady,
   pausedNext,
@@ -100,7 +102,7 @@ export interface StoryboardPanelProps {
   // The new scene's storyboard: the seed panel's starting picture (used here) and its Make the video (the scene
   // starts with the seed panel's references and cast).
   seedPicture?: SceneToBe | null;
-  onRenderNew?: () => Promise<void>;
+  onRenderNew?: (withoutUndone: boolean) => Promise<void>;
   onSent?: () => void; // the current scene's beats went into the queue (or a segment's redo did)
   // W47s: the scene's state (each segment's takes, for a made beat's Redo; W65b: where a failed beat's Retry is), and a
   // count the page bumps when the user pressed the queue's Stop: the next beat's box takes the focus back then.
@@ -205,14 +207,16 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       const index = after === null ? added.beats.length - 1 : added.beats.findIndex((b) => b.id === after) + 1;
       return (await picture(added.beats[index].id)) ?? added;
     });
+  // W86 (ruling C1): the user confirmed with the undone beats named: they go without their end picture.
   const sendVideo = (from: BeatView | null) =>
     run(async () => {
       setConfirming(null);
+      const withoutUndone = view !== null && undoneToSend(view, from?.index ?? null).length > 0;
       if (scope === "new") {
-        await onRenderNew?.();
+        await onRenderNew?.(withoutUndone);
         return null;
       }
-      const next = await gate((download) => renderStoryboard(from?.id ?? null, !directorOn, download), { declineSends: true });
+      const next = await gate((download) => renderStoryboard(from?.id ?? null, !directorOn, download, withoutUndone), { declineSends: true });
       if (next === null || isWaiting(next)) return null;
       onSent?.();
       setSent((n) => n + 1);
@@ -771,6 +775,21 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
               Keep it
             </button>
           </>
+        )}
+        {line?.action === "undone" && can.picture && beat.text.trim() && (
+          <button
+            type="button"
+            className="secondary small"
+            disabled={busy || paused !== null}
+            onClick={(e) => {
+              hold(AFTER_PICTURE);
+              void run(() => picture(beat.id, null, true), false, from(e.currentTarget));
+            }}
+            data-testid="beat-remake"
+            title={noPicture ?? REMAKE_TITLE}
+          >
+            Remake
+          </button>
         )}
         {(line?.action === "make" || line?.action === "retry") && can.picture && beat.text.trim() && (
           <button

@@ -232,16 +232,21 @@ def picture_from(b: Mapping[str, Any]) -> str | None:
     return None
 
 
-def set_picture(b: dict[str, Any], draft: str | None, made_from: str | None = None) -> list[str]:
-    """``draft`` becomes the beat's end picture (None: none) and joins its history (made from ``made_from``);
-    returns the drafts the history let go (the oldest beyond :data:`PICTURE_HISTORY`, never the current one)."""
+def set_picture(b: dict[str, Any], draft: str | None, made_from: str | None = None,
+                segment: str | None = None) -> list[str]:  # fmt: skip
+    """``draft`` becomes the beat's end picture (None: none) and joins its history (made from ``made_from``; W86:
+    ``segment``, made from a frame of that published segment of the scene, its last frame); returns the drafts the history
+    let go (the oldest beyond :data:`PICTURE_HISTORY`, never the current one)."""
     pictures = pictures_of(b)
     if draft is not None:
         known = next((p for p in pictures if p["draft"] == draft), None)
         if known is None:
-            pictures.append({"draft": draft, "from": made_from})
+            known = {"draft": draft, "from": made_from}
+            pictures.append(known)
         elif made_from is not None:
             known["from"] = made_from
+        if segment is not None:
+            known["segment"] = segment
     dropped = []
     while len(pictures) > PICTURE_HISTORY:
         oldest = next(p for p in pictures if p["draft"] != draft)
@@ -353,4 +358,73 @@ def drafts_of(board: Mapping[str, Any]) -> set[str]:
         if isinstance(b.get("keyframe"), str):
             out.add(b["keyframe"])
         out |= {p["draft"] for p in pictures_of(b)}
+    return out
+
+
+# -- W86: workable or undone, by lineage (never stored: computed when a view is built) --------------------------------
+# A prepared picture is workable when its own file verifies at the scene's size and its source, if it has one, is still
+# held by the storyboard and workable itself (down the chain). Its source is the picture its place started from when the
+# storyboard's own request made it (an earlier beat's picture, the next new scene's starting picture) or, made from the
+# scene's last frame, that segment (``segment``); an upload, a picked frame, a generated picture and an edit asked from a
+# card have none. A source only replaced (still in a beat's history) keeps W44's mark instead. A place asked for whose
+# picture never came (stopped when its scene was left, failed, cut off by a close or a crash) is undone too, unless it
+# has a usable picture.
+
+UNFINISHED, FILE, SOURCE = "unfinished", "file", "source"
+UNDONE_REASONS = (UNFINISHED, FILE, SOURCE)
+
+
+def undone(board: Mapping[str, Any], file_ok: Callable[[str], bool], *, segments: Any = None,
+           pending: Any = (), place_running: bool = False) -> dict[str, Any]:  # fmt: skip
+    """Which of the storyboard's prepared pictures are undone, and why (:data:`UNDONE_REASONS`; None: workable).
+    ``file_ok(draft)``: its own file verifies at the scene's size; ``segments``: the scene's published segments (None: the
+    next new scene's storyboard, no segment); ``pending``: the beats whose request is being made; ``place_running``: the
+    end-picture place's last edit still runs. Returns ``{"beats": {beat id: reason}, "start": reason, "place":
+    {"keyframe", "result", "request"}}``."""
+    held = drafts_of(board)
+    lineage: dict[str, Mapping[str, Any]] = {}
+    beats = [b for b in board.get("beats") or () if isinstance(b, Mapping)]
+    deleted = board.get("deleted")
+    for b in [*beats, *([deleted["beat"]] if isinstance(deleted, Mapping) and isinstance(deleted.get("beat"), Mapping)
+                       else [])]:  # fmt: skip
+        for p in pictures_of(b):
+            lineage.setdefault(p["draft"], p)
+    seen: dict[str, str | None] = {}
+
+    def state(draft: str, visiting: frozenset[str] = frozenset()) -> str | None:
+        if draft in seen:
+            return seen[draft]
+        if draft in visiting:
+            return None  # a loop in the records: nothing more to follow
+        reason = None
+        if not file_ok(draft):
+            reason = FILE
+        else:
+            entry = lineage.get(draft) or {}
+            source, segment = entry.get("from"), entry.get("segment")
+            if isinstance(source, str) and (source not in held or state(source, visiting | {draft}) is not None):
+                reason = SOURCE
+            elif isinstance(segment, str) and segments is not None and segment not in segments:
+                reason = SOURCE
+        seen[draft] = reason
+        return reason
+
+    out: dict[str, Any] = {"beats": {}, "start": None, "place": {"keyframe": None, "result": None, "request": None}}
+    start = board.get("start")
+    if isinstance(start, Mapping) and isinstance(start.get("draft"), str):
+        out["start"] = state(start["draft"])
+    for b in beats:
+        current = b.get("keyframe")
+        if isinstance(current, str):
+            out["beats"][b["id"]] = state(current)
+        elif b.get("asked") and b["id"] not in pending:
+            out["beats"][b["id"]] = UNFINISHED
+        else:
+            out["beats"][b["id"]] = None
+    place = place_of(board)
+    for role in PLACE_ROLES:
+        if place[role] is not None:
+            out["place"][role] = state(place[role])
+    if place["asked"] and place["keyframe"] is None and place["result"] is None and not place_running:
+        out["place"]["request"] = UNFINISHED
     return out

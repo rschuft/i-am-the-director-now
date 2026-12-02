@@ -102,12 +102,12 @@ def test_a_scene_started_from_the_kept_picture_sends_the_worker_the_request_a_st
             if kept:  # W86: the panel's picture is kept, and Start scene starts from it
                 assert c.post("/api/seed/start-image", files=mp(photo, mode="fit", attempt="0")).status_code == 202
                 start = {"start_picture": _kept(c)["id"]}
-            else:  # as before W86: the runner's result (a picture made for an end picture is still the runner's)
-                made = c.post("/api/seed/start-image", files=mp(photo, mode="fit", attempt="0",
-                                                                 **{"for": "opening-keyframe"}))  # fmt: skip
-                assert made.status_code == 202
+            else:  # as before W86: the runner's own result (a job started without a keeper)
+                incoming = tmp_path / "before.png"
+                incoming.write_bytes(photo)
+                job = rig.runtime.start_images.start("fit", size=(768, 448), image=incoming)
                 _wait(rig.runtime.start_images)
-                start = {"start_image": c.get("/api/seed/start-image").json()["result"]["job_id"]}
+                start = {"start_image": job["job_id"]}
             response = c.post("/api/seed", files=mp(seed_prompt="she waves", **start))
             assert response.status_code == 202, response.text
             record = rig.wait_published(response.json()["revision"])

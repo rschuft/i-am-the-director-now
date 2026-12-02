@@ -290,7 +290,9 @@ def results(app: App, page, place: str, source: str) -> list[Button]:  # noqa: A
             found.append(Button("use", use, message, refuses(rt, "update_beat")))
     elif source == "generate":
         panel.get_by_test_id("start-make").click()
-        found = [Button("use the generated picture", use, message, refuses(rt, "keyframe_from_start_image"))]
+        # W86: the picture is kept in its place when it is made; Use makes it the one in use (or the beat's).
+        refused = "update_beat" if place == "beat-keyframe" else "use_end_picture"
+        found = [Button("use the generated picture", use, message, refuses(rt, refused))]
     elif source == "frame":
         page.get_by_test_id(f"{place}-preview-go").click()
         expect(page.get_by_test_id(f"{place}-segment")).to_have_value("preview", timeout=TIMEOUT * 1000)

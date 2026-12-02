@@ -88,7 +88,6 @@ PLACES = [
     ("PUT /api/settings/segment-length", {"json": {"longest_s": 4}}, "set_segment_length", (RuntimeError,)),
     ("POST /api/settings/models/download", {"json": {"model": "m"}}, "download_optional_model", (LookupError, KeyError)),
     ("GET /api/keyframes/jobs/w_0123456789ab", {}, "keyframe_job", (KeyError, ValueError)),
-    ("POST /api/keyframes/discard", {"json": {"id": DRAFT}}, "discard_keyframe", (KeyError, anchors.AnchorError)),
     ("POST /api/keyframes/upload", {"files": PICTURE}, "keyframe_from_upload", (KeyError, anchors.AnchorError)),
     ("POST /api/keyframes/preview", {"files": {"text": (None, "x")}}, "start_keyframe_preview", (KeyError, anchors.AnchorError)),
     ("GET /api/storyboard", {}, "storyboard_view", (KeyError, anchors.AnchorError)),

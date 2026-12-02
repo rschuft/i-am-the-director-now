@@ -41,9 +41,11 @@ export function startAgainHint(board: StartAgainBoard | null): string {
     beats.length ? ` ${beatList(beats).replace(/^b/, "B")} ${beats.length === 1 ? one : more}.` : "";
   const blocked = board.blocked ? ` Beat ${board.blocked.beat} is not sent: ${board.blocked.reason}.` : "";
   const planned = are(board.planned.filter((n) => n !== board.blocked?.beat), "stays planned", "stay planned");
+  // W86 (ruling C1): a beat whose end picture is undone is sent without it (remake it on its card first to keep one).
+  const bare = are(board.bare ?? [], "goes without its end picture, which is not done", "go without their end pictures, which are not done");
   return (
     `${START_AGAIN_HINT.slice(0, -1)}, with its storyboard.` +
-    `${are(board.beats, "is sent to the video model", "are sent to the video model, in order")}${blocked}${planned}` +
+    `${are(board.beats, "is sent to the video model", "are sent to the video model, in order")}${bare}${blocked}${planned}` +
     ` ${OTHER_IMAGE}: the storyboard then stays with this scene.`
   );
 }

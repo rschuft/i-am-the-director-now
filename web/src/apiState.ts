@@ -290,6 +290,7 @@ export interface StartAgainBoard {
   beats: number[];
   planned: number[];
   blocked: { beat: number; reason: string } | null;
+  bare?: number[]; // W86 (ruling C1): the beats it sends without their end picture, which is undone
 }
 
 /** W66: why a restored queue does not go on; ``action``: the button's words (null: it goes on by itself), and the
@@ -313,6 +314,7 @@ export interface StateSnapshot {
   queue?: QueueView; // the waiting directions in order, the held one, the last clear
   keyframes?: KeyframesView | null; // W41: what the end keyframe's menu can do now
   renders_paused?: string | null; // new segments wait while an actor's LoRA trains
+  pictures_seq?: number; // W86: bumped when a prepared picture's place changes (the page reads its places again)
   storage_fault?: string | null; // a database write failed: nothing new can start until the app restarts
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;

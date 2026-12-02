@@ -176,10 +176,12 @@ def test_the_openings_end_picture_stays_when_the_panel_is_closed_and_reopened(ed
         _shot(page, width, "opening-kept")
         app.runtime.collect_media("test")
         assert app.runtime.end_picture_view("new")["keyframe"]["id"] == kept
-        page.get_by_test_id("seed-file").set_input_files(str(player.IMAGE))  # the slot works with a picture and words
-        page.get_by_test_id("seed-prompt").fill("she stands up")
+        # W86b: a kept picture can be changed or removed before a picture and words are chosen again (only adding one
+        # needs them).
+        expect(page.get_by_test_id("seed-keyframe-change")).to_be_enabled()
         page.get_by_test_id("seed-keyframe-remove").click()  # Remove: the user's clear
         expect(page.get_by_test_id("seed-keyframe-add")).to_be_visible()
+        expect(page.get_by_test_id("seed-keyframe-add")).to_be_disabled()
         assert app.runtime.end_picture_view("new")["keyframe"] is None
         player._quiet_log(page)
         page.close()

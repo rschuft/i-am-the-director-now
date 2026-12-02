@@ -34,9 +34,11 @@ export function postSeed(
   castFaceOnly: string[] = [], // the actors of ``cast`` that start with Face & hair on
   storyboard = false, // W42: the new scene's storyboard starts it (its picture, beat 1's words and keyframe)
   startPicture: string | null = null, // W86: the kept starting picture (a Fit / Generate picture the server keeps)
+  withoutUndone = false, // W86 (ruling C1): with ``storyboard``, beats whose end picture is undone go without one
 ): Promise<SeedAccepted> {
   const form = new FormData();
   if (storyboard) form.append("storyboard", "new");
+  if (storyboard && withoutUndone) form.append("without_undone", "true");
   else if (startPicture) form.append("start_picture", startPicture);
   else if (startImage) form.append("start_image", startImage);
   else if (image) form.append("image", image, image.name || "image");
@@ -74,10 +76,12 @@ export function postStartImage(
   input: { image?: File | null; text?: string; cast?: string[]; fitMode?: FitMode },
   download: boolean | null = null, // the answer to downloading the models it needs (null: ask)
   purpose: "start" | "keyframe" | "opening-keyframe" = "start", // W41: a keyframe's picture (the scene's size)
+  beat: string | null = null, // W86: an end picture for this storyboard beat (kept in its pictures when it is made)
 ): Promise<StartView> {
   const form = new FormData();
   form.append("mode", mode);
   if (purpose !== "start") form.append("for", purpose);
+  if (purpose !== "start" && beat) form.append("beat", beat);
   form.append("attempt", String(attempt));
   if (mode === "fit" && input.image) form.append("image", input.image, input.image.name || "image");
   if (mode === "fit" && input.fitMode) form.append("fit_mode", input.fitMode);
@@ -155,10 +159,6 @@ export function removeQueued(revision: number): Promise<{ removed: number[]; que
   });
 }
 
-/** W7: the starting-image preview the user did not use (the panel was closed): removed now. */
-export function discardStartImage(jobId: string): Promise<StartView> {
-  return call<StartView>("/api/seed/start-image/discard", { method: "POST", body: JSON.stringify({ job_id: jobId }), headers: JSON_HEADERS });
-}
 
 /** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings; W66: with its
  * storyboard, when it has one). */

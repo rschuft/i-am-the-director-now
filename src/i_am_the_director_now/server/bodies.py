@@ -48,13 +48,6 @@ class QueueClearBody(BaseModel):
     reason: Literal["stop"]
 
 
-class StartDiscardBody(BaseModel):
-    """W7: the starting-image preview the user did not use."""
-
-    model_config = ConfigDict(extra="forbid")
-    job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
-
-
 class StorageCleanBody(BaseModel):
     """W7: one Settings > Storage cleanup."""
 
@@ -127,6 +120,7 @@ class StoryboardRenderBody(BaseModel):
     start: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")
     direct: StrictBool = False  # the director switch is off: each beat's words are the LTX prompt as typed
     download: StrictBool | None = None  # W16: the user's answer to downloading the models it needs (None: ask)
+    without_undone: StrictBool = False  # W86 (C1): the user went on: undone end pictures are left out
 
 
 class TipsBody(BaseModel):
@@ -134,13 +128,6 @@ class TipsBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     shown: StrictBool
-
-
-class KeyframeIdBody(BaseModel):
-    """A keyframe (draft) the page lets go (W41)."""
-
-    model_config = ConfigDict(extra="forbid")
-    id: str = Field(pattern=r"^k_[0-9a-f]{12}$")
 
 
 class PreviewIdBody(BaseModel):
@@ -157,15 +144,6 @@ class KeyframeFrameBody(BaseModel):
     bundle_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     preview_id: str | None = Field(default=None, pattern=r"^p_[0-9a-f]{12}$")
     frame: int = Field(ge=0, le=10000)
-    beat: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")  # W86: it joins this storyboard beat's pictures
-
-
-class KeyframeGeneratedBody(BaseModel):
-    """A Generate result (the starting images' job) as the keyframe; ``opening``: for the scene about to start."""
-
-    model_config = ConfigDict(extra="forbid")
-    job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
-    opening: StrictBool = False
     beat: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")  # W86: it joins this storyboard beat's pictures
 
 

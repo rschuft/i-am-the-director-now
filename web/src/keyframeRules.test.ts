@@ -1,6 +1,46 @@
 import { describe, expect, it } from "vitest";
 
-import { editBases, frameAt, frameChoices, historyKeyframeText, jobFinished, jobWords, keyframeCaption, SOURCES, timeOf } from "./keyframeRules";
+import { editBases, frameAt, frameChoices, historyKeyframeText, jobFinished, jobWords, keyframeCaption, placeUndone, SOURCES, timeOf } from "./keyframeRules";
+
+describe("an undone end picture on the bar (W86, slice 3)", () => {
+  const asked = { description: "she stands by the window" };
+  const place = (undone: { keyframe: "file" | "source" | null; request: "unfinished" | null } | null, extra: object = {}) => ({
+    keyframe: null,
+    result: null,
+    asked: asked as { description: string } | null,
+    undone,
+    ...extra,
+  });
+
+  it("says why, and offers Remake when its edit is recorded", () => {
+    expect(placeUndone(place({ keyframe: "file", request: null }))).toEqual({
+      text: "The end picture's file is missing or changed: remake it, or choose another.",
+      remake: true,
+      error: true,
+    });
+    expect(placeUndone(place({ keyframe: "source", request: null }))?.text).toBe(
+      "The end picture was made from a picture that is gone: remake it, or choose another.",
+    );
+    expect(placeUndone(place({ keyframe: null, request: "unfinished" }))).toEqual({
+      text: "The end picture you asked for was not finished: remake it, or choose another.",
+      remake: true,
+      error: false, // a note: nothing broke
+    });
+    expect(placeUndone(place({ keyframe: "file", request: null }, { asked: null }))).toEqual({
+      text: "The end picture's file is missing or changed: choose another.",
+      remake: false,
+      error: true,
+    });
+  });
+
+  it("says nothing when nothing is undone, or a usable picture is kept beside an unfinished request", () => {
+    expect(placeUndone(null)).toBeNull();
+    expect(placeUndone(place(null))).toBeNull();
+    expect(placeUndone(place({ keyframe: null, request: null }))).toBeNull();
+    expect(placeUndone(place({ keyframe: null, request: "unfinished" }, { keyframe: { id: "k" } }))).toBeNull();
+    expect(placeUndone(place({ keyframe: null, request: "unfinished" }, { result: { id: "k" } }))).toBeNull();
+  });
+});
 
 describe("the end keyframe's slot", () => {
   it("offers the four sources in one small menu", () => {
