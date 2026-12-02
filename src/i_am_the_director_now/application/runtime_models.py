@@ -145,14 +145,15 @@ class ModelsMixin:
     def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
                          previous: dict[str, Any] | None = None) -> None:  # fmt: skip
         """Adopt re-selected GPU models: what the runtime holds of them (:meth:`_take_selection`) and the GPU client's
-        bundle and variants (``keep``: the known variants stay known, plus ``previous`` ones)."""
-        options = selection.options
+        bundle and variants (``keep``: the known variants stay known, plus ``previous`` ones). Either way the plain
+        bundle is a variant with the selection's picks (:meth:`_variants_of`), also without identity LoRAs: a worker
+        started on it selects with them, never with the launch's."""
         self._take_selection(selection, why, keep=keep)
         if keep:
             variants = {**(previous or {}), **self._variants_of(selection)}
             or_cannot(lambda: self.renderer.adopt(selection.bundle_id, variants, keep=True), None)
         else:
-            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, None if options is None else options.variants), None)
+            or_cannot(lambda: self.renderer.adopt(selection.bundle_id, self._variants_of(selection)), None)
 
     def _take_selection(self, selection: GpuSelection, why: str, *, keep: bool) -> None:
         """The runtime holds ``selection`` as the models adopted: identity LoRAs, the per-cast bundles (``keep``: the

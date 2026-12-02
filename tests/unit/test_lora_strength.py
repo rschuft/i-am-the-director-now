@@ -478,3 +478,40 @@ def test_an_image_loras_strength_applies_to_the_next_image_job_with_its_own_prec
     assert control["value"] == 0.35 and control["source"] == "app" and control["applies_to"] == "the next image job"
     control = miu.image_strength_control({}, angle, float(role))
     assert control["source"] == ("file" if angle.strength is not None else "default") and control["value"] == expected
+
+
+def test_models_selected_again_without_identity_loras_keep_the_workers_picks(tmp_path: Path) -> None:
+    """A selection without identity LoRAs has no worker variants of its own. Selected again (a trained LoRA, a model
+    downloaded), the worker that starts next must still select with that selection's picks, never with the launch's."""
+    launch = {model_picks.lora_switch_key(LTX, "made-up"): "on"}
+    now = {model_picks.lora_switch_key(LTX, "made-up"): "off"}  # a pick adopted since, at a scene start
+    again = GpuSelection("ltx25-distilled@aaaaaaaaaaaa", (), bundle_options(SimpleNamespace(bundle_id="x"), now), None,
+                         dict(now), {})  # fmt: skip
+    assert again.options.variants is None  # (no identity LoRA: no variants)
+    root = tmp_path / "rig"
+    root.mkdir()
+    client = GpuWorkerClient(WorkerConfig(allow_roots=(root,), cwd=root,
+                                          extra_env=((model_picks.PICKS_ENV, model_picks.to_env(launch)),)),
+                             bundle_probe=pinned_bundle_probe("ltx25-distilled@0123456789ab"))  # fmt: skip
+    from .test_scene_runtime import FakeDirector, FakeMedia
+
+    rt = SceneRuntime(director=FakeDirector(), renderer=client, media=FakeMedia(root / "media"),
+                      gpu_bundle_id="ltx25-distilled@0123456789ab", reselect=lambda: again)  # fmt: skip
+    started: list[dict] = []
+
+    class NotStarted(Exception):
+        pass
+
+    def spawn(args, **kw):  # noqa: ANN001, ANN003, ANN202
+        started.append({"bundle": args[args.index("--bundle-id") + 1], "env": dict(kw["env"])})
+        raise NotStarted
+
+    client._spawn = spawn  # noqa: SLF001
+    try:
+        rt.reload_models()
+        with pytest.raises(NotStarted):
+            client.start()
+    finally:
+        rt.close()
+    assert started[0]["bundle"] == again.bundle_id
+    assert model_picks.from_env(started[0]["env"]) == now  # the selection's picks, not the launch's
