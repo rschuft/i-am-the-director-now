@@ -183,6 +183,7 @@ Problems while using the app are in [USAGE.md](USAGE.md#troubleshooting).
 - [USAGE.md](USAGE.md): using the app. [FEATURES.md](FEATURES.md): what it can do.
 - [docs/models.md](docs/models.md): the model folders, your own models and LoRAs, and the prompt files.
 - [CONTRIBUTING.md](CONTRIBUTING.md): reporting a problem, asking a question, and changing the code.
+- Working toward 1.0.0: see the [milestone](https://github.com/rschuft/i-am-the-director-now/milestone/1).
 - [SECURITY.md](SECURITY.md): reporting a security problem privately.
 - [ACCESSIBILITY.md](ACCESSIBILITY.md): what works with assistive technology, and how to report a problem.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): how we treat each other.

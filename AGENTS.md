@@ -26,7 +26,7 @@ alternatives.
   conversion or additional runtime. No comparative frameworks, runtime bake-offs, exploratory research matrices,
   custom model training or large harnesses to find an ideal architecture.
 - One exception to "no custom model training": the Cast trains an actor's identity LoRAs, video and image, with
-  pinned upstream trainers (ADR 0018). Nothing else is trained.
+  pinned upstream trainers ("Actor LoRA training" in `docs/architecture.html`). Nothing else is trained.
 - When an exact integration is blocked, inspect the pinned upstream implementation, make the smallest necessary
   compatibility adaptation, and continue on the product path.
 - The official Windows FP8 path is the default. NVFP4 transformer files are an option the user picks, kept 4-bit;
