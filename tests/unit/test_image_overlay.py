@@ -13,15 +13,19 @@ fusion tests, which use real (tiny) tensors on the CPU.
 
 from __future__ import annotations
 
+import builtins
 import importlib.util
+import os
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from i_am_the_director_now.imagegen import detect
 from i_am_the_director_now.models import layout
+from i_am_the_director_now.models.overrides import DISABLE_ENV
 
 _spec = importlib.util.spec_from_file_location("imagegen_fakes", Path(__file__).with_name("imagegen_fakes.py"))
 fakes = importlib.util.module_from_spec(_spec)
@@ -318,3 +322,94 @@ def test_the_layout_names_the_places() -> None:
     assert layout.trained_dir(models) == Path(r"M\overrides\video\ltx-2.5\trained")
     assert layout.video_part_destination(models, "transformer") == r".local\models\overrides\video\ltx-2.5\transformer"
     assert layout.language_destination(models) == r".local\models\overrides\language\gemma-4-E2B"
+
+
+# --- W87: the actors' picture LoRAs and the picture trainer's base -------------------------------------------------
+
+
+def test_the_layout_names_the_picture_lora_places() -> None:
+    models = Path("M")
+    assert layout.image_trained_dir(models) == Path(r"M\overrides\image\flux2-klein-4b\trained")
+    assert layout.image_training_dir(models) == Path(r"M\downloaded\image\flux2-klein-4b\training")
+
+
+def picture_lora(models: Path) -> Path:
+    """An actor's picture LoRA where the app writes them (``trained\\<id>\\<id>.safetensors``; a made-up klein LoRA)."""
+    trained = layout.image_trained_dir(models)
+    fakes.klein_lora(trained, "actor-1", "actor-1")
+    return trained
+
+
+def touches(monkeypatch, folder: Path) -> list[str]:
+    """Record every listing, stat or open of ``folder`` or of anything in it (the calls still run)."""
+    seen: list[str] = []
+    inside = os.path.normcase(str(folder))
+
+    def spy(owner: object, name: str) -> None:
+        real = getattr(owner, name)
+
+        def recorded(*args, **kwargs):
+            target = args[0] if args else None
+            if isinstance(target, (str, bytes, os.PathLike)):
+                text = os.path.normcase(os.fsdecode(target))
+                if text == inside or text.startswith(inside + os.sep):
+                    seen.append(f"{name} {text}")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, recorded)
+
+    for name in ("iterdir", "is_dir", "is_file", "exists", "stat", "lstat", "open", "read_text", "read_bytes", "glob",
+                 "rglob"):  # fmt: skip
+        spy(Path, name)
+    for name in ("scandir", "listdir", "stat", "lstat"):
+        spy(os, name)
+    spy(builtins, "open")
+    return seen
+
+
+HOLDS = {"the user's LoRA": True, "nothing else": False}
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["a system model", "no system model"])
+@pytest.mark.parametrize("holds", HOLDS)
+def test_the_actors_picture_loras_are_invisible_to_the_overlay_scan(tmp_path, installed, holds) -> None:
+    """The scan with ``overrides\\image\\flux2-klein-4b\\trained\\`` returns what it returns without it: never a model
+    part, and a model folder holding only it is no model folder of the user's (never "the folder is empty")."""
+    models = tmp_path / "models"
+    if installed:
+        system(models)
+    if HOLDS[holds]:
+        fakes.klein_lora(overlay(models, KLEIN) / "lora")
+    before = detect.scan_installed(models)
+    picture_lora(models)
+    assert detect.scan_installed(models) == before
+
+
+@pytest.mark.parametrize("value", ["", "trained", "image", "1"])
+@pytest.mark.parametrize("holds", HOLDS)
+def test_the_picture_loras_are_never_read_whatever_iatdn_disable_overrides_says(tmp_path, monkeypatch, value,
+                                                                                holds) -> None:  # fmt: skip
+    models = tmp_path / "models"
+    system(models)
+    if HOLDS[holds]:
+        fakes.klein_lora(overlay(models, KLEIN) / "lora")
+    monkeypatch.setenv(DISABLE_ENV, value)
+    settings = SimpleNamespace(models_overrides_dir=models / "overrides")
+    before = detect.installed(settings)
+    trained = picture_lora(models)
+    seen = touches(monkeypatch, trained)
+    after = detect.installed(settings)
+    monkeypatch.undo()
+    assert seen == [] and after == before
+
+
+def test_the_picture_trainers_base_is_no_part_of_the_installed_model(tmp_path) -> None:
+    models = tmp_path / "models"
+    system(models)
+    before = detect.scan_installed(models)
+    base = layout.image_training_dir(models) / "transformer"
+    base.mkdir(parents=True)
+    fakes.write_safetensors(base / "diffusion_pytorch_model.safetensors", fakes.klein_transformer_keys())
+    (base / "config.json").write_text('{"num_layers": 1, "num_attention_heads": 2, "attention_head_dim": 4}',
+                                      encoding="utf-8")  # fmt: skip
+    assert detect.scan_installed(models) == before

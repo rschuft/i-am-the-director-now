@@ -191,6 +191,19 @@ def test_a_trained_folder_is_never_in_a_clone(site, check, name, linked) -> None
     assert _names(problem, place)
 
 
+IMAGE_MODEL = ("models", "overrides", "image", "flux2-klein-4b")
+
+
+@pytest.mark.parametrize("parts", [(*IMAGE_MODEL, "trained"), (*IMAGE_MODEL, "trained", "actor-1"), IMAGE_MODEL,
+                                   IMAGE_MODEL[:-1]], ids="-".join)  # fmt: skip
+def test_an_image_models_trained_folder_is_never_in_a_clone_nor_behind_a_link(site, check, parts) -> None:
+    """W87: the actors' picture LoRAs, as their video LoRAs."""
+    site.in_main(*IMAGE_MODEL, "trained", "actor-1").mkdir(parents=True)
+    link = site.link(*parts)
+    problem, _ = _refused(check, "tools")
+    assert _names(problem, link if parts[-1] != "actor-1" else site.in_clone(*IMAGE_MODEL, "trained"))
+
+
 @pytest.mark.parametrize("target", [(*MODEL, "trained"), (*MODEL, "trained", "actor-1"), MODEL, VIDEO,
                                     ("models", "overrides"), ("models",), ("data",)], ids="-".join)  # fmt: skip
 def test_a_link_to_an_overrides_files_must_point_to_the_same_place(site, check, target) -> None:

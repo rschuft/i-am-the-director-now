@@ -1,8 +1,8 @@
 """The links a GPU smoke's clone may have to the main checkout's models, checked before anything else runs.
 
 A smoke runs in a clone inside the main checkout and uses the main checkout's downloaded models. The main checkout's
-``.local\\models`` also holds ``overrides\\video\\<model>\\trained`` (LoRAs trained from the user's cast), so a clone
-never links a folder that holds one. The layout :func:`check` accepts:
+``.local\\models`` also holds ``overrides\\{video,image}\\<model>\\trained`` (LoRAs trained from the user's cast), so a
+clone never links a folder that holds one. The layout :func:`check` accepts:
 
 * ``.local`` and ``.local\\models`` are the clone's own ordinary folders;
 * ``.local\\models\\downloaded`` is a junction to the main checkout's ``downloaded``;

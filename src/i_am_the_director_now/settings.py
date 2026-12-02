@@ -158,6 +158,15 @@ class Settings:
         return self.trained_models_root / "overrides" / "video" / "ltx-2.5" / "trained"
 
     @property
+    def trained_picture_lora_dir(self) -> Path:
+        """The actors' trained picture LoRAs (W87): in the image model they were trained for,
+        ``models\\overrides\\image\\flux2-klein-4b\\trained\\`` (``models.layout.image_trained_dir`` under
+        :attr:`trained_models_root`, so a state root moves it with the video ones)."""
+        from i_am_the_director_now.models import layout
+
+        return layout.image_trained_dir(self.trained_models_root)
+
+    @property
     def trained_models_root(self) -> Path:
         """The models root the trained LoRAs are written to and read from: ``.local\\models``, or with
         ``IATDN_STATE_ROOT`` (the test seam) ``<state root>\\models``, so a test run never adds a LoRA to the user's
@@ -177,6 +186,14 @@ class Settings:
         from i_am_the_director_now.models import layout
 
         return layout.training_dir(self.models_downloaded_dir.parent)
+
+    @property
+    def picture_training_models_dir(self) -> Path:
+        """The picture trainer's base transformer (W87): contained in the system image model it trains for,
+        ``.local\\models\\downloaded\\image\\flux2-klein-4b\\training\\`` (``models.layout.image_training_dir``)."""
+        from i_am_the_director_now.models import layout
+
+        return layout.image_training_dir(self.models_downloaded_dir.parent)
 
     @property
     def face_detector_dir(self) -> Path:
@@ -263,6 +280,7 @@ class Settings:
             "training": self.training_dir,
             "training_jobs": self.training_jobs_dir,
             "trained_loras": self.trained_lora_dir,  # only under a state root (see trained_models_root)
+            "trained_picture_loras": self.trained_picture_lora_dir,  # likewise
         }
 
     def managed_paths(self) -> dict[str, Path]:

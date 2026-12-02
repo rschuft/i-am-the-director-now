@@ -808,17 +808,34 @@ def _model_loras(lora_dir: Path, model: str, source: str, show: Any) -> tuple[li
     return loras, rejected
 
 
-def _read_entry(entry: Path, source: str, show: Any) -> tuple[_Entry, list[ImageLora], list[ImageLora], list[Rejected]]:
-    """One folder of an image folder: (the model folder, its LoRAs, the LoRAs it is itself (an old layout), refused)."""
+def _seen(entry: Path, trained: bool) -> list[Path]:
+    """What the scan sees of the model folder ``entry``: its entries, without ``trained\\`` (the actors' picture LoRAs,
+    W87) when ``trained`` (in ``overrides\\image\\``). Decided by name: nothing in ``trained\\`` is listed, stat-ed or
+    opened here (it is read only by the actors' LoRA selection)."""
+    return [p for p in entry.iterdir() if not (trained and p.name.lower() == layout.TRAINED)]
+
+
+def _only_trained(entry: Path) -> bool:
+    """Whether the model folder ``entry`` of ``overrides\\image\\`` holds ``trained\\`` and nothing else: the folder the
+    app made for the actors' picture LoRAs, which the scan treats as absent (it is no model folder of the user's)."""
+    names = [p.name.lower() for p in entry.iterdir()]
+    return names == [layout.TRAINED]
+
+
+def _read_entry(entry: Path, source: str, show: Any,
+                trained: bool = False) -> tuple[_Entry, list[ImageLora], list[ImageLora], list[Rejected]]:  # fmt: skip
+    """One folder of an image folder: (the model folder, its LoRAs, the LoRAs it is itself (an old layout), refused).
+    ``trained``: the folder is in ``overrides\\image\\``, whose ``trained\\`` the scan never reads (:func:`_seen`)."""
     manifest = read_manifest(entry)
-    subdirs = [p for p in entry.iterdir() if p.is_dir() and p.name.lower() != HF_CACHE.parts[0]]
+    seen = _seen(entry, trained)
+    subdirs = [p for p in seen if p.is_dir() and p.name.lower() != HF_CACHE.parts[0]]
     lora_dir = next((p for p in subdirs if p.name.lower() == layout.LORA), None)
     parts = {p.name: p for p in subdirs if p is not lora_dir}
     index = entry / "model_index.json" if (entry / "model_index.json").is_file() else None
     found = _Entry(entry.name, entry, source, show(entry), None, manifest, index, parts)
     loose: list[ImageLora] = []
     if index is None and not parts:
-        files = [p for p in _entries(entry) if p.is_file()]
+        files = sorted((p for p in seen if p.name.lower() not in IGNORED_NAMES and p.is_file()), key=lambda p: p.name.lower())
         weights = [p for p in files if p.suffix.lower() == ".safetensors"]
         if weights:
             if len(weights) != len(files):
@@ -840,8 +857,11 @@ def _read_entry(entry: Path, source: str, show: Any) -> tuple[_Entry, list[Image
     return found, loras, loose, rejected
 
 
-def _read_layer(root: Path, source: str, models_root: Path | None, *, legacy: bool = False) -> _Layer:
-    """Every folder of one image folder (``<tree>\\image\\`` or the old top-level ``image\\``)."""
+def _read_layer(root: Path, source: str, models_root: Path | None, *, legacy: bool = False,
+                trained: bool = False) -> _Layer:  # fmt: skip
+    """Every folder of one image folder (``<tree>\\image\\`` or the old top-level ``image\\``). ``trained``: the folder
+    is ``overrides\\image\\``, where each model folder's ``trained\\`` is never read and a model folder holding only it
+    is not seen (W87)."""
     layer = _Layer(source)
     show = (lambda p: layout.shown(p, models_root)) if models_root is not None else (lambda p: "")  # noqa: E731
     if not root.is_dir():
@@ -851,7 +871,9 @@ def _read_layer(root: Path, source: str, models_root: Path | None, *, legacy: bo
             layer.rejected.append(Rejected(entry.name, "put each model in its own folder: image\\<name>\\", show(entry)))
             continue
         try:
-            found, loras, loose, rejected = _read_entry(entry, source, show)
+            if trained and _only_trained(entry):
+                continue
+            found, loras, loose, rejected = _read_entry(entry, source, show, trained)
         except (ImageModelRejected, OSError) as exc:
             layer.rejected.append(Rejected(entry.name, refusal(exc), show(entry)))
             continue
@@ -1022,12 +1044,21 @@ def scan(root: Path, *, models_root: Path | None = None, legacy: bool = False) -
     return _assemble([layer], [], str(root), models_root, [])
 
 
+def _holds_overrides(root: Path, *, trained: bool = False) -> bool:
+    """Whether the image folder ``root`` holds anything of the user's (``trained``: a model folder of
+    ``overrides\\image\\`` holding only the actors' picture LoRAs is not the user's; its ``trained\\`` is not read)."""
+    if not root.is_dir():
+        return False
+    return any(not (trained and p.is_dir() and _only_trained(p)) for p in root.iterdir())
+
+
 def scan_installed(models_root: Path, overrides: Path | None = None, *, disabled: Iterable[str] = ()) -> ImageModels:
     """Every image-edit model and image LoRA installed: ``overrides\\image\\`` overlaid on
     ``downloaded\\image\\`` (:mod:`i_am_the_director_now.models.layout`), and the old places, read as override folders
     and flagged "move to": the top-level ``image\\`` (U5) and the U5 LoRA folders ``lora\\<base>\\<name>\\`` and
     ``overrides\\lora\\<base>\\<name>\\``. ``disabled`` (``IATDN_DISABLE_OVERRIDES``): with ``image`` in it, nothing
-    under the overrides folder nor in the old places is read."""
+    under the overrides folder nor in the old places is read. ``overrides\\image\\<model>\\trained\\`` (the actors'
+    picture LoRAs, W87) is never read here, whatever ``disabled`` holds."""
     models_root = Path(models_root)
     overrides = Path(overrides) if overrides is not None else layout.overrides_root(models_root)
     use_overlay = IMAGE_SLOT not in set(disabled)
@@ -1037,13 +1068,13 @@ def scan_installed(models_root: Path, overrides: Path | None = None, *, disabled
     note = None
     overlay_roots = (layout.image_root(overrides), layout.legacy_image_root(models_root))
     if use_overlay:
-        layers.append(_read_layer(overlay_roots[0], layout.OVERRIDE, models_root))
+        layers.append(_read_layer(overlay_roots[0], layout.OVERRIDE, models_root, trained=True))
         layers.append(_read_layer(overlay_roots[1], layout.OVERRIDE, models_root, legacy=True))
         for root, ltx_slot in ((layout.lora_root(models_root), False), (overrides / layout.LORA, True)):
             found, refused = _based_loras(root, models_root, ltx_slot=ltx_slot)
             based += found
             rejected += refused
-    elif any(p.is_dir() and any(p.iterdir()) for p in overlay_roots):
+    elif _holds_overrides(overlay_roots[0], trained=True) or _holds_overrides(overlay_roots[1]):
         note = "the image overrides are ignored (IATDN_DISABLE_OVERRIDES)"
     layers.append(_read_layer(layout.image_root(layout.system_root(models_root)), layout.SYSTEM, models_root))
     return _assemble(layers, based, layout.shown(layout.image_root(overrides), models_root), models_root, rejected, note)

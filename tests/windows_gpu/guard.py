@@ -8,7 +8,8 @@ walk of a protected path, decided by NAME only (nothing is resolved, opened, lis
   whatever the folders below it are called and however deep the clone is. The clone is always protected too, because
   a name cannot tell a checkout's ``.local`` from any other folder called that. One file stays open: a clone inside
   another checkout reads its own FFmpeg record (``.local\\config\\ffmpeg.json``);
-* any ``trained`` folder of a video model under a ``.local\\models\\overrides\\video\\`` tree, in any checkout.
+* any ``trained`` folder of a video or image model under a ``.local\\models\\overrides\\video\\`` or
+  ``.local\\models\\overrides\\image\\`` tree, in any checkout (the actors' video and picture LoRAs).
 
 Every Windows spelling of one of these paths that its text gives away is that path (:func:`named`): ``\\\\?\\``,
 ``\\\\.\\`` and ``\\??\\`` in front of it, either kind of slash, either case, bytes, a file stream's name behind a folder's,
@@ -53,6 +54,7 @@ import subprocess
 import sys
 
 STATE = ("data", "media", "logs", "cast", "training", "config")
+TRAINED_KINDS = ("video", "image")  # overrides\<kind>\<model>\trained: the actors' video and picture LoRAs
 _EVENTS = {"open", "os.listdir", "os.scandir", "os.walk", "glob.glob", "glob.glob/2", "os.chdir", "os.rename",
            "os.remove", "os.rmdir", "os.mkdir", "shutil.copyfile", "shutil.rmtree", "shutil.move"}  # fmt: skip
 
@@ -137,11 +139,13 @@ def protected(path: str | bytes | os.PathLike) -> bool:
         return True
     if p.startswith(_DEVICE) and any(os.path.splitdrive(folder)[1] + os.sep in p + os.sep for folder in _STATE_FOLDERS):
         return True  # any drive may be meant
-    marker = os.sep + os.path.join(".local", "models", "overrides", "video") + os.sep
-    at = p.find(marker)
-    if at >= 0:
-        rest = p[at + len(marker):].split(os.sep)
-        return len(rest) >= 2 and rest[1] == "trained"
+    for kind in TRAINED_KINDS:
+        marker = os.sep + os.path.join(".local", "models", "overrides", kind) + os.sep
+        at = p.find(marker)
+        if at >= 0:
+            rest = p[at + len(marker):].split(os.sep)
+            if len(rest) >= 2 and rest[1] == "trained":
+                return True
     return False
 
 
@@ -270,15 +274,20 @@ def _self_check() -> None:
     for checkout in CHECKOUTS:
         local = os.path.join(checkout, ".local")
         video = os.path.join(local, "models", "overrides", "video", "ltx-2.5")
+        image = os.path.join(local, "models", "overrides", "image", "flux2-klein-4b")
         for folder in (*(os.path.join(local, name) for name in STATE), os.path.join(video, "trained"),
-                       os.path.join(local, "work", "slice", "clone", ".local", "models", "overrides", "video", "m",
-                                    "trained")):  # fmt: skip
+                       os.path.join(image, "trained"),
+                       *(os.path.join(local, "work", "slice", "clone", ".local", "models", "overrides", kind, "m",
+                                      "trained") for kind in TRAINED_KINDS)):  # fmt: skip
             for spelling in (*_spellings(folder), *_spellings(os.path.join(folder, "x")),
                              folder + "::$INDEX_ALLOCATION"):  # fmt: skip
                 need(protected(spelling), f"{spelling!r} must be protected")
         scratch = os.path.join(local, "work", "slice", "tmp", "root")
         for path in (os.path.join(video, "transformer"), os.path.join(scratch, "data", "state.sqlite3"),
-                     os.path.join(scratch, "models", "overrides", "video", "ltx-2.5", "trained")):  # fmt: skip
+                     os.path.join(image, "transformer"), os.path.join(image, "lora", "x"),
+                     os.path.join(local, "models", "downloaded", "image", "flux2-klein-4b", "training", "transformer"),
+                     *(os.path.join(scratch, "models", "overrides", kind, "m", "trained")
+                       for kind in TRAINED_KINDS)):  # fmt: skip
             for spelling in _spellings(path):
                 need(not protected(spelling), f"{spelling!r} must stay open")
     need(protected(OWN_FFMPEG_RECORD) == (len(CHECKOUTS) == 1), f"{OWN_FFMPEG_RECORD}")
