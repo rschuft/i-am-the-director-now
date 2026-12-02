@@ -117,6 +117,9 @@ line when it stops being true, and keep each memory file short enough to read in
 - The serial full suite takes about ten minutes. Run nothing else beside it (browser timing tests flake under load),
   and never edit `src` while it runs.
 - `pytest -n auto` is opt-in (pytest-xdist); tests marked `serial` are left out of it and run with `-m serial`.
+- `-n auto` runs at most 4 workers (`tests/conftest.py` `pytest_xdist_auto_num_workers`): each worker holds about 3 GB
+  of commit, and `auto` (one per CPU) once exhausted it, so a pwsh child failed with a visible hard-error box. Never run
+  more than 4, and check free commit before any parallel run.
 - A full run's basetemp takes several GB: once its count is recorded, remove it (its reparse points first, as for a
   slice folder).
 - A regression test fails on the code before the fix: run it there once and keep the result. For a guard that a later
@@ -182,9 +185,12 @@ line when it stops being true, and keep each memory file short enough to read in
 - A defect seen only with a user's own models does not show on the official files: reproduce it with that
   selection first, then compare with `IATDN_DISABLE_OVERRIDES=1` and with the plain LoRAs switched off. Link only
   that model's own files, never a folder that holds `trained`; if that is not possible, ask the project owner.
-- Never fill the real PC's memory or graphics card on purpose (no ballast, no spill test) without the project owner's
-  explicit yes. A run with a memory limit on a large card is evidence for that limit, never proof for a real small
-  card: say so.
+- Simulate, never recreate, destructive actions, resource starvation (memory, commit, disk, VRAM, CPU, handles) and
+  other impacts on the host (process or window storms, locked files, system settings), in tests and investigations:
+  runtime seams, fakes, injected readings, a delay at the exact step. Recreating one on the real PC (ballast, a spill
+  test, filling the memory or the card) needs the project owner's explicit yes first. A flake "under load" is
+  reproduced by injecting the delay at its step, never by loading the machine (and `-n auto` is capped: see Tests). A
+  run with a memory limit on a large card is evidence for that limit, never proof for a real small card: say so.
 - One narrow smoke with real assets; re-run expensive checks only after relevant inference or model changes.
 - A scratch root has no stored model picks: without picks, each slot takes its candidates in case-insensitive name
   order. Pick a file by name in a driver (`runtime.set_model_pick("transformer", <file name>)`) and record the picks

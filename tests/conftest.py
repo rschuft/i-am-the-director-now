@@ -5,7 +5,8 @@ A run stops before collecting when the test process, or the isolated ``python -I
 shares an installed ``.venv`` imports that ``.venv``'s editable install unless it has its own ``.venv``, made in one
 command by ``tests/checkout_venv.py`` (see ``tests/checkout.py``).
 
-``pytest -n auto`` (pytest-xdist, dev group) runs the suite on several processes. Tests marked ``serial`` (timing
+``pytest -n auto`` (pytest-xdist, dev group) runs the suite on several processes, at most :data:`MAX_AUTO_WORKERS`
+(each holds about 3 GB of commit: one per CPU once exhausted this PC's commit charge). Tests marked ``serial`` (timing
 measured in a headless browser, or a whole-machine check such as the FFmpeg process census) are left out of a
 parallel run and named in its summary; ``pytest -m serial`` runs them alone afterwards.
 """
@@ -13,6 +14,7 @@ parallel run and named in its summary; ``pytest -m serial`` runs them alone afte
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,10 @@ checkout = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checkout)
 
 SERIAL_LEFT_OUT = pytest.StashKey[int]()
+# ``-n auto`` takes at most this many workers. Each worker holds about 3 GB of commit (the app's imports, a headless
+# browser's and a GPU worker child's share of it); one per CPU (16 here) exhausted the PC's commit charge, and a pwsh
+# child then failed with a visible hard-error box.
+MAX_AUTO_WORKERS = 4
 
 
 def _parallel(config: pytest.Config) -> bool:
@@ -65,6 +71,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     config.stash[SERIAL_LEFT_OUT] = len(serial)
     if hasattr(config, "workeroutput"):
         config.workeroutput["serial_left_out"] = len(serial)  # every worker collects the same items
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    """pytest-xdist: ``-n auto`` runs at most :data:`MAX_AUTO_WORKERS` workers (fewer on a PC with fewer CPUs, or
+    ``PYTEST_XDIST_AUTO_NUM_WORKERS`` when it asks for fewer)."""
+    asked = os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
+    cpus = int(asked) if asked.isdigit() and int(asked) > 0 else (os.cpu_count() or 1)
+    return max(1, min(MAX_AUTO_WORKERS, cpus))
 
 
 @pytest.hookimpl(optionalhook=True)
