@@ -10,7 +10,9 @@ What it owns:
 * **Scene epochs.** Every starting image opens a new epoch and supersedes everything of the
   previous one: the queued opening, the waiting directions (the queue is cleared and the count
   reported), an in-flight director call and the active GPU job (W47: a render is stopped at once, ``StopRender``; a
-  job past its render ends by itself; either way its result is discarded when it arrives).
+  job past its render ends by itself; either way its result is discarded when it arrives). W83 (ADR 0032): continuing
+  another scene (:class:`SceneResumed`) ends the current scene's work the same way and makes that scene the one edited
+  again, restored as a restart restores it; there is still one live epoch, and it need not be the newest.
 * **Seed mode.** Image only -> literal anchor: the normalized upload is committed as A0 at
   once, published as an anchor-only bundle (no video). Image + seed prompt -> seeded opening: the
   director resolves the seed prompt against the upload, the opening renders from it (frame-0
@@ -27,8 +29,8 @@ What it owns:
   renders, so it is resolved against the scene description, context and cast exactly as the directions before it
   left them, and its anchor, scene reference frame and motion prefix come from the previous segment's actual render.
   Its reference set (the cast) is the one the scene had when it was typed. The user can remove a waiting direction
-  (:class:`QueuedDirectionRemoved`, phase ``removed``); Stop (:class:`QueueCleared`), a new scene and deleting the
-  scene clear the queue (superseded, ``queue.cleared`` names the count); playback (play from a segment,
+  (:class:`QueuedDirectionRemoved`, phase ``removed``); Stop (:class:`QueueCleared`), a new scene, continuing another
+  scene and deleting the scene clear the queue (superseded, ``queue.cleared`` names the count); playback (play from a segment,
   Replay, watching another scene) never clears it. A direction that fails first in line while others wait HOLDS the queue (``_held``): it stays first,
   the queue does not advance past it until the user removes it (a later slice adds Retry). A latest redo runs before
   the waiting directions (they continue from its take). The queue (order, held direction, each waiting direction's
@@ -198,6 +200,7 @@ from i_am_the_director_now.domain.types import (
     RenderProgress,
     RestoredScene,
     RevisionKind,
+    SceneResumed,
     SceneSnapshot,
     SeedMode,
     SeedSubmitted,
@@ -281,35 +284,21 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         self._context_step: SceneContext | None = None
         self._deletion: Deletion | None = None  # what this step deletes
         self._edited_step: int | None = None  # W83: the scene edited from this step on (0: none), when it changes
+        self._left: set[int] = set()  # W83: the left scene's records, out of the history once this step is saved
         if restored is not None:
             self._restore(restored)
 
-    def _restore(self, r: RestoredScene) -> None:
-        """Resume a persisted scene: its committed head and context, never in-flight work."""
-        if r.epoch >= self._next_epoch:
-            raise ValueError(f"restored epoch {r.epoch} is not below the first new epoch {self._next_epoch}")
-        if r.status not in (EpochStatus.READY, EpochStatus.FAILED):
-            raise ValueError(f"a restored epoch is ready or failed, not {r.status}")
-        if r.status is EpochStatus.READY and (r.head_anchor is None or r.head_bundle_id is None):
-            raise ValueError("a ready restored epoch needs its committed head anchor and bundle")
-        if r.context.epoch != r.epoch or r.context.context_revision >= self._next_context_revision:
-            raise ValueError("the restored context does not belong to the restored epoch and counters")
+    def _restore(self, r: RestoredScene, *, saved: bool = True) -> None:
+        """Resume a persisted scene: its committed head and context, never in-flight work. ``saved`` False (W83,
+        :meth:`_on_resumed`): the step that enters the scene persists the queues itself (the left scene's emptied)."""
+        self._check_restored(r)
         waiting = {w.record.revision for w in r.waiting}
-        if waiting and r.status is not EpochStatus.READY:
-            raise ValueError("only a ready restored epoch has waiting directions")
         for record in r.records:
-            if record.revision in waiting:
-                continue
-            if record.status not in TERMINAL_PHASES or record.revision >= self._next_revision:
-                raise ValueError(f"restored revision {record.revision} is not terminal or not below the counters")
-            self._revisions[record.revision] = _Revision.restored(record)
+            if record.revision not in waiting:
+                self._revisions[record.revision] = _Revision.restored(record)
         line = []
         for w in r.waiting:  # the queue, in order; each waits again (directed anew, as typed)
             record = w.record
-            ready = Phase.DIRECTED if record.direction_mode is DirectionMode.DIRECT else Phase.QUEUED
-            if (record.status is not ready or record.epoch != r.epoch or record.kind is not RevisionKind.CONTINUATION
-                    or record.redo is not None or record.revision >= self._next_revision):  # fmt: skip
-                raise ValueError(f"restored waiting revision {record.revision} cannot wait again")
             rec = _Revision.restored(record)
             rec.ref_set, rec.ref_images = w.entry.references, refs.used(w.entry.references)
             rec.split_wanted = w.entry.split and not rec.direct and self.config.max_parts > 1 and rec.part is None
@@ -341,9 +330,71 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
             _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
             else "the scene's reference frame could not be restored (its media is missing or does not verify)"
         )  # fmt: skip
-        self._queue_saved = self._queue_state()  # recovery persisted the restored queue
+        if saved:
+            self._queue_saved = self._queue_state()  # recovery persisted the restored queue
         self._restored_reruns = list(r.reruns) if r.status is EpochStatus.READY else []
         self._queue_hold = QueueHold.ALL if line or self._restored_reruns else None
+
+    def _check_restored(self, r: RestoredScene) -> None:
+        """Raise ValueError when ``r`` cannot be restored here (nothing changes): its epoch, context and records must
+        fit the counters, its records be terminal, and only a ready scene's waiting directions wait again."""
+        if r.epoch >= self._next_epoch:
+            raise ValueError(f"restored epoch {r.epoch} is not below the first new epoch {self._next_epoch}")
+        if r.status not in (EpochStatus.READY, EpochStatus.FAILED):
+            raise ValueError(f"a restored epoch is ready or failed, not {r.status}")
+        if r.status is EpochStatus.READY and (r.head_anchor is None or r.head_bundle_id is None):
+            raise ValueError("a ready restored epoch needs its committed head anchor and bundle")
+        if r.context.epoch != r.epoch or r.context.context_revision >= self._next_context_revision:
+            raise ValueError("the restored context does not belong to the restored epoch and counters")
+        waiting = {w.record.revision for w in r.waiting}
+        if waiting and r.status is not EpochStatus.READY:
+            raise ValueError("only a ready restored epoch has waiting directions")
+        for record in r.records:
+            if record.revision in waiting:
+                continue
+            if record.status not in TERMINAL_PHASES or record.revision >= self._next_revision:
+                raise ValueError(f"restored revision {record.revision} is not terminal or not below the counters")
+        for w in r.waiting:
+            record = w.record
+            ready = Phase.DIRECTED if record.direction_mode is DirectionMode.DIRECT else Phase.QUEUED
+            if (record.status is not ready or record.epoch != r.epoch or record.kind is not RevisionKind.CONTINUATION
+                    or record.redo is not None or record.revision >= self._next_revision):  # fmt: skip
+                raise ValueError(f"restored waiting revision {record.revision} cannot wait again")
+
+    def _on_resumed(self, ev: SceneResumed) -> None:
+        """W83 (ADR 0032): continue another scene, in one step. Checked first (a refused event changes nothing): the
+        scene is ready, not the current one, and its state fits the counters; the models are taken with it or both
+        refused (as a scene start's, :meth:`_on_seed`). Then the current scene's work in progress ends exactly as a new
+        starting picture ends it (:meth:`_supersede_epoch`, with the switch's own words), and the coordinator becomes
+        the given scene as a restart restores it (:meth:`_restore`). Its records replace the left scene's in the
+        history; revisions, context revisions, effect ids and event numbers go on (nothing may assume that the edited
+        scene is the newest). A render of the left scene still running stays stale: its outcome is discarded whenever
+        it arrives, also once the user is back in that scene."""
+        r = ev.scene
+        if r.status is not EpochStatus.READY or r.head_anchor is None or r.head_bundle_id is None:
+            raise SubmissionRejected("only a scene that opened can be continued")
+        if r.waiting or r.reruns or r.held_revision is not None:
+            raise SubmissionRejected("a scene is continued without anything waiting")
+        if self._status is not EpochStatus.NONE and r.epoch == self._epoch:
+            raise SubmissionRejected("this scene is already the one you are directing")
+        if not isinstance(ev.reason, str) or not ev.reason.strip():
+            raise SubmissionRejected("why the current scene's work ends is required")
+        models = None if ev.gpu is None else self._checked_models(ev.gpu)
+        try:
+            self._check_restored(r)
+        except ValueError as exc:
+            raise SubmissionRejected(f"the scene cannot be continued: {exc}") from None
+        left = self._epoch if self._status is not EpochStatus.NONE else 0
+        self._supersede_epoch(ev.reason, clear="other_scene")
+        if ev.gpu is not None and models is not None:
+            self._request_bundle(ev.gpu, models)
+        entered = {record.revision for record in r.records}
+        self._left = {rev for rev, rec in self._revisions.items() if rec.epoch != r.epoch and rev not in entered}
+        self._restore(r, saved=False)
+        self._edited_step = r.epoch
+        self._emit("scene.resumed", r.head_revision, epoch=r.epoch, left=left, head_bundle_id=r.head_bundle_id,
+                   context_revision=r.context.context_revision, width=self._profile.width,
+                   height=self._profile.height)  # fmt: skip
 
     # -- public ------------------------------------------------------------------------
 
@@ -371,6 +422,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
             QueueCleared: self._on_queue_cleared,
             QueueResumed: self._on_queue_resumed,
             DirectionRetried: self._on_retry,
+            SceneResumed: self._on_resumed,
             ReferencesChanged: self._on_references,
             GpuBundleRequested: self._on_bundle_requested,
             GpuWorkerObserved: self._on_worker_observed,
@@ -393,6 +445,9 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         revision = handler(event)
         self._advance()
         records = tuple(self._revisions[r].record() for r in self._changed if r in self._revisions)
+        for r in self._left:  # W83: after the step's records are taken (the left scene's changes are saved)
+            self._revisions.pop(r, None)
+        self._left = set()
         status_after = (self._epoch, self._status)
         step = Step(
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,

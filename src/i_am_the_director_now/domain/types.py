@@ -554,6 +554,20 @@ class QueueResumed:
 
 
 @dataclass(frozen=True)
+class SceneResumed:
+    """W83: the user continues another scene (ADR 0032). In one step the current scene's work in progress ends as a new
+    starting picture ends it (its render stops, its waiting directions are cleared, a director call is dropped when it
+    answers; ``reason``: the switch's own words), the models ``gpu`` names are taken with it or both are refused, and the
+    coordinator becomes ``scene``: that scene's committed state as a restart restores it (``recovery.restored_scene``,
+    re-verified on disk by the runtime; never anything in flight, no waiting direction). Still one live epoch."""
+
+    scene: RestoredScene
+    reason: str
+    at: float | None = None
+    gpu: GpuBundleRequested | None = None
+
+
+@dataclass(frozen=True)
 class RenderProgress:
     """The GPU worker reported progress of the effect's render (``render``: "action")."""
 

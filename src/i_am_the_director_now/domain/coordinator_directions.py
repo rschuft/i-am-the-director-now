@@ -461,14 +461,15 @@ class DirectionsMixin:
         self._emit("queue.changed", again.revision, change="retried", of=src.revision)
         return again.revision
 
-    def _supersede_epoch(self, reason: str) -> None:
-        """Everything of the scene a new starting picture replaces ends: what waits is cleared, a director call in
+    def _supersede_epoch(self, reason: str, clear: str = "new_scene") -> None:
+        """Everything of the scene a new starting picture (or, W83, continuing another scene: ``clear``
+        ``other_scene``) replaces ends: what waits is cleared, a director call in
         flight is dropped when it answers, and the segment being made stops (W47, the Owner's decision of 2026-11-29):
         a render is stopped at once (:class:`StopRender`) so the new scene's opening starts as soon as the GPU is
         free; a transaction past its render (packaging, staging an image-only anchor) is short and ends by itself.
         Either way its outcome is discarded when it arrives and nothing of it is published (the publish runs inside
         the critical section, so a scene start never falls between a check and its publish)."""
-        self._clear_line("new_scene")
+        self._clear_line(clear)
         rec = self._rev(self._opening)
         if rec is not None and rec.phase not in TERMINAL_PHASES:
             self._set_phase(rec, Phase.SUPERSEDED, reason=reason)

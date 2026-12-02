@@ -40,6 +40,7 @@ CLEAR_REASONS = {
     "new_scene": "a new scene",
     "delete": "deleting the scene",
     "opening_failed": "the scene opening failed",
+    "other_scene": "another scene",  # W83: the user continued another scene
 }
 # Only Stop clears the queue on request; playback (play from a segment, Replay,
 # watching another scene) never touches generation, so it leaves the queue alone.
