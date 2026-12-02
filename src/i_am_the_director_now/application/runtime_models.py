@@ -131,6 +131,11 @@ class ModelsMixin:
         starts it on the new selection). Returns ``{"loaded": identity LoRA ids}``.
         """
         self._check_open()
+        with self._selecting:
+            self._reload_models()
+        return {"loaded": [lora.id for lora in self.identity_loras]}
+
+    def _reload_models(self) -> None:
         if self._reselect is not None:
             selection = self._reselect()
             self._adopt_selection(selection, "after a LoRA trained")
@@ -140,7 +145,6 @@ class ModelsMixin:
             if self.cast_bundles:
                 bundle = self._render_target(target)  # with the current scene's cast LoRAs
                 or_cannot(lambda: self.renderer.select(bundle), None)
-        return {"loaded": [lora.id for lora in self.identity_loras]}
 
     def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
                          previous: dict[str, Any] | None = None) -> None:  # fmt: skip
@@ -192,9 +196,9 @@ class ModelsMixin:
         """The models the next scene starts on when video-model picks were made since the last selection: selected
         again with them (each slot's chain: the pick, else the first usable candidate, else the default). Nothing is
         adopted yet (W66): the caller's accepted step does that (:meth:`_adopt_planned`), so whatever refuses it
-        leaves the models as they are and the picks pending. The GPU client only learns the bundles, so the opening's
-        render can name them. A failed selection keeps the current models, logged and shown in Models in use.
-        None: nothing to adopt."""
+        leaves the models as they are and the picks pending; the caller holds ``_selecting`` from here to that step.
+        The GPU client only learns the bundles, so the opening's render can name them. A failed selection keeps the
+        current models, logged and shown in Models in use. None: nothing to adopt."""
         ctx = self.models_context
         if ctx is None or ctx.reselect is None or not ctx.dirty:
             return None
@@ -229,7 +233,12 @@ class ModelsMixin:
         applied when no transaction is active; the GPU client switches the worker before that render). A failed
         selection keeps the current models (logged; the next scene start selects again). ``force`` (W23): select
         again with the same picks too (a deleted actor's trained LoRA left the trained folder). Returns whether it
-        applied."""
+        applied. One selection at a time (``_selecting``): a scene start that selects meanwhile is never undone by it,
+        nor it by the start."""
+        with self._selecting:
+            return self._applied_strengths(why, force=force)
+
+    def _applied_strengths(self, why: str, *, force: bool) -> bool:
         ctx = self.models_context
         if ctx is None or ctx.reselect is None:
             return False

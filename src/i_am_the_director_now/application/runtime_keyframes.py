@@ -684,15 +684,16 @@ class KeyframesMixin:
                 if anchor is None:
                     raise SubmissionRejected("the scene has no committed last frame yet")
                 job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
-            planned = self._plan_model_picks() if opening and self._no_live_scene() else None
-            with self._lock:
-                self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
-                if opening:
-                    self._next_scene_models(planned)
-                self._keyframe_jobs[job.id] = job
-                self._live_previews.add(preview_id)
-                self._prune_keyframe_jobs()
-                self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
+            with self._selecting:  # the models planned here are the ones this step adopts (``ModelsMixin``)
+                planned = self._plan_model_picks() if opening and self._no_live_scene() else None
+                with self._lock:
+                    self._check_scene_kept(job)  # W47s: nothing starts for a scene a new starting picture replaced
+                    if opening:
+                        self._next_scene_models(planned)
+                    self._keyframe_jobs[job.id] = job
+                    self._live_previews.add(preview_id)
+                    self._prune_keyframe_jobs()
+                    self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
             threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
         except BaseException:
             self._forget_keyframe_job(job)

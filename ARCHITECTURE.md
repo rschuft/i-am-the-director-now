@@ -96,7 +96,9 @@ its result, so the close never waits for it (the picture fails). Packaging and a
 run as before.
 
 Locks, in the order they may be taken: the storyboard lock (`_boards`) or a runner's own lock (a training's, a starting
-image's: never both, so the `running` that the GPU owner reads of each takes none), then the runtime lock (one `RLock`
+image's: never both, so the `running` that the GPU owner reads of each takes none), then the model-selection lock
+(`_selecting`: one selection of the video models at a time, from its selection to its adoption, so a scene start and a
+LoRA strength change never undo each other; `application/runtime_models.py`), then the runtime lock (one `RLock`
 with its condition, `application/runtime_core.py`), then the store lock (`persistence/store.py`). The GPU client
 (`inference/client.py`) has its own lifecycle, start, job and end locks. A worker's process tree is ended (up to about
 30 s) under the end lock, one attempt at a time, never with the lifecycle lock held: a worker that failed is marked

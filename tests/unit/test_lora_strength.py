@@ -515,3 +515,127 @@ def test_models_selected_again_without_identity_loras_keep_the_workers_picks(tmp
         rt.close()
     assert started[0]["bundle"] == again.bundle_id
     assert model_picks.from_env(started[0]["env"]) == now  # the selection's picks, not the launch's
+
+
+# --- a strength change and a scene start's model selection, at the same time -----------------------------------------
+
+
+class NoticedLock:
+    """The runtime's model-selection lock, saying (``waits``) when a second thread has to wait for it."""
+
+    def __init__(self, waits: threading.Event) -> None:
+        self._lock = threading.RLock()
+        self._waits = waits
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self._lock.acquire(blocking=False):
+            return True
+        self._waits.set()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def _fused(rig: StrengthRig, revision: int) -> dict[str, float]:
+    notes = rig.runtime.render_model_notes(rig.request(revision).model_bundle_id)
+    return {x["id"]: x["strength"] for x in notes["loras"]}
+
+
+def test_a_strength_changed_while_a_scene_start_selects_its_models_is_not_lost(models, tmp_path: Path) -> None:
+    """A scene start selects its models (a LoRA switched off waits for it) with the strengths stored then. A strength set
+    while it selects applies once that start has adopted its models, never undone by the start's older selection: the
+    next segment renders with it."""
+    rig = StrengthRig(tmp_path / "rig", models)
+    rt = rig.start()
+    key = model_picks.strength_key(LTX, "look")
+    planning, go = threading.Event(), threading.Event()
+    rt._selecting = NoticedLock(go)  # noqa: SLF001
+    try:
+        rig.published(rt.submit_seed(rig.image, SEED))
+        rt.set_model_pick(model_picks.lora_switch_key(LTX, "plain"), "off")  # waits for the next scene start
+        ctx = rt.models_context
+        real, armed = ctx.reselect, [True]
+
+        def reselect(picks=None):  # noqa: ANN001, ANN202
+            selection = real(picks)  # with the picks stored now
+            if picks is None and armed:  # the scene start's selection, made: the strength is set now
+                armed.clear()
+                planning.set()
+                assert go.wait(TIMEOUT)
+            return selection
+
+        ctx.reselect = reselect
+
+        def strength() -> None:
+            assert planning.wait(TIMEOUT)
+            try:
+                rt.set_lora_strength(key, 1.5)
+            finally:
+                go.set()  # done (a build without the selection lock), or it waited for the lock: either way
+
+        setting = threading.Thread(target=strength, daemon=True)
+        setting.start()
+        rig.published(rt.submit_seed(rig.image, SEED))  # the next scene
+        setting.join(TIMEOUT)
+        assert not setting.is_alive()
+        assert ctx.adopted_picks[key] == "1.5" and ctx.adopted_picks[model_picks.lora_switch_key(LTX, "plain")] == "off"
+        nxt = rig.published(rt.submit_instruction("he waves"))
+        assert _fused(rig, nxt.revision) == {"look": 1.5}  # plain off (the start's pick), look as set (the change)
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
+def test_a_scene_start_while_a_strength_change_selects_its_models_is_not_lost(models, tmp_path: Path) -> None:
+    """The other way round: a strength change selects its models with the picks adopted then; a scene start that adopts
+    the picks waiting for it meanwhile is never undone by the strength change's older selection."""
+    rig = StrengthRig(tmp_path / "rig", models)
+    rt = rig.start()
+    key = model_picks.strength_key(LTX, "look")
+    selecting, go = threading.Event(), threading.Event()
+    rt._selecting = NoticedLock(go)  # noqa: SLF001
+    try:
+        rig.published(rt.submit_seed(rig.image, SEED))
+        rt.set_model_pick(model_picks.lora_switch_key(LTX, "plain"), "off")  # waits for the next scene start
+        ctx = rt.models_context
+        real, armed = ctx.reselect, [True]
+
+        def reselect(picks=None):  # noqa: ANN001, ANN202
+            selection = real(picks)
+            if picks is not None and armed:  # the strength change's selection, made: a scene starts now
+                armed.clear()
+                selecting.set()
+                assert go.wait(TIMEOUT)
+            return selection
+
+        ctx.reselect = reselect
+        setting = threading.Thread(target=lambda: rt.set_lora_strength(key, 1.5), daemon=True)
+        setting.start()
+        assert selecting.wait(TIMEOUT)
+        started: list[int] = []
+
+        def start() -> None:
+            try:
+                started.append(rt.submit_seed(rig.image, SEED))
+            finally:
+                go.set()  # started (a build without the selection lock), or it waited for the lock
+
+        starting = threading.Thread(target=start, daemon=True)
+        starting.start()
+        for thread in (setting, starting):
+            thread.join(TIMEOUT)
+            assert not thread.is_alive()
+        rig.published(started[0])
+        assert ctx.adopted_picks[key] == "1.5" and ctx.adopted_picks[model_picks.lora_switch_key(LTX, "plain")] == "off"
+        nxt = rig.published(rt.submit_instruction("he waves"))
+        assert _fused(rig, nxt.revision) == {"look": 1.5}
+    finally:
+        rt.close()
+    assert rt.faults == []

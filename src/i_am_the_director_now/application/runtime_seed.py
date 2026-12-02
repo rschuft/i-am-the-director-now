@@ -141,33 +141,34 @@ class SeedMixin:
             if request is not None and not (isinstance(seed_prompt, str) and seed_prompt.strip()):
                 raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is "
                                          "the scene and nothing is rendered")  # fmt: skip
-            planned = self._plan_model_picks()  # a video-model pick applies at the scene start
-            with self._lock:
-                now = self.snapshot()
-                replaced = now.epoch  # W47s: the scene this start replaces (0: none)
-                if replaces is not None and (replaced, now.epoch_status) != (replaces, EpochStatus.FAILED):
-                    raise SubmissionRejected("another scene started meanwhile, so nothing was started again")
-                chosen = self._with_parts(scene_models.SceneModel(self._next_scene_bundle(planned)), planned)
+            with self._selecting:  # the models planned here are the ones this step adopts (``ModelsMixin``)
+                planned = self._plan_model_picks()  # a video-model pick applies at the scene start
+                with self._lock:
+                    now = self.snapshot()
+                    replaced = now.epoch  # W47s: the scene this start replaces (0: none)
+                    if replaces is not None and (replaced, now.epoch_status) != (replaces, EpochStatus.FAILED):
+                        raise SubmissionRejected("another scene started meanwhile, so nothing was started again")
+                    chosen = self._with_parts(scene_models.SceneModel(self._next_scene_bundle(planned)), planned)
 
-                def accepted(started: Step) -> None:
-                    self._adopt_planned(planned)
-                    self._scene_model = chosen
-                    # W45: the scene's model and framing records go in the scene start's own transaction: where the
-                    # starting image was cut and why, or how a Fit or Generate first frame was made. W66: the storyboard
-                    # it starts with too.
-                    self._scene_start_rows = {"model": chosen.to_json(),
-                                              "framing": framing.record() if framing is not None else
-                                              (dict(start) if start is not None else None),
-                                              "storyboard": None if board is None else board.moved(started, direct)}  # fmt: skip
+                    def accepted(started: Step) -> None:
+                        self._adopt_planned(planned)
+                        self._scene_model = chosen
+                        # W45: the scene's model and framing records go in the scene start's own transaction: where
+                        # the starting image was cut and why, or how a Fit or Generate first frame was made. W66: the
+                        # storyboard it starts with too.
+                        self._scene_start_rows = {"model": chosen.to_json(),
+                                                  "framing": framing.record() if framing is not None else
+                                                  (dict(start) if start is not None else None),
+                                                  "storyboard": None if board is None else board.moved(started, direct)}  # fmt: skip
 
-                step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
-                                                   self._clock(), (width, height), direct, tuple(images), request,
-                                                   self._bundle_request(planned, "scene start (default model)"),
-                                                   () if board is None else tuple(d for _, d in board.behind)),
-                                     accepted)  # fmt: skip
-                # W47s: the replaced scene's end pictures and previews are for it too: stopped in the same step as its
-                # render (W47), never waiting; work for the scene about to start runs to its end.
-                self._stop_replaced_keyframe_work(replaced)
+                    step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
+                                                       self._clock(), (width, height), direct, tuple(images), request,
+                                                       self._bundle_request(planned, "scene start (default model)"),
+                                                       () if board is None else tuple(d for _, d in board.behind)),
+                                         accepted)  # fmt: skip
+                    # W47s: the replaced scene's end pictures and previews are for it too: stopped in the same step as
+                    # its render (W47), never waiting; work for the scene about to start runs to its end.
+                    self._stop_replaced_keyframe_work(replaced)
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept (W45: the starting image's
             # upload too, also without references: before, it stayed until a later start's clean-up).

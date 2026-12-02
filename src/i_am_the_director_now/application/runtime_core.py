@@ -201,6 +201,10 @@ class SceneRuntime(
         self.director_deferred = False
         self._director_start = threading.Lock()  # one director start at a time
         self._reselect = reselect
+        # One model selection at a time, from its selection to its adoption (``ModelsMixin``: a scene start's, a
+        # preview's of the next scene, a strength change's, a reload's): none is undone by an older one adopted after
+        # it. Taken before the runtime lock (the selection itself runs outside that one).
+        self._selecting = threading.RLock()
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained).
         self._plain_bundle = gpu_bundle_id
