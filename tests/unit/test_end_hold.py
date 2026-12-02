@@ -13,6 +13,7 @@ import hashlib
 import json
 import queue
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -539,3 +540,100 @@ def test_without_a_measurement_klein_is_released(tmp_path) -> None:
     finally:
         rt.close()
     assert _until_render(log) == ["klein-released", "render-worker-start", "render"]
+
+
+# --- closing the app while klein makes a picture ----------------------------------------------------------------------
+
+CLOSE_S = 10.0  # a ceiling for a close that must not wait for the edit (it waited for its whole 600 s before)
+
+
+class SilentChild(FakeChild):
+    """A ``serve`` child that takes a job and gives no result (a long edit): ``took`` is set once it has the job."""
+
+    def __init__(self, results: queue.Queue, took: threading.Event) -> None:
+        super().__init__(results)
+        self.ends = 0
+        child = self
+
+        class Stdin:
+            def write(self, data: bytes) -> None:
+                if data.decode().strip() == "EXIT":
+                    child._exit()
+                else:
+                    took.set()
+
+            def flush(self) -> None:
+                pass
+
+        self.stdin = Stdin()
+
+    def terminate_tree(self, timeout: float = 10.0):  # noqa: ANN201
+        self.ends += 1
+        return super().terminate_tree(timeout)
+
+
+def _silent(klein: KleinRig) -> threading.Event:
+    took = threading.Event()
+
+    def spawn(args, **kw):  # noqa: ANN001, ANN003, ANN202
+        child = SilentChild(klein.results, took)
+        klein.children.append(child)
+        return child
+
+    klein.maker._spawn = spawn  # noqa: SLF001
+    klein.maker.timeout_s = stills.JOB_TIMEOUT_S  # the edit's own ceiling
+    return took
+
+
+def test_closing_the_image_model_during_an_edit_ends_it_without_waiting_for_its_lock(tmp_path) -> None:
+    """An edit holds klein's lock while it waits for its result (up to 600 s): the close ends its process at once, so
+    the edit stops waiting and fails, and nothing starts afterwards."""
+    klein = KleinRig(tmp_path)
+    took = _silent(klein)
+    errors: list[BaseException] = []
+
+    def edit() -> None:
+        try:
+            klein.maker.make(klein.job(1), keep_resident=True)
+        except BaseException as exc:  # noqa: BLE001 - recorded for the assertion
+            errors.append(exc)
+
+    editing = threading.Thread(target=edit, daemon=True)
+    editing.start()
+    assert took.wait(TIMEOUT)
+    closing = threading.Thread(target=klein.maker.close, daemon=True)
+    closing.start()
+    closing.join(CLOSE_S)
+    try:
+        assert not closing.is_alive(), "the close waited for the edit"
+    finally:
+        klein.children[0].terminate_tree()  # (on a build that waits: ends the edit so that the test ends)
+        closing.join(TIMEOUT)
+        editing.join(TIMEOUT)
+    assert not editing.is_alive() and isinstance(errors[0], stills.StillFailed)
+    assert not klein.children[0].alive and not klein.maker.process_left() and not klein.maker.resident()
+    with pytest.raises(stills.StillFailed):
+        klein.maker.make(klein.job(2), keep_resident=True)  # closed: no process starts again
+    assert len(klein.children) == 1
+
+
+def test_closing_the_app_during_a_keyframe_edit_does_not_wait_for_it(tmp_path) -> None:
+    """The app's close while klein makes an end picture on the GPU lane: the edit is cut off, and the close returns."""
+    (tmp_path / "klein").mkdir()
+    klein = KleinRig(tmp_path / "klein")
+    took = _silent(klein)
+    rig = HoldRig(tmp_path / "rig")
+    rig.stills = klein.maker
+    rt = rig.start()
+    job = rt.start_keyframe_edit("start", "she stands up", opening=True, size=(768, 448), image=rig.image)
+    assert took.wait(TIMEOUT)
+    closing = threading.Thread(target=rt.close, daemon=True)
+    closing.start()
+    closing.join(CLOSE_S)
+    try:
+        assert not closing.is_alive(), "the app's close waited for the edit"
+    finally:
+        klein.children[0].terminate_tree()  # (on a build that waits: ends the edit so that the test ends)
+        closing.join(TIMEOUT)
+    assert not closing.is_alive() and not klein.children[0].alive and not klein.maker.process_left()
+    assert rt.keyframe_job(job["id"])["state"] == "failed"

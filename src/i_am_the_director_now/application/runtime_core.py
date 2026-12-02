@@ -388,6 +388,13 @@ class SceneRuntime(
             self.training.close()  # a running training's process tree is killed first
         if self.start_images is not None:
             self.start_images.close()  # and a starting image's
+        if self.stills is not None:
+            # An end picture klein is making on the GPU lane is cut off now: the lane's join below never waits for it
+            # (the edit itself waits up to 600 s for its result).
+            try:
+                or_cannot(self.stills.close, None)
+            except Exception as exc:  # noqa: BLE001 - a defect is surfaced, never fatal
+                self._fault(f"image model close: {type(exc).__name__}: {exc}"[:1000])
         with self._changed:
             self._closed = True
             self._changed.notify_all()

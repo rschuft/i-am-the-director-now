@@ -346,6 +346,7 @@ RAN_OUT = {HOST: HOST_RAN_OUT,
            CARD: "the graphics card ran out of memory while the image model was working; close other programs that use "
                  "it, then try again"}  # fmt: skip
 EDIT_FAILED = "the image model could not make the picture; try again, and restart the app if it fails again"
+APP_STOPPING = "the app is stopping"
 
 
 def failed_text(error: BaseException) -> str:
@@ -507,6 +508,11 @@ class KleinStills:
         self._host_available = host_available
         self.timeout_s = timeout_s
         self._lock = threading.RLock()
+        # The app's close (:meth:`close`) and a child's start exclude each other with this one (a leaf, held only while
+        # a child is created): the close sees every child started, and none starts after it. ``_lock`` is held by an
+        # edit while it waits for its result, so the close never takes that one first.
+        self._starting = threading.Lock()
+        self._closing = False
         self._child: Any = None
         self._ending = False  # ADR 0031: the child is to go (its exit not confirmed yet): never used again
         self._lines: queue.Queue[str | None] | None = None
@@ -552,21 +558,24 @@ class KleinStills:
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
         logs = Path(self.settings.logs_dir)
         logs.mkdir(parents=True, exist_ok=True)
-        child = self._spawn([str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", "serve"], env=env,
-                            cwd=logs, log_file=logs / LOG_NAME, protocol_pipes=True)  # fmt: skip
-        lines: queue.Queue[str | None] = queue.Queue()
+        with self._starting:
+            if self._closing:
+                raise StillStopped(APP_STOPPING)
+            child = self._spawn([str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", "serve"], env=env,
+                                cwd=logs, log_file=logs / LOG_NAME, protocol_pipes=True)  # fmt: skip
+            lines: queue.Queue[str | None] = queue.Queue()
 
-        def read() -> None:
-            try:
-                for raw in child.stdout:
-                    lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
-            except (OSError, ValueError):
-                pass
-            finally:
-                lines.put(None)
+            def read() -> None:
+                try:
+                    for raw in child.stdout:
+                        lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    lines.put(None)
 
-        threading.Thread(target=read, name="end-still-reader", daemon=True).start()
-        self._child, self._lines = child, lines
+            threading.Thread(target=read, name="end-still-reader", daemon=True).start()
+            self._child, self._lines = child, lines
 
     def _stop(self, reason: str) -> None:
         """Unload klein. Its process is forgotten only once its exit is confirmed (ADR 0031): until then it is never
@@ -653,6 +662,8 @@ class KleinStills:
             except queue.Empty:
                 continue
             if line is None:
+                if self._closing:  # :meth:`close` ended it
+                    raise StillStopped(APP_STOPPING)
                 code = self._child.wait(10.0) if self._child is not None else None
                 if host_memory.exit_ran_out(code):
                     _log.warning("the image model stopped (exit %s)", describe_exit_code(code))
@@ -810,7 +821,15 @@ class KleinStills:
         return outcome
 
     def close(self) -> None:
-        self.release("the app is stopping")
+        """The app is stopping. An edit or a preload in progress holds the lock while it waits for its result (up to
+        ``timeout_s``): its process's tree is ended here, without that lock, so it stops waiting and fails. From now on
+        no process starts; then klein is released as at any release (its exit confirmed, else it is kept)."""
+        with self._starting:
+            self._closing = True
+            child = self._child
+        if child is not None:
+            end_confirmed(child)
+        self.release(APP_STOPPING)
 
 
 def clear(work_dir: Path) -> None:

@@ -90,8 +90,10 @@ bundle switch, a preload, a picture, a starting image, a training's step or chec
 left as work the close cut off. A process that started before is its owner's to end; one that has no owner yet (the
 director while it loads) is ended there. Then, before an exclusive job is cancelled, `GpuOwner.begin_close` ends every
 hold's place on the lane and refuses anything new; a render, a worker restart, a preload, an edit or a preview that still waits there loads
-nothing (its claim is released; a skipped render is stored as one the close cut off). Packaging and an image-only
-opening load no model and run as before.
+nothing (its claim is released; a skipped render is stored as one the close cut off). An edit or a preload the image
+model is making ends at once: `KleinStills.close` ends its process without the lock the edit holds while it waits for
+its result, so the close never waits for it (the picture fails). Packaging and an image-only opening load no model and
+run as before.
 
 Locks, in the order they may be taken: the storyboard lock (`_boards`) or a runner's own lock (a training's, a starting
 image's: never both, so the `running` that the GPU owner reads of each takes none), then the runtime lock (one `RLock`

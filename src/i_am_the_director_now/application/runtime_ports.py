@@ -148,7 +148,7 @@ class RendererPort(Protocol):
 class StillsPort(Protocol):
     """The image model for keyframe edits (``imagegen.still.KleinStills``). Optional: ``resident``, ``preload``,
     ``offloaded``, ``small_card`` (ADR 0031: one model at a time on this card), ``loads_in_parts`` (W51),
-    ``shortfall`` and ``process_left`` (none, False)."""
+    ``shortfall``, ``process_left`` (none, False) and ``close`` (nothing of its own to stop)."""
 
     def model(self) -> tuple[Any, str]: ...
 
@@ -172,6 +172,11 @@ class StillsPort(Protocol):
 
     def process_left(self) -> bool:
         """ADR 0031: whether its process may be there, usable or not (``release`` tries to end it)."""
+        ...
+
+    def close(self) -> None:
+        """The app is stopping: an edit or a preload in progress is cut off at once (never waited for), nothing starts
+        again, and the model is released."""
         ...
 
 
@@ -481,6 +486,9 @@ class StillsCannot:
 
     def process_left(self) -> bool:
         raise Unsupported("this image model has no process of its own")
+
+    def close(self) -> None:
+        raise Unsupported("this image model has nothing of its own to stop")
 
 
 class CastCannot:
