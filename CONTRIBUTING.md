@@ -33,6 +33,17 @@ that you don't spend time on something we can't accept. These choices shape the 
   goes against one, start a discussion. A change to a decision needs the maintainer's agreement and a new or updated
   record.
 
+## How work is tracked
+
+- The planned work is in two milestones: [1.0.0](https://github.com/rschuft/i-am-the-director-now/milestone/1), the
+  first release, and [Accessibility](https://github.com/rschuft/i-am-the-director-now/milestone/2).
+- Each piece of work is an issue, and the slices it is done in are its sub-issues. Its progress shows in the count of
+  its closed sub-issues.
+- The label "in progress" is only on the sub-issue (or an issue without sub-issues) that someone is working on now.
+- An issue that is "blocked by" an open issue is not ready yet. An issue with no open blocker and no "in progress"
+  label is free to pick up: say so in the issue first, so that two people don't do the same work.
+- Security problems never go in an issue: follow the [security policy](SECURITY.md).
+
 ## Set up
 
 You need Windows and PowerShell 7, Git, 64-bit Python 3.12 (with the `py` launcher) and Node.js 24. The browser tests
