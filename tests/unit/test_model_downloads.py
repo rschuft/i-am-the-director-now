@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from i_am_the_director_now.cast.library import CastLibrary
+from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import QueueHold
 from i_am_the_director_now.application.runtime import SceneRuntime
 from i_am_the_director_now.application.runtime_bundles import BundleOptions, GpuSelection
@@ -255,6 +256,27 @@ def test_length_yes_starts_the_scene_after_the_download_with_a_predicted_length(
         r = c.post("/api/scene", json={"instruction": "she waves"})
         assert r.status_code == 202, r.text
 
+
+def test_a_new_scene_refused_after_the_download_says_the_apps_words(make_rig, caplog) -> None:
+    """The scene waited for the download; when it is then refused, the download's line says why, in the words the
+    refusal has for the user (never wrapped into an error that has none)."""
+    rig = make_rig()
+    said = "made-up refusal: the made-up lamp is off, so no scene starts"
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        _offer(_seed(c, prompt="she smiles"))
+
+        def refuse(*args, **kw):  # noqa: ANN002, ANN003, ANN202
+            raise SubmissionRejected(said)
+
+        rig.runtime.submit_seed = refuse  # refused only now, after the download
+        r = _answer(c, "true")
+        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.LENGTH, r.text
+        view = rig.wait_download()
+    assert view is not None and view["state"] == "failed" and view["kind"] == "start", view
+    assert view["message"] == f"The models are downloaded, but what was waiting did not start: {said}"
+    assert rig.runtime.snapshot().epoch == 0
+    assert "422" in caplog.text  # the log keeps how it was refused
 
 def test_length_no_renders_the_scene_at_the_longest_says_so_and_asks_at_most_once(make_rig) -> None:
     rig = make_rig()

@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime import ReferenceUpload
 from i_am_the_director_now.domain.types import NotFound
-from i_am_the_director_now.domain.user_error import words_or_raise
+from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE, PictureRejected
 from i_am_the_director_now.server.bodies import FitModeBody, StartDiscardBody
 from i_am_the_director_now.server.forms import (
@@ -84,8 +84,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 rt.rearm_detector()
                 status, body = start_seed(image, prompt, direct, references, actors, keyframe, frame, start_image,
                                           face_only_actors, storyboard)  # fmt: skip
-                if status >= 400:
-                    raise RuntimeError(body.get("detail") or f"refused ({status})")
+                if status >= 400:  # its words are the user's (the download's line says them); its code is the log's
+                    detail = body.get("detail")
+                    raise UserError(detail if isinstance(detail, str) else None,
+                                    f"the new scene was refused ({status}): {detail}")  # fmt: skip
 
             return gated(lambda: rt.models_gate(gates, download, start_later), lambda _: (202, {"started": True}))
         if gates:  # nothing to download, but a model downloaded earlier may still need starting (W17) or selecting
