@@ -1,0 +1,97 @@
+{
+ "family": "flux2-klein",
+ "model": {
+  "id": "flux2-klein-4b",
+  "family": "flux2-klein",
+  "layout": "diffusers",
+  "path": "<tmp>\\models\\downloaded\\image\\flux2-klein-4b",
+  "components": "<tmp>\\models\\downloaded\\image\\flux2-klein-4b",
+  "pipeline": "Flux2KleinPipeline",
+  "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+  "bytes": 2176,
+  "evidence": "model_index.json _class_name Flux2KleinPipeline",
+  "pairs": null,
+  "where": ".local\\models\\downloaded\\image\\flux2-klein-4b",
+  "move_to": null,
+  "source": "system",
+  "parts": [
+   [
+    "model_index.json",
+    "<tmp>\\models\\downloaded\\image\\flux2-klein-4b\\model_index.json",
+    "system"
+   ],
+   [
+    "scheduler",
+    "<tmp>\\models\\downloaded\\image\\flux2-klein-4b\\scheduler",
+    "system"
+   ],
+   [
+    "text_encoder",
+    "<tmp>\\models\\downloaded\\image\\flux2-klein-4b\\text_encoder",
+    "system"
+   ],
+   [
+    "tokenizer",
+    "<tmp>\\models\\downloaded\\image\\flux2-klein-4b\\tokenizer",
+    "system"
+   ],
+   [
+    "transformer",
+    "<tmp>\\models\\downloaded\\image\\flux2-klein-4b\\transformer",
+    "system"
+   ],
+   [
+    "vae",
+    "<tmp>\\models\\downloaded\\image\\flux2-klein-4b\\vae",
+    "system"
+   ]
+  ]
+ },
+ "loras": [
+  {
+   "id": "t2gloss",
+   "role": "other",
+   "path": "<tmp>\\models\\overrides\\image\\flux2-klein-4b\\lora\\t2gloss\\style_klein4b.safetensors",
+   "strength": 1.0,
+   "alpha": null,
+   "sha256": null,
+   "revision": null,
+   "use": "generate"
+  }
+ ],
+ "views": [
+  {
+   "kind": "generate",
+   "seed": 20261125,
+   "prompt": "Two friends share a picnic. Exactly one person in this picture is Bo, the person shown in image 1. Exactly one person in this picture is Ada, the person shown in image 2. Each reference picture (image 1 and image 2) shows identity only, not another person to place in the scene: keep each person's face, hair, skin tone, age and build exactly as in their picture. Show them in the scene described above, in its own setting and light.",
+   "width": 1344,
+   "height": 784,
+   "steps": 4,
+   "guidance": 1.0,
+   "images": [
+    "<tmp>\\media\\start-images\\<job0>\\inputs\\actor-0.png",
+    "<tmp>\\media\\start-images\\<job0>\\inputs\\actor-1.png"
+   ],
+   "output": "<tmp>\\media\\start-images\\<job0>\\model-generate.png"
+  }
+ ],
+ "scheduler_from": "the model folder",
+ "use": "generate",
+ "loras_skipped": [],
+ "recipe": {
+  "id": "iatdn-start-image-v1",
+  "mode": "generate",
+  "family": "flux2-klein",
+  "steps": 4,
+  "guidance": 1.0,
+  "sampling_source": "black-forest-labs/FLUX.2-klein-4B model card (README.md): num_inference_steps 4, guidance_scale 1.0; the scheduler is the model folder's own (scheduler/scheduler_config.json)"
+ },
+ "prompts": {
+  "task": "start-generate",
+  "files": [
+   "tasks/start-generate.md"
+  ],
+  "errors": []
+ },
+ "selection_notes": []
+}

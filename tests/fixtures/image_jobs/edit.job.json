@@ -1,0 +1,88 @@
+{
+ "family": "flux2-klein",
+ "model": {
+  "id": "flux2-klein-4b",
+  "family": "flux2-klein",
+  "layout": "diffusers",
+  "path": "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b",
+  "components": "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b",
+  "pipeline": "Flux2KleinPipeline",
+  "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+  "bytes": 2176,
+  "evidence": "model_index.json _class_name Flux2KleinPipeline",
+  "pairs": null,
+  "where": ".local\\models\\downloaded\\image\\flux2-klein-4b",
+  "move_to": null,
+  "source": "system",
+  "parts": [
+   [
+    "model_index.json",
+    "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b\\model_index.json",
+    "system"
+   ],
+   [
+    "scheduler",
+    "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b\\scheduler",
+    "system"
+   ],
+   [
+    "text_encoder",
+    "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b\\text_encoder",
+    "system"
+   ],
+   [
+    "tokenizer",
+    "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b\\tokenizer",
+    "system"
+   ],
+   [
+    "transformer",
+    "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b\\transformer",
+    "system"
+   ],
+   [
+    "vae",
+    "<tmp>\\m\\models\\downloaded\\image\\flux2-klein-4b\\vae",
+    "system"
+   ]
+  ]
+ },
+ "loras": [
+  {
+   "id": "t2gloss",
+   "role": "other",
+   "path": "<tmp>\\m\\models\\overrides\\image\\flux2-klein-4b\\lora\\t2gloss\\style_klein4b.safetensors",
+   "strength": 1.0,
+   "alpha": null,
+   "sha256": null,
+   "revision": null,
+   "use": "stills"
+  }
+ ],
+ "views": [
+  {
+   "kind": "end_still",
+   "seed": 7,
+   "prompt": "Show the same scene as in image 1 a few seconds later: she rests both hands on the table and smiles at the camera. The person's pose and position in the frame change to match this, and the whole person stays in view. Keep the same person with the same face, the same hair, the same clothing, the same lighting, the same exposure and colours, the same place and background, and the same style as image 1.",
+   "width": 1344,
+   "height": 784,
+   "steps": 4,
+   "guidance": 1.0,
+   "images": [
+    "<tmp>\\ref.png"
+   ],
+   "output": "<tmp>\\w1\\edit.png"
+  }
+ ],
+ "use": "stills",
+ "loras_skipped": [],
+ "fit": {},
+ "recipe": {
+  "id": "iatdn-end-still-v1",
+  "family": "flux2-klein",
+  "steps": 4,
+  "guidance": 1.0,
+  "edit_area": 1053696,
+  "prompt": "Show the same scene as in image 1 a few seconds later: {end}. Keep the same lighting, the same exposure and colours, the same framing and camera position, the same person, the same clothing, the same background and the same style as image 1."
+ }
+}
