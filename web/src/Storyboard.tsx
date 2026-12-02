@@ -41,6 +41,7 @@ import type { FrameSourceLike } from "./keyframeRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
 import { greyedOut, usePauseRefusal } from "./PauseLine";
+import { FailureLine, type Failures, useFailures } from "./Failure";
 import { focusLost, testId, useFocusAfter } from "./focusAfter";
 import { RedoForm } from "./Scenes";
 import {
@@ -107,8 +108,14 @@ export interface StoryboardPanelProps {
   stopped?: number;
 }
 
-// ``told``: the caller says why it failed (it rejects); otherwise the panel does.
-type Run = (call: () => Promise<StoryboardView | null | void>, told?: boolean) => Promise<void>;
+// ``told``: the caller says why it failed (it rejects); otherwise the panel does: below the card's buttons when ``from``
+// says which card and button (Failure.tsx: the user sees it where they work, also in a long storyboard), else at the
+// panel's end, below its own buttons.
+interface From {
+  at: string; // the card's place for it (FailureLine)
+  button: HTMLElement | null; // what the user pressed (the card itself when the button goes away)
+}
+type Run = (call: () => Promise<StoryboardView | null | void>, told?: boolean, from?: From | null) => Promise<void>;
 
 export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segments, onClose, progress = null, seedPicture = null, onRenderNew, onSent, snapshot = null, stopped = 0 }: StoryboardPanelProps) {
   const [view, setView] = useState<StoryboardView | null>(null);
@@ -145,9 +152,14 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     const timer = window.setTimeout(() => void reload(), POLL_MS);
     return () => window.clearTimeout(timer);
   }, [pending, view, reload]);
-  const run: Run = async (call, told = false) => {
+  // During a pause the words are kept and no end picture is asked for by itself: the card offers it afterwards.
+  const paused = snapshot?.renders_paused ?? null;
+  const failures = useFailures(paused); // a card's refusal, below its buttons
+  const run: Run = async (call, told = false, from = null) => {
     setBusy(true);
     setError(null);
+    const attempt = from ? failures.begin(from.at, from.button) : null;
+    if (!from) failures.clear();
     changes.current += 1;
     try {
       const next = await call();
@@ -156,7 +168,8 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     } catch (err) {
       void reload();
       if (told) throw err;
-      setError(errorText(err));
+      if (attempt) attempt.fail(errorText(err));
+      else setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -180,8 +193,6 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     }
     return next;
   };
-  // During a pause the words are kept and no end picture is asked for by itself: the card offers it afterwards.
-  const paused = snapshot?.renders_paused ?? null;
   usePauseRefusal(error, paused, () => setError(null));
   const addAndPicture = (text: string, after: string | null) =>
     run(async () => {
@@ -222,7 +233,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   const cards: ReactElement[] = [];
   const undo = (id: string) => setRestored(id);
   view.beats.forEach((beat, i) => {
-    if (view.deleted && view.deleted.index === i + 1) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} />);
+    if (view.deleted && view.deleted.index === i + 1) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} failures={failures} paused={paused} />);
     cards.push(
       <BeatCard
         key={beat.id}
@@ -241,6 +252,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
         snapshot={snapshot}
         redoing={redoing === beat.id}
         restored={restored === beat.id}
+        failures={failures}
         onRedo={() => setRedoing((open) => (open === beat.id ? null : beat.id))}
         onInsert={() => setInserting(beat.id)}
         onVideoFrom={() => setConfirming({ from: beat })}
@@ -262,7 +274,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
       );
     }
   });
-  if (view.deleted && view.deleted.index > view.beats.length) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} />);
+  if (view.deleted && view.deleted.index > view.beats.length) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} failures={failures} paused={paused} />);
   return (
     <section className="storyboard" data-testid="storyboard" data-scope={scope} ref={board}>
       <div className="storyboard-head">
@@ -410,7 +422,7 @@ function StartCard({ view, changed, busy, onUse }: { view: StoryboardView; chang
   );
 }
 
-function UndoCard({ view, busy, run, scope, onUndo }: { view: StoryboardView; busy: boolean; run: Run; scope: StoryboardScope; onUndo: (id: string) => void }) {
+function UndoCard({ view, busy, run, scope, onUndo, failures, paused }: { view: StoryboardView; busy: boolean; run: Run; scope: StoryboardScope; onUndo: (id: string) => void; failures: Failures; paused: string | null }) {
   const deleted = view.deleted;
   const button = useRef<HTMLButtonElement>(null);
   // W53: the deleted beat's Delete went away with it: Undo, in its place, takes the focus (no scroll).
@@ -426,14 +438,15 @@ function UndoCard({ view, busy, run, scope, onUndo }: { view: StoryboardView; bu
         className="secondary small"
         ref={button}
         disabled={busy}
-        onClick={() => {
+        onClick={(e) => {
           onUndo(deleted.id);
-          void run(() => restoreBeat(scope, deleted.id));
+          void run(() => restoreBeat(scope, deleted.id), false, { at: `undo-${deleted.id}`, button: e.currentTarget });
         }}
         data-testid="beat-undo"
       >
         Undo
       </button>
+      <FailureLine failures={failures} at={`undo-${deleted.id}`} testId="beat-error" paused={paused} />
     </li>
   );
 }
@@ -527,6 +540,7 @@ interface BeatCardProps {
   snapshot: StateSnapshot | null;
   redoing: boolean;
   restored: boolean; // W53: an Undo brought this beat back: its Delete takes the focus
+  failures: Failures; // the panel's: a refusal of this card's action is shown below its buttons
   onRedo: () => void;
   onInsert: () => void;
   onVideoFrom: () => void;
@@ -537,7 +551,7 @@ const AFTER_PICTURE = [testId("beat-retry"), testId("beat-make"), testId("beat-r
 const EARLIER = testId("beat-history-earlier");
 const LATER = testId("beat-history-later");
 
-function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, restored, onRedo, onInsert, onVideoFrom }: BeatCardProps) {
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, restored, failures, onRedo, onInsert, onVideoFrom }: BeatCardProps) {
   const can = beatActions(view.beats, i, scope, full);
   const slot = beat.state === "done" ? beatSlot(beat, snapshot?.takes) : null;
   const redoReason = slot ? redoBlocked(snapshot, slot) : null;
@@ -552,6 +566,9 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
   useEffect(() => {
     if (restored && focusLost()) hold([testId("beat-delete"), testId("beat-text")], true);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Where a refusal of this card's action is shown: below its buttons. ``button``: the one pressed; a button that goes
+  // away with the action (Save, Make the end picture of an edited Ends on) leaves the card itself.
+  const from = (button?: HTMLElement | null): From => ({ at: beat.id, button: button ?? container.current });
   useEffect(() => {
     const el = wordsBox.current;
     if (!editing || !el) return;
@@ -574,21 +591,21 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
       // A beat not sent yet gets a new "Ends on" and end picture for its new words; a waiting one keeps its picture.
       // During a pause the app would refuse the picture: the card offers it afterwards.
       return pictureNow ? ((await picture(beat.id)) ?? next) : next;
-    });
+    }, false, from());
   };
   const saveEnd = () => {
     if (paused !== null) return; // they are kept with their picture only: they stay in the box until it can be made
     const words = end.trim();
     setEditingEnd(false);
     if (!words || words === beat.end?.text) return;
-    void run(() => picture(beat.id, words));
+    void run(() => picture(beat.id, words), false, from());
   };
-  const step = (delta: -1 | 1) => {
+  const step = (delta: -1 | 1, button: HTMLElement) => {
     const at = beat.pictures.findIndex((p) => p.current);
     const target = beat.pictures[at + delta];
     if (!target) return;
     hold(delta < 0 ? [EARLIER, LATER] : [LATER, EARLIER]); // the same arrow, or the other one at the end
-    void run(() => patchBeat(scope, beat.id, { keyframe: target.id }));
+    void run(() => patchBeat(scope, beat.id, { keyframe: target.id }), false, from(button));
   };
   const current = beat.keyframe;
   return (
@@ -603,13 +620,13 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
         )}
         {place && (
           <div className="beat-history" data-testid="beat-history">
-            <button type="button" className="secondary small" disabled={busy || place.at <= 1 || !can.picture} onClick={() => step(-1)} aria-label="The earlier end picture" data-testid="beat-history-earlier">
+            <button type="button" className="secondary small" disabled={busy || place.at <= 1 || !can.picture} onClick={(e) => step(-1, e.currentTarget)} aria-label="The earlier end picture" data-testid="beat-history-earlier">
               ‹
             </button>
             <span className="field-note">
               Picture {place.at} of {place.of}
             </span>
-            <button type="button" className="secondary small" disabled={busy || place.at >= place.of || !can.picture} onClick={() => step(1)} aria-label="The later end picture" data-testid="beat-history-later">
+            <button type="button" className="secondary small" disabled={busy || place.at >= place.of || !can.picture} onClick={(e) => step(1, e.currentTarget)} aria-label="The later end picture" data-testid="beat-history-later">
               ›
             </button>
           </div>
@@ -728,9 +745,9 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
               type="button"
               className="secondary small"
               disabled={busy || paused !== null}
-              onClick={() => {
+              onClick={(e) => {
                 hold(AFTER_PICTURE);
-                void run(() => picture(beat.id, null, true));
+                void run(() => picture(beat.id, null, true), false, from(e.currentTarget));
               }}
               data-testid="beat-remake"
               title={noPicture}
@@ -741,9 +758,9 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
               type="button"
               className="link"
               disabled={busy}
-              onClick={() => {
+              onClick={(e) => {
                 hold(AFTER_PICTURE);
-                void run(() => patchBeat(scope, beat.id, { keep_picture: true }));
+                void run(() => patchBeat(scope, beat.id, { keep_picture: true }), false, from(e.currentTarget));
               }}
               data-testid="beat-keep"
             >
@@ -756,9 +773,9 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             type="button"
             className="secondary small"
             disabled={busy || paused !== null}
-            onClick={() => {
+            onClick={(e) => {
               hold(AFTER_PICTURE);
-              void run(() => picture(beat.id, null, line.action === "retry"));
+              void run(() => picture(beat.id, null, line.action === "retry"), false, from(e.currentTarget));
             }}
             data-testid="beat-make"
             title={noPicture}
@@ -771,9 +788,9 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             type="button"
             className="secondary small"
             disabled={busy || paused !== null}
-            onClick={() => {
+            onClick={(e) => {
               hold(AFTER_PICTURE);
-              void run(() => picture(beat.id, null, true));
+              void run(() => picture(beat.id, null, true), false, from(e.currentTarget));
             }}
             data-testid="beat-retry"
             title={noPicture ?? "Another end picture from the same Ends on (a new seed)"}
@@ -794,14 +811,15 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             {REDO_SEGMENT} {slot.position}
           </button>
         )}
-        {can.picture && !pending && <UploadLink scope={scope} beat={beat} busy={busy} run={run} />}
-        <button type="button" className="link" disabled={busy || !can.remove} onClick={() => run(() => deleteBeat(scope, beat.id))} data-testid="beat-delete" title={deleteReason ?? (beat.state === "queued" ? "Also takes it out of the video queue" : undefined)}>
+        {can.picture && !pending && <UploadLink scope={scope} beat={beat} busy={busy} run={run} at={beat.id} />}
+        <button type="button" className="link" disabled={busy || !can.remove} onClick={(e) => run(() => deleteBeat(scope, beat.id), false, from(e.currentTarget))} data-testid="beat-delete" title={deleteReason ?? (beat.state === "queued" ? "Also takes it out of the video queue" : undefined)}>
           Delete
         </button>
         <button type="button" className="link" aria-expanded={more} onClick={() => setMore((m) => !m)} data-testid="beat-more">
           {more ? "Less" : "More"}
         </button>
       </div>
+      <FailureLine failures={failures} at={beat.id} testId="beat-error" paused={paused} />
       {more && (
         <BeatMore
           view={view}
@@ -819,6 +837,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
           }}
           onVideoFrom={onVideoFrom}
           paused={paused}
+          failures={failures}
         />
       )}
     </li>
@@ -827,8 +846,9 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
 
 /** W47s: the user's own picture as the beat's end picture, from the card (one click to the file dialog). It is cut to the
  * scene's shape like a starting image and joins the beat's picture history, as the other sources do. */
-function UploadLink({ scope, beat, busy, run }: { scope: StoryboardScope; beat: BeatView; busy: boolean; run: Run }) {
+function UploadLink({ scope, beat, busy, run, at }: { scope: StoryboardScope; beat: BeatView; busy: boolean; run: Run; at: string }) {
   const input = useRef<HTMLInputElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const [uploading, setUploading] = useState(false);
   const upload = (file: File | null) => {
     if (!file) return;
@@ -843,7 +863,7 @@ function UploadLink({ scope, beat, busy, run }: { scope: StoryboardScope; beat: 
         setUploading(false);
         if (input.current) input.current.value = "";
       }
-    });
+    }, false, { at, button: button.current });
   };
   return (
     <>
@@ -858,6 +878,7 @@ function UploadLink({ scope, beat, busy, run }: { scope: StoryboardScope; beat: 
         aria-hidden="true"
       />
       <button
+        ref={button}
         type="button"
         className="link"
         disabled={busy || uploading}
@@ -884,6 +905,7 @@ function BeatMore({
   onInsert,
   onVideoFrom,
   paused,
+  failures,
 }: {
   view: StoryboardView;
   beat: BeatView;
@@ -897,8 +919,11 @@ function BeatMore({
   onInsert: () => void;
   onVideoFrom: () => void;
   paused: string | null;
+  failures: Failures;
 }) {
   const [suggesting, setSuggesting] = useState(false);
+  const at = `${beat.id}-more`; // a refusal of an action here, below these buttons
+  const from = (button: HTMLElement): From => ({ at, button });
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [error, setError] = useState<string | null>(null);
   const opening: SceneToBe | null = scope === "new" ? { file: null, frame: null, startImage: null } : null;
@@ -918,16 +943,16 @@ function BeatMore({
     <div className="beat-more" data-testid="beat-more-panel">
       <Tip id="storyboard-length" />
       <div className="beat-actions">
-        <button type="button" className="secondary small" disabled={busy || !can.duplicate} onClick={() => run(() => duplicateBeat(scope, beat.id))} data-testid="beat-duplicate">
+        <button type="button" className="secondary small" disabled={busy || !can.duplicate} onClick={(e) => run(() => duplicateBeat(scope, beat.id), false, from(e.currentTarget))} data-testid="beat-duplicate">
           Duplicate
         </button>
         <button type="button" className="secondary small" disabled={busy || view.beats.length >= view.max_beats} onClick={onInsert} data-testid="beat-insert-after">
           Insert a beat after
         </button>
-        <button type="button" className="secondary small" disabled={busy || !can.earlier} onClick={() => run(() => moveBeat(scope, beat.id, -1))} aria-label="Move earlier" data-testid="beat-earlier">
+        <button type="button" className="secondary small" disabled={busy || !can.earlier} onClick={(e) => run(() => moveBeat(scope, beat.id, -1), false, from(e.currentTarget))} aria-label="Move earlier" data-testid="beat-earlier">
           ← Earlier
         </button>
-        <button type="button" className="secondary small" disabled={busy || !can.later} onClick={() => run(() => moveBeat(scope, beat.id, 1))} aria-label="Move later" data-testid="beat-later">
+        <button type="button" className="secondary small" disabled={busy || !can.later} onClick={(e) => run(() => moveBeat(scope, beat.id, 1), false, from(e.currentTarget))} aria-label="Move later" data-testid="beat-later">
           Later →
         </button>
         {scope === "scene" && (
@@ -943,6 +968,7 @@ function BeatMore({
           </button>
         )}
       </div>
+      <FailureLine failures={failures} at={at} testId="beat-error" paused={paused} />
       {can.picture && (
         <>
           <p className="field-note beat-line">Another way to set the end picture:</p>
@@ -985,10 +1011,11 @@ function BeatMore({
                   <button
                     type="button"
                     className="secondary small"
-                    onClick={() => {
+                    onClick={(e) => {
                       const words = suggestion.text ?? "";
+                      const pressed = e.currentTarget.closest<HTMLElement>(".beat-more") ?? e.currentTarget; // it goes
                       setSuggestion(null);
-                      void run(() => patchBeat(scope, beat.id, { text: words })); // the picture stays: the words lead to it
+                      void run(() => patchBeat(scope, beat.id, { text: words }), false, from(pressed)); // the picture stays: the words lead to it
                     }}
                     data-testid="beat-suggestion-use"
                   >
