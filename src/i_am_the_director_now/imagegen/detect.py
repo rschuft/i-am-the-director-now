@@ -233,6 +233,9 @@ class Chosen:
     use: str = FIT  # the use the LoRAs were chosen for
     skipped: tuple[tuple[str, str], ...] = ()  # (id, why) of every LoRA of the model not used
     outpaint: ImageLora | None = None  # Fit's outpaint LoRA (start_jobs.choose_for only)
+    # W87: the actors' picture LoRAs fused after the others (``actor_loras.with_cast``: Generate's actors, a scene's
+    # cast for an edit), each an ``actor_loras.ActorLora``; those not used are in ``skipped``.
+    cast: tuple[Any, ...] = ()
 
     @property
     def applied(self) -> tuple[ImageLora, ...]:

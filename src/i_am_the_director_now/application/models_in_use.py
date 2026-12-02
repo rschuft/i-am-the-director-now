@@ -90,6 +90,14 @@ STRENGTH_RELOAD_NOTE = ("Changing it reloads the video model at the next segment
 STRENGTH_IMAGE_NOTE = "A change applies from the next image job; a job already running keeps its strength."
 STRENGTH_FROM = {"app": "set here", "file": "from the LoRA's file", "default": "default"}
 ROLE_NAMES = {"identity": "actor identity", "other": "other", "outpaint": "outpaint"}
+# W87: the actors' picture LoRAs (FLUX.2 [klein]), rows of the Image group under their own heading.
+PICTURE_ROLE = "actor picture"
+PICTURES_TITLE = "Actors' picture LoRAs"
+PICTURES_NONE = "No actor has a picture LoRA yet."
+PICTURES_NOTE = ("An actor's picture LoRA is fused only into the pictures that actor is in: Generate with the actor, and "
+                 "keyframe edits in a scene whose cast has them (a changed cast loads the image model again once). Its "
+                 "trigger is put where the prompt names the actor.")  # fmt: skip
+PICTURE_ZERO = "not used: its strength is 0"
 
 
 def transformer_file(bundle: Any) -> tuple[str, str | None]:
@@ -117,7 +125,8 @@ def is_video_key(key: str) -> bool:
 def is_image_key(key: str) -> bool:
     return key == picks_module.IMAGE_MODEL or key.startswith(picks_module.LORA_USE_PREFIX) or (
         key.startswith(picks_module.LORA_ON_PREFIX) and not key.startswith(LTX_SWITCH)) or (
-        key.startswith(picks_module.STRENGTH_PREFIX) and not key.startswith(LTX_STRENGTH))  # fmt: skip
+        key.startswith(picks_module.STRENGTH_PREFIX) and not key.startswith(LTX_STRENGTH)) or (
+        key.startswith(picks_module.PICTURE_STRENGTH_PREFIX))  # fmt: skip  # W87: an image job's
 
 
 def is_switch_key(key: str) -> bool:
@@ -154,6 +163,8 @@ class ModelsContext:
     # W12: the cast's (actor id, LoRA id) pairs now: an actor's LoRA strength is kept by actor and selected as the
     # strength of the LoRA that actor has (None: no cast).
     actor_loras: Callable[[], Any] | None = None
+    # W87: the actors with a picture LoRA now (``actor_loras.CastMember``s; None: no cast).
+    actor_pictures: Callable[[], Any] | None = None
 
     def picks(self) -> dict[str, str]:
         return picks_module.normalized(self.load_picks())
@@ -274,7 +285,7 @@ def _switch(key: str, on: bool, default_on: bool, picks: Mapping[str, str], appl
 def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]:
     """Store (``choice``) or clear (None) one pick; returns the stored picks. Refuses a key that is no picker now and
     a choice that is no current candidate."""
-    if picks_module.is_strength_key(key):
+    if picks_module.is_strength_key(key) or key.startswith(picks_module.PICTURE_STRENGTH_PREFIX):
         raise PickRejected("a LoRA strength is set with its strength control (PUT /api/settings/lora-strength)")
     keys: set[str] | None = None
     if choice is not None and is_switch_key(key):
@@ -343,6 +354,11 @@ def set_strength(ctx: ModelsContext, key: str, value: Any) -> tuple[dict[str, st
         if actor_lora is None:
             raise PickRejected(f"the actor {actor!r} has no LoRA whose strength could be set")
         applies = NEXT_SEGMENT
+    elif key.startswith(picks_module.PICTURE_STRENGTH_PREFIX):  # W87: an actor's picture LoRA, kept by actor
+        actor = key[len(picks_module.PICTURE_STRENGTH_PREFIX):]
+        if actor not in {m.actor_id for m in pictures_of(ctx)}:
+            raise PickRejected(f"the actor {actor!r} has no picture LoRA whose strength could be set")
+        applies = NEXT_IMAGE_JOB
     elif key.startswith(LTX_STRENGTH):
         name = key[len(LTX_STRENGTH):]
         if name not in video_lora_names(ctx):
@@ -355,7 +371,8 @@ def set_strength(ctx: ModelsContext, key: str, value: Any) -> tuple[dict[str, st
             raise PickRejected(f"there is no image LoRA {key[len(picks_module.STRENGTH_PREFIX):]!r}")
         applies = NEXT_IMAGE_JOB
     else:
-        raise PickRejected("a strength key is lora-strength:<model>:<name> or actor-strength:<actor id>")
+        raise PickRejected("a strength key is lora-strength:<model>:<name>, actor-strength:<actor id> or "
+                           "actor-picture-strength:<actor id>")  # fmt: skip
     with ctx.lock:
         stored = ctx.picks()
         if actor_lora is not None:  # one value per LoRA: the actor's replaces one set for the LoRA itself
@@ -897,6 +914,61 @@ def actors_of(ctx: ModelsContext) -> dict[str, str]:
         return {}
 
 
+def pictures_of(ctx: ModelsContext) -> list[Any]:
+    """W87: the actors with a picture LoRA now (none without a cast, or when it cannot be read)."""
+    if ctx.actor_pictures is None:
+        return []
+    try:
+        return list(ctx.actor_pictures())
+    except Exception:  # noqa: BLE001 - the rows are then not shown
+        return []
+
+
+def picture_strength_control(picks: Mapping[str, str], actor_id: str) -> dict[str, Any]:
+    """W87: an actor's picture LoRA strength (kept by actor): the app's value, else 1.0."""
+    key = picks_module.picture_strength_key(actor_id)
+    return strength_control(key, app=picks_module.strength_value(picks.get(key)), file=None,
+                            default=picks_module.PICTURE_STRENGTH_DEFAULT, applies=NEXT_IMAGE_JOB,
+                            note=STRENGTH_IMAGE_NOTE)  # fmt: skip
+
+
+def picture_lora_components(ctx: ModelsContext, found: Any, picks: Mapping[str, str]) -> list[dict[str, Any]]:
+    """W87: one row per actor's picture LoRA, for the image model Generate uses (each read by its header, as a job reads
+    it, ``actor_loras.choose``): in use, or not used and why; with its actor's strength control."""
+    from i_am_the_director_now.imagegen import actor_loras, detect
+
+    members = sorted(pictures_of(ctx), key=lambda m: m.lora_id)
+    if not members:
+        return []
+    chosen = found.choose(dict(picks), detect.GENERATE)
+    trained = Path(ctx.settings.trained_picture_lora_dir)
+    rows = []
+    for m in members:
+        file = trained / m.lora_id / f"{m.lora_id}.safetensors"
+        label = f"Picture LoRA {m.lora_id} ({m.name}'s)"
+        if chosen is None:
+            applied, skipped = (), ((m.lora_id, "not used: no image model is installed"),)
+        else:
+            applied, skipped = actor_loras.choose(trained, chosen.model, [m], picks, ctx.disabled)
+        if applied:
+            state, notes = "in use", []  # the heading says how it is used
+            if applied[0].trigger:
+                label += f", trigger {applied[0].trigger!r}"
+            used_by = [f"Generate with {m.name}", f"keyframe edits in scenes {m.name} is in"]
+        else:
+            why = skipped[0][1] if skipped else "not used"
+            state = "off" if why == actor_loras.STRENGTH_ZERO else "not used"
+            notes = [PICTURE_ZERO if state == "off" else why if why.startswith("not used") else f"not used: {why}"]
+            used_by = []
+        control = picture_strength_control(picks, m.actor_id)
+        row = _component(f"lora:picture:{m.lora_id}", label, layout.shown(file, layout.models_root(ctx.settings)),
+                         "trained", state=state, notes=notes, role=PICTURE_ROLE, strength=control["value"],
+                         used_by=used_by)  # fmt: skip
+        row["strength_control"] = control
+        rows.append(row)
+    return rows
+
+
 def video_strength_key(lora_id: str, actors: Mapping[str, str]) -> str:
     """The key a video LoRA's strength control sets: its actor's when an actor has it, else the LoRA's own."""
     actor = actors.get(lora_id)
@@ -1128,6 +1200,8 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
                                      parts=image_parts(model, _models(ctx)),
                                      used_by=image_uses(model, per_use)))  # fmt: skip
     components += image_lora_components(found, per_use, picks)
+    pictures = picture_lora_components(ctx, found, picks)  # W87
+    components += pictures
     if stills_model is not None and not stills_shared:
         components.append(_component("stills-model", "End pictures model (FLUX.2 [klein])", stills_model.where,
                                      stills_model.source, notes=stills_notes, move_to=stills_model.move_to,
@@ -1139,7 +1213,8 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
         components.append(_component(f"refused:{r.where or r.id}", f"Not used: {r.id}", r.where or r.id, source,
                                      state=r.state, notes=[r.reason]))  # fmt: skip
     return {"id": "image", "title": "Image (starting images, keyframe edits)",
-            "applies_to": NEXT_IMAGE_JOB, "components": components, "bundle": None}  # fmt: skip
+            "applies_to": NEXT_IMAGE_JOB, "components": components, "bundle": None,
+            "actor_pictures": {"title": PICTURES_TITLE, "note": PICTURES_NOTE if pictures else PICTURES_NONE}}  # fmt: skip
 
 
 def lora_uses(found: Any, x: Any, per_use: Mapping[str, Any], picks: Mapping[str, str]) -> list[dict[str, Any]]:

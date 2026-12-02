@@ -649,8 +649,10 @@ class KeyframesMixin:
         self._set_activity(GPU_LOADING_IMAGE)
         started = self._clock()
         try:
+            # W87: an edit in a scene fuses the picture LoRAs of the scene's cast now (the maker asks); one for the next
+            # new scene none yet.
             still = StillJob(job.id, str(job.base_path), description_clause(job.description or ""), int(job.seed or 0),
-                             job.width, job.height, work / "edit")  # fmt: skip
+                             job.width, job.height, work / "edit", cast=() if job.opening else None)  # fmt: skip
             def unloading() -> None:
                 job.swapped, job.state = True, "unloading"
                 self._picture_changed()  # a storyboard beat's line says it too
@@ -671,7 +673,8 @@ class KeyframesMixin:
             place = job.place or self._place_for(job.opening, None, None if job.opening else job.epoch)
             result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, place=place, role="result", made={
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
-                "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
+                "loras": list(made.loras), **({"triggers": made.triggers} if made.triggers else {}),
+                "residency": made.residency, "seconds": made.seconds,
                 "load_s": made.load_s,
                 **({"retention": made.figures["retention"]} if made.figures.get("retention") else {}),
                 **({"video_worker": job.video_worker} if job.video_worker else {})})  # fmt: skip

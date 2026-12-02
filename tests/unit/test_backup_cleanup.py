@@ -41,9 +41,11 @@ from .test_startup_launch import REPO, RecordingClient
 STARTUP_LOG = "i_am_the_director_now.startup"
 STAMP = "20261128T101500123456Z"
 
-# Post-S13 W48a: the schema is one baseline; these tests run a build with one later additive migration (``NEXT``), so a
-# start that migrates (from the baseline) writes and then removes its backup exactly as a real later migration would.
-NEXT = Migration(BASELINE_VERSION + 1, "test: a later additive column", ("ALTER TABLE preferences ADD COLUMN note TEXT",))
+# Post-S13 W48a: the schema is one baseline and the migrations after it; these tests run a build with one more additive
+# migration (``NEXT``), so a start that migrates (from the baseline or the current schema) writes and then removes its
+# backup exactly as a real later migration would.
+NEXT = Migration(MIGRATIONS[-1].version + 1, "test: a later additive column",
+                 ("ALTER TABLE preferences ADD COLUMN note TEXT",))  # fmt: skip
 CURRENT = NEXT.version
 
 

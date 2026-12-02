@@ -147,7 +147,7 @@ def _photo(path: Path, size=(1200, 900), color=(120, 140, 160)) -> Path:
 
 def test_the_cast_schema_holds_an_actor_across_a_reopen(tmp_path) -> None:
     store = _store(tmp_path)
-    assert store.schema_version() == SCHEMA_VERSION == 27
+    assert store.schema_version() == SCHEMA_VERSION == 28
     CastLibrary(tmp_path / "cast", store, caption_thread=False).create_actor("Anna")
     store.close()
     store = _store(tmp_path)

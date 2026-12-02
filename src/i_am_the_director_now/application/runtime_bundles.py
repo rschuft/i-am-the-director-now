@@ -64,6 +64,18 @@ def actor_lora_pairs(store: Any) -> list[tuple[str, str]]:
         return []
 
 
+def actor_picture_members(store: Any) -> list[Any]:
+    """W87: the actors with a picture LoRA (``actor_loras.CastMember``s), read from the store (none without a cast)."""
+    from i_am_the_director_now.imagegen.actor_loras import members
+    from i_am_the_director_now.persistence.cast import CastRows
+
+    try:
+        return [m for m in members(CastRows(store).actors()) if m.lora_id]
+    except Exception as exc:  # noqa: BLE001 - a store without the cast's tables: no picture LoRAs shown
+        _startup_log.warning("the actors' picture LoRAs could not be read: %s", exc)
+        return []
+
+
 def bundle_options(gpu: Any, picks: Mapping[str, str] | None = None) -> BundleOptions:
     """The bundles of a selection whose plain LTX bundle is ``gpu``: with identity LoRAs loaded, the plain bundle and its
     per-cast bundles are worker variants, each with the worker environment that makes its worker select it; without,

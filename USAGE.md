@@ -218,7 +218,10 @@ people who agreed, or fictional characters.
 - **Actors' photos for Generate**: *Cut out (the person on plain grey)*, the default, or *Original photos*.
 - **Strength**: an actor's LoRA is used only in the segments that actor is in. Set its strength on the actor's card (a
   number from -10 to 10, saved on Enter or when you leave the field; *Reset* goes back to the LoRA's own value or 1.00).
-  It applies from the next segment and stays when the LoRA is retrained.
+  It applies from the next segment and stays when the LoRA is retrained. An actor with a picture LoRA (for the image
+  model) has a second field under it, **Picture LoRA**: the same kind of number, 1.00 by default, 0 to leave it out. It
+  applies from the next picture, in Generate with that actor and in end-picture edits in a scene the actor is in, and
+  also stays when the LoRA is retrained.
 - **Delete actor** asks first, then deletes the actor, their photos and the LoRAs trained for them. *LoRAs without an
   actor* lists trained LoRAs whose actor is gone, with *Restore actor* and *Delete…*.
 - **Your own LoRAs**: you can put LoRAs into the model folders yourself (see [docs/models.md](docs/models.md)). A LoRA
@@ -253,7 +256,8 @@ people who agreed, or fictional characters.
   file). Everything else waits under **More**. Model files and switches apply from the next scene (or when you continue
   another scene); a video LoRA's
   strength from the next segment (the video model loads again, so that segment starts later), an image LoRA's from the
-  next picture.
+  next picture. The **Image** tab lists **Actors' picture LoRAs**: each actor's picture LoRA, whether it is used (or
+  why not), and its strength, the same field as on the actor's card.
 - **Prompts**: edit the director's instructions; *Restore original* brings back the shipped text. An edit of the
   director's system prompt must keep its reply labels (`Changes:`, `Prompt:`, `People:`, `Place:`) and its
   `## Scene description task` section; an edit written for another form is kept but not used, and the card says so.

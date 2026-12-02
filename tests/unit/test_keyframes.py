@@ -532,7 +532,7 @@ def test_a_waiting_directions_keyframe_survives_a_restart(tmp_path: Path) -> Non
     store = SqliteSceneStore.open(rig.db, MediaRoots.of(rig.media))
     try:
         record = store.load_record(revision)
-        assert store.schema_version() == SCHEMA_VERSION == 27
+        assert store.schema_version() == SCHEMA_VERSION == 28
         assert record.keyframe["draft"] == view["id"] and record.recipe[RECORD_KEY]["guided"] is True
     finally:
         store.close()

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { ModelBundleLine, ModelComponent, ModelGroup } from "./api";
+import type { ModelBundleLine, ModelComponent, ModelGroup, StrengthControl } from "./api";
 import { ModelGroupView } from "./ModelsInUse";
 import { groupNeedsAttention } from "./modelGroups";
 
@@ -156,5 +156,69 @@ describe("an optional file not downloaded yet (S14)", () => {
     );
     expect(html).toContain('data-testid="model-download:ltx-nvfp4-transformer-download"');
     expect(html).toContain("Download (18.7 GB)");
+  });
+});
+
+describe("the actors' picture LoRAs (W87)", () => {
+  const strength: StrengthControl = {
+    key: "actor-picture-strength:actor_0000000000000001",
+    value: 1,
+    app: null,
+    file: null,
+    default: 1,
+    source: "default",
+    source_label: "default",
+    min: -10,
+    max: 10,
+    decimals: 3,
+    applies_to: "the next image job",
+    note: "A change applies from the next image job; a job already running keeps its strength.",
+  };
+  const klein = component("image-model", {
+    label: "Image-edit model (starting images)",
+    path: ".local\\models\\downloaded\\image\\flux2-klein-4b",
+    parts: [{ name: "transformer", path: "t", source: "system" }],
+  });
+  const ada = component("lora:picture:ada-pic-1", {
+    label: "Picture LoRA ada-pic-1 (Ada's), trigger 'adx woman'",
+    source: "trained",
+    role: "actor picture",
+    strength: 1,
+    strength_control: strength,
+  });
+  const bo = component("lora:picture:bo-pic-1", {
+    label: "Picture LoRA bo-pic-1 (Bo's)",
+    source: "trained",
+    state: "not used",
+    role: "actor picture",
+    notes: ["not used: it was trained for a transformer of 5 blocks and width 3072; flux2-klein-4b has 1 blocks and width 8"],
+    strength_control: { ...strength, key: "actor-picture-strength:actor_0000000000000002" },
+  });
+  const image = (components: ModelComponent[], note: string): ModelGroup => ({
+    id: "image",
+    title: "Image (starting images, keyframe edits)",
+    applies_to: "the next image job",
+    components,
+    bundle: null,
+    actor_pictures: { title: "Actors' picture LoRAs", note },
+  });
+
+  it("lists them under their own heading, each with its actor's strength, never under the image model", () => {
+    const html = renderToStaticMarkup(
+      <ModelGroupView group={image([klein, ada, bo], "An actor's picture LoRA is fused only into the pictures that actor is in.")} saving={false} onPick={() => undefined} onStrength={() => undefined} />,
+    );
+    expect(html).toMatch(/data-testid="models-group-image-actor-pictures"><h4 class="models-sub-title">Actors&#x27; picture LoRAs<\/h4>/);
+    expect(html).toMatch(/data-testid="models-group-image-actor-pictures".*data-testid="model-lora:picture:ada-pic-1".*data-testid="model-lora:picture:bo-pic-1"/s);
+    expect(html).not.toContain('data-testid="model-image-model-loras"');
+    expect(html).toContain('data-testid="model-lora:picture:ada-pic-1-strength-number"');
+    expect(html).toContain('data-testid="model-lora:picture:ada-pic-1-strength-source">default</span>'); // not compact
+    expect(showsAttention(html)).toBe(false); // a picture LoRA another model cannot use is no red mark
+    expect(groupNeedsAttention(image([klein, ada, bo], ""))).toBe(false);
+  });
+
+  it("says when no actor has one yet", () => {
+    const html = panel(image([klein], "No actor has a picture LoRA yet."));
+    expect(html).toContain('data-testid="models-group-image-actor-pictures-note">No actor has a picture LoRA yet.</p>');
+    expect(html).not.toContain("<ul class=\"models-loras\"></ul>");
   });
 });
