@@ -433,3 +433,16 @@ def test_a_release_that_fails_stops_the_worker_and_says_so() -> None:
     cannot = Host(OWNER_WARM, serving="b@1")  # a renderer whose worker keeps nothing: nothing to release
     cannot.renderer = Renderer("b@1")
     assert _owner(cannot).release_parts(5.0, "the image model's load") is None
+
+
+def test_a_release_that_fails_before_video_work_is_in_the_log_too(caplog: pytest.LogCaptureFixture) -> None:
+    """The check before video work tells a started worker that has not rendered how to keep its weights: when that
+    release fails, the log says so (what it was for, the error), not only the check's record."""
+    renderer = KeepingRenderer("b@1", fails=True)
+    host = Host(MID, serving="b@1", loaded=False)
+    host.renderer = renderer
+    with caplog.at_level("WARNING", logger="i_am_the_director_now.startup"):
+        row = _owner(host).check_video_memory("b@1", "this render")
+    assert renderer.told == [LEAN] and "could not release" in row["released"]["failed"]
+    said = [r.getMessage() for r in caplog.records if r.name == "i_am_the_director_now.startup" and r.levelname == "WARNING"]
+    assert any("this render" in m and "RuntimeError: the GPU worker could not release" in m for m in said), said

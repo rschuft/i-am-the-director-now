@@ -683,6 +683,8 @@ class GpuOwner:
         except Exception as exc:  # noqa: BLE001 - the render starts a lean worker, unless this one is still there
             released = {"failed": clip_error(f"{type(exc).__name__}: {exc}"),
                         "stopped": not or_cannot(renderer.process_left, False)}  # fmt: skip
+            _startup_log.warning("the video worker's release before %s failed (%s): %s", what,
+                                 "it stopped" if released["stopped"] else "it may still be there", released["failed"])
         if released is not None:  # a started worker that had not rendered yet: it held nothing to drop
             row["released"] = released
         return row
