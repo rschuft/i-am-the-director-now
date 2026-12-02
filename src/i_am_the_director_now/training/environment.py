@@ -4,12 +4,15 @@
 app's ``ltx-core`` / ``ltx-pipelines`` pin) declares 42 more packages than the app has, among them cloud SDKs (wandb,
 openai, google-genai) and captioning/scene-detection extras the app never uses. Installing them into ``.venv`` would
 change the app's lock for a feature that runs a few times per actor. Resolved against the app's pins, training needs
-only seven packages beyond ``.venv`` (``training/requirements.txt``, exact and hashed): peft, optimum-quanto (+ ninja),
-pandas (+ python-dateutil, tzdata) and pillow-heif. wandb is imported unconditionally by ``ltx_trainer.trainer`` but
-never used here (``wandb.enabled: false``): the driver puts a stub module in its place (``training/driver.py``).
+only six packages beyond ``.venv`` (``training/requirements.txt``, exact and hashed): peft, optimum-quanto (+ ninja) and
+pandas (+ python-dateutil, tzdata). wandb is imported unconditionally by ``ltx_trainer.trainer`` but never used here
+(``wandb.enabled: false``), and pillow-heif (whose Windows wheel bundles LGPL and GPL libraries, W87) by its media module
+though the training never opens a HEIF file: the driver puts a stub module in the place of each (``training/driver.py``).
+The picture trainer (diffusers' DreamBooth LoRA script, ``training/picture_driver.py``) runs in the same environment
+with the app's own diffusers and needs nothing more.
 
 **Layout.** ``.local\\tools\\training-venv`` (:attr:`Settings.training_venv_dir`, app-owned tooling, never the user's
-state): a stdlib venv created from the app's own interpreter, whose site-packages holds those seven packages and
+state): a stdlib venv created from the app's own interpreter, whose site-packages holds those six packages and
 ``ltx-trainer`` (``--no-deps``, from the pinned commit), plus one ``.pth`` that appends the app's ``.venv``
 site-packages (``site.addsitedir``), so torch, ltx-core, transformers, accelerate and this package are exactly the
 app's, read-only. Nothing is written into ``.venv``.
@@ -351,6 +354,28 @@ def _probe(check: Runner, python: Path, env: dict[str, str]) -> dict[str, Any]:
         return json.loads(line[len(PROBE_MARK):])
     except (ValueError, StopIteration):
         raise TrainingEnvironmentError("the training environment's probe printed no result: " + _tail(output)) from None
+
+
+PICTURE_PROBE_MARK = "IATDN-PICTURE-PROBE "  # training.picture_driver.PROBE_MARK (that module runs in the training venv)
+
+
+def picture_probe_args(python: Path, script: Path) -> list[str]:
+    return [str(python), "-I", "-m", "i_am_the_director_now.training.picture_driver", "probe", str(script)]
+
+
+def picture_probe(settings: Any, script: Path, *, check: Runner | None = None) -> dict[str, Any]:
+    """W87: the picture trainer's imports, in the training environment, in a process of their own (the pinned script,
+    its bytes checked, then the app's loaders; ``training/picture_driver.py``): its versions, or
+    :class:`TrainingEnvironmentError` with the import error."""
+    code, output = (check or run_check)(picture_probe_args(venv_python(settings.training_venv_dir), script),
+                                        child_env(settings))  # fmt: skip
+    if code != 0:
+        raise TrainingEnvironmentError("the training environment does not import the picture trainer: " + _error(output))
+    try:
+        line = next(x for x in output.splitlines() if x.startswith(PICTURE_PROBE_MARK))
+        return json.loads(line[len(PICTURE_PROBE_MARK):])
+    except (ValueError, StopIteration):
+        raise TrainingEnvironmentError("the picture trainer's probe printed no result: " + _tail(output)) from None
 
 
 def _error(output: str) -> str:

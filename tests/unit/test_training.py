@@ -337,8 +337,8 @@ def test_a_failed_environment_build_leaves_nothing_behind(tmp_path) -> None:
 def test_the_requirements_are_pinned_and_hashed() -> None:
     text = environment.REQUIREMENTS.read_text(encoding="utf-8")
     names = [line.split("==")[0] for line in text.splitlines() if line and not line.startswith((" ", "#"))]
-    assert names == ["ninja", "optimum-quanto", "pandas", "peft", "pillow-heif", "python-dateutil", "tzdata"]
-    assert "wandb" not in text and "openai" not in text and "google-genai" not in text
+    assert names == ["ninja", "optimum-quanto", "pandas", "peft", "python-dateutil", "tzdata"]
+    assert "wandb" not in text and "openai" not in text and "google-genai" not in text and "heif" not in text
     assert text.count("--hash=sha256:") >= len(names)
 
 

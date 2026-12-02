@@ -15,7 +15,8 @@ Progress goes to the events file, one JSON object per line (``phase``, ``step`` 
 Windows adaptations, all from the app's own GPU worker (``inference/ltx_adapter.py``): the ``host_bytes`` shim
 (ltx-core's pinned host buffers use ``mmap.MAP_PRIVATE``, absent on Windows) and the Gemma-assets shim (safetensors
 maps the 24.5 GiB text encoder copy-on-write twice and overruns the commit limit). ``wandb`` is imported by
-``ltx_trainer.trainer`` unconditionally and never used (``wandb.enabled: false``): a stub module stands in for it.
+``ltx_trainer.trainer`` unconditionally and never used (``wandb.enabled: false``): a stub module stands in for it, and
+another for ``pillow_heif`` (:func:`stub_pillow_heif`). The picture LoRA has its own driver, ``training/picture_driver.py``.
 
 **Block-wise quantized load** (the one change to the trainer's flow, :func:`load_quantized_transformer`). Upstream
 ``FlexibleStrategy.build_models`` builds the whole BF16 transformer on the CPU (39.1 GiB of host RAM for the 22B dev
@@ -109,6 +110,18 @@ def stub_wandb() -> None:
     sys.modules["wandb"] = module
 
 
+def stub_pillow_heif() -> None:
+    """Stand in for ``pillow_heif`` (W87: not installed, its Windows wheel bundles LGPL and GPL libraries):
+    ``ltx_trainer.preprocessing.media`` imports it and registers its HEIF opener at import; the app's training stills
+    are PNG, so no HEIF file is ever opened. Registering does nothing here."""
+    if "pillow_heif" in sys.modules:
+        return
+    module = types.ModuleType("pillow_heif")
+    module.__spec__ = importlib.machinery.ModuleSpec("pillow_heif", None)
+    module.register_heif_opener = lambda *_args, **_kwargs: None  # type: ignore[attr-defined]
+    sys.modules["pillow_heif"] = module
+
+
 def install_shims() -> list[str]:
     from i_am_the_director_now.inference.ltx_adapter import (
         install_windows_gemma_assets_shim,
@@ -127,6 +140,7 @@ def probe() -> dict[str, Any]:
     from importlib import metadata
 
     stub_wandb()
+    stub_pillow_heif()
     install_shims()
     import torch
 
@@ -198,30 +212,33 @@ class HandoffRefused(RuntimeError):
     """What the trainer needs is not free on this machine; the message is user-facing."""
 
 
-def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = None) -> dict[str, Any]:
+def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = None, need_vram_gib: float | None = None,
+                  need_host_gib: float | None = None) -> dict[str, Any]:  # fmt: skip
     """Before a phase loads anything, and before this process's CUDA context exists: the card's free memory,
     device-wide (``device_memory.read``, ADR 0031: torch's own view leaves other processes out), and available host RAM
-    against the recipe's needs (the Owner's rule); emits a ``handoff`` event with the numbers, raises
-    :class:`HandoffRefused` when either is short or the card cannot be read."""
+    against the recipe's needs (the Owner's rule; ``need_*``: another recipe's, the picture trainer's); emits a
+    ``handoff`` event with the numbers, raises :class:`HandoffRefused` when either is short or the card cannot be
+    read."""
     from i_am_the_director_now import device_memory
     from i_am_the_director_now.training import recipe
     from i_am_the_director_now.training.handoff import (
         UNREADABLE_CARD, card_short_text, host_available_gib, host_short_text,
     )  # fmt: skip
 
+    vram_need = recipe.HANDOFF_VRAM_FREE_GIB if need_vram_gib is None else need_vram_gib
+    host_need = recipe.HANDOFF_HOST_FREE_GIB if need_host_gib is None else need_host_gib
     card = (gpu or device_memory.read)()
     host_avail = (host or host_available_gib)()
     row = {"phase": phase, "vram_free_gib": None if card is None else card.free_gib,
            "vram_total_gib": None if card is None else card.total_gib,
-           "host_avail_gib": host_avail, "need_vram_gib": recipe.HANDOFF_VRAM_FREE_GIB,
-           "need_host_gib": recipe.HANDOFF_HOST_FREE_GIB}  # fmt: skip
+           "host_avail_gib": host_avail, "need_vram_gib": vram_need, "need_host_gib": host_need}  # fmt: skip
     problems = []
     if card is None:
         problems.append(UNREADABLE_CARD)
-    elif card.free_gib < recipe.HANDOFF_VRAM_FREE_GIB:
-        problems.append(card_short_text(card.free_gib, card.total_gib, recipe.HANDOFF_VRAM_FREE_GIB))
-    if host_avail is not None and host_avail < recipe.HANDOFF_HOST_FREE_GIB:
-        problems.append(host_short_text(host_avail, recipe.HANDOFF_HOST_FREE_GIB))
+    elif card.free_gib < vram_need:
+        problems.append(card_short_text(card.free_gib, card.total_gib, vram_need))
+    if host_avail is not None and host_avail < host_need:
+        problems.append(host_short_text(host_avail, host_need))
     row["ok"] = not problems
     if problems:
         row["reason"] = "; ".join(problems)
@@ -533,6 +550,7 @@ def main(argv: list[str]) -> int:
         run_request(Path(argv[1]), events)
         return 0
     stub_wandb()
+    stub_pillow_heif()
     patched = install_shims()
     events.emit("start", command=command, shims=patched, hidden=hidden, pid=os.getpid())
     if command == "preprocess":
