@@ -74,6 +74,25 @@ class FakeChild:
         self.code = 1
         return 1
 
+    def gone(self) -> bool:  # the whole tree's exit is confirmed (``ManagedChild.gone``)
+        return self.code is not None
+
+
+class StuckChild(FakeChild):
+    """A server whose launcher exits when its tree is ended, while a process of its tree stays until ``goes``."""
+
+    def __init__(self, args, *, env, cwd, log_file=None) -> None:
+        super().__init__(args, env=env, cwd=cwd, log_file=log_file)
+        self.goes = False
+        self.ends = 0
+
+    def terminate_tree(self, timeout: float = 10.0):
+        self.ends += 1
+        return super().terminate_tree(timeout)
+
+    def gone(self) -> bool:
+        return self.code is not None and self.goes
+
 
 @pytest.fixture
 def fake_http(monkeypatch):
@@ -139,6 +158,27 @@ def test_wrong_probe_answer_fails_validation(tmp_path, fake_http, monkeypatch) -
     monkeypatch.setattr(LlamaServer, "_request", blue)
     with pytest.raises(LlamaServerError, match="incorrectly"):
         LlamaServer(_cfg(tmp_path), spawn=FakeChild).start()
+
+
+def test_a_server_whose_exit_is_not_confirmed_is_kept_and_nothing_starts_beside_it(tmp_path, fake_http) -> None:
+    """Stop ends the server's tree and forgets it only once its exit is confirmed (``gone``). Until then it is never used
+    again, and a start tries once more to end it and starts nothing while it may still be there."""
+    server = LlamaServer(_cfg(tmp_path), spawn=StuckChild)
+    server.start()
+    stuck = FakeChild.instances[0]
+    server.stop()  # never raises: a close stays bounded
+    assert stuck.ends == 1 and not server.alive and server.pid is None
+    with pytest.raises(LlamaServerError, match="could not be ended"):
+        server.start()
+    assert stuck.ends == 2 and len(FakeChild.instances) == 1  # tried again; no second server beside it
+    with pytest.raises(LlamaServerError, match="could not be ended"):
+        server.chat({"messages": []}, timeout_s=1.0)  # a request does not reach it either (one more attempt)
+    assert stuck.ends == 3 and len(FakeChild.instances) == 1
+    stuck.goes = True  # its last process went
+    server.start()
+    assert stuck.ends == 4 and len(FakeChild.instances) == 2 and server.pid == FakeChild.instances[1].pid
+    server.stop()
+    assert not server.alive
 
 
 def test_child_exit_during_startup_reports_log(tmp_path, monkeypatch) -> None:

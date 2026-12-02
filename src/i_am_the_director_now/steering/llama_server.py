@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now.childproc import ManagedChild, child_environment
+from i_am_the_director_now.childproc import ManagedChild, child_environment, end_confirmed
 from i_am_the_director_now.settings import LOOPBACK_HOST, Settings
 
 _log = logging.getLogger("i_am_the_director_now.steering")
@@ -49,6 +49,8 @@ _log = logging.getLogger("i_am_the_director_now.steering")
 DEFAULT_CTX_SIZE = 8192
 MAX_THREADS = 8
 _MAX_ERROR_BODY = 2000
+# A server whose exit could not be confirmed is kept, and nothing starts beside it.
+NOT_ENDED = "the director's earlier process could not be ended; restart the app"
 
 
 class LlamaServerError(RuntimeError):
@@ -256,6 +258,9 @@ class LlamaServer:
         self._spawn = spawn
         self._lock = threading.RLock()
         self._child: ManagedChild | None = None
+        # The child is to go, its exit not confirmed yet (ADR 0031's rule): never used again, and nothing starts
+        # beside it; the next stop or start tries again to end it.
+        self._ending = False
         self._port: int | None = None
         self._api_key = ""
         self._starts: deque[float] = deque()
@@ -271,7 +276,7 @@ class LlamaServer:
     @property
     def pid(self) -> int | None:
         child = self._child
-        return child.pid if child is not None and child.poll() is None else None
+        return child.pid if child is not None and not self._ending and child.poll() is None else None
 
     @property
     def alive(self) -> bool:
@@ -285,7 +290,8 @@ class LlamaServer:
         with self._lock:
             if self.alive:
                 return
-            self._reap()
+            if not self._end():
+                raise LlamaServerError(NOT_ENDED)
             now = time.monotonic()
             while self._starts and now - self._starts[0] > self._restart_window_s:
                 self._starts.popleft()
@@ -310,7 +316,7 @@ class LlamaServer:
                 if not self.multimodal.ok:
                     raise LlamaServerError(f"director multimodal validation failed: {self.multimodal.detail}")
             except BaseException:
-                self.stop()
+                self._end()  # never replaces the error: a server left is kept for the next attempt
                 raise
 
     def ensure_running(self) -> None:
@@ -318,15 +324,25 @@ class LlamaServer:
             self.start()
 
     def stop(self) -> None:
+        """End the server's tree (one bounded attempt). It is forgotten only once its exit is confirmed; until then it is
+        never used again, and the next stop or start tries again. Never raises: the close stays bounded."""
         with self._lock:
-            child, self._child = self._child, None
-            if child is not None:
-                self.last_exit_code = child.terminate_tree()
+            if not self._end():
+                _log.warning("the director's server process %s may still be there: its exit was not confirmed",
+                             getattr(self._child, "pid", "?"))  # fmt: skip
 
-    def _reap(self) -> None:
-        child, self._child = self._child, None
-        if child is not None:
-            self.last_exit_code = child.terminate_tree()
+    def _end(self) -> bool:
+        """End the child's tree and forget it once its exit is confirmed (call with the lock held). Whether no child
+        is left."""
+        child = self._child
+        if child is None:
+            return True
+        self._ending = True
+        gone = end_confirmed(child)
+        self.last_exit_code = child.poll()
+        if gone:
+            self._child, self._ending = None, False
+        return gone
 
     def _wait_ready(self) -> None:
         deadline = time.monotonic() + self.cfg.ready_timeout_s
