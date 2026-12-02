@@ -300,15 +300,26 @@ line when it stops being true, and keep each memory file short enough to read in
   was staged before. Stage the rest with `git add -A -- <dirs or files>` (or leave the deleted paths out of the list),
   and chain the commit with `&&`.
 - Work reaches `main` through pull requests. Each queue step is an issue in the milestone "1.0.0", and each slice of
-  it a sub-issue in the same milestone, labelled "in progress" while it is worked on. The slice's branch is made from
+  it a sub-issue in the same milestone. The label "in progress" goes only on the sub-issue (or an issue without
+  sub-issues) being worked on now, never on a step's issue that has sub-issues: the step's progress shows in its
+  sub-issue count. The label leaves by itself when an issue closes (`.github/workflows/issue-labels.yml`). The
+  slice's branch is made from
   its sub-issue (`gh issue develop <sub-issue> --name <branch> --base main`), so branch, sub-issue and pull request
   are linked and the merge closes the sub-issue. Never make a branch from a step's issue that has slices to go:
   merging any pull request from it closes that issue. The supervisor closes the step's issue with its last sub-issue.
+- The queue is read from GitHub with `gh` (milestones, sub-issues, "blocked by" links), never from agent memory or a
+  local file. A slice's sub-issue exists before its work starts; a problem found on the way becomes an issue or a
+  sub-issue, in plain words. A private detail (a user's files or content) or a security problem not yet fixed never
+  goes in an issue.
 - A builder pushes only to its branch, fast-forward, in one line that stops when the outgoing check (the user's own
   file names) fails: `python -I <clone>/scripts/check_outgoing.py <clone> && git -C <clone> push origin HEAD:refs/heads/<branch>`
 - The supervisor opens the pull request, in the milestone, its body saying "Closes #<sub-issue>"; merges it with
-  "Rebase and merge" only after code scanning has finished on it; then installs from `main` ("Updating a checkout in
-  use").
+  "Rebase and merge" only when every check has passed and
+  `gh api "repos/<owner>/<repo>/code-scanning/alerts?state=open&ref=refs/pull/<n>/merge"` returns none (a finding is
+  fixed in the same pull request, never dismissed); then installs from `main` ("Updating a checkout in use").
+- A release pull request gets no code scanning (a workflow opened it): before it is offered to the project owner,
+  check that it changes only the version places, `.release-please-manifest.json` and `CHANGELOG.md`. After it merges,
+  update the "Current version" line in the milestone's description.
 - Versions follow semantic versioning (now 0.1.0) and are set by release-please, never by hand in a pull request.
   Before 1.0.0 a feature bumps MINOR and a fix PATCH. release-please keeps a release pull request open with the next
   version and the CHANGELOG; only the project owner approves merging it, which tags the version and creates the
