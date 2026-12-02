@@ -301,6 +301,114 @@ def test_web_needs_node_only_when_dist_is_missing_or_stale(tmp_path) -> None:
     assert stale.status == FAIL and "older than the web sources" in stale.detail and "Node v24.19.0 found" in stale.detail
 
 
+# --- start.ps1's install check ----------------------------------------------------------------
+
+
+def _current_installation(root: Path) -> Runner:
+    """Everything setup installs, current against the clone's pins (stand-in files whose hashes the pins name); the
+    runner's uv finds .venv synchronized with uv.lock."""
+    lock = root / "components.lock.toml"
+    pins = Context(Settings(root)).components()
+    uv = root / ".local" / "tools" / "uv" / "uv.exe"
+    uv.parent.mkdir(parents=True)
+    uv.write_bytes(b"uv")
+    lock.write_text(lock.read_text(encoding="utf-8").replace(pins["uv"]["exe_sha256"], hashlib.sha256(b"uv").hexdigest()),
+                    encoding="utf-8")  # fmt: skip
+    llama = root / ".local" / "tools" / "llama"
+    llama.mkdir(parents=True)
+    (llama / pins["llama_cpp"]["server"]).write_bytes(b"server")
+    (llama / "SHA256SUMS").write_text(f"# archive {pins['llama_cpp']['archive_sha256']}\n"
+                                      f"{hashlib.sha256(b'server').hexdigest()}  {pins['llama_cpp']['server']}\n",
+                                      encoding="utf-8")  # fmt: skip
+    bindir = root / ".local" / "tools" / "ffmpeg" / "bin"
+    bindir.mkdir(parents=True)
+    for exe in ("ffmpeg.exe", "ffprobe.exe"):
+        (bindir / exe).write_bytes(exe.encode())
+    record = root.joinpath(*pins["ffmpeg"]["state_file"].split("/"))
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"dir": str(bindir), "ffmpeg": str(bindir / "ffmpeg.exe"),
+                                  "ffprobe": str(bindir / "ffprobe.exe"),
+                                  "version_line": f"ffmpeg version {pins['ffmpeg']['version']} Copyright (c) 2000-2025",
+                                  "encoders": pins["ffmpeg"]["required_encoders"]}), encoding="utf-8")  # fmt: skip
+    for rel, text in (("package.json", "{}"), ("src/main.tsx", "one"), ("dist/index.html", "<p>")):
+        (root / "web" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / "web" / rel).write_text(text, encoding="utf-8")
+    ops.write_web_stamp(root, "v24.19.0")
+    return Runner({"uv.exe": CommandResult(0, "")})
+
+
+def _tree(root: Path) -> dict[str, tuple[int, int]]:
+    return {p.relative_to(root).as_posix(): (p.stat().st_size if p.is_file() else -1, p.stat().st_mtime_ns)
+            for p in sorted(root.rglob("*"))}  # fmt: skip
+
+
+def test_install_check_of_a_current_installation_is_quiet_offline_and_read_only(tmp_path, monkeypatch) -> None:
+    """When everything is current, start.ps1 changes nothing and contacts no network: the check writes no file, opens no
+    connection and runs nothing but ``uv sync --check --offline`` (``test_start_script.py``: then no setup runs)."""
+    root = _clone(tmp_path)
+    runner = _current_installation(root)
+    connections: list[object] = []
+
+    def no_network(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        connections.append(args)
+        raise AssertionError(f"the install check opened a connection: {args!r}")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    before = _tree(root)
+    said: list[str] = []
+    assert doctor.run_install_check(_ctx(root, runner, port=_free_port()), said.append) == 0
+    assert said == [] and connections == []
+    assert runner.calls and all(Path(args[0]).name == "uv.exe" and args[1:5] == ["sync", "--locked", "--check",
+                                                                                   "--offline"]
+                                for args, _quiet in runner.calls)  # fmt: skip
+    assert _tree(root) == before
+
+
+def test_install_check_names_what_is_out_of_date_and_asks_no_node(tmp_path) -> None:
+    root = _clone(tmp_path)
+    runner = _current_installation(root)
+    (root / "web" / "src" / "main.tsx").write_text("two", encoding="utf-8")  # a git pull changed the page
+    root.joinpath(".local", "config", "ffmpeg.json").unlink()
+    runner.answers["uv.exe"] = CommandResult(1, "error: The environment is outdated")  # and uv.lock
+    said: list[str] = []
+    assert doctor.run_install_check(_ctx(root, runner, port=_free_port()), said.append) == doctor.EXIT_SETUP_NEEDED
+    assert said == ["  out of date: venv-sync: .venv differs from uv.lock (error: The environment is outdated)",
+                    "  out of date: ffmpeg: FFmpeg is not recorded (setup has not resolved it)",
+                    "  out of date: web: web\\dist is older than the web sources"]  # fmt: skip
+    assert all(Path(args[0]).name == "uv.exe" for args, _ in runner.calls)  # Node.js is setup's business
+
+
+def test_install_check_finds_the_app_running_on_the_port_first(tmp_path) -> None:
+    from .running_app import RunningApp
+
+    root = _clone(tmp_path)
+    runner = _current_installation(root)
+    with RunningApp() as app:
+        said: list[str] = []
+        assert doctor.run_install_check(_ctx(root, runner, port=app.port), said.append) == doctor.EXIT_ALREADY_RUNNING
+        assert len(said) == 1 and said[0].startswith("WARN  port: the app (version") and app.url in said[0]
+        (root / "web" / "dist" / "index.html").unlink()
+        said.clear()
+        assert doctor.run_install_check(_ctx(root, runner, port=app.port), said.append) == doctor.EXIT_ALREADY_RUNNING
+    assert said[1] == ("The installation is out of date (web): close the app, then start it again, and the start brings "
+                       "it up to date first.")  # fmt: skip
+
+
+def test_install_check_cli_exit_codes(tmp_path, monkeypatch, capsys) -> None:
+    root = _clone(tmp_path)
+    runner = _current_installation(root)
+    monkeypatch.setattr(doctor, "find_repo_root", lambda: root)
+    monkeypatch.setattr(doctor, "run_command", runner)
+    monkeypatch.setenv("IATDN_STATE_ROOT", "relative")  # the installation only: a bad state root is the preflight's
+    port = str(_free_port())
+    assert doctor.main(["--install-check", "--port", port]) == 0 and capsys.readouterr().out == ""
+    (root / "web" / "dist" / "index.html").unlink()
+    assert doctor.main(["--install-check", "--port", port]) == 1
+    assert "out of date: web: web\\dist is missing" in capsys.readouterr().out
+
+
 # --- machine ----------------------------------------------------------------------------------
 
 

@@ -119,5 +119,5 @@ def test_the_marker_is_the_one_checkout_venv_writes() -> None:
     checkout_venv = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checkout_venv)
     assert checkout_venv.MARKER == rig_module.CHECKOUT_VENV_MARKER
-    for script in ("bootstrap.ps1",):
+    for script in ("bootstrap.ps1", "start.ps1"):
         assert checkout_venv.MARKER in (rig_module.REPO / "scripts" / script).read_text(encoding="utf-8"), script

@@ -1,9 +1,9 @@
 """An update that pins a new version of the video model or the director: the app asks for it as for a missing model.
 
-``scripts\\update.ps1`` used to fetch the models whose pins changed (``bootstrap.ps1 -Models``). Without it, the update is
-``git pull`` and a start, so the app itself must handle a verified copy (``bundles.json``) that is another version than
-``models.lock.json`` pins (ADR 0017): the launch starts without that model, the operation that needs it asks for the new
-version in plain words, and neither the doctor nor ``start.ps1``'s preflight stops the start over it.
+An update is ``git pull`` and a start, and the setup that start runs fetches no models, so the app itself handles a
+verified copy (``bundles.json``) that is another version than ``models.lock.json`` pins (ADR 0017): the launch starts
+without that model, the operation that needs it asks for the new version in plain words, and neither the doctor nor
+``start.ps1``'s preflight stops the start over it.
 """
 
 from __future__ import annotations

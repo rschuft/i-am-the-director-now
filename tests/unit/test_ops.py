@@ -1,4 +1,4 @@
-"""Install helpers shared by bootstrap/update/doctor: the web build stamp and the update summary."""
+"""Install helpers shared by bootstrap and doctor: the web build stamp."""
 
 import json
 
@@ -85,19 +85,3 @@ def test_one_node_version_form_and_a_check_without_node_asks_only_whether_to_bui
     with pytest.raises(SystemExit):
         ops.main(["web-stamp", "write", "--repo", str(tmp_path)])  # write names the Node that built
 
-
-def test_change_summary_groups_paths_by_area() -> None:
-    paths = ["uv.lock", "models.lock.json", "web/src/App.tsx", "web/package-lock.json",
-             "src/i_am_the_director_now/persistence/migrations.py", "src/i_am_the_director_now/server/api.py",
-             "scripts/start.ps1", "docs/architecture.html", "README.md", "tests/unit/test_api.py",
-             "config/director.system.default.md", "THIRD_PARTY.md", ""]  # fmt: skip
-    groups = dict(ops.classify_changes(paths))
-    assert groups["Python packages (uv.lock): .venv is re-synced from the new lock"] == ["uv.lock"]
-    assert groups["Browser UI sources (web): web\\dist is rebuilt"] == ["web/src/App.tsx", "web/package-lock.json"]
-    assert any(k.startswith("Database schema code") for k in groups)
-    assert groups["Application code"] == ["src/i_am_the_director_now/server/api.py"]
-    assert groups["Documentation"] == ["docs/architecture.html", "README.md"]
-    assert groups["Other files"] == ["THIRD_PARTY.md"]
-    lines = ops.change_summary(paths)
-    assert lines[0].startswith("Python packages") and lines[-1] == "Other files: 1 file(s)"
-    assert ops.change_summary([]) == ["No file changes."]

@@ -10,7 +10,9 @@ Options: ``--deep`` re-hashes every model file (about 75 GB; the default compare
 the verified manifest), ``--port N`` (default 8765), ``--preflight`` (start.ps1: only the checks
 a launch cannot survive - model bundles, the port and the scene database - printed only when they fail; and the app
 already running on the port, printed too, with exit code :data:`EXIT_ALREADY_RUNNING` so that start.ps1 starts no
-second copy).
+second copy), ``--install-check`` (start.ps1's first step: the app already running on the port, exit
+:data:`EXIT_ALREADY_RUNNING`; else whether the installation is missing or out of date, exit :data:`EXIT_SETUP_NEEDED`
+with what is, so that start.ps1 runs setup first; local and offline, see :func:`install_checks`).
 ``IATDN_STATE_ROOT`` (a test seam, see :mod:`.settings`) moves the database and media checks to
 that root with the app; set but unusable, it is a FAIL in both modes.
 
@@ -290,12 +292,40 @@ def check_ffmpeg(ctx: Context) -> Check:
     return Check("ffmpeg", OK, f"{detail}, SHA-256 matches the pin")
 
 
-def check_web(ctx: Context) -> Check:
+def check_ffmpeg_recorded(ctx: Context) -> Check:
+    """Setup's FFmpeg as its record says (the install check): the record names the pinned version with the required
+    encoders, and both programs are there. No program runs and nothing is hashed (``check_ffmpeg`` does that)."""
+    pin = ctx.components()["ffmpeg"]
+    state_file = ctx.root / Path(pin["state_file"])
+    fix = f"run {BOOTSTRAP}"
+    if not state_file.is_file():
+        return Check("ffmpeg", FAIL, "FFmpeg is not recorded (setup has not resolved it)", fix)
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8-sig"))
+        ffmpeg, ffprobe = Path(state["ffmpeg"]), Path(state["ffprobe"])
+        line, encoders = str(state["version_line"]), list(state["encoders"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return Check("ffmpeg", FAIL, f"unreadable {state_file.name}: {exc}", fix)
+    if not re.match(rf"^ffmpeg version {re.escape(pin['version'])}\b", line):
+        return Check("ffmpeg", FAIL, f"the recorded FFmpeg is not version {pin['version']} ({line[:80]!r})", fix)
+    missing = [e for e in pin["required_encoders"] if e not in encoders]
+    if missing:
+        return Check("ffmpeg", FAIL, f"the recorded FFmpeg lacks encoder(s) {', '.join(missing)}", fix)
+    if not ffmpeg.is_file() or not ffprobe.is_file():
+        return Check("ffmpeg", FAIL, f"ffmpeg.exe/ffprobe.exe not found in {ffmpeg.parent}", fix)
+    return Check("ffmpeg", OK, f"{pin['version']} recorded at {ffmpeg.parent}")
+
+
+def check_web(ctx: Context, ask_node: bool = True) -> Check:
+    """``web\\dist`` against its sources; when it must be built, whether Node.js is there (``ask_node``)."""
     from i_am_the_director_now.ops import web_build_state
 
     state = web_build_state(ctx.root)
     if state.built and state.sources_current:
         return Check("web", OK, f"web\\dist is current (built with Node {state.built_with_node})")
+    if not ask_node:
+        return Check("web", FAIL, "web\\dist is missing" if not state.built else "web\\dist is older than the web "
+                                                                                 "sources", f"run {BOOTSTRAP}")  # fmt: skip
     node = ctx.run(["node", "--version"], 30.0, None, False)
     have_node = node.code == 0
     why = "web\\dist is missing" if not state.built else "web\\dist is older than the web sources"
@@ -803,7 +833,7 @@ def check_database(ctx: Context) -> Check:
     mine = [b for b in backups if b.name.startswith(f"{db.name}.v{SCHEMA_VERSION}-")]
     fix = (f"update the app again, or copy the backup {mine[-1].name} over {db.name} (kept because the newer "
            "version's start did not pass its checks)" if mine
-           else f"update the app again (scripts\\update.ps1): an older version cannot open a database a newer "
+           else f"update the app again (git pull, then scripts\\start.ps1): an older version cannot open a database a newer "
                 f"version changed, and {NO_BACKUP}")  # fmt: skip
     return Check("database", FAIL, f"schema version {version} is newer than this version supports ({SCHEMA_VERSION})",
                  fix)
@@ -937,15 +967,58 @@ def run_preflight(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
     return checks
 
 
+EXIT_SETUP_NEEDED = 1  # ``--install-check``: the installation is missing or out of date (start.ps1 runs setup)
+
+
+def install_checks(ctx: Context) -> list[Check]:
+    """What setup installs, compared with the pins: the ``.venv`` interpreter, the pinned uv, ``.venv`` against
+    ``uv.lock`` and ``pyproject.toml`` (``uv sync --check --offline``), the pinned llama.cpp, the recorded FFmpeg and
+    ``web\\dist`` against its sources. Local and offline: files are read and hashed, uv runs offline, nothing else runs
+    and nothing is written (``uv sync --check`` may only touch uv's cache under ``.local\\cache\\uv``)."""
+    checks: list[Check] = []
+    for name, check in (("python", check_python), ("uv", check_uv), ("venv-sync", check_venv_sync),
+                        ("llama.cpp", check_llama), ("ffmpeg", check_ffmpeg_recorded),
+                        ("web", lambda c: check_web(c, ask_node=False))):  # fmt: skip
+        try:
+            checks.append(check(ctx))
+        except Exception as exc:  # noqa: BLE001 - a check that cannot tell counts as out of date
+            checks.append(Check(name, FAIL, f"check failed: {type(exc).__name__}: {exc}"[:400], f"run {BOOTSTRAP}"))
+    return checks
+
+
+def run_install_check(ctx: Context, say: Callable[[str], None]) -> int:
+    """start.ps1's first step: whether this app already answers on the port (:data:`EXIT_ALREADY_RUNNING`: start
+    changes nothing), else whether setup must run (:data:`EXIT_SETUP_NEEDED`, with one line per thing out of date) or
+    not (0). Read-only and offline (:func:`install_checks`; the port is only bound, and probed on the loopback when
+    taken)."""
+    port = check_port(ctx)
+    stale = [c for c in install_checks(ctx) if c.status == FAIL]
+    if already_running([port]):
+        say(port.line())
+        if stale:
+            say(f"The installation is out of date ({', '.join(c.name for c in stale)}): close the app, then start it "
+                "again, and the start brings it up to date first.")  # fmt: skip
+        return EXIT_ALREADY_RUNNING
+    for check in stale:
+        say(f"  out of date: {check.name}: {check.detail}")
+    return EXIT_SETUP_NEEDED if stale else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m i_am_the_director_now.doctor")
     parser.add_argument("--deep", action="store_true", help="re-hash every model file (about 75 GB)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--preflight", action="store_true", help="start.ps1: models, port and database only")
+    parser.add_argument("--install-check", action="store_true",
+                        help="start.ps1: whether setup must run first (the app running on the port: exit 3)")
     args = parser.parse_args(argv)
 
     def emit(check: Check) -> None:
         print(check.line(), flush=True)
+
+    if args.install_check:  # the installation only: no state root, no database, no models
+        ctx = Context(Settings(repo_root=find_repo_root(), port=args.port), run=run_command, port=args.port)
+        return run_install_check(ctx, lambda line: print(line, flush=True))
 
     try:  # the app's own resolution, IATDN_STATE_ROOT included: an unusable value stops start.ps1 here
         settings = load_settings(args.port, repo_root=find_repo_root())

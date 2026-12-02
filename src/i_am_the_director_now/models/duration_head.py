@@ -6,8 +6,8 @@
   Community License). Upstream ``ltx_core.duration_head.DurationHead`` reads it: a small regression head that
   predicts a shot's length in seconds from the prompt encoder's (video and audio connector) output.
 * **Location.** ``.local\\models\\downloaded\\duration-head\\model_patches\\`` (the repository layout under its bundle
-  folder), fetched by ``python -m i_am_the_director_now.models fetch`` (``bootstrap.ps1 -Models``; ``update.ps1``
-  runs it when ``models.lock.json`` changed). Never an override slot.
+  folder), fetched by ``python -m i_am_the_director_now.models fetch`` (``bootstrap.ps1 -Models``; after an
+  update that changes its pin the app asks for it again when it is needed). Never an override slot.
 * **Optional.** Without it (or with a file that does not match its pin) every segment renders the fallback length,
   the longest segment (a setting since W38, 20 s by default), and its record says why (:func:`find_head`). The
   doctor reports it as a WARN (``models.duration-head``). It is not part of any LTX bundle identity: a segment's length is recorded with the

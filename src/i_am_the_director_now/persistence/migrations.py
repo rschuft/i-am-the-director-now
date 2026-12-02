@@ -459,7 +459,7 @@ def _refusal_for(level: int, recorded: int | None, has_tables: bool, target: int
     if level > target:
         return SchemaTooNew(f"{what} in {folder} was written by a newer build of the app (schema {level}; this build "
                             f"knows up to {target}); the app has not changed it.",
-                            "Update the app again (scripts\\update.ps1): an older build cannot open a database a newer "
+                            "Update the app again (git pull, then scripts\\start.ps1): an older build cannot open a database a newer "
                             "one changed.", level)  # fmt: skip
     return None
 

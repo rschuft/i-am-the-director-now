@@ -164,7 +164,7 @@ Run everything from the clone root in PowerShell 7.
    the folder you pass with `-FFmpegDir <folder>`) is used; otherwise bootstrap downloads the pinned build,
    checks the download and both programs against their SHA-256 pins, and keeps it in `.local\tools\ffmpeg`.
    It is safe to run again; a re-run only checks. Never `pip install` into `.venv`: re-run bootstrap to
-   repair it.
+   repair it. `scripts\start.ps1` runs this step by itself whenever it is needed (see *Start and stop*).
 
 2. **Download the models** (optional now; the app asks for what is missing):
 
@@ -228,8 +228,11 @@ pwsh -NoProfile -File scripts\start.ps1 -Open    # ... and open it in the defaul
 ```
 
 `-Port <n>` picks another port; `-NoOverrides` ignores
-your own model files for one run. `start.ps1` never installs or downloads anything: if something is
-missing it says which script fixes it and does not start.
+your own model files for one run. First `start.ps1` checks, locally and offline, whether the installation is
+missing or out of date (a fresh clone, or after `git pull`). When everything is current it changes nothing and
+contacts no network. Otherwise it runs setup (`scripts\bootstrap.ps1`, without the models: the app asks for those
+when it needs them) and then starts. It changes nothing while the app or another program from the clone runs. If
+something else is missing it says what fixes it and does not start.
 
 The console prints `... is ready at http://127.0.0.1:8765/` once the director is ready: about 65 s on
 the first start. The video model is not loaded until something needs it, so a first *Fit* or *Generate*
@@ -436,7 +439,7 @@ Nothing here is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\cast\` | The actors' photos and crops |
 | `.local\training\` | LoRA training jobs and their results |
 | `.local\config\` | Your prompt edits and FFmpeg's location |
-| `.local\logs\` | `gpu-worker.log` and `director-llama-server.log` (a new file at each start), `imagegen.log` (the image model) and `training.log` (the trainer), each kept to 4 MiB plus four older files; `update.log` |
+| `.local\logs\` | `gpu-worker.log` and `director-llama-server.log` (a new file at each start), `imagegen.log` (the image model) and `training.log` (the trainer), each kept to 4 MiB plus four older files |
 
 ## Storage and cleanup
 
@@ -459,16 +462,20 @@ Nothing here is committed; `.venv\` and `.local\` are Git-ignored.
 
 ## Update
 
+Close the app (Ctrl+C in its console), then:
+
 ```powershell
-pwsh -NoProfile -File scripts\update.ps1
+git pull --ff-only
+pwsh -NoProfile -File scripts\start.ps1
 ```
 
-Updates happen only when you run this. It refuses while the app runs or the clone has local changes,
-pulls fast-forward only, re-runs bootstrap (fetching models only when their pins changed) and prints the
-command to roll back. A database change is applied at the next start, after a backup next to the
-database (`state.sqlite3.v<N>-<time>.bak`). The app deletes that backup by itself as soon as the changed
-database has started and passed its checks (it keeps it only when that start fails). So roll back before
-you start the new version: an older version cannot open a database a newer one changed.
+Updates happen only when you pull. The start finds what the update changed (the packages, the pinned tools, the
+page) and runs setup for it before the app starts. A model whose pin the update changed is not fetched then: the app
+asks for its new version when something needs it, as for a model that is not downloaded. A database change is applied
+at the next start, after a backup next to the database (`state.sqlite3.v<N>-<time>.bak`). The app deletes that backup
+by itself as soon as the changed database has started and passed its checks (it keeps it only when that start fails).
+So go back to an older version only before you start the new one: an older version cannot open a database a newer one
+changed.
 
 ## Troubleshooting
 
@@ -480,8 +487,9 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 
 | You see | Do this |
 |---|---|
-| `[start] Not installed yet (no .venv)` | `scripts\bootstrap.ps1 -Models` |
-| `[start] The browser UI is not built` | Install Node.js 24, then `scripts\bootstrap.ps1` |
+| `[bootstrap] Setup needs these first` | Install what it names, open a new console, then start again |
+| `[start] Setup is needed first, but a program from this clone is running` | Close the app (Ctrl+C in its console) or the program it names, then start again |
+| `[start] Setup did not finish` | Fix the problem setup printed above it, then start again |
 | `WARN  models.ltx: ... not downloaded yet` | Nothing to do: start a scene and the app asks to download it, with the Hugging Face sign-in and the license in the app |
 | `FAIL  port: 127.0.0.1:8765 is in use` | `scripts\start.ps1 -Port <another port>` |
 | `WARN  port: the app ... is already running` | It is already open at that URL |
@@ -498,9 +506,8 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | *Windows can give the app N GB more memory (RAM plus page file)* | Close other programs, or let Windows manage the page file size (*Advanced system settings* > *Performance* > *Virtual memory*); when the 4-bit model file would load now, the text (*Windows can give N GB more…*) names it too |
 | `WARN  commit` | RAM plus the page file is below what the app can commit at its peak: let Windows manage the page file size, or set it to the size the doctor names |
 | `FAIL  database: The scene database ... is from an earlier build of the app` | The database was made before this build's schema: stop the app and move `state.sqlite3` out of `.local\data` (or delete it); the next start makes a new, empty one. The app never removes it for you |
-| `FAIL  database: schema version N is newer` | You went back to an older version after the new one had started: update again (`scripts\update.ps1`). No backup is kept once an update started cleanly; the doctor names one only when a failed start kept it |
+| `FAIL  database: schema version N is newer` | You went back to an older version after the new one had started: update again (`git pull`, then `scripts\start.ps1`). No backup is kept once an update started cleanly; the doctor names one only when a failed start kept it |
 | Bootstrap fails with `Filename too long` | Enable Windows long paths, or clone into a shorter folder such as `C:\src` |
-| `[update] Local changes in the clone` | Commit, stash or revert them |
 
 ## Known limitations
 

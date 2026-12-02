@@ -66,8 +66,10 @@ line when it stops being true, and keep each memory file short enough to read in
 
 - A user's app listens on port 8765 by default. Before GPU work or touching a checkout whose app may be running,
   check that nothing listens there; never send it a request.
-- Never run `scripts/doctor.ps1`, `start.ps1`, `update.ps1` or `bootstrap.ps1` against real state: they write
-  protected logs and state (the doctor opens the database and walks the media tree).
+- Never run `scripts/doctor.ps1`, `start.ps1` or `bootstrap.ps1` against real state: they write protected logs and
+  state (the doctor opens the database and walks the media tree; `start.ps1` runs setup when the installation is out of
+  date). Test them as `tests/contract/test_start_script.py` and `test_bootstrap_script.py` do: the real script in a
+  scratch clone of fakes whose pins point every download at a closed port (`script_rig.py`).
 - A real app run writes into the real `.local/media` and database: use scratch roots instead
   (`IATDN_STATE_ROOT=<absolute dir>`, or `tests/windows_gpu/scratch_roots.py`).
 - A one-off clean-up on the user's PC needs the project owner's yes first; then do it directly.
@@ -89,7 +91,8 @@ line when it stops being true, and keep each memory file short enough to read in
 - Browser contracts skip without `web/dist` and serve whatever it holds: after any change under `web/src`, rebuild it
   (`vite build`) before running them; copy the main `web/dist` only when web source is unchanged.
 - After a web build, write the web stamp: `python -I -m i_am_the_director_now.ops web-stamp write --node <version>`
-  (`24.19.0` or `v24.19.0`: the stamp keeps the bare version); otherwise the doctor's `web` check fails.
+  (`24.19.0` or `v24.19.0`: the stamp keeps the bare version); otherwise the doctor's `web` check fails and a start
+  outside a test clone runs setup to build the page again.
 - FFmpeg for tests: `IATDN_TEST_FFMPEG_DIR=<folder with ffmpeg.exe and ffprobe.exe>` (`tests/checkout.py`);
   the FFmpeg setup records one with `python -I -m i_am_the_director_now.media.ffmpeg_setup --repo <clone> --dir <folder>`
   (with `--dir` it never downloads). `tests/checkout.py` never looks on PATH: with the variable unset and no record in

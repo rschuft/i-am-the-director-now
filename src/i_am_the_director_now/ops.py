@@ -9,9 +9,6 @@
     ``--node``, ``check`` asks only whether the page must be built (bootstrap.ps1's prerequisites:
     Node.js is needed then). ``--repo`` names the clone (default: the one holding this code).
 
-``python -I -m i_am_the_director_now.ops changes <old> <new>``
-    What an update changed between two commits, in plain lines (update.ps1).
-
 Keeping this logic here, not in PowerShell, gives one implementation the scripts and
 ``doctor`` share and the unit tests cover.
 """
@@ -22,15 +19,12 @@ import argparse
 import hashlib
 import json
 import os
-import subprocess
 import sys
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 WEB_INPUT_FILES = ("package.json", "package-lock.json", "index.html", "vite.config.ts", "tsconfig.json")
 WEB_STAMP_SCHEMA = "i-am-the-director-now.web-build.v1"
-CREATE_NO_WINDOW = 0x08000000
 
 
 def repo_root() -> Path:
@@ -110,59 +104,6 @@ def web_build_state(root: Path) -> WebBuildState:
     return WebBuildState(built, current, stamp["node"] if stamp else None)
 
 
-# --- update summary ---------------------------------------------------------------------------
-
-# (path prefix or exact path, label); the first match wins, so the specific entries come first.
-_CHANGE_RULES: tuple[tuple[str, str], ...] = (
-    ("uv.lock", "Python packages (uv.lock): .venv is re-synced from the new lock"),
-    ("pyproject.toml", "Python project settings (pyproject.toml)"),
-    ("components.lock.toml", "Pinned tools (components.lock.toml: uv, llama.cpp, LTX source, FFmpeg)"),
-    ("models.lock.json", "Model pins (models.lock.json): bootstrap -Models fetches the changed files"),
-    ("web/", "Browser UI sources (web): web\\dist is rebuilt"),
-    ("src/i_am_the_director_now/persistence/migrations.py",
-     "Database schema code: a migration runs at the next start, after a backup next to state.sqlite3 "
-     "(deleted once the changed database passed its checks: roll back before that start)"),
-    ("config/director.system.default.md",
-     "Default director prompt (your edited .local\\config\\director.system.md is kept)"),
-    ("scripts/", "Scripts (bootstrap/start/update/doctor)"),
-    ("src/", "Application code"),
-    ("tests/", "Tests"),
-    ("docs/", "Documentation"),
-    ("README.md", "Documentation"),
-)  # fmt: skip
-
-
-def classify_changes(paths: Iterable[str]) -> list[tuple[str, list[str]]]:
-    """Group changed repository paths (POSIX, as ``git diff --name-only`` prints them) by area."""
-    groups: dict[str, list[str]] = {}
-    for path in paths:
-        path = path.strip()
-        if not path:
-            continue
-        label = next(
-            (lbl for rule, lbl in _CHANGE_RULES if path == rule or (rule.endswith("/") and path.startswith(rule))),
-            "Other files",
-        )
-        groups.setdefault(label, []).append(path)
-    order = {lbl: i for i, (_, lbl) in enumerate(_CHANGE_RULES)}
-    return sorted(groups.items(), key=lambda item: order.get(item[0], len(order)))
-
-
-def change_summary(paths: Sequence[str]) -> list[str]:
-    groups = classify_changes(paths)
-    if not groups:
-        return ["No file changes."]
-    return [f"{label}: {len(files)} file(s)" for label, files in groups]
-
-
-def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-        creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0, check=True,
-    )  # fmt: skip
-    return done.stdout
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m i_am_the_director_now.ops")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -170,24 +111,15 @@ def main(argv: list[str] | None = None) -> int:
     stamp.add_argument("action", choices=("check", "write"))
     stamp.add_argument("--node", default=None, help="the Node.js version that builds (node --version); write needs it")
     stamp.add_argument("--repo", type=Path, default=None, help="the clone (default: the one holding this code)")
-    changes = commands.add_parser("changes", help="summarize what changed between two commits")
-    changes.add_argument("old")
-    changes.add_argument("new")
     args = parser.parse_args(argv)
 
-    if args.command == "web-stamp":
-        root = args.repo if args.repo is not None else repo_root()
-        if args.action == "write":
-            if not args.node:
-                parser.error("web-stamp write needs --node <version>")
-            write_web_stamp(root, args.node)
-            return 0
-        return 0 if web_build_state(root).current_for(args.node) else 1
-    root = repo_root()
-    paths = _git(root, "diff", "--name-only", args.old, args.new).splitlines()
-    for line in change_summary(paths):
-        print(line)
-    return 0
+    root = args.repo if args.repo is not None else repo_root()
+    if args.action == "write":
+        if not args.node:
+            parser.error("web-stamp write needs --node <version>")
+        write_web_stamp(root, args.node)
+        return 0
+    return 0 if web_build_state(root).current_for(args.node) else 1
 
 
 if __name__ == "__main__":

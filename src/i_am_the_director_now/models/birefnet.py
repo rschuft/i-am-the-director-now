@@ -8,7 +8,8 @@
   ``eval``). :func:`load_model` builds it empty and assigns every tensor from the file (``safetensors``, a strict
   load: every tensor of the model must come from the file and the file must hold nothing else).
 * **Location.** ``.local\\models\\downloaded\\birefnet\\`` (``python -m i_am_the_director_now.models fetch``,
-  ``bootstrap.ps1 -Models``; ``update.ps1`` runs it when ``models.lock.json`` changed). Never an override slot.
+  ``bootstrap.ps1 -Models``; after an update that changes its pin the app asks for it again when it is needed).
+  Never an override slot.
 * **Optional.** Without it (or with a file that does not match its pin) a training keeps the photos' backgrounds and
   records why (:func:`find_model`); the doctor reports it as a WARN (``models.birefnet``).
 """
