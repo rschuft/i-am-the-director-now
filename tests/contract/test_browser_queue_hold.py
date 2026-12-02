@@ -43,6 +43,7 @@ expect = player.expect
 TIMEOUT, UI_MS = player.TIMEOUT, player.UI_MS
 CUT, DIRECTED, NEW = "she opens the window", "she pours the tea", "she sits down"
 OPEN = "The directions wait for your answer about a model that is not downloaded."
+STOPPED = "The app stopped before it was finished."  # a direction the app's stop cut off (page_errors.STOPPED)
 WAITS = (f"The directions wait for the director: “{DIRECTED}” needs it, and its model is not downloaded. Download it, "
          "or remove that direction (Stop clears them all).")  # fmt: skip
 
@@ -162,7 +163,9 @@ def test_a_restored_queue_waits_for_the_answer_and_says_what_for(edge, clips, tm
 @pytest.mark.parametrize("width", [1280, 390])
 def test_stop_takes_back_a_cut_off_direction_that_waits_alone(edge, clips, tmp_path, width) -> None:  # noqa: ANN001
     """The only thing that waits is the re-run of a direction the app's stop cut off, and it needs the director, whose
-    model is not there. The queue says to press Stop; Stop takes it back, and nothing is made."""
+    model is not there. The queue says to press Stop; Stop takes it back, and nothing is made. The header then shows
+    the scene's status as it is now (no failure the user has dealt with); the History still shows the cut-off
+    direction as failed, and why."""
     with downloads.Hub() as hub:
         with player.App(tmp_path, clips, persistent=True) as app:
             page = edge.new_page()
@@ -199,10 +202,24 @@ def test_stop_takes_back_a_cut_off_direction_that_waits_alone(edge, clips, tmp_p
             expect(page.get_by_test_id("status")).not_to_contain_text("Queue waiting")
             _settle(page)
             player._shot(page, f"w79-q24-rerun-alone-{width}-2-after-stop")
+            status = page.get_by_test_id("status")  # (the screenshot first: it is the evidence either way)
+            expect(status.locator(".status-label")).to_have_text("Ready")
+            expect(status).not_to_contain_text("failed")
+            expect(status).not_to_contain_text(STOPPED)
+            expect(status).to_be_in_viewport(ratio=0.99)
             snap = app.runtime.snapshot()
             assert (snap.queue_hold, snap.reruns) == (None, ())
             assert (snap.record(cut).queue or {}).get("cleared") == "stop"
             _unrelated(app)  # and nothing of it starts later
             _nothing_made(app, page)
             assert not [e for e in app.runtime.events_after(0) if e.kind == "bundle.published"]
+            # The failure stays in the History.
+            page.get_by_test_id("history").locator("summary").first.click()
+            item = page.get_by_test_id("history").locator(f".history-item[data-revision='{cut}']")
+            expect(item).to_have_attribute("data-status", "failed", timeout=UI_MS)
+            expect(item.get_by_test_id("history-interrupted")).to_contain_text(
+                "The app stopped while this was being made")  # fmt: skip
+            item.scroll_into_view_if_needed()
+            _settle(page)
+            player._shot(page, f"w80-q42-rerun-alone-{width}-3-history")
             page.close()

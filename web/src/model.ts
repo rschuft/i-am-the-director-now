@@ -244,6 +244,12 @@ function openingLabel(s: StateSnapshot): string {
   return "Initializing";
 }
 
+/** A failed direction the user has taken back since: Stop took back its re-run (a direction the app's stop cut off),
+ * or it was removed from holding the queue. The History keeps it and its failure. */
+function takenBack(r: RevisionView): boolean {
+  return Boolean(r.queue?.cleared || r.queue?.removed);
+}
+
 export function statusFor(model: Model): Status {
   const s = model.snapshot;
   if (model.connection === "stopped") return status("The app stopped", "error", "Restart it, then reload this page.");
@@ -272,8 +278,11 @@ export function statusFor(model: Model): Status {
     return status("Rendering next segment", "busy"); // W6: the progress beside it says how many wait
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
-  // Plain words (no exception class, job id or exit code), and the label says what happened.
-  if (last?.status === "failed") return status("The last direction failed", "error", revisionError(last, true, Boolean(s.renders_paused)));
+  // Plain words (no exception class, job id or exit code), and the label says what happened. Once the user has taken
+  // that direction back, the scene's status as it is now.
+  if (last?.status === "failed" && !takenBack(last)) {
+    return status("The last direction failed", "error", revisionError(last, true, Boolean(s.renders_paused)));
+  }
   if (s.scene_media?.over_ceiling) {
     const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
     return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);

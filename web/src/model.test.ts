@@ -147,6 +147,16 @@ describe("model reducer", () => {
     expect(statusFor({ ...initialModel, connection: "stopped" }).tone).toBe("error");
   });
 
+  it("a failed direction the user took back no longer sets the status line (the History keeps it)", () => {
+    const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
+    const cut = { ...revision(2, "continuation", "failed", "x"), error_text: "The app stopped before it was finished." };
+    const label = (r: RevisionView) => statusFor(apply(initialModel, { type: "snapshot", snapshot: { ...ready, revisions: [...ready.revisions, r] } }));
+    expect(label(cut)).toMatchObject({ label: "The last direction failed", tone: "error" }); // not dealt with yet
+    expect(label({ ...cut, queue: { interrupted: "restart", cleared: "stop" } })).toMatchObject({ label: "Ready", tone: "ok", detail: null });
+    expect(label({ ...cut, queue: { held: true, removed: "you" } })).toMatchObject({ label: "Ready", tone: "ok" });
+    expect(label({ ...cut, queue: { interrupted: "restart", rerun_by: 3 } })).toMatchObject({ label: "The last direction failed" });
+  });
+
   it("says when a failed direction holds the queue", () => {
     const held = snapshot({
       seq: 9,
