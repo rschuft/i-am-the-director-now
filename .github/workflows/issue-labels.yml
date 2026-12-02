@@ -1,0 +1,23 @@
+# When an issue closes, the label "in progress" leaves it (CLAUDE.md, "Committing, pushing and installing"). The job
+# runs only when the closed issue has that label, and uses the runner's own gh; the issue's number reaches the script
+# through env, never written into it.
+name: issue-labels
+
+on:
+  issues:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  remove-in-progress:
+    if: contains(github.event.issue.labels.*.name, 'in progress')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Remove the "in progress" label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: gh issue edit "$NUMBER" --remove-label "in progress" --repo "$GITHUB_REPOSITORY"
