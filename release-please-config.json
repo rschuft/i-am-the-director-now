@@ -1,5 +1,6 @@
 {
   "release-type": "python",
+  "bootstrap-sha": "f4caec9432ca862952d0de44c8b88523221bd017",
   "bump-minor-pre-major": true,
   "include-component-in-tag": false,
   "changelog-sections": [
