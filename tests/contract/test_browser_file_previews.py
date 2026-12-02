@@ -54,17 +54,25 @@ WATCH = """
   };
 })()
 """
-# The first bytes of a file called "held..." are known only when ``letGo`` is called.
+# The first bytes of a file called "held..." are known to its preview only when ``letGo`` is called. The page's first
+# read of them, when the file is chosen (its preparation checks that they are a picture), is not held.
 HOLD = """
 (() => {
   const slice = File.prototype.slice;
   const waiting = new Promise((done) => { window.letGo = done; });
+  const reads = new WeakMap();
   window.reading = 0;
   File.prototype.slice = function (...args) {
     const part = slice.apply(this, args);
     if (this.name.startsWith("held")) {
-      const read = part.arrayBuffer.bind(part);
-      part.arrayBuffer = () => { window.reading += 1; return waiting.then(read); };
+      const file = this, read = part.arrayBuffer.bind(part);
+      part.arrayBuffer = () => {
+        const n = (reads.get(file) ?? 0) + 1;
+        reads.set(file, n);
+        if (n === 1) return read();
+        window.reading += 1;
+        return waiting.then(read);
+      };
     }
     return part;
   };
@@ -166,7 +174,8 @@ def test_every_place_with_a_preview_shows_it_as_that_picture(edge, clips, tmp_pa
 @pytest.mark.parametrize("size", [(1280, 900), (390, 844)])
 def test_a_file_that_is_no_picture_has_no_preview_even_when_it_was_not_prepared(edge, clips, tmp_path, name, content,
                                                                                 called, size) -> None:  # noqa: ANN001
-    """Without the upload limits the page hands the file on as it is; the preview still goes by its bytes."""
+    """Without the upload limits the page still goes by the file's own bytes: no preview, nothing sent, and the words
+    under the picker are those used with the limits."""
     path = _file(tmp_path, name, content)
     said = _unusable(called)
     with App(tmp_path / "app", clips) as app:
@@ -175,14 +184,48 @@ def test_a_file_that_is_no_picture_has_no_preview_even_when_it_was_not_prepared(
         page.add_init_script(WATCH)
         page.route("**/api/uploads/limits", lambda route: route.abort())
         page.goto(app.base + "/")
-        for where, block in (("seed-file", "seed-frame"), ("seed-reference-files", "draft-item")):
+        for where, block in (("seed-file", "seed-file-reduced"), ("seed-reference-files", "seed-references-reduced")):
             page.get_by_test_id(where).set_input_files(path)
-            problem = page.get_by_test_id(block).get_by_role("alert")
+            problem = page.get_by_test_id(f"{block}-problem")
             expect(problem).to_have_text(said)
+            expect(problem).to_have_attribute("role", "alert")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             expect(page.locator(PREVIEWS[where])).to_have_count(0)
-        assert page.evaluate("watched.made") == []
+        expect(page.get_by_test_id("seed-frame")).to_have_count(0)
+        expect(page.get_by_test_id("draft-item")).to_have_count(0)
+        assert page.evaluate("watched.made") == [] and page.evaluate("watched.sent") == []
         player._shot(page, f"no-preview-{Path(name).suffix[1:]}-{size[0]}")
+        page.close()
+
+
+@pytest.mark.parametrize("size", [(1280, 900), (390, 844)])
+def test_a_starting_image_that_is_no_picture_is_said_once_without_the_upload_limits(edge, clips, tmp_path, size) -> None:  # noqa: ANN001
+    """The upload limits cannot be read: the page's own check of the bytes still applies. One message says what to
+    choose, under the picker; the file is not chosen and not sent (no crop is asked for it)."""
+    path = _file(tmp_path, "made-up.png", PAGE)
+    with App(tmp_path / "app", clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        page.add_init_script(WATCH)
+        page.route("**/api/uploads/limits", lambda route: route.abort())
+        page.goto(app.base + "/")
+        panel = page.get_by_test_id("seed-panel")
+        panel.locator(".seed-file-choice").evaluate("(el) => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.get_by_test_id("seed-file").set_input_files(path)
+        said = page.get_by_text(_unusable(None))
+        expect(said).not_to_have_count(0)
+        expect(page.locator(".seed-file").first).not_to_have_text("Preparing the image…")
+        page.wait_for_function("() => !document.querySelector('[data-testid=seed-frame-note]')?.textContent"
+                               ".includes('Finding the faces')")  # fmt: skip
+        page.wait_for_function("() => document.getAnimations().every((a) => a.effect?.getTiming().iterations === Infinity)")
+        player._shot(page, f"w79-q31-no-picture-without-limits-{size[0]}")
+        errors = panel.locator(".field-error, [data-testid=seed-frame-note]")
+        assert [t.strip() for t in errors.all_inner_texts() if t.strip()] == [_unusable(None)]
+        expect(page.get_by_test_id("seed-file-reduced-problem")).to_have_text(_unusable(None))
+        expect(page.get_by_test_id("seed-file-reduced-problem")).to_be_in_viewport(ratio=0.99)
+        expect(page.get_by_test_id("seed-frame")).to_have_count(0)
+        expect(page.get_by_test_id("seed-start")).to_be_disabled()
+        assert page.evaluate("watched.sent") == [] and page.evaluate("watched.made") == []
         page.close()
 
 
@@ -258,7 +301,7 @@ def test_one_files_preview_is_never_shown_for_another(edge, clips, tmp_path) -> 
     first, second = _file(tmp_path, "first.png", _picture("PNG", 640)), _file(tmp_path, "held.png", _picture("PNG", 800))
     with App(tmp_path / "app", clips) as app:
         page = _open(edge, app, WATCH, HOLD)
-        page.route("**/api/uploads/limits", lambda route: route.abort())  # only the preview reads the first bytes
+        page.route("**/api/uploads/limits", lambda route: route.abort())  # the file is chosen as it is (no reduction)
         page.reload()
         shown = _choose(page, "seed-file", first)
         page.wait_for_function("() => document.querySelector('.seed-frame-stage img')?.naturalWidth === 640")

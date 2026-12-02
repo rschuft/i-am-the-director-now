@@ -1,6 +1,6 @@
 // The scene state the page reads (and its parts), the page rules, upload limits and playback leases.
 
-import { type PreparedUpload, prepareUpload, uploadLimits, type UploadLimits, type UploadUse } from "./uploadSizing";
+import { type PreparedUpload, prepareUpload, prepareWithoutLimits, uploadLimits, type UploadLimits, type UploadUse } from "./uploadSizing";
 import { call } from "./apiCore";
 import type { QueueView } from "./apiScene";
 import type { GpuView } from "./apiSettings";
@@ -361,13 +361,14 @@ export function fetchPageRules(): Promise<unknown> {
 }
 
 /** ``file`` as it is sent for ``use``: reduced in the page to the size the app uses when it is bigger (or over the
- * server's limits), else the same file. Without the limits (the API could not be asked) it is sent as it is. */
+ * server's limits), else the same file. Without the limits (the API could not be asked) it is sent as it is, unless its
+ * own bytes are no picture (:func:`prepareWithoutLimits`). */
 export async function prepareImage(file: File, use: UploadUse): Promise<PreparedUpload> {
   let limits: UploadLimits;
   try {
     limits = await uploadLimits(fetchUploadLimits);
   } catch {
-    return { file, note: null, from: null, to: null };
+    return prepareWithoutLimits(file);
   }
   return prepareUpload(file, use, limits);
 }

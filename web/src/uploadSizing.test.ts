@@ -6,6 +6,7 @@ import {
   type Size,
   type UploadLimits,
   prepareUpload,
+  prepareWithoutLimits,
   reducedName,
   reducedNote,
   scaleFor,
@@ -281,5 +282,22 @@ describe("formats the server does not take", () => {
       const out = await prepareUpload(fileOf(16, name, type, bytes), "start", LIMITS, fakeCodec({ width: 640, height: 480 }));
       expect([out.error ?? null, out.file.type]).toEqual([null, "image/jpeg"]);
     }
+  });
+});
+
+describe("preparing an upload without the server's limits", () => {
+  it("sends a picture as it is, and a file whose own bytes are no picture not at all, with the words used with them", async () => {
+    const png = fileOf(1234, "small.png", "image/png");
+    expect(await prepareWithoutLimits(png)).toEqual({ file: png, note: null, from: null, to: null });
+    const bmp = fileOf(1234, "old.bmp", "image/bmp"); // converted when the limits are known; sent as it is here
+    expect((await prepareWithoutLimits(bmp)).error).toBeUndefined();
+    const page = fileOf(1234, "made-up.png", "image/png", "none"); // called a PNG, but no picture
+    const said = await prepareWithoutLimits(page);
+    expect(said.error).toBe("This file is not a picture the app can read: choose a PNG, JPEG, WebP, BMP or GIF image instead.");
+    const unreadable: ImageCodec = { decode: () => Promise.reject(new Error("not a picture")), encode: () => Promise.reject(new Error("unused")) };
+    expect(said.error).toBe((await prepareUpload(page, "start", LIMITS, unreadable)).error); // as with the limits
+    expect((await prepareWithoutLimits(fileOf(1234, "photo.heic", "", "image/heic"))).error).toBe(
+      "HEIC images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead.",
+    );
   });
 });

@@ -178,6 +178,20 @@ export function reducedName(name: string, type: string): string {
   return `${stem}${type === "image/png" ? ".png" : ".jpg"}`;
 }
 
+/** ``file`` as it is sent when the server's limits could not be read: unchanged (the server says what is wrong with
+ * it), unless its own first bytes are no picture that any picker takes. Such a file is not sent, with the same words as
+ * when the limits are known (and as its preview's: filePreview.tsx), so the page says it once, where it was chosen. */
+export async function prepareWithoutLimits(file: File): Promise<PreparedUpload> {
+  const head = await file
+    .slice(0, 16)
+    .arrayBuffer()
+    .catch(() => new ArrayBuffer(0));
+  const sniffed = sniffType(new Uint8Array(head));
+  const types = PICKER_ACCEPT.split(",");
+  if (sniffed !== null && types.includes(sniffed)) return { file, note: null, from: null, to: null };
+  return { file, note: null, from: null, to: null, error: unusableText(sniffed, file, types) };
+}
+
 // --- decoding and encoding (the browser's; tests pass their own) --------------------------------------------------
 
 export interface DecodedImage {
