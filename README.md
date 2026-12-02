@@ -196,7 +196,8 @@ Problems while using the app are in [USAGE.md](USAGE.md#troubleshooting).
     for the tests comes from `IATDN_TEST_FFMPEG_DIR`, else bootstrap's record, never `PATH`. A second clone gets its own
     `.venv` with `<this checkout>\.venv\Scripts\python.exe -I tests\checkout_venv.py`, run from that clone. The
     `windows_gpu` and `director_live` markers use the real hardware and are opt-in.
-- Version 0.1.0. NVFP4 transformer files are supported and kept 4-bit (see [docs/models.md](docs/models.md)).
+- The app and the doctor show the version. NVFP4 transformer files are supported and kept 4-bit (see
+  [docs/models.md](docs/models.md)).
 
 ## License
 

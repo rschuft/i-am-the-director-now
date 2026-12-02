@@ -15,7 +15,8 @@ Where to look first: [ARCHITECTURE.md](ARCHITECTURE.md) (the structural map and 
     overrides), `.local/tools`, `.local/upstream`, `.local/cache`, `.local/work`.
   - Forbidden (never open, list, stat, glob, hash, query, copy or view; they hold the user's pictures or words):
     `.local/data` (the database), `.local/media`, `.local/logs` (session logs carry prompts), `.local/cast`,
-    `.local/training`, and `.local/models/overrides/video/<model>/trained/` (LoRAs trained from the user's cast).
+    `.local/training`, `.local/models/overrides/video/<model>/trained/` and
+    `.local/models/overrides/image/<model>/trained/` (LoRAs trained from the user's cast).
     In `.local/config/`, never open a file that may hold the Hugging Face token.
   - A listing of a parent folder that would show or stat a forbidden child counts as touching it: check names before
     any call on an entry, and never `Path.resolve()` a protected path (it opens it).
@@ -298,9 +299,21 @@ line when it stops being true, and keep each memory file short enough to read in
   `git status --porcelain` stops with "pathspec did not match"), and a following `; git commit` then commits only what
   was staged before. Stage the rest with `git add -A -- <dirs or files>` (or leave the deleted paths out of the list),
   and chain the commit with `&&`.
-- Push: fast-forward only, to `origin main`; no tags. Check the outgoing diff for the user's own file names, then
-  push in one line that stops when the check fails:
-  `python -I <clone>/scripts/check_outgoing.py <clone> && git -C <clone> push origin HEAD:main`
+- Work reaches `main` through pull requests. Each queue step has an issue in the milestone "1.0.0"; while it is
+  worked on, the issue carries the label "in progress", and its branch is made from the issue, so the two are linked.
+- A builder pushes only to its branch, fast-forward, in one line that stops when the outgoing check (the user's own
+  file names) fails: `python -I <clone>/scripts/check_outgoing.py <clone> && git -C <clone> push origin HEAD:refs/heads/<branch>`
+- The supervisor opens the pull request, in the milestone, its body saying "Part of #n" for a slice or "Closes #n" on
+  the step's last pull request; merges it with "Rebase and merge" only after code scanning has finished on it; then
+  installs from `main` ("Updating a checkout in use").
+- Versions follow semantic versioning (now 0.1.0) and are set by release-please, never by hand in a pull request.
+  Before 1.0.0 a feature bumps MINOR and a fix PATCH. release-please keeps a release pull request open with the next
+  version and the CHANGELOG; only the project owner approves merging it, which tags the version and creates the
+  GitHub Release. No other tags.
+- Commit messages follow Conventional Commits (release-please reads each commit that is rebased onto `main`):
+  `feat(<area>): ...` for a user-visible feature or behaviour change, `fix(<area>): ...` for a fix, `docs:`, `test:`,
+  `refactor:` or `chore:` for the rest; `!` after the type, or a `BREAKING CHANGE:` footer, for a change that breaks
+  an existing install.
 - `scripts/check_outgoing.py` reads every line of `git diff origin/main..HEAD`, context and deleted lines included.
   It fails on user-folder paths, on the Hub token prefix (except in two reviewed identifiers in
   `imagegen/detect.py`) and on an empty diff. So name new identifiers without that prefix, don't edit within three
