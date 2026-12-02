@@ -79,7 +79,7 @@ class FakeChild:
 
 
 class StuckChild(FakeChild):
-    """A server whose launcher exits when its tree is ended, while a process of its tree stays until ``goes``."""
+    """A server whose tree is not ended (its process stays running) until ``goes``."""
 
     def __init__(self, args, *, env, cwd, log_file=None) -> None:
         super().__init__(args, env=env, cwd=cwd, log_file=log_file)
@@ -88,10 +88,10 @@ class StuckChild(FakeChild):
 
     def terminate_tree(self, timeout: float = 10.0):
         self.ends += 1
-        return super().terminate_tree(timeout)
+        return super().terminate_tree(timeout) if self.goes else None
 
     def gone(self) -> bool:
-        return self.code is not None and self.goes
+        return self.code is not None
 
 
 @pytest.fixture

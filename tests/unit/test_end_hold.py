@@ -612,6 +612,7 @@ def test_closing_the_image_model_during_an_edit_ends_it_without_waiting_for_its_
         editing.join(TIMEOUT)
     assert not editing.is_alive() and isinstance(errors[0], stills.StillFailed)
     assert not klein.children[0].alive and not klein.maker.process_left() and not klein.maker.resident()
+    klein.maker.timeout_s = 2.0  # (a build that started one would wait this long for its result, not 600 s)
     with pytest.raises(stills.StillFailed):
         klein.maker.make(klein.job(2), keep_resident=True)  # closed: no process starts again
     assert len(klein.children) == 1
