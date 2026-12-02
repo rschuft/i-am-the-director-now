@@ -8,17 +8,18 @@ const plain: SceneModelView = {
   video_model: "ltx-2.5",
   overrides: [],
   overrides_text: "",
+  files: "files-0001",
 };
 
 describe("scene model", () => {
   it("names the scene's model on its opening, and a segment's own files only where they differ, in plain words", () => {
-    const opening = { kind: "seeded_opening", gpu_bundle_id: plain.bundle_id, scene_model: plain } as const;
+    const opening = { kind: "seeded_opening", gpu_bundle_id: plain.bundle_id, scene_model: plain, model_files: "files-0001" } as const;
     expect(historyModelLine(opening)).toBe(`Video model: ltx-2.5 · ${NO_OVERRIDES_TEXT}`);
     expect(historyModelLine({ kind: "literal_anchor", gpu_bundle_id: plain.bundle_id, scene_model: plain })).toBe(
       `Video model: ltx-2.5 · ${NO_OVERRIDES_TEXT}`,
     );
-    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: plain.bundle_id, scene_model: plain })).toBeNull();
-    const own = { kind: "continuation", gpu_bundle_id: "ltx25-distilled@feedfacecafe", scene_model: plain } as const;
+    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: plain.bundle_id, scene_model: plain, model_files: "files-0001" })).toBeNull();
+    const own = { kind: "continuation", gpu_bundle_id: "ltx25-distilled@feedfacecafe", scene_model: plain, model_files: "files-0002" } as const;
     expect(historyModelLine(own)).toBe(OTHER_FILES_TEXT);
     expect(historyModelLine({ kind: "seeded_opening", gpu_bundle_id: "x@1", scene_model: null })).toBeNull(); // no record
     // W4: the ids only in the Details disclosure.
@@ -26,6 +27,28 @@ describe("scene model", () => {
     expect(historyModelIds(opening)).toBe("Scene: ltx25-distilled@0123456789ab");
     expect(historyModelIds(own)).toBe("Scene: ltx25-distilled@0123456789ab\nThis segment: ltx25-distilled@feedfacecafe");
     expect(historyModelIds({ kind: "continuation", gpu_bundle_id: plain.bundle_id, scene_model: plain })).toBeNull();
+  });
+});
+
+// W85 (Q51): "other model files" is one thing: the base model files plus the set of LoRA files, as the server keys them
+// (`model_files`, the scene's `files`). A segment's bundle id also changes with a strength, or with the actors' LoRAs
+// fused for its cast: neither is another model file.
+describe("other model files (W85)", () => {
+  const fused = "ltx25-distilled@c0ffee000001"; // the scene's bundle with its actors' LoRAs fused (a per-cast bundle)
+  it("says nothing for a segment rendered with an actor's LoRA fused when its files are the scene's", () => {
+    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: fused, scene_model: plain, model_files: "files-0001" })).toBeNull();
+  });
+  it("says nothing for a strength changed inside the scene (another bundle id, the same files)", () => {
+    const stronger = { kind: "continuation", gpu_bundle_id: "ltx25-distilled@5157e9900001", scene_model: plain, model_files: "files-0001" } as const;
+    expect(historyModelLine(stronger)).toBeNull();
+    expect(historyModelIds(stronger)).toBe(`Scene: ${plain.bundle_id}\nThis segment: ltx25-distilled@5157e9900001`); // the ids stay in Details
+  });
+  it("names other files, also with the same base bundle id (a LoRA switched off)", () => {
+    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: plain.bundle_id, scene_model: plain, model_files: "files-0003" })).toBe(OTHER_FILES_TEXT);
+  });
+  it("says nothing when the scene's record or the segment's does not say which files (an earlier build's)", () => {
+    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: fused, scene_model: plain, model_files: null })).toBeNull();
+    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: fused, scene_model: { ...plain, files: null }, model_files: "files-0002" })).toBeNull();
   });
 });
 

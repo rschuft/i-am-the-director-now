@@ -53,13 +53,27 @@ class ModelsMixin:
         runtime knows no such selection."""
         from i_am_the_director_now.application.models_in_use import scene_parts
 
-        ctx = self.models_context
-        known = {} if ctx is None else {**ctx.bundles, **({} if planned is None else planned.bundles)}
-        bundle = known.get(model.bundle_id)
+        bundle = self._known_bundle(model.bundle_id, planned)
         if bundle is None:
             return model
         video_model, overrides = scene_parts(bundle)
-        return dataclasses.replace(model, video_model=video_model, overrides=overrides)
+        return dataclasses.replace(model, video_model=video_model, overrides=overrides,
+                                   files=scene_models.model_files(bundle))  # fmt: skip
+
+    def _known_bundle(self, bundle_id: str | None, planned: GpuSelection | None = None) -> Any:
+        """The selected bundle ``bundle_id`` (a base bundle or a per-cast one) this runtime knows: this launch's
+        selections, and ``planned`` (one not adopted yet); None: unknown, or no selection is known."""
+        ctx = self.models_context
+        if ctx is None or not bundle_id:
+            return None
+        if planned is not None and bundle_id in planned.bundles:
+            return planned.bundles[bundle_id]
+        return ctx.bundles.get(bundle_id)
+
+    def _model_files(self, bundle_id: str | None, planned: GpuSelection | None = None) -> str | None:
+        """W85 (Q51): the model files of bundle ``bundle_id`` (``scene_model.model_files``; None: unknown)."""
+        bundle = self._known_bundle(bundle_id, planned)
+        return None if bundle is None else scene_models.model_files(bundle)
 
     def scene_model_view(self) -> dict[str, Any] | None:
         """The current scene's bundle choice as the page shows it (None: no scene)."""

@@ -23,6 +23,7 @@ def test_nothing_says_that_scenes_are_kept_under_a_ceiling() -> None:
     assert len(files) > 100 and all(p.is_file() for p in files)
     hits = []
     for path in files:
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            hits += [f"{path.relative_to(REPO)}:{number}: {phrase}" for phrase in PHRASES if phrase in line]
+        # Whitespace joined, so that a phrase wrapped onto the next line (a document's paragraph) is found too.
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        hits += [f"{path.relative_to(REPO)}: {phrase}" for phrase in PHRASES if phrase in text]
     assert hits == []

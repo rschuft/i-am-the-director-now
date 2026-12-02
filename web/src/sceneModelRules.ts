@@ -11,6 +11,10 @@
 // Settings now): the video model, then the overrides it included, in Settings > Models' names. W26: a record that does
 // not list them shows no model line at all (never "no overrides", never "default"); its bundle ids stay in the Details
 // disclosure.
+//
+// W85 (Q51): "other model files" is one thing on every page: the base model files plus the set of LoRA files, as the
+// server keys them (a revision's `model_files`, its scene's `files`). A segment's bundle id also changes with a
+// strength or with the actors' LoRAs fused for its cast; neither is another model file, so the note never compares ids.
 
 import type { RevisionView, SceneModelView } from "./api";
 
@@ -30,7 +34,7 @@ export function modelName(model: SceneModelView): string | null {
   return `${name} · ${overrides ? `your overrides: ${overrides}` : NO_OVERRIDES_TEXT}`;
 }
 
-type ModelLineInput = Pick<RevisionView, "kind" | "gpu_bundle_id" | "scene_model">;
+type ModelLineInput = Pick<RevisionView, "kind" | "gpu_bundle_id" | "scene_model" | "model_files">;
 
 export const OTHER_FILES_TEXT = "Rendered with other model files than the scene's opening";
 
@@ -41,12 +45,20 @@ export function historyModelLine(r: ModelLineInput): string | null {
   if (!model || !recorded(model)) return null; // a record that does not list them: no model line at all
   const opening = r.kind === "seeded_opening" || r.kind === "literal_anchor";
   if (opening) return `Video model: ${modelName(model)}`;
-  if (r.gpu_bundle_id && r.gpu_bundle_id !== model.bundle_id) return OTHER_FILES_TEXT;
-  return null;
+  return otherFiles(r) ? OTHER_FILES_TEXT : null;
 }
 
-/** The model ids for the Details disclosure: on a scene's opening, and where a segment's own files differ (null:
- * neither). Shown for a record without its parts too, which has no {@link historyModelLine}. */
+/** Whether a revision rendered with other model files than its scene's opening (W85): both say which files, and they
+ * differ. A record that does not say is never a difference. */
+export function otherFiles(r: Pick<RevisionView, "scene_model" | "model_files">): boolean {
+  const scene = r.scene_model?.files ?? null;
+  const own = r.model_files ?? null;
+  return scene !== null && own !== null && own !== scene;
+}
+
+/** The model ids for the Details disclosure: on a scene's opening, and where a segment's own bundle id differs (a
+ * strength, its cast's LoRAs fused, other files; null: neither). Shown for a record without its parts too, which has
+ * no {@link historyModelLine}. */
 export function historyModelIds(r: ModelLineInput): string | null {
   const model = r.scene_model ?? null;
   if (!model) return null;

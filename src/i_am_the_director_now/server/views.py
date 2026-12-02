@@ -98,8 +98,10 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         # The segment slot it belongs to, and how a redo made it (latest | body; no paths).
         "slot": record.slot_id,
         "redo": record.redo,
-        # The GPU bundle this revision rendered with (name@hash), and its scene's bundle choice.
+        # The GPU bundle this revision rendered with (name@hash), and its scene's bundle choice. W85 (Q51): its model
+        # files (``scene_model.model_files``; None: not recorded), compared with the scene's ``files``.
         "gpu_bundle_id": record.gpu_bundle_id,
+        "model_files": (record.recipe or {}).get("model_files"),
         "scene_model": scene_model,
         # The direction part it is (None: not split) and its segment length (None: none yet / pre-D6).
         "part": part_view(record.part),

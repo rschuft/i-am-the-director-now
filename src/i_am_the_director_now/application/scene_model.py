@@ -15,11 +15,19 @@ and used"): the record also lists what the bundle was made of when the scene sta
 user's own files, ``models_in_use.scene_parts``). Post-S13 W48a removed the readers of the records Ingredients (I8,
 removed in W37) left: a scene on the official transformer and a wanted Ingredients that was released.
 
+W85 (Q51): "other model files" has one meaning, :func:`model_files`: the base model files plus the set of LoRA files
+the selection loads, by their content. The record keeps it (``files``) and each render records its own
+(``recipe_json["model_files"]``); History notes a segment whose files differ from its scene's opening, and the
+continue confirmation a scene that opened with other files than the ones chosen now. A strength is not a file, and the
+actors' LoRAs fused for one segment's cast are the selection's files already: neither is a difference.
+
 Pure: no I/O. :class:`SceneModel` is persisted as ``sessions.model_json`` and shown by the page.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,12 +46,15 @@ class SceneModel:
     # None: not recorded (a runtime that knows no selection); never read from Settings now.
     video_model: str | None = None
     overrides: tuple[tuple[str, str], ...] | None = None
+    files: str | None = None  # W85: its model files (:func:`model_files`); None: not recorded
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"bundle_id": self.bundle_id}
         if self.overrides is not None:
             data["video_model"] = self.video_model
             data["overrides"] = [{"kind": kind, "name": name} for kind, name in self.overrides]
+        if self.files is not None:
+            data["files"] = self.files
         return data
 
     @classmethod
@@ -52,7 +63,8 @@ class SceneModel:
         ``overrides`` None (not recorded), never an empty list."""
         if not isinstance(data, dict) or not isinstance(data.get("bundle_id"), str):
             return None
-        return cls(data["bundle_id"], *_recorded_parts(data))
+        files = data.get("files")
+        return cls(data["bundle_id"], *_recorded_parts(data), files=files if isinstance(files, str) else None)
 
 
 def _recorded_parts(data: dict[str, Any]) -> tuple[str | None, tuple[tuple[str, str], ...] | None]:
@@ -67,6 +79,21 @@ def _recorded_parts(data: dict[str, Any]) -> tuple[str | None, tuple[tuple[str, 
         out.append((item["kind"], item["name"]))
     video_model = data.get("video_model")
     return (video_model if isinstance(video_model, str) else None), tuple(out)
+
+
+def model_files(bundle: Any) -> str | None:
+    """W85 (Q51): what "other model files" compares, everywhere: the base model files (each part by its role and
+    content) and the set of LoRA files the selection loads (its own video LoRAs and every actor LoRA it can fuse, each
+    by its name and content: two LoRA folders may hold the same bytes), as one short key. A strength, the fuse order and which actors' LoRAs a segment's cast fuses are not
+    files, so a bundle and its per-cast bundles have the same key. None: ``bundle`` says nothing of its files."""
+    identity = getattr(bundle, "identity", None)
+    if not identity:
+        return None
+    files = sorted([str(f.role), str(f.sha256), str(getattr(f, "assets_sha256", None) or "")] for f in identity)
+    loras = sorted({(str(lora.id), str(lora.sha256))
+                    for lora in (*getattr(bundle, "loras", ()), *getattr(bundle, "cast_loras", ()))})
+    canonical = json.dumps({"files": files, "loras": loras}, separators=(",", ":"))
+    return "files-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 def in_sentence(label: str) -> str:

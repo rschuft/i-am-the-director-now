@@ -303,8 +303,11 @@ class SeedMixin:
         opened = scene_models.SceneModel.from_json(None if session is None else session.model)
         ctx = self.models_context
         planned = ctx.planned if ctx is not None and ctx.dirty and ctx.planned is not None else None
-        now = planned.bundle_id if planned is not None else self._plain_bundle
-        if opened is not None and now and opened.bundle_id != now:
+        now = self._model_files(planned.bundle_id if planned is not None else self._plain_bundle, planned)
+        # W85 (Q51): the model files, one meaning everywhere (``scene_model.model_files``): a strength is no difference,
+        # an actor's LoRA switched off is. A record without them is compared through the bundle this launch knows.
+        then = None if opened is None else opened.files or self._model_files(opened.bundle_id)
+        if then and now and then != now:
             notes.append(f"Scene {epoch} opened with other model files than the ones chosen now: its new segments "
                          "use the ones chosen now (History notes it).")  # fmt: skip
         return notes

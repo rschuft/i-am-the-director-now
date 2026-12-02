@@ -57,7 +57,9 @@ Chosen: (a).
   call of the left scene stays stale, also once the user is back in that scene, so its outcome is discarded.
 * **Models.** Video-model picks apply when a scene starts, is continued, or is restored at launch: a continue plans the
   pending picks first and adopts them in its accepted step (W66), and a refused continue leaves them pending. The
-  scene's opening record (`sessions.model_json`) is never rewritten; each segment records its own bundle.
+  scene's opening record (`sessions.model_json`) is never rewritten; each segment records its own bundle. W85
+  (Q51): the confirmation's sentence about other model files and History's segment note compare one thing, the model
+  files (`scene_model.model_files`: the base model files plus the set of LoRA files; a strength is not a file).
 * **Which scenes can be continued.** A scene that opened and whose last segment's bundle verifies on disk.
 * **Stored with the step.** Which scene is edited is one `preferences` key (`edited_scene`), written in the transaction
   of the step that changes it (a scene start, a continue, a delete that ends the live scene: 0); a restart resumes it.

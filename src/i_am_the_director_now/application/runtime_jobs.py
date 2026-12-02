@@ -345,6 +345,9 @@ class JobsMixin:
                           prompt=job.prompt, seed=job.seed, output_dir=os.path.realpath(out_dir),
                           width=job.profile.width, height=job.profile.height, fps=job.profile.fps)  # fmt: skip
             recipe_rec: dict[str, Any] = {"reference_mode": "none"}
+            files = self._model_files(job.gpu_bundle_id)  # W85 (Q51): what History compares with the scene's opening
+            if files is not None:
+                recipe_rec["model_files"] = files
             # W41: the direction's end keyframe guides the render's last frame (copied into the job's folder first).
             # Recorded only for a direction that has one.
             end_still, keyframe_rec = self._keyframe_plan(job)

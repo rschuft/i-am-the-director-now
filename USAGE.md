@@ -213,12 +213,14 @@ people who agreed, or fictional characters.
 
 - **Scenes**: every scene you made. *Watch* opens another scene in the player: play it from any segment, export it,
   or **Continue Scene N** to direct it again. Its directions, history, takes and storyboard come back, and new
-  segments continue from its last one. When something stops or is gone, a short list says what first (the segment
-  being made, the directions waiting, an end picture not sent, other model files, pictures or segments that were
-  removed); otherwise it switches at once. A scene whose opening never finished, or whose last segment was removed to
-  save space, says why it cannot be continued. The app restarts on the scene you were directing.
+  segments continue from its last one. When something stops or changes, a short list says what first (the segment
+  being made, the directions waiting, an end picture not sent, other model files than the scene opened with);
+  otherwise it switches at once. A scene whose opening never finished, or whose last segment's file is missing on
+  disk, says why it cannot be continued. The app restarts on the scene you were directing.
 - **History**: each direction as typed, the prompt it was made with, what happened, and the video model and your own
-  model files the scene used. From here you can **Redo** a segment (a new take: the latest freely; an earlier one keeps
+  model files the scene used. A segment made with other model files than the scene's opening says so. Model files are
+  the video model's files and the set of LoRA files: a LoRA added or taken away is a change; a strength is not, and
+  neither is an actor's LoRA fused because the actor is in that segment. From here you can **Redo** a segment (a new take: the latest freely; an earlier one keeps
   its start and end, and only that segment is made again), switch takes, play from any segment, and **Delete** segments
   or entries. Every delete asks first and says what it frees.
 

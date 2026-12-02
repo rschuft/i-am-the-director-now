@@ -53,6 +53,7 @@ export interface RevisionView {
   slot?: number; // the segment slot it belongs to (its own revision unless it is a redo)
   redo?: RedoRecord | null; // how a redo made this take (null: not a redo)
   gpu_bundle_id?: string | null; // the GPU bundle it rendered with (name@hash)
+  model_files?: string | null; // W85: the model files it rendered with (compared with its scene's `files`)
   scene_model?: SceneModelView | null; // its scene's bundle choice (null: an earlier build's scene)
   part?: PartRecord | null; // the direction part it is (null: the direction was not split)
   // What the queue did with it: removed by you, cleared (and why), or it held the queue.
@@ -121,6 +122,7 @@ export interface SceneModelView {
   video_model?: string | null; // the video model whose parts it renders ("ltx-2.5")
   overrides?: SceneModelPart[] | null; // the user's own files it included ([]: none)
   overrides_text?: string | null; // the same as one plain list ("text encoder my-te.safetensors, video LoRA x")
+  files?: string | null; // W85: its model files' key (the base files and the set of LoRA files); null: not recorded
 }
 
 /** One of the user's own files a scene's bundle included. */
