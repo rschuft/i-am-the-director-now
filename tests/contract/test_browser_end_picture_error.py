@@ -435,6 +435,7 @@ def test_a_message_belongs_to_one_try(edge, clips, tmp_path) -> None:  # noqa: A
         expect(page.get_by_test_id("keyframe-thumb")).to_be_visible()
         expect(message).to_have_count(0)
         page.get_by_test_id("keyframe-remove").click()
+        expect(page.get_by_test_id("keyframe-add")).to_be_visible()  # W86: the server removes it, then the slot shows it
 
         # Closed and opened again, and another way to set the picture.
         for leave in (lambda: page.get_by_test_id("keyframe-close").click(), lambda: None):

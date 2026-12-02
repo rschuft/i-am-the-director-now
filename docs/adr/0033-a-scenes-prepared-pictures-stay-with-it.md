@@ -60,15 +60,16 @@ Chosen: (a).
 * **An edit already running when its scene is left** (ruling C2): it finishes and its picture is kept in its place
   (the left scene's end-picture place, or its beat), shown when the user comes back. An edit still waiting for the GPU
   lane is dropped, as before. ADR 0024's discard of such a picture is amended.
-* **The server's API** shows each place (`GET /api/keyframes/place`) and makes the user's changes to it
-  (`PUT /api/keyframes/place`: Use, Remove).
+* **The page** reads each place from the server (`GET /api/keyframes/place`) when it shows it and after each change,
+  makes every change on the server (`PUT /api/keyframes/place`), and deletes nothing by itself. The edit panel reopens
+  with its last request and its unused result. A restart, another tab or a closed panel shows the same.
 
 Not decided here: what a picture whose source was deleted, or one only partly made, shows as (ruling C1 is open);
 remaking a place's picture from its recorded request.
 
 ### Consequences
 
-* Good: what the user prepared is kept across a continue and a restart, until the user removes it.
+* Good: what the user prepared is there after a continue, a restart or in another tab, until the user removes it.
 * Good: a Retry after leaving and coming back renders toward its end picture.
 * Bad: pictures of failed, cleared or stopped directions take disk space until their History entry or scene is deleted.
 * Bad: a picture whose file is missing or changed on disk still shows as missing, as before (the undone rule waits).
@@ -80,6 +81,8 @@ API),
 `tests/unit/test_keyframes.py::test_keyframes_live_as_long_as_their_direction_and_their_segment`,
 `tests/unit/test_continue_scene.py::test_a_continue_keeps_the_next_new_scenes_drafts_and_previews_and_lets_the_left_scenes_go`,
 `tests/unit/test_supersede_stop.py::test_a_running_end_picture_of_the_replaced_scene_finishes_and_its_picture_is_kept_in_its_place`,
+`tests/contract/test_browser_kept_pictures.py` (the page at 1280 and 390 px: a picture and an unused edit across a
+continue, a restart and a second tab, then sent; no delete request at any step),
 `tests/unit/test_supersede_stop.py::test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storyboard_goes_on`.
 
 ## More Information
@@ -89,5 +92,5 @@ API),
 * Code: `domain/storyboard.py` (`PLACE`, `place_of`, `drafts_of`, `join_picture`), `application/runtime_keyframes.py`
   (`Place`, `_new_draft`, `_named_drafts`, `_prune_keyframes`, `_stop_replaced_keyframe_work`),
   `application/runtime_storyboard.py` (`_place_draft`, `_empty_place`, `end_picture_view`, `use_end_picture`),
-  `persistence/store.py` (`unmade_keyframe_drafts`).
+  `persistence/store.py` (`unmade_keyframe_drafts`), `web/src/usePlace.ts`.
 * W86 (2026-12-02).

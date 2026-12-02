@@ -163,9 +163,15 @@ gets) and its **end picture** (the moment the beat ends on, made by the image mo
   duplicated to change it. When a beat's video fails, its card says what you can do.
 - Made beats are segments in the History. *Redo segment N* on a made beat's card opens the same redo form as the
   History's.
-- A new starting picture replaces the scene: its segment being made, and the previews and end pictures made for it,
-  stop. Going on with another scene (*Continue Scene N*, below) stops them the same way.
+- A new starting picture replaces the scene: its segment being made, and the previews and end pictures made for it
+  that have not started, stop; an end picture the image model is already making is finished and kept on its card.
+  Going on with another scene (*Continue Scene N*, below) stops them the same way.
 - A storyboard is kept when you close the app, until you clear it (*Clear the storyboard*) or delete its scene.
+- **Your pictures stay** until you remove them: an end picture you made for the next direction (and an edit you have
+  not used yet), and the new scene's end picture, are kept when you go on with another scene, close the panel, start
+  a new scene, restart the app or open a second tab. *Remove*, *Change*, *Use* (another picture), *Redo*, sending the
+  direction with it, or deleting its scene removes it. An edit you closed reopens with your words and its picture. The
+  end picture of a direction that failed or was stopped stays with it in the History, so *Retry* ends on it.
 
 ## References
 
@@ -214,7 +220,8 @@ people who agreed, or fictional characters.
 - **Scenes**: every scene you made. *Watch* opens another scene in the player: play it from any segment, export it,
   or **Continue Scene N** to direct it again. Its directions, history, takes and storyboard come back, and new
   segments continue from its last one. When something stops or changes, a short list says what first (the segment
-  being made, the directions waiting, an end picture not sent, other model files than the scene opened with);
+  being made, the directions waiting, end pictures and previews being made, other model files than the scene opened
+  with; an end picture you made and did not send stays with its scene and is there when you come back);
   otherwise it switches at once. A scene whose opening never finished, or whose last segment's file is missing on
   disk, says why it cannot be continued. The app restarts on the scene you were directing.
 - **History**: each direction as typed, the prompt it was made with, what happened, and the video model and your own
@@ -265,7 +272,8 @@ access is enough); if the license is not accepted yet, it says which one. *Check
 ## Storage and cleanup
 
 - **Scenes** are kept until you delete them: the app never removes a scene's segments, takes, starting picture,
-  reference pictures or end pictures by itself, however much they take. It removes only leftovers you never
+  reference pictures or end pictures by itself, however much they take, nor the pictures you prepare (end pictures not
+  sent yet, edits not used yet, storyboard pictures, the new scene's starting picture) until you remove them. It removes only leftovers you never
   had (a stopped render's files, half-written files) and what you deleted (a file a player still shows goes once it is
   let go).
 - **When the drive is nearly full**, new segments stop: a direction, a redo, a *Retry*, a new scene and a storyboard's

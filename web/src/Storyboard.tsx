@@ -256,6 +256,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
         onRedo={() => setRedoing((open) => (open === beat.id ? null : beat.id))}
         onInsert={() => setInserting(beat.id)}
         onVideoFrom={() => setConfirming({ from: beat })}
+        onPlaced={() => void reload()}
       />,
     );
     if (inserting === beat.id) {
@@ -544,6 +545,7 @@ interface BeatCardProps {
   onRedo: () => void;
   onInsert: () => void;
   onVideoFrom: () => void;
+  onPlaced: () => void; // W86: a picture asked from the card joined its pictures: the panel reads them again
 }
 
 // W53: where the focus goes once a card's picture action is done (its button is gone while the picture is made).
@@ -551,7 +553,7 @@ const AFTER_PICTURE = [testId("beat-retry"), testId("beat-make"), testId("beat-r
 const EARLIER = testId("beat-history-earlier");
 const LATER = testId("beat-history-later");
 
-function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, restored, failures, onRedo, onInsert, onVideoFrom }: BeatCardProps) {
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, restored, failures, onRedo, onInsert, onVideoFrom, onPlaced }: BeatCardProps) {
   const can = beatActions(view.beats, i, scope, full);
   const slot = beat.state === "done" ? beatSlot(beat, snapshot?.takes) : null;
   const redoReason = slot ? redoBlocked(snapshot, slot) : null;
@@ -836,6 +838,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
             onInsert();
           }}
           onVideoFrom={onVideoFrom}
+          onPlaced={onPlaced}
           paused={paused}
           failures={failures}
         />
@@ -857,7 +860,7 @@ function UploadLink({ scope, beat, busy, run, at }: { scope: StoryboardScope; be
       try {
         const prepared = await prepareImage(file, "start");
         if (prepared.error || !prepared.file) throw new PageError(prepared.error ?? "That picture cannot be used.");
-        const made = await uploadKeyframe(prepared.file, scope === "new");
+        const made = await uploadKeyframe(prepared.file, scope === "new", beat.id); // W86: it joins the beat's pictures
         return await patchBeat(scope, beat.id, { keyframe: made.id });
       } finally {
         setUploading(false);
@@ -904,6 +907,7 @@ function BeatMore({
   segments,
   onInsert,
   onVideoFrom,
+  onPlaced,
   paused,
   failures,
 }: {
@@ -918,6 +922,7 @@ function BeatMore({
   segments: FrameSourceLike[];
   onInsert: () => void;
   onVideoFrom: () => void;
+  onPlaced: () => void;
   paused: string | null;
   failures: Failures;
 }) {
@@ -986,6 +991,8 @@ function BeatMore({
             sources={beat.edit_sources}
             defaultSource={beat.edit_default}
             previewFrom={beat.preview_from}
+            beat={beat.id}
+            onPlaced={onPlaced}
           />
         </>
       )}

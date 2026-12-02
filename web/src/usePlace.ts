@@ -1,0 +1,43 @@
+// W86 (ADR 0033): the pictures the server keeps for what the user prepares. The page holds none of them: it reads each
+// place from the server (at its first showing, when the scene changes, after each change it makes) and asks the server
+// for every change, so a restart, another tab or a closed panel shows the same.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type EndPicturePlace, fetchPlace, type KeyframeView, putPlace } from "./apiKeyframes";
+
+/** The end-picture place ``scope`` (``scene``: the current scene's next direction; ``new``: the next new scene's
+ * opening), read again whenever ``key`` changes (the scene; null: there is none, nothing is read). ``use`` makes a
+ * picture the one in use (or null: Remove) on the server; it rejects when the server refused (nothing changed). */
+export function usePlace(scope: "scene" | "new", key: number | null): {
+  place: EndPicturePlace | null;
+  reload: () => Promise<void>;
+  use: (next: KeyframeView | null) => Promise<void>;
+} {
+  const [place, setPlace] = useState<EndPicturePlace | null>(null);
+  const turn = useRef(0); // a read that answers after a newer one, or after a change, is dropped
+  const reload = useCallback(async () => {
+    const mine = ++turn.current;
+    if (key === null) {
+      setPlace(null);
+      return;
+    }
+    try {
+      const next = await fetchPlace(scope);
+      if (mine === turn.current) setPlace(next);
+    } catch {
+      if (mine === turn.current) setPlace(null); // no scene any more: nothing to show
+    }
+  }, [scope, key]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  const use = useCallback(
+    async (next: KeyframeView | null) => {
+      const mine = ++turn.current;
+      const placed = await putPlace(scope, next?.id ?? null);
+      if (mine === turn.current) setPlace(placed);
+    },
+    [scope],
+  );
+  return { place, reload, use };
+}

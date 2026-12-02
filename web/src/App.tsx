@@ -28,7 +28,6 @@ import {
   postScene,
   postSeed,
   postStartAgain,
-  discardStartImage,
   fetchPageRules,
   prepareImage,
   removeQueued,
@@ -36,7 +35,6 @@ import {
   type DeleteReport,
   type DraftReference,
   type KeyframesView,
-  type KeyframeView,
   type QueueClearReason,
   type QueueView,
   type QueueWait,
@@ -67,7 +65,7 @@ import {
 import { type DeleteAsk, DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
 import { KeyframeSlot } from "./KeyframeSlot";
-import { discardKeyframe } from "./apiKeyframes";
+import { usePlace } from "./usePlace";
 import { fetchTips } from "./apiStoryboard";
 import { greyedOut, ignoreGreyedOut, PauseLine, usePauseRefusal } from "./PauseLine";
 import { StoryboardPanel } from "./Storyboard";
@@ -1069,20 +1067,13 @@ function DirectionBar({
     el.setSelectionRange(el.value.length, el.value.length);
     el.scrollTop = el.scrollHeight;
   }, [draft.added]);
-  // W41: the direction's optional end keyframe, sent with the words (one submit is the approval). A new scene lets it
-  // go (it was made at the earlier scene's size, from its frames).
-  const [keyframe, setKeyframe] = useState<KeyframeView | null>(null);
+  // W41: the direction's optional end keyframe, sent with the words (one submit is the approval). W86 (ADR 0033): the
+  // server keeps it in the scene's end-picture place (with the edit panel's unused result): leaving the scene, a restart
+  // or another tab shows it as it is; the page lets nothing go.
   const epoch = model.snapshot?.epoch ?? 0;
+  const { place, reload: reloadPlace, use: setKeyframe } = usePlace("scene", enabled && epoch > 0 ? epoch : null);
+  const keyframe = place !== null && place.epoch === epoch ? place.keyframe : null;
   const queueWaits = Boolean(model.snapshot?.queue_wait); // W66: what is sent now waits with the queue
-  const keyframeEpoch = useRef(epoch);
-  useEffect(() => {
-    if (keyframeEpoch.current === epoch) return;
-    keyframeEpoch.current = epoch;
-    setKeyframe((k) => {
-      if (k) void discardKeyframe(k.id).catch(() => undefined);
-      return null;
-    });
-  }, [epoch]);
   const gate = useModelsGate();
   const [sending, setSending] = useState(false);
   const paused = model.snapshot?.renders_paused ?? null; // the app takes no direction: the words stay in the box
@@ -1107,7 +1098,7 @@ function DirectionBar({
         declineSends: true, // no: the longest segments for this scene
       });
       if (accepted === null) return;
-      setKeyframe(null); // it went with the words (the server keeps it with the direction)
+      void reloadPlace(); // it went with the words: the server emptied the place (the direction keeps it)
       if (isWaiting(accepted)) {
         onDraft(sent);
         setNote({ text: WAITING_DIRECTION, error: false, revision: null });
@@ -1226,6 +1217,8 @@ function DirectionBar({
         testId="keyframe"
         paused={paused}
         scene={epoch}
+        place={place !== null && place.epoch === epoch ? place : null}
+        onPlaced={() => void reloadPlace()}
       />
       {note && showNote && !(note.queued && queueHasWork(model.snapshot?.queue)) && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
@@ -1367,16 +1360,10 @@ function SeedPanel({
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
   const [castFaceOnly, setCastFaceOnly] = useState<string[]>([]); // the chosen actors with Face & hair on
-  // W41: the opening's optional end keyframe, sent with the opening action (made at the new scene's size).
-  const [keyframe, setKeyframe] = useState<KeyframeView | null>(null);
-  const keyframeRef = useRef<KeyframeView | null>(null);
-  keyframeRef.current = keyframe;
-  useEffect(
-    () => () => {
-      if (keyframeRef.current) void discardKeyframe(keyframeRef.current.id).catch(() => undefined); // panel closed
-    },
-    [],
-  );
+  // W41: the opening's optional end keyframe, sent with the opening action (made at the new scene's size). W86: the
+  // server keeps it in the next new scene's end-picture place: closing the panel or a restart lets nothing go.
+  const { place, reload: reloadPlace, use: setKeyframe } = usePlace("new", 0);
+  const keyframe = place?.keyframe ?? null;
   const gate = useModelsGate();
   const [mode, setMode] = useState<StartMode>("fill"); // Fill (the cut), Fit or Generate
   const [jobMode, setJobMode] = useState<"fit" | "generate">("fit"); // the last of the two picked (kept mounted)
@@ -1431,8 +1418,7 @@ function SeedPanel({
         { declineSends: true }, // no: the longest segments
       );
       if (accepted === null) return;
-      if (seedKeyframe) keyframeRef.current = null; // it went with the scene (the server keeps it)
-      setKeyframe(null);
+      void reloadPlace(); // the scene it was prepared for started: the server emptied the place
       setFile(null);
       setFileNote(null);
       setMode("fill");
@@ -1473,6 +1459,7 @@ function SeedPanel({
     setCast([]);
     setCastFaceOnly([]);
     setBoardOpen(false);
+    void reloadPlace(); // W86: the storyboard became the scene's; the next new scene's row is empty again
     onStarted({ ...accepted, seedPrompt: accepted.storyboard?.beats[0]?.text ?? null, direct, fromStoryboard: true });
   };
   const seedPicture = { file: mode === "fill" ? file : null, frame: mode === "fill" ? frame : null, startImage: mode === "fill" ? null : (made?.job_id ?? null) };
@@ -1552,6 +1539,8 @@ function SeedPanel({
         segments={[]}
         testId="seed-keyframe"
         paused={paused}
+        place={place}
+        onPlaced={() => void reloadPlace()}
       />
       </>
       )}
@@ -1578,10 +1567,7 @@ function SeedPanel({
             type="button"
             className="secondary"
             data-testid="seed-cancel"
-            onClick={() => {
-              if (made) void discardStartImage(made.job_id).catch(() => undefined); // W7: not kept until the next launch
-              onCancel();
-            }}
+            onClick={() => onCancel()} // W86: closing the panel keeps what it made (Remove clears it)
           >
             Cancel
           </button>

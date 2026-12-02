@@ -1,4 +1,5 @@
-// End keyframes (post-S13 W41): the four ways to set one, the video-model preview and letting them go.
+// End keyframes (post-S13 W41): the four ways to set one, the video-model preview, and (W86) the end-picture places the
+// server keeps them in.
 
 import type { FrameBox } from "./framingRules";
 import { call, JSON_HEADERS } from "./apiCore";
@@ -77,6 +78,27 @@ export interface SceneToBe {
   startImage: string | null; // a Fit / Generate result instead of the file
 }
 
+/** W86: the last image-model edit asked for a place (the edit panel reopens with it). */
+export interface AskedEdit {
+  base: "keyframe" | "last" | "start" | "frame";
+  description: string;
+  keyframe: string | null;
+  segment: string | null;
+  segment_frame: number | null;
+  job: string | null; // the edit's job (this launch only: it may still run)
+}
+
+/** W86: an end-picture place the server keeps: the current scene's next direction's ("scene") or the next new scene's
+ * opening's ("new"). Nothing of it is the page's: it reads it again after each change. */
+export interface EndPicturePlace {
+  scope: "scene" | "new";
+  epoch: number | null;
+  size: { width: number; height: number };
+  keyframe: KeyframeView | null; // the picture in use (sent with the words)
+  result: KeyframeView | null; // an edit's result not used yet
+  asked: AskedEdit | null;
+}
+
 function withSceneToBe(form: FormData, opening: SceneToBe | null): void {
   if (!opening) return;
   form.append("opening", "true");
@@ -85,10 +107,25 @@ function withSceneToBe(form: FormData, opening: SceneToBe | null): void {
   if (opening.frame && !opening.startImage) form.append("frame", JSON.stringify(opening.frame));
 }
 
-export function uploadKeyframe(file: File, opening: boolean): Promise<KeyframeView> {
+export function fetchPlace(scope: "scene" | "new"): Promise<EndPicturePlace> {
+  return call<EndPicturePlace>(`/api/keyframes/place?scope=${scope}`);
+}
+
+/** The place's picture in use becomes ``keyframe`` (its unused result, or the one it has); null: Remove. */
+export function putPlace(scope: "scene" | "new", keyframe: string | null): Promise<EndPicturePlace> {
+  return call<EndPicturePlace>("/api/keyframes/place", {
+    method: "PUT",
+    body: JSON.stringify({ scope, keyframe }),
+    headers: JSON_HEADERS,
+  });
+}
+
+/** ``beat`` (W86): the picture is asked from that storyboard beat's card and joins its pictures. */
+export function uploadKeyframe(file: File, opening: boolean, beat: string | null = null): Promise<KeyframeView> {
   const form = new FormData();
   form.append("image", file, file.name || "keyframe");
   if (opening) form.append("opening", "true");
+  if (beat) form.append("beat", beat);
   return call<KeyframeView>("/api/keyframes/upload", { method: "POST", body: form });
 }
 
@@ -99,6 +136,7 @@ export function postKeyframeEdit(
   opening: SceneToBe | null,
   download: boolean | null = null,
   located: { segment: string; frame: number } | null = null, // W42: base "frame", a frame of a published segment
+  beat: string | null = null,
 ): Promise<KeyframeJob> {
   const form = new FormData();
   form.append("base", base);
@@ -108,6 +146,7 @@ export function postKeyframeEdit(
     form.append("segment", located.segment);
     form.append("segment_frame", String(located.frame));
   }
+  if (beat) form.append("beat", beat);
   withSceneToBe(form, opening);
   if (download !== null) form.append("download", download ? "true" : "false");
   return call<KeyframeJob>("/api/keyframes/edit", { method: "POST", body: form });
@@ -134,22 +173,28 @@ export function fetchKeyframeJob(id: string): Promise<KeyframeJob> {
   return call<KeyframeJob>(`/api/keyframes/jobs/${encodeURIComponent(id)}`);
 }
 
-export function postKeyframeFrame(source: { bundleId?: string; previewId?: string }, frame: number): Promise<KeyframeView> {
-  const body = source.previewId ? { preview_id: source.previewId, frame } : { bundle_id: source.bundleId, frame };
+export function postKeyframeFrame(
+  source: { bundleId?: string; previewId?: string },
+  frame: number,
+  beat: string | null = null,
+): Promise<KeyframeView> {
+  const body = {
+    ...(source.previewId ? { preview_id: source.previewId } : { bundle_id: source.bundleId }),
+    frame,
+    ...(beat ? { beat } : {}),
+  };
   return call<KeyframeView>("/api/keyframes/frame", { method: "POST", body: JSON.stringify(body), headers: JSON_HEADERS });
 }
 
-export function postKeyframeGenerated(jobId: string, opening: boolean): Promise<KeyframeView> {
+export function postKeyframeGenerated(jobId: string, opening: boolean, beat: string | null = null): Promise<KeyframeView> {
   return call<KeyframeView>("/api/keyframes/generated", {
     method: "POST",
-    body: JSON.stringify({ job_id: jobId, opening }),
+    body: JSON.stringify({ job_id: jobId, opening, ...(beat ? { beat } : {}) }),
     headers: JSON_HEADERS,
   });
 }
 
-export function discardKeyframe(id: string): Promise<{ removed: boolean }> {
-  return call("/api/keyframes/discard", { method: "POST", body: JSON.stringify({ id }), headers: JSON_HEADERS });
-}
+// W86 (ADR 0033): the page lets no picture go by itself; the server keeps each in its place until the user removes it.
 
 export function discardPreview(id: string): Promise<{ removed: boolean }> {
   return call("/api/keyframes/previews/discard", { method: "POST", body: JSON.stringify({ id }), headers: JSON_HEADERS });

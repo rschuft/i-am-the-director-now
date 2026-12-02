@@ -1,13 +1,16 @@
 // The end keyframe's slot (post-S13 W41): beside a direction's words (and a new scene's opening action), an optional
 // picture the segment ends on. A thumbnail with Change and Remove; the four ways to set it in one small menu. One
 // submit sends the words and the keyframe together (that is the approval); the slot itself sends nothing.
+// W86 (ADR 0033): every picture made is kept by the server in its place (the direction's or the opening's end-picture
+// place, or a storyboard beat's pictures) at once; the slot shows what the server keeps and never lets a picture go by
+// itself: Change, Remove and Use are the user's, and the parent makes them on the server.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { prepareImage } from "./api";
 import { errorText } from "./errorWords";
 import {
-  discardKeyframe,
   discardPreview,
+  type EndPicturePlace,
   fetchKeyframeJob,
   postKeyframeEdit,
   postKeyframeFrame,
@@ -47,10 +50,6 @@ import type { StartResultView } from "./startRules";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
 const POLL_MS = 300;
-
-function forget(id: string | null | undefined): void {
-  if (id) void discardKeyframe(id).catch(() => undefined);
-}
 
 /** Poll an edit or preview job until it finishes. */
 function useJob(onDone: (job: KeyframeJob) => void): [KeyframeJob | null, (job: KeyframeJob | null) => void] {
@@ -93,6 +92,9 @@ export interface KeyframeSlotProps {
   sources?: EditSource[] | null;
   defaultSource?: string | null;
   previewFrom?: PreviewFrom | null;
+  beat?: string | null; // W86: the storyboard beat whose card this is (its pictures join that beat's)
+  place?: EndPicturePlace | null; // W86: the place the server keeps (the edit panel reopens with its request and result)
+  onPlaced?: () => void; // W86: a picture was made into the place (the parent reads it again)
 }
 
 export function KeyframeSlot({
@@ -110,6 +112,9 @@ export function KeyframeSlot({
   sources = null,
   defaultSource = null,
   previewFrom = null,
+  beat = null,
+  place = null,
+  onPlaced,
 }: KeyframeSlotProps) {
   const [menu, setMenu] = useState(false);
   const [source, setSource] = useState<KeyframeSource | null>(null);
@@ -128,13 +133,11 @@ export function KeyframeSlot({
     [],
   );
   const choose = async (next: KeyframeView) => {
-    if (value && value.id !== next.id) forget(value.id);
-    await onChange(next);
+    await onChange(next); // the server lets the picture it replaces go (the user changed it)
     setSource(null);
   };
   const remove = async (button: HTMLElement) => {
     const attempt = failures.begin("slot", button);
-    forget(value?.id);
     try {
       await onChange(null);
     } catch (err) {
@@ -145,7 +148,10 @@ export function KeyframeSlot({
     setMenu(false);
     setSource(s);
     reset();
-    if (s === "edit") void putKeyframePrepare(opening !== null).catch(() => undefined); // klein may load early
+    if (s === "edit") {
+      void putKeyframePrepare(opening !== null).catch(() => undefined); // klein may load early
+      onPlaced?.(); // W86: the place as the server keeps it now (an edit may have finished while the panel was closed)
+    }
   };
   return (
     <div className="keyframe" data-testid={testId}>
@@ -207,10 +213,13 @@ export function KeyframeSlot({
               sources={sources}
               defaultSource={defaultSource}
               segments={segments}
+              beat={beat}
+              place={place}
+              onPlaced={onPlaced}
             />
           )}
-          {source === "generate" && <GeneratePanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} />}
-          {source === "upload" && <UploadPanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} />}
+          {source === "generate" && <GeneratePanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} beat={beat} />}
+          {source === "upload" && <UploadPanel opening={opening} onUse={choose} failures={failures} testId={testId} paused={paused} beat={beat} />}
           {source === "frame" && (
             <FramePanel
               view={view}
@@ -228,6 +237,7 @@ export function KeyframeSlot({
               failures={failures}
               testId={testId}
               paused={paused}
+              beat={beat}
             />
           )}
           <button type="button" className="link" onClick={() => setSource(null)} data-testid={`${testId}-close`}>
@@ -245,6 +255,7 @@ interface PanelProps {
   failures: Failures; // why a button of the panel did not work (each button's message is right below it)
   testId: string;
   paused: string | null;
+  beat: string | null; // W86: the storyboard beat the picture is for (it joins its pictures)
 }
 
 /** What happens now, below the button that started it; when it fails, the message comes here. */
@@ -284,24 +295,45 @@ function EditPanel({
   sources,
   defaultSource,
   segments,
+  beat,
+  place,
+  onPlaced,
 }: PanelProps & {
   value: KeyframeView | null;
   view: KeyframesView | null | undefined;
   sources: EditSource[] | null;
   defaultSource: string | null;
   segments: FrameSourceLike[];
+  place: EndPicturePlace | null;
+  onPlaced?: () => void;
 }) {
   // A storyboard beat names its own sources (W42: an earlier beat's keyframe by default); a direction the W41 three.
   const bases: EditSource[] = sources?.length
     ? [...(value ? [{ id: "this", base: "keyframe" as const, keyframe: value.id, label: "This end picture" }] : []), ...sources]
     : editBases(opening !== null, value !== null).map((b) => ({ id: b.id, base: b.id as EditSource["base"], keyframe: b.id === "keyframe" ? (value?.id ?? null) : null, label: b.label }));
-  const [base, setBase] = useState(defaultSource && bases.some((b) => b.id === defaultSource) ? defaultSource : bases[0].id);
+  // W86: the panel reopens with its place's last request (its base, its words) and its result not used yet.
+  const asked = place?.asked ?? null;
+  const askedBase = asked && bases.some((b) => b.id === asked.base) ? asked.base : null;
+  const [base, setBase] = useState(askedBase ?? (defaultSource && bases.some((b) => b.id === defaultSource) ? defaultSource : bases[0].id));
   const chosen = bases.find((b) => b.id === base) ?? bases[0];
   const choices = frameChoices(segments);
-  const [segment, setSegment] = useState<string>(choices.length ? choices[choices.length - 1].id : "");
-  const [segmentFrame, setSegmentFrame] = useState(1); // 1-based in the field
-  const [description, setDescription] = useState("");
-  const [shown, setShown] = useState<KeyframeView | null>(null); // the edit's result, before Use
+  const [segment, setSegment] = useState<string>(
+    asked?.segment && choices.some((c) => c.id === asked.segment) ? asked.segment : choices.length ? choices[choices.length - 1].id : "",
+  );
+  const [segmentFrame, setSegmentFrame] = useState(asked?.segment_frame != null ? asked.segment_frame + 1 : 1); // 1-based in the field
+  const [description, setDescription] = useState(asked?.description ?? "");
+  const [shown, setShown] = useState<KeyframeView | null>(place?.result ?? null); // the edit's result, before Use
+  // The place read again (the panel opened, an edit finished meanwhile): its result and, until the user types, its words.
+  const placed = place?.result ?? null;
+  useEffect(() => {
+    if (placed) setShown(placed);
+  }, [placed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const typed = useRef(false);
+  useEffect(() => {
+    if (!asked || typed.current) return;
+    setDescription(asked.description);
+    if (bases.some((b) => b.id === asked.base)) setBase(asked.base);
+  }, [asked?.job]); // eslint-disable-line react-hooks/exhaustive-deps
   const gate = useModelsGate();
   // Edit, or the result's Redo: the line about the work, and then why it failed, is below the button pressed last.
   const [at, setAt] = useState<"edit" | "redo">("edit");
@@ -309,10 +341,21 @@ function EditPanel({
   const [job, setJob] = useJob((done) => {
     if (done.state === "failed") attempt.current?.fail(done.error);
     else if (done.result) {
-      forget(shown?.id); // the new one takes its place (a failed Redo leaves it, with its buttons)
-      setShown(done.result as KeyframeView);
+      setShown(done.result as KeyframeView); // the server keeps it in the place (a failed Redo leaves the earlier one)
+      onPlaced?.();
     }
   });
+  // An edit asked before the panel closed (this launch) may still run: the panel follows it again.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !asked?.job) return;
+    resumed.current = true;
+    fetchKeyframeJob(asked.job)
+      .then((running) => {
+        if (!jobFinished(running.state)) setJob(running);
+      })
+      .catch(() => undefined); // an earlier launch's job: nothing runs
+  }, [asked?.job, setJob]);
   const running = job !== null && !jobFinished(job.state);
   // Without its model, an edit only asks to download it: the app does that during a pause too.
   const waits = view?.edit.available !== false ? paused : null;
@@ -324,7 +367,7 @@ function EditPanel({
     try {
       const located = chosen.base === "frame" && segment ? { segment, frame: Math.max(0, segmentFrame - 1) } : null;
       const next = await gate((download) =>
-        postKeyframeEdit(chosen.base, description.trim(), chosen.keyframe, opening, download, located),
+        postKeyframeEdit(chosen.base, description.trim(), chosen.keyframe, opening, download, located, beat),
       );
       if (next === null) return;
       if (isWaiting(next)) {
@@ -357,7 +400,10 @@ function EditPanel({
           maxLength={max}
           placeholder="What the picture should show, e.g. she stands by the window"
           aria-label="What the edited picture shows"
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => {
+            typed.current = true;
+            setDescription(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
             e.preventDefault();
@@ -438,7 +484,7 @@ function EditPanel({
   );
 }
 
-function GeneratePanel({ opening, onUse, failures, testId, paused }: PanelProps) {
+function GeneratePanel({ opening, onUse, failures, testId, paused, beat }: PanelProps) {
   const [view, setView] = useStartView(paused);
   const [made, setMade] = useState<StartResultView | null>(null);
   const use = useUse(failures, onUse);
@@ -452,7 +498,7 @@ function GeneratePanel({ opening, onUse, failures, testId, paused }: PanelProps)
         <button
           type="button"
           className="primary small"
-          onClick={(e) => void use(e.currentTarget, () => postKeyframeGenerated(made.job_id, opening !== null))}
+          onClick={(e) => void use(e.currentTarget, () => postKeyframeGenerated(made.job_id, opening !== null, beat))}
           data-testid={`${testId}-use`}
         >
           Use
@@ -463,7 +509,7 @@ function GeneratePanel({ opening, onUse, failures, testId, paused }: PanelProps)
   );
 }
 
-function UploadPanel({ opening, onUse, failures, testId, paused }: PanelProps) {
+function UploadPanel({ opening, onUse, failures, testId, paused, beat }: PanelProps) {
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -477,7 +523,7 @@ function UploadPanel({ opening, onUse, failures, testId, paused }: PanelProps) {
         attempt.fail(prepared.error ?? "That picture cannot be used.");
         return;
       }
-      await onUse(await uploadKeyframe(prepared.file, opening !== null));
+      await onUse(await uploadKeyframe(prepared.file, opening !== null, beat));
     } catch (err) {
       attempt.fail(errorText(err));
     } finally {
@@ -517,6 +563,7 @@ function FramePanel({
   failures,
   testId,
   paused,
+  beat,
 }: PanelProps & {
   view: KeyframesView | null | undefined;
   text: string;
@@ -646,7 +693,7 @@ function FramePanel({
               className="primary small"
               onClick={(e) =>
                 void use(e.currentTarget, () =>
-                  postKeyframeFrame(current.id === "preview" ? { previewId: preview?.id } : { bundleId: current.id }, frame),
+                  postKeyframeFrame(current.id === "preview" ? { previewId: preview?.id } : { bundleId: current.id }, frame, beat),
                 )
               }
               data-testid={`${testId}-use`}

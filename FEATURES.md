@@ -43,7 +43,8 @@ feature is in [USAGE.md](USAGE.md).
 
 - **End pictures.** Choose the picture a segment ends on: edit the last frame with the image model, generate one,
   upload one, or pick a frame from the scene or from a preview. The video is made toward it and ends on it. Your words
-  must describe the movement that leads there; with too little movement the picture fades in at the end.
+  must describe the movement that leads there; with too little movement the picture fades in at the end. The pictures
+  you prepare stay with their scene, across a switch to another scene and a restart, until you remove them.
 - **Storyboards.** Plan a whole sequence as a row of beats, each with its end picture (seconds per picture on the
   tested PC once the image model is loaded). Change, reorder and retry beats in pictures, then make the video once, in order.
 
