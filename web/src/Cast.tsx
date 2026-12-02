@@ -79,14 +79,18 @@ export function CastScreen({ onClose, hasScene = false, paused }: CastScreenProp
     return () => window.clearTimeout(timer);
   }, [polling, view, load]);
 
+  // The dialog takes the focus once, when it opens. The page hands a new ``onClose`` with each render (every read of the
+  // state): Escape calls the latest one, and nothing here takes the focus from the field the user types in.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     dialog.current?.focus();
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") close.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   const actors = view?.actors ?? [];
   const current = actors.find((a) => a.actor_id === selected) ?? actors[0] ?? null;
