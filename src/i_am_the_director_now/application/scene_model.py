@@ -1,12 +1,14 @@
 """Which GPU bundle a scene renders on, recorded when it starts.
 
 Every scene renders on the user's default bundle (their transformer and text encoder overrides, as the launch selected
-them). The choice is made once, when the scene starts (its epoch boundary), and never
-changes inside the scene: its directions, redos and take switches all render on the scene's bundle.
+them). The choice is recorded once, when the scene starts (its epoch boundary), and this record is never rewritten. The
+bundle a scene renders on changes only where pending picks apply: when the scene starts, when the user continues it
+(W83, ADR 0032) and when a launch restores it; each segment records its own bundle (History notes one rendered with
+other model files than the scene's opening).
 
 The bundle chosen here is the scene's BASE bundle (its model). Each render adds the identity LoRAs of its
 own cast actors (``domain/lora_bindings.py``), so a cast change inside a scene changes the LoRAs from the next segment
-(one worker reload); the model never changes inside the scene.
+(one worker reload); the model never changes inside a segment.
 
 Post-S13 W25 (the Owner: "The history says 'Video model: default model' but my settings say the override is in place
 and used"): the record also lists what the bundle was made of when the scene started (the video model and each of the

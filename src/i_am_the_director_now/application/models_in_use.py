@@ -869,7 +869,7 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundl
                 "render.")  # fmt: skip
     else:
         note = ("The GPU worker has other model files loaded than these: the switch is pending until the next scene "
-                "starts (a scene never switches models midway).")  # fmt: skip
+                "starts or another scene is continued (a segment never switches models midway).")  # fmt: skip
     return {"planned": planned, "loaded": loaded, "scene": scene,
             "pending": loaded is not None and loaded != planned and base != planned_base, "note": note,
             "cast_loras": list(cast)}  # fmt: skip

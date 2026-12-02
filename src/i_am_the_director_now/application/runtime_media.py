@@ -7,8 +7,9 @@ with the lock released, so a reader (``snapshot()``, ``GET /api/state``) never w
 a time: a run due meanwhile is planned again, with the holds of that moment, when the outstanding one ends. The plan's
 mark is the journal the removal needs: a crash between the mark and the removal leaves ``retiring`` rows, which the
 next run (at the latest the startup run) removes, exactly as it retries a deferred removal. Nothing held when the plan
-is made is in it, and nothing can newly hold what it marked: the scene only ever holds its own media and new media,
-and a browser lease is not taken on hidden media (a holder keeps renewing what it already held).
+is made is in it, and nothing can newly hold what it marked: the scene's holds leave out what a plan marked (W83, ADR
+0032: a continued scene may own marked media, which counts as gone and goes), and a browser lease is not taken on hidden
+media (a holder keeps renewing what it already held).
 """
 
 from __future__ import annotations
@@ -21,6 +22,11 @@ from typing import Any
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.media.gc import USER_DELETED_NOTE, Holds, ReclaimPlan, tree_bytes
 from i_am_the_director_now.media.leases import Lease, asset_for_media, iso_utc
+
+
+# The holds of the current scene's own media (W83: none of them keeps what a plan marked).
+_SCENE_ROLES = frozenset({"head", "scene", "take", "head-anchor", "reference", "epoch-upload", "reference-image",
+                          "a0"})
 
 
 class MediaMixin:
@@ -123,12 +129,17 @@ class MediaMixin:
         snap = self.snapshot()
         server: list[tuple[str, str]] = []
         staging: set[str] = set()
+        # W83: what a plan marked counts as gone for the scene's own holds (a continued scene may own it; held, it would
+        # stay hidden and never served); a running job's inputs and a lease keep theirs.
+        marked = {row["id"] for row in self.store.assets() if row["state"] in ("retiring", "deleted")}
 
         def hold(role: str, path_or_asset: str | None, *, asset: bool = False) -> None:
             if not path_or_asset:
                 return
             asset_id = path_or_asset if asset else self.reclaimer.asset_of(path_or_asset)
             if asset_id is None:
+                return
+            if role in _SCENE_ROLES and asset_id in marked:
                 return
             if asset_id.startswith("staging:"):
                 staging.add(asset_id.partition(":")[2])

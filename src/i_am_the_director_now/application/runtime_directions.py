@@ -302,6 +302,11 @@ class DirectionsMixin:
         previous = slots[index - 1] if index > 0 else None
         if previous is None and take.kind is not RevisionKind.SEEDED_OPENING:
             raise SubmissionRejected("this segment's start is not stored; it cannot be redone")
+        if previous is None and (snap.preview is None or not Path(snap.preview.path).is_file()
+                                 or self.media_hidden(Path(snap.preview.path).stem)):  # fmt: skip
+            # W83: a continued scene's starting picture may have been reclaimed (the opening renders from it)
+            raise SubmissionRejected("This scene's starting picture was removed to save space, so its first segment "
+                                     "cannot be made again.")  # fmt: skip
         base = None if previous is None else self._committed_anchor(previous)
         context = self._context_before(snap.epoch, previous)
         reference, note = self._reference_before(context, slots, previous)

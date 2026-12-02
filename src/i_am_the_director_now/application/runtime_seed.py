@@ -1,4 +1,5 @@
-"""Starting a scene: the starting image, its framing and starting again after a failed opening."""
+"""Starting a scene: the starting image, its framing, starting again after a failed opening, and (W83) continuing
+another scene."""
 
 from __future__ import annotations
 
@@ -11,20 +12,36 @@ from typing import TYPE_CHECKING, Any
 
 import i_am_the_director_now.application.scene_model as scene_models
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.coordinator import AppStopping, SubmissionRejected
+from i_am_the_director_now.application.runtime_keyframes import LEFT_WORDS
 from i_am_the_director_now.application.runtime_ports import ReferenceUpload, or_cannot
 from i_am_the_director_now.application.runtime_support import starts_scene, writes_uploads
 from i_am_the_director_now.domain.types import (
     DirectionMode,
     EpochStatus,
+    NotFound,
     Phase,
     ReferenceImage,
+    RestoredScene,
+    SceneResumed,
+    SceneSnapshot,
     SeedSubmitted,
     Step,
 )
 from i_am_the_director_now.domain.user_error import words_or_raise
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import AnchorError, PictureRejected
+from i_am_the_director_now.persistence.recovery import restored_scene, verified_head
+
+# W83 (ADR 0032): continuing another scene. Its stop's own words (the left scene's work in progress, as History and
+# the log show it), and its refusals in plain words.
+LEFT_REASON = "stopped: you went on with another scene"
+CONTINUE_CURRENT = "This is already the scene you are directing."
+CONTINUE_NEVER_OPENED = ("This scene never opened (its opening failed or was stopped), so it cannot be continued. Start "
+                         "a new scene from its starting picture instead.")  # fmt: skip
+CONTINUE_HEAD_GONE = ("The video of this scene's last segment was removed to save space, so the scene cannot be "
+                      "continued. You can still watch and export what is left of it.")  # fmt: skip
+CONTINUE_CLOSING = "The app is closing, so the scene was not changed."
 
 if TYPE_CHECKING:
     from i_am_the_director_now.application.runtime_storyboard import BoardStart
@@ -187,6 +204,70 @@ class SeedMixin:
         # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
         # whether it fits beside the video work (runtime_gpu.GpuOwner.make_room).
         return step.revision
+
+    @starts_scene
+    def continue_scene(self, epoch: int) -> int:
+        """W83 (ADR 0032): make scene ``epoch`` the one being edited again; returns its epoch.
+
+        Like a scene start it holds a scene start's place on the GPU (``starts_scene``: refused while a starting image
+        or a training holds it, and no such job takes the GPU between the check and the step) and takes the selection
+        lock before the runtime lock (W80). The pending video-model picks are planned first and adopted in the
+        continue's one step (refused for whatever reason, they stay pending and the current scene keeps its models; the
+        scene's opening record is never rewritten). Inside the lock the scene is checked against the disk and the
+        reclaimer's journal (:meth:`_continuable`) and restored exactly as a restart restores it; the step ends the
+        current scene's work in progress as a new starting picture does (ADR 0024: its render stops, its waiting
+        directions are cleared, its end pictures and previews stop; work for the next new scene runs on). Raises
+        ``NotFound`` (no such scene) or ``SubmissionRejected`` (it cannot be continued, or not now: a storage fault,
+        the app closing, an exclusive job) and then changes nothing."""
+        with self._selecting:  # the models planned here are the ones this step adopts (``ModelsMixin``)
+            planned = self._plan_model_picks()
+            with self._lock:
+                if self._closed:
+                    raise AppStopping(CONTINUE_CLOSING)
+                snap = self.snapshot()
+                left = snap.epoch if snap.epoch_status is not EpochStatus.NONE else 0
+                scene = self._continuable(int(epoch), snap)
+                session = self.store.session(scene.epoch)
+                assert session is not None
+                model = scene_models.SceneModel.from_json(session.model)
+
+                def accepted(_: Step) -> None:
+                    self._adopt_planned(planned)
+                    self._scene_model = model  # the scene's opening record, as a restart restores it
+
+                self._deliver(SceneResumed(scene, LEFT_REASON, self._clock(),
+                                           self._bundle_request(planned, "another scene continued")),
+                              accepted)  # fmt: skip
+                # The left scene's end pictures and previews stop in the same step, never waiting (ADR 0024).
+                self._stop_replaced_keyframe_work(left, LEFT_WORDS)
+        self._stop_replaced_pictures(left)  # its storyboard's end pictures (the storyboard lock, after)
+        self._gpu.drop_early_work()
+        self._keyframes_scene_changed()  # drafts not sent and previews go, unless a storyboard holds them
+        return scene.epoch
+
+    def _marked_media(self) -> frozenset[str]:
+        """W83: the asset ids the reclaimer marked (``retiring``; gone: ``deleted``) or hid: gone for a scene that is
+        continued, whatever is still on disk (a plan marks first and removes after the lock; ADR 0011 as amended)."""
+        marked = {row["id"] for row in self.store.assets() if row["state"] in ("retiring", "deleted")}
+        for media_id in self.reclaimer.hidden:
+            marked |= {f"bundle:{media_id}", f"upload:{media_id}"}
+        return frozenset(marked)
+
+    def _continuable(self, epoch: int, snap: SceneSnapshot) -> RestoredScene:
+        """Scene ``epoch`` as continuing it restores it (inside the lock): ``recovery.restored_scene``, with what the
+        reclaimer marked counted as gone. Raises with plain words when it cannot be continued."""
+        if snap.epoch_status is not EpochStatus.NONE and epoch == snap.epoch:
+            raise SubmissionRejected(CONTINUE_CURRENT)
+        session = self.store.session(epoch)
+        if session is None:
+            raise NotFound("no such scene")
+        if session.status is not EpochStatus.READY:
+            raise SubmissionRejected(CONTINUE_NEVER_OPENED)
+        marked = self._marked_media()
+        head = verified_head(self.media, session, marked)
+        if head is None:
+            raise SubmissionRejected(CONTINUE_HEAD_GONE)
+        return restored_scene(self.store, self.media, session, head, marked=marked)
 
     # -- the starting image's crop --------------------------------------------
 

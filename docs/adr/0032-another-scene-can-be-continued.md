@@ -1,0 +1,98 @@
+---
+status: accepted
+date: 2026-12-02
+decision-makers: the project owner
+---
+
+# Another scene can be continued; one scene is edited at a time
+
+## Context and Problem Statement
+
+Until W83 only the newest scene could be directed: an earlier scene was view-only (watched and exported, never
+continued), and a restart resumed the latest scene. The project owner approved letting the user go back to an earlier
+scene and continue directing it. The coordinator owns one live scene (ADR 0006), a new starting picture stops the work
+of the scene it replaces (ADR 0024), and recovery already restores one scene's committed state at a restart (S10). How
+does the user continue another scene, what comes back with it, what happens to the scene that is left, and what does a
+restart resume?
+
+## Decision Drivers
+
+* Still one live epoch, one GPU transaction and one director call at a time (ADR 0006); the coordinator stays pure.
+* Continuing a scene restores exactly what a restart restores; nothing in flight is ever resumed.
+* The user's explicit action decides which scene is edited; playback (watching another scene, play from here) never
+  does.
+* A refused continue changes nothing: the current scene, its models and the pending picks stay as they were.
+* No schema change, no worker or protocol change.
+
+## Considered Options
+
+* (a) One coordinator step that ends the current scene's work and restores the chosen scene from the database, with
+  the edited scene stored with the step that changes it (chosen).
+* (b) A new coordinator object per scene: event numbers and effect ids would start again, so a late outcome could
+  match the wrong effect.
+* (c) Several live scenes at once: breaks ADR 0006 and the one-GPU-transaction rule.
+* (d) "Continue" as a new scene from the old scene's last frame: not the same scene (no motion carried over, no
+  director context, no takes, an export split in two).
+
+## Decision Outcome
+
+Chosen: (a).
+
+* **One scene is edited at a time.** Any scene that opened can be made the edited one again by the user's explicit
+  action (`SceneRuntime.continue_scene`); playback never switches it.
+* **What comes back.** The scene's committed state as a restart restores it, by one shared function
+  (`persistence/recovery.py` `restored_scene`): its head, active takes, scene description and director context, its
+  reference frame (re-derived; none when its bundle is gone), its reference pictures (re-verified; a missing one keeps
+  its slot and is left out), its starting picture, mode and size, its storyboard (scope `scene:<epoch>`) and its own
+  newest records. Its queue comes back empty (leaving it cleared it); work in flight (an opening, a director call, a
+  render) is never resumed.
+* **Leaving a scene** ends its work in progress exactly as a new starting picture does (ADR 0024): the render in flight
+  stops, its waiting directions are cleared (History keeps their words; the reason is "another scene"), its end pictures
+  and previews stop; what is published and what is planned stays (storyboard beats read "Planned" again). Work for the
+  next new scene runs on. The coordinator does it in the continue's one step (`SceneResumed`); a render or director
+  call of the left scene stays stale, also once the user is back in that scene, so its outcome is discarded.
+* **Models.** Video-model picks apply when a scene starts, is continued, or is restored at launch: a continue plans the
+  pending picks first and adopts them in its accepted step (W66), and a refused continue leaves them pending. The
+  scene's opening record (`sessions.model_json`) is never rewritten; each segment records its own bundle.
+* **Which scenes can be continued.** A scene whose last segment's bundle verifies and that no reclaimer plan marked. A
+  marked entry counts as gone, at the check and for the scene's holds (ADR 0011 amended). A partly reclaimed scene keeps
+  what it still has, as recovery treats missing media.
+* **Stored with the step.** Which scene is edited is one `preferences` key (`edited_scene`), written in the transaction
+  of the step that changes it (a scene start, a continue, a delete that ends the live scene: 0); a restart resumes it.
+  A value naming a scene that no longer exists, or 0, restores none; without the value (an older database) the rule
+  before holds (the latest scene, unless a delete ended it).
+* **Counters.** Revisions, context revisions, effect ids and event numbers stay monotonic across scenes; nothing may
+  assume that the edited scene is the newest (the next new scene is `Coordinator.next_epoch`).
+* **Refusals, in plain words.** An exclusive GPU job (a starting image, a training), a storage fault, the app closing,
+  a scene that never opened, the current scene, a last segment that is gone.
+
+Not decided here: rendering for a scene that is not the edited one, a per-scene queue kept across leaving, and the
+order in which the media cap reclaims (the project owner may change it later; that would be additive).
+
+### Consequences
+
+* Good: going back to a scene is one action, with the same guarantees as a restart; the coordinator stays pure and
+  single-writer.
+* Good: a restart resumes the scene the user was directing, not the newest one.
+* Bad: leaving a scene drops its waiting directions; the confirmation names what stops before the switch.
+* Bad: a scene whose last segment the media cap removed cannot be continued; one whose opening failed is stranded once
+  left (Start again is offered for the current scene only).
+
+### Confirmation
+
+`tests/unit/test_edited_scene.py` (the stored edited scene and its restart), `tests/unit/test_continue_coordinator.py`
+(the coordinator's one step: the stop, the cleared and saved queue, the models, a refused event, a scene that is the
+current one again), `tests/unit/test_continue_scene.py` (the runtime: the first rule, "a restart continues the restored
+scene on the launch's selection, with a pick made before it"; picks, refusals, the publish window, the GPU place, the
+left scene's end pictures and previews, the reclaimer's marks, a partly reclaimed scene, a restart after a continue, the
+length model's "No").
+
+## More Information
+
+* Authority: the project owner's approval (W83); `docs/architecture.html` "Timeline: scenes, pause, play from here and
+  export", "Recovery". It amends ADR 0011, ADR 0013, ADR 0014, ADR 0022 and ADR 0024.
+* Code: `domain/types.py` (`SceneResumed`, `Step.edited`), `domain/coordinator.py` (`_on_resumed`, `_check_restored`,
+  `next_epoch`), `application/runtime_seed.py` (`continue_scene`, `_continuable`), `application/runtime_media.py`
+  (`_holds`), `persistence/recovery.py` (`restored_scene`, `verified_head`), `persistence/store.py` (`save_step`,
+  `live_epoch`, `EDITED_SCENE_KEY`).
+* W83 (2026-12-02).

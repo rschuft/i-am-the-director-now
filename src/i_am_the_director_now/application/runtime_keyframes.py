@@ -83,6 +83,10 @@ FRAME_FAILED = "that frame cannot be taken; choose another one"
 # W47s: an end picture or a preview made for a scene that a new starting picture replaced (its failure, as the page
 # shows it; nothing of it is kept).
 REPLACED = "A new starting picture replaced the scene this was for, so it was stopped."
+# W83: the same for a scene the user left to continue another one.
+LEFT_WORDS = "You went on with another scene, so this was stopped."
+# W83: a continued scene whose starting picture the media cap removed.
+START_GONE = "This scene's starting picture was removed to save space, so nothing can start from it."
 
 
 class _KeyframeGpu:
@@ -120,7 +124,8 @@ class _KeyframeJob:
     preview_id: str | None = None
     approximate: bool = False  # W42: an image-to-video preview from a keyframe, not from the real start
     from_label: str | None = None
-    stopped: bool = False  # W47s: a new starting picture replaced the scene it is for (it ends as REPLACED)
+    # W47s: why the scene it is for was replaced (it ends failed with these words; W83: or left); None: not stopped
+    stopped: str | None = None
     swapped: bool = False  # ADR 0031: the video model is unloaded for this edit and loads again for the next segment
     # W57: what the edit did to the video worker to make room (released its optional parts, or stopped it); None: nothing
     video_worker: dict[str, Any] | None = None
@@ -174,6 +179,7 @@ class KeyframesMixin:
         self._keyframes = kf.KeyframeFiles.for_media(media)
         self._unsent_keyframes: set[str] = set()  # drafts the page holds (this launch)
         self._live_previews: set[str] = set()
+        self._scene_gone_why = REPLACED  # W83: why a scene's keyframe work stops (replaced, or left)
         self._keyframe_jobs: dict[str, _KeyframeJob] = {}
 
     # -- W45 (F1): keyframe jobs under the GPU exclusion and the media holds -----------------------------
@@ -226,16 +232,17 @@ class KeyframesMixin:
     # stoppable mid-way (klein, seconds): it finishes and its picture is discarded with its work folder. Nothing of a
     # stopped job is kept or shown; it ends failed with :data:`REPLACED`.
 
-    def _stop_replaced_keyframe_work(self, epoch: int) -> list[str]:
-        """The scene ``epoch`` was replaced (inline in the scene start, never waiting): its keyframe jobs stop. Returns
-        their ids."""
+    def _stop_replaced_keyframe_work(self, epoch: int, why: str = REPLACED) -> list[str]:
+        """The scene ``epoch`` was replaced (inline in the scene start, never waiting; W83: or left for another scene,
+        ``why``): its keyframe jobs stop. Returns their ids."""
         if not epoch:
             return []
         with self._lock:
+            self._scene_gone_why = why
             jobs = [j for j in self._keyframe_jobs.values()
                     if not j.opening and j.epoch == epoch and j.state not in (DONE, FAILED)]  # fmt: skip
             for job in jobs:
-                job.stopped = True
+                job.stopped = why
             for job in jobs:
                 if job.kind != "preview":
                     continue
@@ -259,11 +266,12 @@ class KeyframesMixin:
         since it was asked for (a storyboard picture waiting for the one before it, a request racing a scene start) is
         refused, so nothing starts for a replaced scene."""
         if not job.opening and job.epoch != self.snapshot().epoch:
-            raise SubmissionRejected(REPLACED)
+            raise SubmissionRejected(self._scene_gone_why)
 
     def _end_stopped(self, job: _KeyframeJob) -> None:
-        """A stopped job ends (:data:`REPLACED`) and its files go: the edit's work folder, the preview's folder."""
-        self._end_keyframe_job(job, FAILED, REPLACED)
+        """A stopped job ends (:data:`REPLACED`, or W83 :data:`LEFT_WORDS`) and its files go: the edit's work folder,
+        the preview's folder."""
+        self._end_keyframe_job(job, FAILED, job.stopped or REPLACED)
         if job.kind == "edit":
             self._keyframes.discard_work(job.id)
         else:
@@ -535,6 +543,8 @@ class KeyframesMixin:
                 preview = self._keyframe_scene().preview
                 if preview is None:
                     raise SubmissionRejected("the scene's starting image is not stored")
+                if not Path(preview.path).is_file() or self.media_hidden(Path(preview.path).stem):
+                    raise SubmissionRejected(START_GONE)  # W83: a continued scene's may have been reclaimed
                 job.base_path, job.base_sha256 = os.path.realpath(preview.path), preview.sha256
             if kf.sha256_file(Path(job.base_path)) != job.base_sha256:
                 raise SubmissionRejected(f"{BASE_LABELS[base]} changed or is missing")
@@ -593,7 +603,7 @@ class KeyframesMixin:
             made, job.video_worker = self._gpu.make_picture(make, "the image model's load", unloading)
             job.timings["edit_ms"] = self._elapsed(started)
             if job.stopped:  # W47s: its scene was replaced while klein made it: the picture goes with the work folder
-                self._end_keyframe_job(job, FAILED, REPLACED)
+                self._end_keyframe_job(job, FAILED, job.stopped)
                 return
             out = made.output
             if out is None:
@@ -610,7 +620,7 @@ class KeyframesMixin:
                     job.result = result
                     self._end_keyframe_job(job, DONE)
             if job.stopped:
-                self._end_keyframe_job(job, FAILED, REPLACED)
+                self._end_keyframe_job(job, FAILED, job.stopped)
                 with self._lock:
                     self._unsent_keyframes.discard(result["id"])
                 try:

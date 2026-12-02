@@ -31,7 +31,9 @@ Chosen: `.local\models\<tree>\<kind>\<model>\<part>\`, with a model's LoRAs insi
 override's files, then the system's; the chain is the user's pick, then the first usable candidate in name order,
 then the locked default, and every refusal or fallback is shown in Settings > Models and recorded with each render.
 A video pick applies at the next scene start; an image pick at the next image job; the director's at the next
-launch. There is no live swap inside a scene. `IATDN_DISABLE_OVERRIDES` ignores the overlay for tests and
+launch. There is no live swap inside a scene. Amended by ADR 0032 (W83, 2026-12-02): a video pick applies when a
+scene starts, is continued, or is restored at launch; the scene's opening record is not rewritten, and each segment
+records its own bundle. `IATDN_DISABLE_OVERRIDES` ignores the overlay for tests and
 measurements. The scan reads a model folder's own sub-paths and never lists the model folder itself.
 
 ### Consequences

@@ -86,6 +86,12 @@ one by one: an opening that failed at once (a refused memory check, say) left th
 * The board's unfinished end pictures stop with the failed scene (ADR 0024). Their cards say so and offer Try again.
 * The button's count and the text beside it are that rule's answer, never the page's own copy of it.
 
+### Amendment: a continued scene's storyboard (W83, 2026-12-02)
+
+Amended by ADR 0032: a scene's storyboard (scope `scene:<epoch>`) comes back with the scene when the user continues
+it. Leaving a scene stops its storyboard's unfinished end pictures (as a new starting picture does, ADR 0024), and its
+beats that waited in the queue read "Planned" again; the next new scene's storyboard is not touched.
+
 ### Confirmation
 
 `tests/unit/test_storyboard.py`, `tests/unit/test_storyboard_pictures.py`, `tests/contract/test_browser_storyboard.py`,

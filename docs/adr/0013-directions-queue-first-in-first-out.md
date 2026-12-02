@@ -40,7 +40,8 @@ restored at startup. A redo of the latest segment runs before the waiting direct
 * Bad: a failure stops everything behind it until the user acts.
 * Bad: the render in progress is never interrupted, even when the user has moved on (amended by W47, 2026-11-29: a
   new starting picture stops the segment being made for the scene it replaces, ADR 0024; Stop, Remove and the queue's
-  other actions still never interrupt it).
+  other actions still never interrupt it). Amended by ADR 0032 (W83, 2026-12-02): continuing another scene clears
+  the left scene's queue the same way (the reason "another scene"), in the continue's own step.
 
 ### Amendment: a restored queue that waits for an answer (W66, 2026-12-01)
 

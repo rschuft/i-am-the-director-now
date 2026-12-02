@@ -84,6 +84,14 @@ its end, as in W47. A scene that starts again takes its storyboard along (W66, A
 pictures stop too, and their cards say so and offer Try again. Confirmation: `tests/unit/test_supersede_stop.py` (the W47s tests). No worker change, no protocol
 change.
 
+### Amendment: leaving a scene (W83, 2026-12-02)
+
+Amended by ADR 0032: continuing another scene ends the left scene's work in progress with the same stop, in the
+continue's own step (its render, its waiting directions, its end pictures and previews; the words name the switch:
+"You went on with another scene, so this was stopped."). A render or director call of a scene that was left stays
+stale, also once the user is back in that scene. Confirmation: `tests/unit/test_continue_scene.py`,
+`tests/unit/test_continue_coordinator.py`.
+
 ### Confirmation
 
 `tests/unit/test_supersede_stop.py` (an interrupt mid-render, the publish window from both sides, the replaced scene's

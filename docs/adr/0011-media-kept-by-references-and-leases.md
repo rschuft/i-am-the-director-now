@@ -43,6 +43,12 @@ removal. Nothing held when the plan is made is in it, and nothing can hold it af
 media and new media, and a browser lease is not taken on hidden media (a holder renews what it already held). A
 `deleted` row whose entry is gone and whose ids the database's id floors cover is purged, so the journal stays bounded.
 
+Amended by ADR 0032 (W83, 2026-12-02): the holds follow the scene being edited, which the user can make an earlier
+scene again, so the current scene may be incomplete (what the cap reclaimed while it was not edited stays gone). An
+entry a plan marked counts as gone: continuing a scene whose last segment is marked is refused, and the scene's own
+holds leave marked entries out, so a mark is never held (and hidden) for ever; a running job's inputs and a lease keep
+theirs as before. "Nothing can newly hold what a plan marked" now rests on that rule.
+
 ### Consequences
 
 * Good: a long session plateaus on disk while the scene on screen stays whole and replayable.

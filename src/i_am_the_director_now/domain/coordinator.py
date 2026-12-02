@@ -458,6 +458,11 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         self._prune()
         return step
 
+    @property
+    def next_epoch(self) -> int:
+        """The epoch the next new scene opens (W83: the edited scene need not be the newest)."""
+        return self._next_epoch
+
     def snapshot(self) -> SceneSnapshot:
         active = self._active
         return SceneSnapshot(

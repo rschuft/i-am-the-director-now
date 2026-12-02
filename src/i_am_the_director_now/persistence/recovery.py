@@ -324,7 +324,7 @@ def _waiting_again(record: SessionRecord) -> SessionRecord:
 
 
 def _reference_anchor(store: SqliteSceneStore, media: RecoverableMedia, session: SessionRow,
-                      context: SceneContext) -> AnchorInfo | None:  # fmt: skip
+                      context: SceneContext, marked: frozenset[str] = frozenset()) -> AnchorInfo | None:  # fmt: skip
     """The scene's reference frame, re-verified on disk (``None``: it cannot be restored).
 
     The coordinator's live rule, rebuilt from rows: the committed anchor of the revision that wrote
@@ -338,6 +338,8 @@ def _reference_anchor(store: SqliteSceneStore, media: RecoverableMedia, session:
         return None
     result = record.result
     if not result.bundle_id or not result.next_anchor_id or not result.next_anchor_sha256:
+        return None
+    if f"bundle:{result.bundle_id}" in marked:
         return None
     info = media.inspect_published(result.bundle_id)
     if info is None or info.anchor_sha256 != result.next_anchor_sha256:
@@ -354,12 +356,16 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verified_references(references: tuple[ReferenceImage, ...]) -> tuple[ReferenceImage, ...]:
+def verified_references(references: tuple[ReferenceImage, ...],
+                        marked: frozenset[str] = frozenset()) -> tuple[ReferenceImage, ...]:
     """Each reference re-verified on disk: ``ok``, ``missing`` or ``altered`` (its SHA-256 differs). A person or face
-    crop that no longer verifies is dropped (the pick then uses the whole picture, or the person crop)."""
+    crop that no longer verifies is dropped (the pick then uses the whole picture, or the person crop). W83: a picture
+    the reclaimer marked (``marked``) is missing, whatever is still on disk."""
     out = []
     for ref in references:
         try:
+            if f"upload:{Path(ref.path).stem}" in marked:
+                raise FileNotFoundError(ref.path)
             status = "ok" if _sha256(Path(ref.path)) == ref.sha256 else "altered"
         except OSError:
             status = "missing"
@@ -380,10 +386,14 @@ def _verified_person(person: ReferencePerson | None) -> ReferencePerson | None:
     return dataclasses.replace(person, person=kept(person.person), head=kept(person.head))
 
 
-def verified_head(media: RecoverableMedia, session: SessionRow) -> AnchorInfo | None:
-    """A ready scene's committed head where it lives now, once its bundle verifies (None: missing or altered)."""
+def verified_head(media: RecoverableMedia, session: SessionRow,
+                  marked: frozenset[str] = frozenset()) -> AnchorInfo | None:
+    """A ready scene's committed head where it lives now, once its bundle verifies (None: missing or altered, or
+    ``marked``: an asset id the reclaimer marked counts as gone, W83)."""
     head = session.head_anchor
     if session.status is not EpochStatus.READY or session.head_bundle_id is None or head is None:
+        return None
+    if f"bundle:{session.head_bundle_id}" in marked:
         return None
     info = media.inspect_published(session.head_bundle_id)
     if info is None or info.anchor_sha256 != head.sha256:
@@ -394,13 +404,16 @@ def verified_head(media: RecoverableMedia, session: SessionRow) -> AnchorInfo | 
 def restored_scene(store: SqliteSceneStore, media: RecoverableMedia, session: SessionRow,
                    head_anchor: AnchorInfo | None, *, last_error: str | None = None,
                    waiting: tuple[WaitingDirection, ...] = (), held: int | None = None,
-                   reruns: tuple[WaitingDirection, ...] = ()) -> RestoredScene:  # fmt: skip
+                   reruns: tuple[WaitingDirection, ...] = (),
+                   marked: frozenset[str] = frozenset()) -> RestoredScene:  # fmt: skip
     """One scene's committed state, rebuilt from the database and re-verified on disk: what a restart restores and
     (W83) what continuing a scene restores, by this one function. ``session.status`` READY needs ``head_anchor``
     (:func:`verified_head`); the scene's own newest records come back (never another scene's), with its context,
     takes, re-verified references (one that is missing or altered keeps its slot and is left out), its reference frame
     (None when its media no longer verifies) and its size. Nothing in flight is resumed: ``waiting`` / ``held`` /
-    ``reruns`` are what recovery kept of the scene's queue (continuing a scene has none: leaving it cleared it)."""
+    ``reruns`` are what recovery kept of the scene's queue (continuing a scene has none: leaving it cleared it).
+    ``marked``: asset ids the reclaimer marked (W83): gone, whatever is still on disk (a reference picture, the
+    reference frame's bundle)."""
     ready = session.status is EpochStatus.READY and head_anchor is not None
     context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
     head_record = store.load_record(session.head_revision) if ready and session.head_revision else None
@@ -415,9 +428,9 @@ def restored_scene(store: SqliteSceneStore, media: RecoverableMedia, session: Se
         context=context,
         records=store.records(epoch=session.epoch, limit=RESTORED_RECORDS),
         last_error=last_error,
-        reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
+        reference_anchor=_reference_anchor(store, media, session, context, marked) if ready else None,
         profile=_scene_profile(session),
-        references=verified_references(store.references(session.epoch)),
+        references=verified_references(store.references(session.epoch), marked),
         takes=tuple(sorted(store.active_takes(session.epoch).items())),
         head_slot=None if head_record is None else head_record.slot_id,
         waiting=waiting if ready else (),
@@ -518,13 +531,15 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         orphans.append(OrphanAsset("staging", name, "staging left by an interrupted or earlier job"))
     store.record_orphans(orphans)
 
-    # 4. restore the edited scene's committed head.
+    # 4. restore the edited scene's committed head. W83: what a reclaimer plan marked before the stop (its removal did
+    #    not happen) counts as gone, whatever is still on disk: the startup run removes it.
+    marked = frozenset(row["id"] for row in store.assets() if row["state"] in ("retiring", "deleted"))
     restored: RestoredScene | None = None
     if session is not None:
         status, last_error = session.status, None
         head_anchor = None
         if status is EpochStatus.READY:
-            head_anchor = verified_head(media, session)
+            head_anchor = verified_head(media, session, marked)
             if head_anchor is None:
                 status = EpochStatus.FAILED
                 _log.warning("the committed scene %s is missing or does not verify", session.head_bundle_id)
@@ -549,7 +564,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             store.save_step(Step((), (), (), queue=(QueueState(session.epoch),)))  # nothing of it could wait again
         restored = restored_scene(store, media, dataclasses.replace(session, status=status), head_anchor,
                                   last_error=last_error, waiting=waiting, held=held if waiting else None,
-                                  reruns=reruns)  # fmt: skip
+                                  reruns=reruns, marked=marked)  # fmt: skip
 
     # 5. ids continue after the database and never below the media tree.
     floor_epoch, floor_revision = ids_after_existing_media(media)

@@ -302,7 +302,7 @@ class HistoryMixin:
                 raise SubmissionRejected("the director context after the previous segment is not stored: the segments "
                                          "cannot be deleted")  # fmt: skip
             reference, note = self._reference_before(context, records, previous)
-        else:  # an earlier scene: its stored head is rewritten (it is never resumed; its media need not verify)
+        else:  # another scene: its stored head is rewritten (its media need not verify; W83: continuing it checks it)
             try:
                 head = self._committed_anchor(previous)
             except SubmissionRejected:

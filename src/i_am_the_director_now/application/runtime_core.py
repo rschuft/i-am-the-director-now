@@ -69,6 +69,7 @@ from i_am_the_director_now.domain.types import (
     RedoSubmitted,
     ReferencesChanged,
     RenderProfile,
+    SceneResumed,
     SceneSnapshot,
     SeedSubmitted,
     SessionRecord,
@@ -93,7 +94,8 @@ CHECK_COORDINATOR_LOCK = False
 STORAGE_FAULT = ("Saving to the app's database failed, so nothing new can start: check that the disk has free space, then "
                  "restart the app to go on. What is already made keeps playing.")  # fmt: skip
 REFUSED_IN_STORAGE_FAULT = (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected, ReferencesChanged,
-                            QueuedDirectionEdited, DirectionRetried, QueueResumed, HistoryDeleted)  # fmt: skip
+                            QueuedDirectionEdited, DirectionRetried, QueueResumed, HistoryDeleted,
+                            SceneResumed)  # fmt: skip
 
 
 class _LockChecked:

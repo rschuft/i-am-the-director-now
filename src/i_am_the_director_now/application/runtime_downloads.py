@@ -233,8 +233,8 @@ class DownloadsMixin:
         Refused, with nothing kept, when it would let a restored queue go on while an exclusive job holds the GPU."""
         declined = self._director_declined()
         with self._lock:
-            if epoch is None:
-                self._length_next = self.snapshot().epoch + 1
+            if epoch is None:  # W83: the next NEW scene (never an existing one that is continued)
+                self._length_next = self._coordinator.next_epoch
                 return
             if self.snapshot().queue_hold is not None:
                 self._check_renders()

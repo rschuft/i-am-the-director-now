@@ -169,7 +169,8 @@ found** is used: your files first, then the system's (since W39 the system's fil
 yours too, tried last, so a selection without a pick is what it was), 4-bit NVFP4 files after the others,
 case-insensitive name order (image models and their LoRAs: yours before the system's). Picks are saved with the
 preferences. A video
-pick applies at the **next scene start** (the scene's model switch; a scene never switches models midway), an
+pick applies at the **next scene start**, when you **continue another scene**, or at the next launch for the scene
+it restores (the scene's model switch; a segment never switches models midway), an
 image pick at the **next image job**, the director pick at the **next launch**.
 
 **The fallback chain**, per slot: your pick -> the first usable one found in that slot -> the shipped default (no
@@ -181,7 +182,8 @@ see *The Video tab*). What the app picks by role is on by default. A LoRA of no 
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
-fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA of no declared role
+fused when the GPU worker loads, so a switch applies at the next scene start (or when you continue another scene).
+A video LoRA of no declared role
 (no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
 video LoRA**: fused into every render while its switch is on, like the model's other LoRAs, and never an actor's (the
 *Cast* does not offer it; its strength is set in Settings only). An actor given such a LoRA by an earlier version keeps
@@ -336,7 +338,7 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 A LoRA changes the video transformer a little (for example to keep one person's
 face, or a style). Video LoRAs are fused when the GPU worker loads (a plain video LoRA into every render, an actor
 LoRA only into the segments its actor is in, see *Binding an identity LoRA to a person*); each has an on/off switch
-in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
+in *Settings* → *Models*, applied at the next scene start (or when you continue another scene). A video model's LoRAs are
 inside it: drop the `.safetensors` file **directly** into `.local\models\overrides\video\ltx-2.5\lora\` (its name
 without `.safetensors` is its id), or into **its own folder** there:
 
