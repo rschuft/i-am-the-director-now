@@ -56,6 +56,7 @@ import {
   fullText,
   heldText,
   queueHasWork,
+  stopHasWork,
   queuedNote,
   submittedNote,
 } from "./queueRules";
@@ -298,7 +299,7 @@ export function App() {
   const [sent, setSent] = useState(0); // what this page sent to the queue (the queue shows why it waits, when it does)
   const clearWaiting = useCallback(
     async (reason: QueueClearReason) => {
-      if (!queueHasWork(snapshot?.queue)) return;
+      if (!stopHasWork(snapshot?.queue, snapshot?.queue_wait)) return;
       setQueueError(null);
       try {
         await clearQueue(reason);
@@ -821,7 +822,7 @@ function QueueStrip({
   if (!queueHasWork(view) && !wait && !notice && !error && !failure) return null;
   return (
     <section className="queue" data-testid="queue" aria-label="Waiting directions">
-      {view && (queueHasWork(view) || wait) && (
+      {view && stopHasWork(view, wait) && (
         <div className="queue-head">
           <span className="queue-title">Queue</span>
           {queueHasWork(view) && (

@@ -13,6 +13,7 @@ import {
   queuedNote,
   queueHasWork,
   sceneMark,
+  stopHasWork,
   submittedNote,
 } from "./queueRules";
 
@@ -42,6 +43,14 @@ describe("the direction queue", () => {
     expect(queueHasWork(view())).toBe(false);
     expect(queueHasWork(view({ waiting: [entry(1)], count: 1 }))).toBe(true);
     expect(queueHasWork(view({ held: { revision: 9, instruction: "x", interrupted: false } }))).toBe(true);
+  });
+
+  it("offers Stop and sends it also when a restored queue waits only for a cut-off direction's re-run", () => {
+    const wait = { text: "The direction waits for the director.", action: null, question: null };
+    expect(stopHasWork(view(), null)).toBe(false);
+    expect(stopHasWork(null, undefined)).toBe(false);
+    expect(stopHasWork(view(), wait)).toBe(true); // nothing in line: the re-run is not in it
+    expect(stopHasWork(view({ waiting: [entry(1)], count: 1 }), null)).toBe(true);
   });
 
   it("explains a full queue and keeps the words", () => {

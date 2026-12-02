@@ -157,3 +157,52 @@ def test_a_restored_queue_waits_for_the_answer_and_says_what_for(edge, clips, tm
             order = [e.revision for e in app.runtime.events_after(0) if e.kind == "bundle.published"]
             assert order == [again.revision, directed, app.record(lambda r: r.instruction == NEW).revision]
             page.close()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_stop_takes_back_a_cut_off_direction_that_waits_alone(edge, clips, tmp_path, width) -> None:  # noqa: ANN001
+    """The only thing that waits is the re-run of a direction the app's stop cut off, and it needs the director, whose
+    model is not there. The queue says to press Stop; Stop takes it back, and nothing is made."""
+    with downloads.Hub() as hub:
+        with player.App(tmp_path, clips, persistent=True) as app:
+            page = edge.new_page()
+            page.set_viewport_size({"width": width, "height": 900})
+            page.goto(app.base + "/")
+            player._upload(page)
+            app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
+            expect(page.get_by_test_id("direction")).to_be_enabled(timeout=UI_MS)
+            app.renderer.gates["continuation"] = gate = threading.Event()
+            cut = app.runtime.submit_instruction(DIRECTED)  # directed: its re-run needs the director
+            app.runtime.wait_until(lambda s: s.active is not None and s.active.revision == cut, TIMEOUT)
+            runtime = app.runtime
+            runtime.close(timeout_s=0.05)  # the app stops while it renders
+            gate.set()
+            runtime._gpu_lane.thread.join(TIMEOUT)  # noqa: SLF001
+        with HeldApp(tmp_path, clips, hub, app.port) as app:
+            page.goto(app.base + "/")
+            question, wait = page.get_by_test_id("models-question"), page.get_by_test_id("queue-wait")
+            expect(question).to_be_visible(timeout=UI_MS)
+            question.get_by_test_id("models-question-cancel").click()  # No
+            expect(wait.locator("span")).to_contain_text("press Stop", timeout=UI_MS)
+            expect(page.get_by_test_id("queue-item")).to_have_count(0)  # nothing else waits
+            stop = page.get_by_test_id("queue-stop")
+            expect(stop).to_be_in_viewport(ratio=0.99)
+            _settle(page)
+            player._shot(page, f"w79-q24-rerun-alone-{width}-1-press-stop")
+            stop.click()
+            # What the user sees, with no scroll: the queue took it back and says so.
+            cleared = page.get_by_test_id("queue-cleared")
+            expect(cleared).to_have_text("Cleared 1 waiting direction (Stop). OK", timeout=UI_MS)
+            expect(cleared).to_be_in_viewport(ratio=0.99)
+            expect(wait).to_have_count(0)
+            expect(stop).to_have_count(0)
+            expect(page.get_by_test_id("status")).not_to_contain_text("Queue waiting")
+            _settle(page)
+            player._shot(page, f"w79-q24-rerun-alone-{width}-2-after-stop")
+            snap = app.runtime.snapshot()
+            assert (snap.queue_hold, snap.reruns) == (None, ())
+            assert (snap.record(cut).queue or {}).get("cleared") == "stop"
+            _unrelated(app)  # and nothing of it starts later
+            _nothing_made(app, page)
+            assert not [e for e in app.runtime.events_after(0) if e.kind == "bundle.published"]
+            page.close()

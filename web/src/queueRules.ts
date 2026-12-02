@@ -5,7 +5,7 @@
 // queue waits behind, and how many waiting directions a Stop, a new scene or a delete cleared (playback
 // never clears the queue). The server decides everything; these helpers only word it.
 
-import type { QueueCleared, QueueEntry, QueueView } from "./api";
+import type { QueueCleared, QueueEntry, QueueView, QueueWait } from "./api";
 
 export type EntryState = "next" | "directing" | "ready" | "waiting";
 
@@ -16,9 +16,15 @@ const REASON_TEXT: Record<string, string> = {
   opening_failed: "the opening failed",
 };
 
-/** Something waits (or a failed direction holds the queue): the strip is shown and Stop has work to do. */
+/** Something waits in line (or a failed direction holds the queue). */
 export function queueHasWork(view: QueueView | null | undefined): boolean {
   return !!view && (view.waiting.length > 0 || view.held !== null);
+}
+
+/** Whether Stop is offered and sent: something waits in line, or (W66) a restored queue waits, which may be only the
+ * re-run of a direction the app's stop cut off (not in the line; the app's Stop takes it back too). */
+export function stopHasWork(view: QueueView | null | undefined, wait: QueueWait | null | undefined): boolean {
+  return queueHasWork(view) || Boolean(wait);
 }
 
 export function plural(n: number, word: string): string {
