@@ -299,13 +299,16 @@ line when it stops being true, and keep each memory file short enough to read in
   `git status --porcelain` stops with "pathspec did not match"), and a following `; git commit` then commits only what
   was staged before. Stage the rest with `git add -A -- <dirs or files>` (or leave the deleted paths out of the list),
   and chain the commit with `&&`.
-- Work reaches `main` through pull requests. Each queue step has an issue in the milestone "1.0.0"; while it is
-  worked on, the issue carries the label "in progress", and its branch is made from the issue, so the two are linked.
+- Work reaches `main` through pull requests. Each queue step is an issue in the milestone "1.0.0", and each slice of
+  it a sub-issue in the same milestone, labelled "in progress" while it is worked on. The slice's branch is made from
+  its sub-issue (`gh issue develop <sub-issue> --name <branch> --base main`), so branch, sub-issue and pull request
+  are linked and the merge closes the sub-issue. Never make a branch from a step's issue that has slices to go:
+  merging any pull request from it closes that issue. The supervisor closes the step's issue with its last sub-issue.
 - A builder pushes only to its branch, fast-forward, in one line that stops when the outgoing check (the user's own
   file names) fails: `python -I <clone>/scripts/check_outgoing.py <clone> && git -C <clone> push origin HEAD:refs/heads/<branch>`
-- The supervisor opens the pull request, in the milestone, its body saying "Part of #n" for a slice or "Closes #n" on
-  the step's last pull request; merges it with "Rebase and merge" only after code scanning has finished on it; then
-  installs from `main` ("Updating a checkout in use").
+- The supervisor opens the pull request, in the milestone, its body saying "Closes #<sub-issue>"; merges it with
+  "Rebase and merge" only after code scanning has finished on it; then installs from `main` ("Updating a checkout in
+  use").
 - Versions follow semantic versioning (now 0.1.0) and are set by release-please, never by hand in a pull request.
   Before 1.0.0 a feature bumps MINOR and a fix PATCH. release-please keeps a release pull request open with the next
   version and the CHANGELOG; only the project owner approves merging it, which tags the version and creates the

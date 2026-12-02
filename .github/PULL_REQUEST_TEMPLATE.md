@@ -5,9 +5,17 @@ Thank you! Please read CONTRIBUTING.md first. Don't report a security problem he
 anything else that holds your prompts. Don't share pictures of real people without their consent.
 -->
 
+<!--
+Title: use Conventional Commits, for example "fix(cast): keep the chosen face after a photo is removed" (see
+CONTRIBUTING.md). Don't change the version: release-please sets it.
+-->
+
 ## What does this change, and why?
 
-<!-- Describe what is different for people who use or work on the app. Link any related issue or discussion. -->
+<!-- Describe what is different for people who use or work on the app. Link any related discussion. -->
+
+Closes #<!-- the issue this finishes; write "Part of #" instead when it does only part of it -->
+
 
 ## How did you check it?
 

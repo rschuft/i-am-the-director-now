@@ -36,6 +36,8 @@ Phones and tablets can't open the page, because the app accepts connections only
 ## Known limitations
 
 We found these by reading the page's code. They are not a complete list, because the page has not had a full review.
+Each limitation, and the full review still to come, is tracked as an issue in the
+[Accessibility milestone](https://github.com/rschuft/i-am-the-director-now/milestone/2).
 
 - **Videos have no captions or spoken descriptions.** This includes the video and sound the app makes, and the scenes
   you export. History keeps the words you wrote for each segment, but they may not describe everything that can be

@@ -17,6 +17,7 @@ Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 | Tell us how the app runs on your PC and graphics card | [Hardware report](https://github.com/rschuft/i-am-the-director-now/issues/new?template=hardware_report.yml) |
 | Report something that makes the app hard to use with a disability | [Accessibility](ACCESSIBILITY.md#report-a-problem) |
 | Report a security problem | The [security policy](SECURITY.md). Never use a public issue. |
+| See what is being worked on | The [1.0.0 milestone](https://github.com/rschuft/i-am-the-director-now/milestone/1) |
 
 ## What fits this project
 
@@ -118,8 +119,18 @@ that you couldn't run them.
 ## Open a pull request
 
 Push your branch to your fork, open a pull request to `main` and complete the template. The pull request and its
-commits should say what changed and why. No tests run automatically on pull requests, so please say which tests you
-ran, and what you couldn't test.
+commits should say what changed and why.
+
+- **Title and commits use [Conventional Commits](https://www.conventionalcommits.org/):** `feat(area): ...` for
+  something new people can see or use, `fix(area): ...` for a fix, and `docs:`, `test:`, `refactor:` or `chore:` for
+  the rest. Add `!` after the type for a change that breaks an existing install. For example:
+  `fix(cast): keep the chosen face after a photo is removed`.
+- **Link the issue:** write "Closes #n" when the pull request finishes it, and "Part of #n" otherwise.
+- **Don't change the version.** release-please sets it from the merged commits, and keeps a release pull request open
+  with the CHANGELOG.
+
+Code scanning (CodeQL) runs on every pull request, and its findings are fixed before a merge. The tests don't run
+automatically, so please say which tests you ran, and what you couldn't test.
 
 One person maintains this project, so a review can take a while. You may be asked for changes. Sometimes a good change
 still isn't right for this project; you will be told why.
