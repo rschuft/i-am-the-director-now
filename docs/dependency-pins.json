@@ -189,6 +189,18 @@
         "diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors"
       ]
     },
+    "flux2-klein-4b-base-transformer": {
+      "repository": "black-forest-labs/FLUX.2-klein-base-4B",
+      "revision": "a3b4f4849157f664bdbc776fd7453c2783562f4d",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/image/flux2-klein-4b/training",
+      "note": "W87: the FLUX.2 [klein] base 4B transformer actors' picture LoRAs are trained from (training/picture_recipe.py), 7,751,109,744 + 531 bytes, Apache-2.0, not gated; fetched only on request; the safetensors' SHA-256 equals the Hub's LFS record and the config's bytes its Git blob, verified on the target machine 2026-12-02",
+      "files": [
+        "transformer/config.json",
+        "transformer/diffusion_pytorch_model.safetensors"
+      ]
+    },
     "ltx-nvfp4-transformer": {
       "repository": "Lightricks/LTX-2.5",
       "revision": "49b093a39c19169a8a81721dcc541e07e945232f",

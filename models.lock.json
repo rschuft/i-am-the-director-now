@@ -264,6 +264,28 @@
         }
       ]
     },
+    "flux2-klein-4b-base-transformer": {
+      "bundle_id": "flux2-klein-4b-base-transformer@a3b4f4849157",
+      "label": "flux2-klein-4b-base-transformer",
+      "repository": "black-forest-labs/FLUX.2-klein-base-4B",
+      "revision": "a3b4f4849157f664bdbc776fd7453c2783562f4d",
+      "gated": false,
+      "target": "image/flux2-klein-4b/training",
+      "files": [
+        {
+          "path": "transformer/config.json",
+          "bytes": 531,
+          "sha256": "c8a88c1433f24e52c01f46766c9f519e76d91d1c00bfb43fe0db2e4ed3c84d70",
+          "verification": "verified"
+        },
+        {
+          "path": "transformer/diffusion_pytorch_model.safetensors",
+          "bytes": 7751109744,
+          "sha256": "e109674697ffa1a3983126e32512f5428a9442bd8df59f9c95566ee90a473bb6",
+          "verification": "verified"
+        }
+      ]
+    },
     "ltx-nvfp4-transformer": {
       "bundle_id": "ltx25-distilled-nvfp4@49b093a39c19",
       "label": "ltx25-distilled-nvfp4",
