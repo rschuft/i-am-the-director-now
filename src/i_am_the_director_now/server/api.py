@@ -449,6 +449,27 @@ class AppServer(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
+class LoggedOnce:
+    """The app as the server runs it. Starlette answers a defect with the app's 500, whose log line holds the whole
+    error (``refusals``), and then raises that error again so that a server can log it: uvicorn would log the same
+    traceback a second time ("Exception in ASGI application"). That one error ends here; any other is raised as
+    before."""
+
+    def __init__(self, app: FastAPI) -> None:
+        self.app = app
+
+    @property
+    def state(self) -> Any:  # what :func:`end_event_streams` reads
+        return self.app.state
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await self.app(scope, receive, send)
+        except Exception as exc:
+            if scope.get(refusals.LOGGED) is not exc:
+                raise
+
+
 def uvicorn_config(settings: Settings) -> uvicorn.Config:
     """Server configuration; the bind host is always the IPv4 loopback address.
 
@@ -457,7 +478,7 @@ def uvicorn_config(settings: Settings) -> uvicorn.Config:
     when shutdown begins; ``timeout_graceful_shutdown`` only bounds a request that still hangs.
     """
     return uvicorn.Config(
-        create_app(settings, runtime_factory=default_runtime_factory),
+        LoggedOnce(create_app(settings, runtime_factory=default_runtime_factory)),
         host=settings.host,
         port=settings.port,
         log_level="info",

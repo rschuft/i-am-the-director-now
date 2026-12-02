@@ -16,6 +16,8 @@ _log = logging.getLogger("i_am_the_director_now.server")
 # The page says the same when an answer has no words of its own (``web/src/apiCore.ts``).
 NOT_ACCEPTED = "The app did not accept that. Reload the page, then try again."
 NOT_DONE = f"The app could not do that. {page_errors.TRY_AGAIN}"
+# Where a request's scope keeps the defect :func:`register`'s 500 logged whole (``api.LoggedOnce`` ends it there).
+LOGGED = "i_am_the_director_now.logged"
 
 
 def _name(request: Request) -> str:
@@ -35,4 +37,5 @@ def register(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def not_done(request: Request, error: Exception) -> JSONResponse:
         _log.error("%s failed: %s: %s", _name(request), type(error).__name__, error, exc_info=error)
+        request.scope[LOGGED] = error  # Starlette raises it again for the server after this answer
         return _json({"detail": page_errors.page_text(error, NOT_DONE)}, 500)

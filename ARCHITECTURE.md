@@ -338,7 +338,8 @@ Working rules for a change:
 * A route or another error repeats an error's words (`words_or_raise`) only when it catches a `UserError` (a missing
   thing is `domain/types.py` `NotFound`), never a broad class such as `ValueError` or `KeyError`. Any other error, and
   one that has no words, is left to `server/refusals.py`, which answers it, and a request that does not fit its route,
-  in fixed words, without the request's values, and logs the details.
+  in fixed words, without the request's values, and logs the details, a defect's traceback once (the server the app
+  runs on does not log it again: `server/api.py` `LoggedOnce`).
 * A path made from a name that comes from a request or from a file the app reads is checked by `safe_paths.py` where it
   is made, before anything opens, lists or stats it. Only `domain/references.py` `is_lora_id` says what a LoRA's id may
   be. The page's own files are served by `server/api.py` `PageFiles`, which checks the path the same way.

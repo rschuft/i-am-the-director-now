@@ -521,3 +521,53 @@ def test_a_recorded_keyframe_that_is_none_is_said_to_be_gone(tmp_path, bad) -> N
         with pytest.raises(kf.KeyframeMissing) as gone:
             call()
         assert str(gone.value) == words
+
+
+def test_a_defect_is_logged_once_whole_by_the_app_and_not_again_by_the_server(tmp_path, monkeypatch) -> None:
+    """Starlette answers a defect with the app's 500 (its log line holds the whole error) and then raises it again for
+    the server, which logged the same traceback a second time ("Exception in ASGI application"). The app as it is
+    served (``api.uvicorn_config``) logs it once."""
+    import socket
+
+    from i_am_the_director_now.server import api
+    from i_am_the_director_now.settings import Settings
+
+    error = unexpected(RuntimeError)
+    seen: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record)
+
+    sock = socket.create_server(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    rig = Rig(tmp_path)
+    rig.settings = Settings(repo_root=rig.settings.repo_root, port=port)
+    app = rig.app(web_dist=rig.settings.repo_root / "no-dist", heartbeat_s=0.2)
+    monkeypatch.setattr(api, "create_app", lambda settings, runtime_factory: app)
+    server = api.AppServer(api.uvicorn_config(rig.settings))  # (its logging set up: the handlers go on after it)
+    assert server.config.app.state is app.state  # what the server's shutdown reads (its event streams end)
+    keep = Keep(logging.DEBUG)
+    loggers = [logging.getLogger("uvicorn.error"), logging.getLogger("i_am_the_director_now.server")]
+    for logger in loggers:
+        logger.addHandler(keep)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        import httpx
+
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=TIMEOUT) as c:
+            assert c.get("/").status_code == 200  # served once the app has started (no polling)
+            monkeypatch.setattr(rig.runtime, "scene_records", failing(error))
+            answer = c.get("/api/history")
+        assert (answer.status_code, answer.json()) == (500, {"detail": NOT_DONE})
+    finally:
+        server.should_exit = True
+        thread.join(TIMEOUT)  # the request's task has ended, its logging with it
+        for logger in loggers:
+            logger.removeHandler(keep)
+        sock.close()
+    assert not thread.is_alive()
+    whole = [r for r in seen if r.exc_info and r.exc_info[1] is error]
+    assert [r.name for r in whole] == ["i_am_the_director_now.server"], [(r.name, r.getMessage()) for r in whole]
+    assert "GET /api/history failed" in whole[0].getMessage()
