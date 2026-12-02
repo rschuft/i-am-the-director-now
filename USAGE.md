@@ -251,7 +251,7 @@ access is enough); if the license is not accepted yet, it says which one. *Check
 | *End picture…* → *Edit with the image model*, or a storyboard beat's end picture | FLUX.2 [klein] 4B (16 GB) | press *Edit* (or *Make the end picture*) again once it is there | no picture; *Upload* and *Pick a frame* still work |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (with its outpaint LoRA for *Fit*; BiRefNet for *Generate* with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
 | A Cast photo or a reference picture is added, or a starting image is cropped | the face detector (0.2 MB) | the pictures get their face boxes, the crop is placed around the faces | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
-| *Train LoRA* | the training transformer (42 GB), the training environment (about 80 MB) and, for most *Photo backgrounds*, BiRefNet and the director | the training starts after the download | no training |
+| *Train LoRA* | the training transformer (42 GB), the training environment (about 80 MB), the video model when it is not there or this version of the app pins a new version of it, and, for most *Photo backgrounds*, BiRefNet and the director | the training starts after the download | no training |
 | A direction or a new scene with the director on, *Retry*, a Cast photo's caption | the director (about 4 GB) | the director starts and what you asked for goes ahead | nothing that needs the director happens; with the director off your words still go as typed |
 
 ## Storage and cleanup

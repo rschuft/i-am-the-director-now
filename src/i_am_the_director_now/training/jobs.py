@@ -201,11 +201,25 @@ class _Live:
     persisted: float = 0.0
 
 
-def default_base_files(settings: Any) -> tuple[Path, Path]:
-    """The downloaded LTX bundle's text encoder and video VAE (verified at download; read-only)."""
+LTX_CHANGED = "the video model's files are from an earlier version; press Train again to download the new ones"
+
+
+def pinned_ltx_files(settings: Any) -> dict[str, Any]:
+    """The downloaded LTX bundle's files (verified at download; read-only), only at the version the app pins: a copy an
+    update pinned anew is not downloaded for a training either (``models.downloads.bundle_changed``; Train asks for it
+    with the training's download question)."""
+    from i_am_the_director_now.models.downloads import bundle_changed
+    from i_am_the_director_now.models.manifest import LTX
     from i_am_the_director_now.models.resolver import resolve_bundle
 
-    files = resolve_bundle(settings, "ltx").files
+    if bundle_changed(settings, LTX):
+        raise TrainingRejected(LTX_CHANGED)
+    return resolve_bundle(settings, "ltx").files
+
+
+def default_base_files(settings: Any) -> tuple[Path, Path]:
+    """The downloaded LTX bundle's text encoder and video VAE (:func:`pinned_ltx_files`)."""
+    files = pinned_ltx_files(settings)
     encoder = next(p for k, p in files.items() if k.startswith("text_encoders/"))
     vae = next(p for k, p in files.items() if k.startswith("vae/") and "video" in k)
     return Path(encoder), Path(vae)
@@ -235,10 +249,9 @@ def default_detect(settings: Any, folder: Path) -> Any:
     from i_am_the_director_now.models.formats import read_safetensors_header
     from i_am_the_director_now.models.lora import _validate_folder, transformer_model_keys
     from i_am_the_director_now.models.layout import TRAINED, TRAINING_BASE
-    from i_am_the_director_now.models.resolver import resolve_bundle
     from i_am_the_director_now.models.training_assets import sha256_file
 
-    transformer = next(p for k, p in resolve_bundle(settings, "ltx").files.items() if k.startswith("diffusion_models/"))
+    transformer = next(p for k, p in pinned_ltx_files(settings).items() if k.startswith("diffusion_models/"))
     return _validate_folder(Path(folder), lambda: transformer_model_keys(read_safetensors_header(transformer)),
                             sha256_file, f"overrides/video/{TRAINING_BASE}/{TRAINED}")  # fmt: skip
 

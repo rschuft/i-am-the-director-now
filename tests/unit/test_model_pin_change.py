@@ -94,3 +94,28 @@ def test_the_pinned_copy_is_neither_changed_nor_asked_for(tmp_path, monkeypatch)
     assert launch_video_selection(settings, frozenset(), {}) == "the pinned bundle"
     assert not launch_director_missing(settings)
     assert all(not dl.bundle_changed(settings, BUNDLE_SPECS[name]) for name in ("ltx", "director"))
+
+
+def test_a_training_asks_for_the_new_video_model_and_never_reads_the_old_copy(tmp_path) -> None:
+    """A training reads the video model's text encoder and VAE: after an update that pins a new version, Train asks for
+    the new files with the training's download question (as a scene does), and the old copy is never read."""
+    import pytest
+
+    from i_am_the_director_now.training import backgrounds, jobs
+
+    root = _installed_then_updated(tmp_path, same_size=True)
+    settings = Settings(root)
+    offer = dl.ModelDownloads(settings, disk_free=lambda path: 10**13).offer(dl.TRAINING, mode=backgrounds.KEEP)
+    assert offer is not None
+    ltx = [m for m in offer["models"] if m["name"] == "ltx"]
+    assert len(ltx) == 1 and ltx[0]["changed"] is True and "LTX-2.5 video model" in offer["text"]
+    with pytest.raises(jobs.TrainingRejected, match="earlier version"):
+        jobs.default_base_files(settings)
+    # The pinned copy: not asked for, and read.
+    pinned = _clone(tmp_path / "pinned")
+    _install_models(pinned)
+    kept = Settings(pinned)
+    again = dl.ModelDownloads(kept, disk_free=lambda path: 10**13).offer(dl.TRAINING, mode=backgrounds.KEEP)
+    assert again is None or "ltx" not in [m["name"] for m in again["models"]]
+    encoder, vae = jobs.default_base_files(kept)
+    assert encoder.is_file() and vae.is_file()

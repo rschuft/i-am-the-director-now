@@ -335,7 +335,8 @@ def app_requirements() -> tuple[Requirement, ...]:
                     operations=(HOLD, GENERATE, FIT)),
         Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
                     operations=(FIT,)),
-        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_needed(s, LTX), operations=(VIDEO,)),
+        # A training reads its text encoder and VAE: asked for there too, also a new version an update pinned.
+        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_needed(s, LTX), operations=(VIDEO, TRAINING)),
         # S14: optional, only when the user asks for it in Settings > Models (never by an operation on its own).
         Requirement(LTX_NVFP4_TRANSFORMER, "LTX-2.5 NVFP4 transformer (4-bit, optional)",
                     lambda s: bundle_missing(s, LTX_NVFP4_TRANSFORMER), operations=(VIDEO_OPTION,)),

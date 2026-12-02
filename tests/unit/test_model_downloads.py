@@ -564,7 +564,7 @@ def test_every_operation_says_what_no_means_and_names_no_terminal_command(tmp_pa
     names = {r.name: set(r.operations) for r in dl.app_requirements()}
     assert names == {"ltx-dev-transformer": {dl.TRAINING}, "birefnet": {dl.TRAINING, dl.GENERATE},
                      "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.GENERATE, dl.FIT},
-                     "flux2-klein-4b-outpaint": {dl.FIT}, "ltx": {dl.VIDEO},
+                     "flux2-klein-4b-outpaint": {dl.FIT}, "ltx": {dl.VIDEO, dl.TRAINING},
                      "face-detector": {dl.DETECTION}, "director": {dl.DIRECTOR, dl.TRAINING},
                      "training-environment": {dl.TRAINING},
                      "ltx-nvfp4-transformer": {dl.VIDEO_OPTION}}  # fmt: skip (S14: asked for in Settings only)
