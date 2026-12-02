@@ -6,3 +6,5 @@
 *.mp4 binary
 *.gguf binary
 *.safetensors binary
+# The golden image job files: the bytes the app writes on Windows (CRLF), kept exactly.
+tests/fixtures/image_jobs/*.json -text
