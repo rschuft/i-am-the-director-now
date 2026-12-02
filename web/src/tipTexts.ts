@@ -5,6 +5,7 @@
 // (on by default) hides them all. Each tip names the slice whose measurement it states.
 
 export type TipId =
+  | "direction-action"
   | "keyframe-movement"
   | "keyframe-last-moment"
   | "keyframe-face"
@@ -27,6 +28,12 @@ export interface Tip {
 }
 
 export const TIPS: Record<TipId, Tip> = {
+  "direction-action": {
+    text: "Describe what is seen happening, in order, in a few simple steps. The director keeps the camera still unless your words or Camera… ask for a move.",
+    where: "Direction bar, with the director on",
+    // Basis: config/director.system.default.md "The prompt": the action in 1 to 3 short steps, and the camera holds
+    // still unless the user's words ask (tests/unit/test_director_led.py::test_the_guidance_says_what_the_gates_enforced)
+  },
   "keyframe-movement": {
     text: "Say in your words how the people move to reach the end picture: with little movement in the words, the video stays put and the picture fades in at the end.",
     where: "End picture slot, once an end picture is set (direction bar, new scene, a storyboard beat's More)",

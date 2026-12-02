@@ -314,6 +314,7 @@ def test_tips_are_shown_by_default_and_hidden_by_the_setting(edge, clips, tmp_pa
         app.published(app.record(lambda r: r.kind == "seeded_opening").revision)
         expect(page.get_by_test_id("status")).to_contain_text("Ready")
         expect(page.get_by_test_id("keyframe-add")).to_have_text("End picture…")
+        expect(page.get_by_test_id("tip-direction-action")).to_be_visible()  # the direction bar's, the director on
         page.get_by_test_id("keyframe-add").click()
         expect(page.get_by_test_id("tip-keyframe-last-moment")).to_be_visible()
         page.get_by_test_id("keyframe-add").click()
@@ -330,6 +331,7 @@ def test_tips_are_shown_by_default_and_hidden_by_the_setting(edge, clips, tmp_pa
         assert app.runtime.tips_view()["shown"] is False
         page.keyboard.press("Escape")
         expect(page.get_by_test_id("tip-storyboard-keyframes-first")).to_have_count(0)
+        expect(page.get_by_test_id("tip-direction-action")).to_have_count(0)
         page.reload()  # kept: the setting is the app's, not the page's
         expect(page.get_by_test_id("status")).to_contain_text("Ready")
         page.get_by_test_id("keyframe-add").click()

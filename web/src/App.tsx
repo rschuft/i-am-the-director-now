@@ -68,7 +68,7 @@ import { fetchTips } from "./apiStoryboard";
 import { greyedOut, ignoreGreyedOut, PauseLine, usePauseRefusal } from "./PauseLine";
 import { StoryboardPanel } from "./Storyboard";
 import { pausedNext, storyboardRefreshKey } from "./storyboardRules";
-import { TipsContext } from "./Tip";
+import { Tip, TipsContext } from "./Tip";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
@@ -1138,6 +1138,7 @@ function DirectionBar({
         </button>
       </div>
       <DirectorNote />
+      {enabled && !viewOnly && directorOn && <Tip id="direction-action" />}
       <KeyframeSlot
         value={keyframe}
         onChange={setKeyframe}
