@@ -112,3 +112,16 @@ def test_at_the_needs_nothing_is_short_and_the_lines_that_compare_nothing_stay_a
     assert (at.status, at.detail) == (OK, "52.1 GiB total, 30.0 GiB available")
     at = doctor.check_commit(ctx, lambda: Memory(61.9, 40.0, 20.0, host_memory.COMMIT_RECOMMENDED_GIB), lambda: False)
     assert (at.status, at.detail) == (OK, "82.9 GiB can be committed (RAM plus a 21.0 GiB page file), 20.0 GiB in use")
+
+
+@pytest.mark.parametrize("total", [61.9, 63.9, 50.9, 31.9])
+def test_the_page_file_size_to_set_is_exactly_what_is_missing_when_that_is_whole(ctx, total) -> None:  # noqa: ANN001
+    """RAM that leaves a whole number of GB to the need asks for exactly that many (82.9 - 61.9 is 21 GB, though the
+    floats subtract to 21.000000000000007): one more GB would be too high."""
+    need = host_memory.COMMIT_RECOMMENDED_GIB
+    missing = round(need - total)
+    check = doctor.check_commit(ctx, lambda: Memory(total, 20.0, 12.0, total + 1.0), lambda: False)
+    assert check.status == WARN
+    assert check.fix.endswith(f"or set its size to at least {missing} GB (about {missing * 1024} MB)"), check.fix
+    at = doctor.check_commit(ctx, lambda: Memory(total, 20.0, 12.0, total + missing), lambda: False)
+    assert at.status == OK  # that size is enough

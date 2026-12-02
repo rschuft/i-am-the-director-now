@@ -39,6 +39,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -479,7 +480,8 @@ def check_commit(ctx: Context, memory: Callable[[], host_memory.Memory | None] =
     if now.commit_limit_gib >= need:
         return Check("commit", OK, f"{now.commit_limit_gib:.1f} GiB can be committed (RAM plus a {page_file:.1f} GiB page "
                                    f"file), {now.commit_gib:.1f} GiB in use")  # fmt: skip
-    size = math.ceil(need - now.total_gib)
+    # In decimals: 82.9 - 61.9 subtracts in floats to 21.000000000000007, which would round up to 22.
+    size = math.ceil(Decimal(str(need)) - Decimal(str(now.total_gib)))
     limit, [needed] = _shown(now.commit_limit_gib, (need, gb))
     paged, [sized] = _shown(page_file, (size, "{:.0f}".format))
     short = (f"{limit} GB can be committed (RAM plus a {paged} GB page file), {now.commit_gib:.1f} GB in use: below the "
