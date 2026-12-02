@@ -78,7 +78,7 @@ def test_a_python_child_reaches_a_protected_path():
     done = subprocess.run([sys.executable, "-I", "-c", CHILD, APP], capture_output=True, text=True, timeout=120,
                           creationflags=NO_WINDOW)
     assert done.stdout.split() == ["REFUSED", "True"], (done.stdout, done.stderr)
-    assert "PATH GUARD on in process" in done.stderr, done.stderr
+    assert done.stderr.count("PATH GUARD on in process") == 1, done.stderr  # once, though site reads the .pth twice
     assert any("PATH GUARD refused open" in line and SECRET in line for line in done.stderr.splitlines())
 
 

@@ -31,10 +31,11 @@ PTH = "iatdn_checkout.pth"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROBE = "import i_am_the_director_now, sys; sys.stdout.write(i_am_the_director_now.__file__)"
 # The GPU tests' path guard in every Python child of a guarded test or smoke (tests\windows_gpu\guard.py): only in a
-# process whose environment names a guard file; a guard that cannot be installed stops that process.
+# process whose environment names a guard file, and once (site runs this line twice at a venv's start on Windows); a
+# guard that cannot be installed stops that process.
 GUARD_HOOK = """\
 guard = os.environ.get("IATDN_TEST_PATH_GUARD")
-if guard:
+if guard and "iatdn_path_guard" not in sys.modules:
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("iatdn_path_guard", guard)
