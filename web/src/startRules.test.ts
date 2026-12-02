@@ -7,11 +7,13 @@ import {
   GREEN_OUTPAINT_HELP,
   inputKey,
   jobLine,
+  keptResult,
   makeLabel,
   modeChoices,
   nextAttempt,
   resultFor,
   shouldPoll,
+  shownResult,
   type StartJobView,
   type StartResultView,
   type StartView,
@@ -201,5 +203,40 @@ describe("the starting image's three ways to begin", () => {
     expect(jobLine(null)).toBeNull();
     expect(shouldPoll(view({ running: job() }))).toBe(true);
     expect(shouldPoll(view())).toBe(false);
+  });
+});
+
+// W86 (ruling C4): the kept starting picture the server keeps (the next new scene's storyboard start).
+describe("the kept starting picture", () => {
+  const start = (record: Record<string, unknown> | null, job = "start_0000000000000009") => ({
+    id: "k_000000000001",
+    url: "/api/keyframes/k_000000000001/keyframe.png?v=1",
+    sha256: "cd",
+    width: 768,
+    height: 448,
+    made: record ? { start_record: record, job_id: job } : { framing: { reason: "faces" } },
+  });
+  const generated = { mode: "generate", text: "A red barn in snow.", actors: [{ actor_id: "actor_1" }], seed: 7, attempt: 2, model: { id: "m", family: "f" } };
+
+  it("reads a Fit or Generate picture with its words, actors and attempt; an upload's cut is no kept picture", () => {
+    const kept = keptResult(start(generated));
+    expect(kept).toMatchObject({ kept: "k_000000000001", job_id: "start_0000000000000009", mode: "generate", text: "A red barn in snow.", actors: ["actor_1"], attempt: 2, seed: 7 });
+    expect(nextAttempt(kept)).toBe(3);
+    expect(makeLabel("generate", kept)).toBe("Generate again");
+    expect(keptResult(start(null))).toBeNull();
+    expect(keptResult(null)).toBeNull();
+  });
+
+  it("shows the kept picture for its own mode: the one this page asked for while its input is the same, one from before unless a new photo was chosen", () => {
+    const kept = keptResult(start({ mode: "fit", fit_mode: "blurred", attempt: 0 }));
+    expect(shownResult(view(), kept, "fit", {}, "", false)).toBe(kept); // after a restart, or from another tab
+    expect(shownResult(view(), kept, "fit", {}, "fit:x", true)).toBeNull(); // a new photo was chosen: it is not that one's
+    expect(shownResult(view(), kept, "generate", {}, "", false)).toBeNull(); // another mode
+    expect(shownResult(view(), kept, "fill", {}, "", false)).toBeNull();
+    const mine = { start_0000000000000009: "fit:a" };
+    expect(shownResult(view(), kept, "fit", mine, "fit:a", true)).toBe(kept); // made here for this photo
+    expect(shownResult(view(), kept, "fit", mine, "fit:b", true)).toBeNull();
+    const own = result({ job_id: "start_0000000000000002" });
+    expect(shownResult(view({ result: own }), kept, "fit", { start_0000000000000002: "fit:a" }, "fit:a", true)).toBe(own);
   });
 });

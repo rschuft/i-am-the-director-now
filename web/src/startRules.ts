@@ -68,6 +68,7 @@ export interface StartResultView {
   fit_mode?: FitMode | null; // how a Fit result's sides were filled
   notes: string[];
   sha256: string;
+  kept?: string; // W86: the kept starting picture's id (a draft the server keeps; Start scene starts from it)
 }
 
 export interface StartView {
@@ -154,6 +155,47 @@ export function resultFor(view: StartView | null, mode: StartMode, madeFor: Reco
   const result = view?.result ?? null;
   if (!result || mode === "fill" || result.mode !== mode) return null;
   return madeFor[result.job_id] === key ? result : null;
+}
+
+/** W86 (ruling C4): the server's kept starting picture (the next new scene's storyboard ``start``, its record made by
+ * Fit or Generate) as the panel shows a made picture; null: none, or one made another way (an upload's cut). */
+export function keptResult(start: { id: string; url: string; sha256: string; width: number; height: number; made: unknown } | null): StartResultView | null {
+  const made = (start?.made ?? null) as { start_record?: Record<string, unknown>; job_id?: string } | null;
+  const record = made?.start_record;
+  if (!start || !record || (record.mode !== "fit" && record.mode !== "generate")) return null;
+  const actors = Array.isArray(record.actors)
+    ? record.actors.map((a) => (typeof a === "string" ? a : String((a as { actor_id?: unknown }).actor_id ?? ""))).filter((a) => a !== "")
+    : [];
+  const text = (key: string) => (typeof record[key] === "string" ? (record[key] as string) : null);
+  return {
+    job_id: typeof made?.job_id === "string" ? made.job_id : "",
+    kept: start.id,
+    mode: record.mode,
+    url: start.url,
+    size: [start.width, start.height],
+    attempt: typeof record.attempt === "number" ? record.attempt : 0,
+    seed: typeof record.seed === "number" ? record.seed : null,
+    model: (record.model as StartResultView["model"]) ?? null,
+    prompt: text("prompt"),
+    text: text("text"),
+    actors,
+    box: (record.box as StartResultView["box"]) ?? null,
+    exact: Boolean(record.exact),
+    fit_mode: record.fit_mode === "outpaint" || record.fit_mode === "blurred" ? record.fit_mode : null,
+    notes: Array.isArray(record.selection_notes) ? (record.selection_notes as string[]) : [],
+    sha256: start.sha256,
+  };
+}
+
+/** The picture the panel shows for ``mode``: a result made for the current input, else W86's kept starting picture
+ * when it is that mode's: the one this page asked for only while its input is unchanged; one from before (another tab,
+ * an earlier launch) unless a new photo was chosen for Fit. */
+export function shownResult(view: StartView | null, kept: StartResultView | null, mode: StartMode, madeFor: Record<string, string>,
+  key: string, hasFile: boolean): StartResultView | null {
+  const own = resultFor(view, mode, madeFor, key);
+  if (own || !kept || mode === "fill" || kept.mode !== mode) return own;
+  if (kept.job_id !== "" && kept.job_id in madeFor) return madeFor[kept.job_id] === key ? kept : null;
+  return mode === "fit" && hasFile ? null : kept;
 }
 
 /** The input a result belongs to: Fit's chosen file and Fit mode, Generate's words and actors. */

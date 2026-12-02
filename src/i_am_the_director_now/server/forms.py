@@ -226,20 +226,32 @@ def _frame_part(raw: bytes | None) -> dict[str, float] | None:
 
 
 async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference], list[str]]:
-    """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
+    """Fields ``image`` (required unless ``start_image``, W86 ``start_picture`` or ``storyboard``), ``seed_prompt``,
+    ``direct`` (``true``/``false``: the director switch,
     default on = not direct) and up to five ``reference`` images with one ``references``
     part (a JSON list of ``{"label", "role", "face_only"}`` in the same order); a ``cast`` part (actor ids) and a
     ``cast_face_only`` part (those of them with Face & hair on, ``request.state.seed_cast_face_only``);
     a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
                                  fields=("seed_prompt", "direct", "references", "cast", "cast_face_only",
-                                         "keyframe", "frame", "start_image", "download", "storyboard"),
+                                         "keyframe", "frame", "start_image", "start_picture", "download", "storyboard"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
     image = fields.get("image")
     start = fields.get("start_image")  # a Fit or Generate result instead of an image
     request.state.seed_start = None
+    # W86 (C4): ``start_picture``, the kept starting picture (a draft id: the next new scene's, made by Fit or Generate).
+    kept = fields.get("start_picture")
+    request.state.seed_start_picture = None
+    if kept is not None:
+        if image or start is not None or "storyboard" in fields or "frame" in fields:
+            raise HTTPException(422, "the kept starting picture goes alone (no image, start image, frame or storyboard)")
+        draft = _text_field(kept, "start picture").strip()
+        if not KEYFRAME_RE.match(draft):
+            raise HTTPException(422, "'start_picture' must be a kept starting picture's id")
+        request.state.seed_start_picture = draft
+        image = b""
     # W42: ``storyboard=new``: the new scene's storyboard starts it (its starting picture, beat 1's words and keyframe;
     # the later beats queue behind the opening), so no picture, seed prompt or keyframe is sent with it.
     request.state.seed_storyboard = False
@@ -258,7 +270,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
             raise HTTPException(422, "'start_image' must be a starting image's job id")
         request.state.seed_start = job_id
         image = b""
-    elif not image:
+    elif not image and kept is None:
         raise HTTPException(422, "an 'image' file is required")
     prompt: str | None = None
     if "seed_prompt" in fields:

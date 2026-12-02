@@ -2,7 +2,8 @@
 // Fit: the whole photo, its empty sides a blurred copy of it or painted by the image model (outpaint;
 // the default on the green-border path, experimental on the earlier one), its own pixels kept exactly;
 // Generate: a picture from words and the picked actors. The result is shown; Fill again / Generate again make it with
-// a new seed; Start scene uses it.
+// a new seed; Start scene uses it. W86 (ruling C4): the server keeps the panel's finished picture as the next new
+// scene's starting picture (closing the panel or a restart keeps it; Remove clears it): the panel shows it from there.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, withoutTryAgain } from "./errorWords";
@@ -17,8 +18,8 @@ import {
   makeLabel,
   modeChoices,
   nextAttempt,
-  resultFor,
   shouldPoll,
+  shownResult,
   type FitMode,
   type StartMode,
   type StartResultView,
@@ -132,10 +133,17 @@ interface Props {
   onResult: (result: StartResultView | null) => void;
   purpose?: "start" | "keyframe" | "opening-keyframe"; // W41: a picture for an end keyframe (the scene's size)
   paused: string | null; // why rendering is paused
+  kept?: StartResultView | null; // W86 (C4): the kept starting picture (the server keeps the panel's finished picture)
+  onRemoveKept?: () => void; // W86: Remove it (the user's clear)
 }
 
-export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start", paused }: Props) {
+export function StartImage({ active, mode, view, setView, file, cast, onResult, purpose = "start", paused, kept = null, onRemoveKept }: Props) {
   const [text, setText] = useState("");
+  // W86: Generate's words come from the kept picture's record (until the user types other words).
+  const keptText = kept?.mode === "generate" ? kept.text : null;
+  useEffect(() => {
+    if (keptText !== null) setText((now) => (now === "" ? keptText : now));
+  }, [keptText]);
   const [error, setError] = useState<{ text: string; downloading: boolean } | null>(null);
   const [madeFor, setMadeFor] = useState<Record<string, string>>({});
   const [tried, setTried] = useState<string | null>(null); // the job before the last try: how it ended is not shown any more
@@ -144,7 +152,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
   const makeButton = useRef<HTMLButtonElement>(null);
   const fitMode = fitModeOf(view);
   const key = inputKey(mode, file, text, cast, fitMode);
-  const shown = resultFor(view, mode, madeFor, key);
+  const shown = shownResult(view, kept, mode, madeFor, key, file !== null);
   const running = view?.running ?? null;
   // Fit: what its mode uses (blurred sides need no model); Generate: the mode itself.
   const current = mode === "fit" ? fitModeView(view, fitMode) : (view?.modes.find((m) => m.id === mode) ?? null);
@@ -297,6 +305,11 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult, 
                   : `The whole photo, its own pixels unchanged; the sides painted by ${shown.model?.id ?? "the image model"} (seed ${shown.seed}).`
               : `Made by ${shown.model?.id ?? "the image model"} from your words (seed ${shown.seed}).`}
           </figcaption>
+          {shown.kept && onRemoveKept && (
+            <button type="button" className="secondary small" data-testid="start-remove" onClick={onRemoveKept} aria-label="Remove the starting picture">
+              Remove
+            </button>
+          )}
         </figure>
       )}
       {current?.notes.map((n) => (

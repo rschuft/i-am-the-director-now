@@ -4,6 +4,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type EndPicturePlace, fetchPlace, type KeyframeView, putPlace } from "./apiKeyframes";
+import { fetchStoryboard, removeStoryboardStart } from "./apiStoryboard";
+import { keptResult, type StartResultView } from "./startRules";
 
 /** The end-picture place ``scope`` (``scene``: the current scene's next direction; ``new``: the next new scene's
  * opening), read again whenever ``key`` changes (the scene; null: there is none, nothing is read). ``use`` makes a
@@ -40,4 +42,29 @@ export function usePlace(scope: "scene" | "new", key: number | null): {
     [scope],
   );
   return { place, reload, use };
+}
+
+/** W86 (ruling C4): the kept starting picture (the next new scene's storyboard ``start``, made by Fit or Generate), as
+ * the starting-image panel shows a made picture; ``remove`` is the user's Remove. */
+export function useKeptStart(): { kept: StartResultView | null; reload: () => Promise<void>; remove: () => Promise<void> } {
+  const [kept, setKept] = useState<StartResultView | null>(null);
+  const turn = useRef(0);
+  const reload = useCallback(async () => {
+    const mine = ++turn.current;
+    try {
+      const board = await fetchStoryboard("new");
+      if (mine === turn.current) setKept(keptResult(board.start));
+    } catch {
+      // the panel shows what it had; the next change reads it again
+    }
+  }, []);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  const remove = useCallback(async () => {
+    const mine = ++turn.current;
+    const board = await removeStoryboardStart();
+    if (mine === turn.current) setKept(keptResult(board.start));
+  }, []);
+  return { kept, reload, remove };
 }

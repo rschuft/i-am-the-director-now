@@ -63,6 +63,12 @@ Chosen: (a).
 * **The page** reads each place from the server (`GET /api/keyframes/place`) when it shows it and after each change,
   makes every change on the server (`PUT /api/keyframes/place`), and deletes nothing by itself. The edit panel reopens
   with its last request and its unused result. A restart, another tab or a closed panel shows the same.
+* **The next new scene's starting picture** (ruling C4): a finished Fit or Generate picture of the starting-image panel
+  becomes the `new` row's `start` (the storyboard's starting picture) before its job says it is done; only the made
+  picture is kept, with its record (the panel's other inputs stay the page's, except Generate's words and actors, read
+  from that record). It survives closing the panel and a restart; Start scene starts from it (`POST /api/seed`
+  `start_picture`; the scene's first frame is that picture, the same SHA-256); Remove clears it
+  (`POST /api/storyboard/start/remove`).
 
 Not decided here: what a picture whose source was deleted, or one only partly made, shows as (ruling C1 is open);
 remaking a place's picture from its recorded request.
@@ -77,20 +83,23 @@ remaking a place's picture from its recorded request.
 ### Confirmation
 
 `tests/unit/test_kept_pictures.py` (the places, the keep rule, each clear, C2, C6, the order that keeps a new draft, the
-API),
+API), `tests/unit/test_kept_start.py` (C4: a restart, Start scene's SHA-256, Remove, the worker's request byte for byte),
 `tests/unit/test_keyframes.py::test_keyframes_live_as_long_as_their_direction_and_their_segment`,
 `tests/unit/test_continue_scene.py::test_a_continue_keeps_the_next_new_scenes_drafts_and_previews_and_lets_the_left_scenes_go`,
 `tests/unit/test_supersede_stop.py::test_a_running_end_picture_of_the_replaced_scene_finishes_and_its_picture_is_kept_in_its_place`,
 `tests/contract/test_browser_kept_pictures.py` (the page at 1280 and 390 px: a picture and an unused edit across a
 continue, a restart and a second tab, then sent; no delete request at any step),
-`tests/unit/test_supersede_stop.py::test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storyboard_goes_on`.
+`tests/unit/test_supersede_stop.py::test_the_replaced_scenes_storyboard_pictures_stop_and_the_new_scenes_storyboard_goes_on`,
+`tests/contract/test_browser_start_image.py::test_a_made_starting_picture_is_kept_when_the_panel_closes_and_after_a_restart_and_remove_clears_it`,
+`web/src/startRules.test.ts`.
 
 ## More Information
 
-* Authority: the project owner's request (W86) and the supervisor's rulings C2, C3 and C6; `docs/architecture.html`
+* Authority: the project owner's request (W86) and the supervisor's rulings C2, C3, C4 and C6; `docs/architecture.html`
   "Keyframe directions", "Storyboard". It amends ADR 0011, ADR 0021, ADR 0022, ADR 0024 and ADR 0032.
 * Code: `domain/storyboard.py` (`PLACE`, `place_of`, `drafts_of`, `join_picture`), `application/runtime_keyframes.py`
   (`Place`, `_new_draft`, `_named_drafts`, `_prune_keyframes`, `_stop_replaced_keyframe_work`),
-  `application/runtime_storyboard.py` (`_place_draft`, `_empty_place`, `end_picture_view`, `use_end_picture`),
-  `persistence/store.py` (`unmade_keyframe_drafts`), `web/src/usePlace.ts`.
+  `application/runtime_storyboard.py` (`_place_draft`, `_empty_place`, `end_picture_view`, `use_end_picture`,
+  `keep_start_image`, `kept_start`), `imagegen/start_jobs.py` (`keep`), `persistence/store.py`
+  (`unmade_keyframe_drafts`), `web/src/usePlace.ts`.
 * W86 (2026-12-02).

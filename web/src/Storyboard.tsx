@@ -175,7 +175,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     }
   };
   // The new scene's storyboard starts from the starting image chosen above: used at once when it has none yet.
-  const seedReady = seedPicture !== null && (seedPicture.file !== null || seedPicture.startImage !== null);
+  // W86: a kept starting picture (Fit / Generate) is the storyboard's starting picture already: nothing to send.
+  const keptSeed = seedPicture?.startPicture ?? null;
+  const seedReady = seedPicture !== null && keptSeed === null && (seedPicture.file !== null || seedPicture.startImage !== null);
   const usedSeed = useRef<unknown>(null);
   useEffect(() => {
     if (scope !== "new" || !view || view.start || !seedReady || !seedPicture) return;

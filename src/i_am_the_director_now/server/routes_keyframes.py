@@ -176,17 +176,23 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     async def scene_to_be(request: Request, route: str, fields: tuple[str, ...]) -> dict[str, Any]:
         parts = dict(await read_multipart(request, files={"image": 1},
-                                          fields=(*fields, "opening", "frame", "start_image", "download"),
+                                          fields=(*fields, "opening", "frame", "start_image", "start_picture",
+                                                  "download"),
                                           route=route, limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         out: dict[str, Any] = {"opening": bool(_flag(parts, "opening")), "download": _flag(parts, "download"),
                                "image": parts.get("image") or None, "frame": _frame_part(parts.get("frame")),
-                               "start_image": None}  # fmt: skip
+                               "start_image": None, "start_picture": None}  # fmt: skip
         if "start_image" in parts:
             job_id = _text_field(parts["start_image"], "start image").strip()
             if not START_JOB_RE.match(job_id):
                 raise HTTPException(422, "'start_image' must be a starting image's job id")
             out["start_image"] = job_id
-        if not out["opening"] and (out["image"] or out["start_image"] or out["frame"]):
+        if "start_picture" in parts:  # W86 (C4): the kept starting picture (a draft id)
+            draft = _text_field(parts["start_picture"], "start picture").strip()
+            if not KEYFRAME_RE.match(draft):
+                raise HTTPException(422, "'start_picture' must be a kept starting picture's id")
+            out["start_picture"] = draft
+        if not out["opening"] and (out["image"] or out["start_image"] or out["start_picture"] or out["frame"]):
             raise HTTPException(422, "a starting picture goes with 'opening' only")
         for name in fields:
             out[name] = _text_field(parts[name], name) if name in parts else None
@@ -230,7 +236,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return rt.start_keyframe_edit(base, form["description"] or "", keyframe=keyframe, opening=form["opening"],
                                           size=opening_size(form["opening"]), image=incoming,
                                           start_image=form["start_image"], frame=form["frame"], beat=beat,
-                                          **located)  # fmt: skip
+                                          start_picture=form["start_picture"], **located)  # fmt: skip
 
         def run() -> tuple[int, dict[str, Any]]:
             # W16: the edit asks for the image model first when it is not installed (No: no edit is made).
@@ -256,7 +262,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         from_keyframe = (form["from_keyframe"] or "").strip() or None
         if from_keyframe is not None and not KEYFRAME_RE.match(from_keyframe):
             raise HTTPException(422, "'from_keyframe' must be a keyframe's id")
-        if from_keyframe is not None and (form["image"] or form["start_image"]):
+        if from_keyframe is not None and (form["image"] or form["start_image"] or form["start_picture"]):
             raise HTTPException(422, "a preview starts from a keyframe or from the starting picture, not both")
         label = (form["from_label"] or "").strip()[:80] or None
         start = {} if from_keyframe is None else {"from_keyframe": from_keyframe, "from_label": label}
@@ -264,7 +270,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         def make(incoming: Any) -> dict[str, Any]:
             return rt.start_keyframe_preview(form["text"] or "", direct=direct, opening=form["opening"],
                                              size=opening_size(form["opening"]), image=incoming,
-                                             start_image=form["start_image"], frame=form["frame"], **start)  # fmt: skip
+                                             start_image=form["start_image"], frame=form["frame"],
+                                             start_picture=form["start_picture"], **start)  # fmt: skip
 
         def run() -> tuple[int, dict[str, Any]]:
             status, out = with_picture(rt, form, make)

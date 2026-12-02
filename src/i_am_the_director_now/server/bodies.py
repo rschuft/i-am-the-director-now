@@ -169,6 +169,12 @@ class KeyframeGeneratedBody(BaseModel):
     beat: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")  # W86: it joins this storyboard beat's pictures
 
 
+class EmptyBody(BaseModel):
+    """A request that carries nothing but its route (``{}``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class EndPictureBody(BaseModel):
     """W86: the end picture in use of a place (``scene``: the next direction's; ``new``: the next new scene's opening):
     its unused result, or the one it has; ``null``: Remove."""

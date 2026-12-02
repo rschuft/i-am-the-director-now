@@ -46,6 +46,9 @@ direction continues it. A direction that was being made when the app stopped run
    - **Fit**: the whole photo, with the sides filled by **Blurred sides** or **Outpaint** (the image model paints
      them; *Fill again* tries another).
    - **Generate**: no photo. Describe the picture, and the image model makes it, with any actors you pick.
+
+   A picture made by *Fit* or *Generate* is kept as the next new scene's starting picture: it is still there when you
+   close the panel or restart the app (with your *Generate* words and actors), and *Remove* under it clears it.
 2. **Describe the opening action** (optional), such as "she sits down at the table". It starts from your image and
    cannot change the place or the look. Leave it blank and the image itself opens the scene. With an action, you can
    also set an [end picture](#end-pictures) for the opening.

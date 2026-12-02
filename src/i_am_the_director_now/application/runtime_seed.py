@@ -73,6 +73,7 @@ class SeedMixin:
         carried: Sequence[ReferenceImage] = (),
         board: BoardStart | None = None,
         replaces: int | None = None,
+        kept_start: str | None = None,
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
@@ -105,7 +106,8 @@ class SeedMixin:
 
         W86: a scene started from the starting-image panel (no ``board``, not started again) is the one the next new
         scene's prepared pictures were for: the opening's end-picture place empties (the picture sent stays with the
-        opening's record).
+        opening's record), and ``kept_start`` (the kept Fit / Generate picture ``image`` is, a draft id) leaves the
+        next new scene's row.
 
         W66: the pending video-model picks are planned first and adopted in the start's one step: refused for whatever
         reason, the current scene keeps its models and the picks stay pending. Once it is accepted one failure is left,
@@ -208,7 +210,7 @@ class SeedMixin:
         if board is not None:
             self._forget_deleted(board.deleted, board.board)
         elif replaces is None:  # W86: the scene the next new scene's pictures were prepared for started
-            self._next_scene_started()
+            self._next_scene_started(kept_start)
         # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
         # whether it fits beside the video work (runtime_gpu.GpuOwner.make_room).
         return step.revision

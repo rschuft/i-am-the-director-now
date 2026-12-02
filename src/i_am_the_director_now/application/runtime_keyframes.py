@@ -367,10 +367,18 @@ class KeyframesMixin:
             pass
 
     def _opening_base(self, image: Path | None, start_image: str | None, frame: Mapping[str, Any] | None,
-                      width: int, height: int, dest: Path) -> Path:  # fmt: skip
+                      width: int, height: int, dest: Path, start_picture: str | None = None) -> Path:  # fmt: skip
         """The starting picture of a scene about to start, cut as its opening will be (an upload and its crop, or a
-        Fit / Generate result), written to ``dest``."""
-        if start_image is not None:
+        Fit / Generate result; W86: the kept starting picture ``start_picture``), written to ``dest``."""
+        if start_picture is not None:
+            try:
+                record = self._keyframes.draft(start_picture)
+            except kf.KeyframeMissing as exc:
+                raise SubmissionRejected(words_or_raise(exc)) from None
+            if (record.get("width"), record.get("height")) != (width, height):
+                raise SubmissionRejected("the starting picture is for another size: make it again")
+            image, framing = self._keyframes.path(record["file"]), None
+        elif start_image is not None:
             runner = self.start_images
             if runner is None:
                 raise SubmissionRejected("starting images are not made in this runtime")
@@ -543,7 +551,7 @@ class KeyframesMixin:
                             start_image: str | None = None, frame: Mapping[str, Any] | None = None,
                             segment: str | None = None, segment_frame: int | None = None,
                             scene_epoch: int | None = None, beat: str | None = None,
-                            beat_request: bool = False) -> dict[str, Any]:  # fmt: skip
+                            beat_request: bool = False, start_picture: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Edit ``base`` (the keyframe ``keyframe``: the current one or, W42, any earlier beat's; the previous segment's
         last frame ``last``; the starting image ``start``; W42: frame ``segment_frame`` of the scene's published segment
         ``segment``, base ``frame``) into ``description`` with the image model; returns the job's view (poll
@@ -598,7 +606,7 @@ class KeyframesMixin:
                     raise SubmissionRejected("the scene has no committed last frame yet")
                 job.base_path, job.base_sha256 = os.path.realpath(anchor.path), anchor.sha256
             elif opening:
-                path = self._opening_base(image, start_image, frame, width, height, work / "start.png")
+                path = self._opening_base(image, start_image, frame, width, height, work / "start.png", start_picture)
                 job.base_path, job.base_sha256 = str(path), kf.sha256_file(path)
             else:
                 preview = self._keyframe_scene().preview
@@ -698,7 +706,8 @@ class KeyframesMixin:
     def start_keyframe_preview(self, text: str, *, direct: bool = False, opening: bool = False,
                                size: tuple[int, int] | None = None, image: Path | None = None,
                                start_image: str | None = None, frame: Mapping[str, Any] | None = None,
-                               from_keyframe: str | None = None, from_label: str | None = None) -> dict[str, Any]:  # fmt: skip
+                               from_keyframe: str | None = None, from_label: str | None = None,
+                               start_picture: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Render the typed action once from the real start, unheld and never published, to pick a keyframe from;
         returns the job's view (poll :meth:`keyframe_job`). ``from_keyframe`` (W42, a storyboard beat whose start is
         not rendered yet): the render starts from that keyframe draft instead, as an image-to-video render
@@ -711,12 +720,12 @@ class KeyframesMixin:
         with self._gpu.accepting(f"keyframe:{job_id}", GpuWork.PREVIEW):
             return self._start_keyframe_preview(job_id, text, direct=direct, opening=opening, size=size, image=image,
                                                 start_image=start_image, frame=frame, from_keyframe=from_keyframe,
-                                                from_label=from_label)  # fmt: skip
+                                                from_label=from_label, start_picture=start_picture)  # fmt: skip
 
     def _start_keyframe_preview(self, job_id: str, text: str, *, direct: bool, opening: bool,
                                 size: tuple[int, int] | None, image: Path | None, start_image: str | None,
                                 frame: Mapping[str, Any] | None, from_keyframe: str | None,
-                                from_label: str | None) -> dict[str, Any]:  # fmt: skip
+                                from_label: str | None, start_picture: str | None = None) -> dict[str, Any]:  # fmt: skip
         words = text if isinstance(text, str) else ""
         if not words.strip():
             raise SubmissionRejected("type the action to preview first")
@@ -744,7 +753,7 @@ class KeyframesMixin:
                 job.from_label = from_label or ("the starting picture" if source.get("source") == kf.START
                                                 else "the end picture before it")  # fmt: skip
             elif opening:
-                path = self._opening_base(image, start_image, frame, width, height, folder / "start.png")
+                path = self._opening_base(image, start_image, frame, width, height, folder / "start.png", start_picture)
                 job.base_path, job.base_sha256 = str(path), kf.sha256_file(path)
             else:
                 anchor = self._keyframe_scene().head_anchor

@@ -7,7 +7,7 @@ import { call, JSON_HEADERS } from "./apiCore";
 /** A keyframe the user set, at the scene's size (a draft until a direction is sent with it). */
 export interface KeyframeView {
   id: string;
-  source: "edit" | "generate" | "upload" | "frame" | "preview-frame";
+  source: "edit" | "generate" | "upload" | "frame" | "preview-frame" | "start";
   source_label: string;
   sha256: string;
   width: number;
@@ -76,6 +76,7 @@ export interface SceneToBe {
   file: File | null;
   frame: FrameBox | null;
   startImage: string | null; // a Fit / Generate result instead of the file
+  startPicture?: string | null; // W86: the kept starting picture (a Fit / Generate picture the server keeps)
 }
 
 /** W86: the last image-model edit asked for a place (the edit panel reopens with it). */
@@ -102,9 +103,10 @@ export interface EndPicturePlace {
 function withSceneToBe(form: FormData, opening: SceneToBe | null): void {
   if (!opening) return;
   form.append("opening", "true");
-  if (opening.startImage) form.append("start_image", opening.startImage);
+  if (opening.startPicture) form.append("start_picture", opening.startPicture);
+  else if (opening.startImage) form.append("start_image", opening.startImage);
   else if (opening.file) form.append("image", opening.file, opening.file.name || "image");
-  if (opening.frame && !opening.startImage) form.append("frame", JSON.stringify(opening.frame));
+  if (opening.frame && !opening.startImage && !opening.startPicture) form.append("frame", JSON.stringify(opening.frame));
 }
 
 export function fetchPlace(scope: "scene" | "new"): Promise<EndPicturePlace> {

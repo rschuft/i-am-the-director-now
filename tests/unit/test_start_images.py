@@ -841,12 +841,20 @@ def mp(image: bytes | None = None, **fields: str) -> list:
 
 
 def _made(client, rig, image: bytes | None = None, **form) -> dict:
+    """W86 (ruling C4): a finished starting picture of the panel is kept as the next new scene's starting picture (the
+    runner holds it no longer): the kept picture's record, with its draft ``id``, ``url`` and ``kept_sha256``."""
     response = client.post("/api/seed/start-image", files=mp(image, **form))
     assert response.status_code == 202, response.text
     _wait(rig.runtime.start_images)
-    result = client.get("/api/seed/start-image").json()["result"]
-    assert result is not None
-    return result
+    view = client.get("/api/seed/start-image").json()
+    assert view["result"] is None and view["last"]["state"] == "done", view  # handed over before it said done
+    return _kept(client)
+
+
+def _kept(client) -> dict:
+    start = client.get("/api/storyboard", params={"scope": "new"}).json()["start"]
+    assert start is not None and start["source"] == "start"
+    return {**start["made"]["start_record"], "id": start["id"], "url": start["url"], "kept_sha256": start["sha256"]}
 
 
 def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_composite(start_client, tmp_path) -> None:
@@ -857,7 +865,8 @@ def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_com
     result = _made(client, rig, _png(photo), mode="fit", fit_mode="outpaint", attempt="0")
     shown = client.get(result["url"])
     assert shown.status_code == 200 and shown.headers["content-type"] == "image/png"
-    response = client.post("/api/seed", files=mp(start_image=result["job_id"], seed_prompt="she waves"))
+    # W86 (C4): Start scene starts from the kept starting picture.
+    response = client.post("/api/seed", files=mp(start_picture=result["id"], seed_prompt="she waves"))
     assert response.status_code == 202, response.text
     rig.wait_published(response.json()["revision"])
     first = rig.runtime.snapshot().preview
@@ -867,9 +876,11 @@ def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_com
     assert session.framing["seed"] == result["seed"] and session.framing["prompt"] == result["prompt"]
     scene = next(s for s in client.get("/api/scenes").json()["scenes"] if s["epoch"] == response.json()["epoch"])
     assert scene["start"]["mode"] == "fit" and scene["start"]["model"] == "flux2-klein-4b"
-    assert client.get(result["url"]).status_code == 404  # used: removed
-    again = client.post("/api/seed", files=mp(start_image=result["job_id"]))
-    assert again.status_code == 409 and "not here any more" in again.json()["detail"]
+    assert client.get("/api/storyboard", params={"scope": "new"}).json()["start"] is None  # used: it left the row
+    rig.runtime.collect_media("test")
+    assert client.get(result["url"]).status_code == 404  # removed at the collector's run
+    again = client.post("/api/seed", files=mp(start_picture=result["id"]))
+    assert again.status_code == 409 and "not kept any more" in again.json()["detail"]
 
 
 def test_start_scene_from_a_blurred_fit_the_default_for_a_request_without_a_fit_mode(start_client, tmp_path) -> None:
@@ -881,11 +892,12 @@ def test_start_scene_from_a_blurred_fit_the_default_for_a_request_without_a_fit_
     photo = _photo(tmp_path / "tall.png", (720, 1280))
     made = client.post("/api/seed/start-image", files=mp(_png(photo), mode="fit", attempt="0"))
     assert made.status_code == 202, made.text
-    result = made.json()["result"]  # done at once: no job runs
+    assert made.json()["result"] is None and made.json()["last"]["state"] == "done"  # done at once, kept (W86)
+    result = _kept(client)
     assert made.json()["running"] is None and result["fit_mode"] == "blurred" and result["model"] is None
     assert rig.seen == []  # no image driver started
     shown = client.get(result["url"]).content
-    response = client.post("/api/seed", files=mp(start_image=result["job_id"]))
+    response = client.post("/api/seed", files=mp(start_picture=result["id"]))
     assert response.status_code == 202, response.text
     rig.wait_published(response.json()["revision"])
     first = rig.runtime.snapshot().preview
@@ -921,11 +933,23 @@ def test_the_fit_mode_over_the_api_a_preference_that_never_changes_the_requests_
 
 
 def test_a_preview_the_owner_did_not_use_is_removed_when_the_panel_is_closed(start_client) -> None:
-    """W7: a Generate preview the Owner closed the panel on stayed until the next launch."""
+    """W7: a Generate preview the Owner closed the panel on stayed until the next launch. W86 (ruling C4) changed this
+    test on purpose: the panel's starting picture is kept when the panel is closed, and goes on Remove; a picture made
+    for an end picture (``for``) is still the runner's preview, removed when its panel is closed."""
     client, rig = start_client
-    result = _made(client, rig, mode="generate", text="A red barn in snow.", attempt="0")
+    kept = _made(client, rig, mode="generate", text="A red barn in snow.", attempt="0")
+    assert kept["text"] == "A red barn in snow." and client.get(kept["url"]).status_code == 200
+    removed = client.post("/api/storyboard/start/remove", json={})
+    assert removed.status_code == 200 and removed.json()["start"] is None, removed.text
+    rig.runtime.collect_media("test")
+    assert client.get(kept["url"]).status_code == 404
+    response = client.post("/api/seed/start-image", files=mp(mode="generate", text="A red barn in snow.", attempt="0",
+                                                              **{"for": "opening-keyframe"}))  # fmt: skip
+    assert response.status_code == 202, response.text
+    _wait(rig.runtime.start_images)
+    result = client.get("/api/seed/start-image").json()["result"]
     folder = rig.runtime.start_images.result_file(result["job_id"]).parent
-    assert folder.is_dir()
+    assert folder.is_dir() and client.get("/api/storyboard", params={"scope": "new"}).json()["start"] is None
     gone = client.post("/api/seed/start-image/discard", json={"job_id": result["job_id"]})
     assert gone.status_code == 200 and gone.json()["result"] is None and not folder.exists()
     assert client.get(result["url"]).status_code == 404
@@ -938,7 +962,7 @@ def test_generate_over_the_api_and_the_refusals(start_client) -> None:
     client, rig = start_client
     result = _made(client, rig, mode="generate", text="A red barn in snow.", attempt="2")
     assert result["seed"] == start_jobs.seed_for("generate", 2) and result["text"] == "A red barn in snow."
-    response = client.post("/api/seed", files=mp(start_image=result["job_id"]))
+    response = client.post("/api/seed", files=mp(start_picture=result["id"]))
     assert response.status_code == 202
     rig.wait_published(response.json()["revision"])
     scene = next(s for s in client.get("/api/scenes").json()["scenes"] if s["epoch"] == response.json()["epoch"])

@@ -47,7 +47,9 @@ lists each LoRA applied and each one skipped, why.
 
 **Files**: ``<media root>\\start-images\\<job id>\\`` (inputs, ``job.json``, events, the model's output and the
 result ``image.png``). Only the latest finished result is kept (a new result replaces it, a failed or cancelled job
-keeps it); a result is removed when a scene starts from it, and the whole folder when the app starts again.
+keeps it); a result is removed when a scene starts from it, and the whole folder when the app starts again. W86 (ADR
+0033, ruling C4): a job started with ``keep`` (a starting picture of the panel) hands its finished picture to it before
+it says it is done (the runtime keeps it as the next new scene's starting picture), and is then no result here.
 """
 
 from __future__ import annotations
@@ -228,6 +230,7 @@ class _Live:
     host_ran_out: bool = False  # the image model's process said that the computer ran out of memory
     host_short: dict[str, Any] | None = None  # W51: an offloaded load found too little host RAM (its figures)
     card_short: float | None = None  # ADR 0031: not even an offloaded load fitted the card (its free GiB)
+    keep: Callable[[Any], Any] | None = None  # W86 (C4): who keeps the finished picture (it is then no result here)
 
 
 @dataclass(frozen=True)
@@ -565,11 +568,14 @@ class StartImageRunner:
     # -- commands ------------------------------------------------------------------------------
 
     def start(self, mode: str, *, size: tuple[int, int], image: Path | None = None, text: str | None = None,
-              actors: Sequence[str] = (), attempt: int = 0, fit_mode: str | None = None) -> dict[str, Any]:  # fmt: skip
+              actors: Sequence[str] = (), attempt: int = 0, fit_mode: str | None = None,
+              keep: Callable[[Result], Any] | None = None) -> dict[str, Any]:  # fmt: skip
         """Make a starting image (raises :class:`StartRejected`, ``KeyError`` for an unknown actor). ``image``: Fit's
         photo (read before this returns); ``text`` and ``actors``: Generate's words and cast; ``attempt``: 0 for the
         first picture, one more for each *again* (the seed); ``fit_mode``: how Fit fills the sides, one of
-        :data:`FIT_MODES` (None: :data:`BLURRED`, made at once without a model)."""
+        :data:`FIT_MODES` (None: :data:`BLURRED`, made at once without a model). ``keep`` (W86): called with the
+        finished result before the job says it is done; once it returned, the result is no longer this runner's (it
+        raised: the result stays here, as before)."""
         if mode not in JOB_MODES:
             raise StartRejected(f"a starting image is made by {' or '.join(JOB_MODES)} ({FILL} needs no job)")
         if isinstance(attempt, bool) or not isinstance(attempt, int) or not 0 <= attempt <= MAX_ATTEMPT:
@@ -607,29 +613,54 @@ class StartImageRunner:
                     if not self._actor_sources(actor_id):
                         raise StartRejected(f"{name} has no cropped photo yet: add one in the Cast first (or a reference "
                                             "image for their LoRA)")  # fmt: skip
-            live = _Live(f"start_{uuid.uuid4().hex[:16]}", mode, tuple(size), attempt, Path(), text, actors)
+            live = _Live(f"start_{uuid.uuid4().hex[:16]}", mode, tuple(size), attempt, Path(), text, actors, keep=keep)
             live.folder = self.root / live.job_id
+            made_now = False
             if mode == FIT:
                 live.fit_mode = fit_mode
                 self._read_photo(live, Path(image))  # raises StartRejected for an unusable photo
                 if live.fit is not None and live.fit.exact:
-                    return self._exact_fit(live)
-                if fit_mode == BLURRED:
-                    return self._blurred_fit(live)
-            chosen, _notes, why = self.choose(mode)
-            if chosen is None:
-                remove_tree(live.folder, root=self.root)
-                raise StartRejected(why or NO_IMAGE_MODEL)
-            busy = self.host.training_busy_reason()
-            if busy:
-                remove_tree(live.folder, root=self.root)
-                raise StartRejected(busy)
-            self._live = live
-            accepted = self.job_view(live)  # as accepted (the thread moves on at once)
-            self._thread = threading.Thread(target=self._run, args=(live,), name="start-image", daemon=True)
-            self._thread.start()
-            _log.info("start image job %s started (%s)", live.job_id, mode)
-            return accepted
+                    self._exact_fit(live)
+                    made_now = True
+                elif fit_mode == BLURRED:
+                    self._blurred_fit(live)
+                    made_now = True
+            if not made_now:
+                chosen, _notes, why = self.choose(mode)
+                if chosen is None:
+                    remove_tree(live.folder, root=self.root)
+                    raise StartRejected(why or NO_IMAGE_MODEL)
+                busy = self.host.training_busy_reason()
+                if busy:
+                    remove_tree(live.folder, root=self.root)
+                    raise StartRejected(busy)
+                self._live = live
+                accepted = self.job_view(live)  # as accepted (the thread moves on at once)
+                self._thread = threading.Thread(target=self._run, args=(live,), name="start-image", daemon=True)
+                self._thread.start()
+                _log.info("start image job %s started (%s)", live.job_id, mode)
+                return accepted
+        # Made at once, without a model: kept (outside this runner's lock: the keeper takes the runtime's), then done.
+        self._kept(live)
+        with self._lock:
+            self._last = self.job_view(live)
+            return self._last
+
+    def _kept(self, live: _Live) -> None:
+        """W86 (C4): the finished result goes to ``live.keep`` (the runtime keeps it as the next new scene's starting
+        picture), and is then no longer this runner's result. A keeper that fails leaves it here, as before."""
+        if live.keep is None:
+            return
+        with self._lock:
+            result = self._result
+        if result is None or result.job_id != live.job_id:
+            return
+        try:
+            live.keep(result)
+        except Exception as exc:  # noqa: BLE001 - the picture stays the runner's result (the panel shows it as before)
+            _log.warning("start image job %s: the picture was not kept: %s: %s", live.job_id, type(exc).__name__, exc)
+            return
+        self.discard(live.job_id)
 
     def _read_photo(self, live: _Live, image: Path) -> None:
         try:
@@ -640,7 +671,7 @@ class StartImageRunner:
         live.fit = start_compose.fitted(decoded, *live.size)
         start_compose.save_png(decoded, live.folder / SOURCE_FILE)
 
-    def _exact_fit(self, live: _Live) -> dict[str, Any]:
+    def _exact_fit(self, live: _Live) -> None:
         """A photo of the scene's own shape: its pixels are the first frame; no margins, no model, no GPU."""
         assert live.fit is not None
         with Image.open(live.folder / SOURCE_FILE) as opened:
@@ -653,11 +684,8 @@ class StartImageRunner:
                        "timings": {"wall_s": round(time.perf_counter() - live.perf, 2)}}  # fmt: skip
         self._finish_result(live, path)
         live.state, live.message = "done", "The photo has the scene's shape: it fits exactly, nothing to fill."
-        with self._lock:
-            self._last = self.job_view(live)
-        return self._last
 
-    def _blurred_fit(self, live: _Live) -> dict[str, Any]:
+    def _blurred_fit(self, live: _Live) -> None:
         """Fit with blurred sides: the photo's pixels in its box, the margins a darkened, blurred copy of
         it (``start_compose.blurred_sides``); made at once on the CPU: no model, no GPU, rendering never paused."""
         assert live.fit is not None
@@ -671,9 +699,6 @@ class StartImageRunner:
                        "timings": {"wall_s": round(time.perf_counter() - live.perf, 2)}}  # fmt: skip
         self._finish_result(live, path)
         live.state, live.message = "done", "The whole photo, with blurred sides."
-        with self._lock:
-            self._last = self.job_view(live)
-        return self._last
 
     def _finish_result(self, live: _Live, path: Path) -> None:
         live.record["sha256"] = _sha(path)
@@ -717,6 +742,7 @@ class StartImageRunner:
             self._set(live, "composing")
             path = self._compose(live, job)
             self._finish_result(live, path)
+            self._kept(live)  # W86: kept before the job says it is done
             outcome = ("done", f"Made with {live.model['id']} (seed {live.record['seed']}).")  # type: ignore[index]
             plan = live.sources_plan or {}
             if plan.get("asked") == cutouts.CUTOUT and plan.get("used") != cutouts.CUTOUT and live.actors:

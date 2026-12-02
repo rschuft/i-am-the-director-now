@@ -65,7 +65,7 @@ import {
 import { type DeleteAsk, DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
 import { KeyframeSlot } from "./KeyframeSlot";
-import { usePlace } from "./usePlace";
+import { useKeptStart, usePlace } from "./usePlace";
 import { fetchTips } from "./apiStoryboard";
 import { greyedOut, ignoreGreyedOut, PauseLine, usePauseRefusal } from "./PauseLine";
 import { StoryboardPanel } from "./Storyboard";
@@ -1370,6 +1370,26 @@ function SeedPanel({
   const paused = snapshot?.renders_paused ?? null; // the app starts no scene
   const [startView, setStartView, startError] = useStartView(paused);
   const [made, setMade] = useState<StartResultView | null>(null); // the Fit / Generate picture shown
+  // W86 (ruling C4): the kept starting picture (the server keeps a finished Fit / Generate picture of this panel): the
+  // panel opens on it with its mode, and Generate's words and actors from its record.
+  const { kept, reload: reloadKept, remove: removeKept } = useKeptStart();
+  const keptId = kept?.kept ?? null;
+  const shownKept = useRef<string | null>(null);
+  useEffect(() => {
+    if (!kept || keptId === null || shownKept.current === keptId) return;
+    const first = shownKept.current === null;
+    shownKept.current = keptId;
+    if (first && mode === "fill" && !file) {
+      setMode(kept.mode);
+      setJobMode(kept.mode);
+    }
+    if (kept.mode === "generate" && kept.actors.length > 0) setCast((now) => (now.length === 0 ? kept.actors : now));
+  }, [kept, keptId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lastJob = startView?.last ?? null;
+  const lastDone = lastJob !== null && lastJob.state === "done" ? lastJob.job_id : null;
+  useEffect(() => {
+    if (lastDone !== null) void reloadKept(); // a picture was made: the server kept it before it said done
+  }, [lastDone, reloadKept]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   usePauseRefusal(error, paused, () => setError(null));
@@ -1414,11 +1434,14 @@ function SeedPanel({
         (download) =>
           mode === "fill" || !made
             ? postSeed(file, prompt, direct, drafts, cast, seedKeyframe, frame, null, download, castFaceOnly)
-            : postSeed(null, prompt, direct, drafts, cast, seedKeyframe, null, made.job_id, download, castFaceOnly),
+            : made.kept
+              ? postSeed(null, prompt, direct, drafts, cast, seedKeyframe, null, null, download, castFaceOnly, false, made.kept)
+              : postSeed(null, prompt, direct, drafts, cast, seedKeyframe, null, made.job_id, download, castFaceOnly),
         { declineSends: true }, // no: the longest segments
       );
       if (accepted === null) return;
       void reloadPlace(); // the scene it was prepared for started: the server emptied the place
+      void reloadKept(); // and the kept starting picture it started from left the next new scene's row
       setFile(null);
       setFileNote(null);
       setMode("fill");
@@ -1460,9 +1483,15 @@ function SeedPanel({
     setCastFaceOnly([]);
     setBoardOpen(false);
     void reloadPlace(); // W86: the storyboard became the scene's; the next new scene's row is empty again
+    void reloadKept();
     onStarted({ ...accepted, seedPrompt: accepted.storyboard?.beats[0]?.text ?? null, direct, fromStoryboard: true });
   };
-  const seedPicture = { file: mode === "fill" ? file : null, frame: mode === "fill" ? frame : null, startImage: mode === "fill" ? null : (made?.job_id ?? null) };
+  const seedPicture = {
+    file: mode === "fill" ? file : null,
+    frame: mode === "fill" ? frame : null,
+    startImage: mode === "fill" || made?.kept ? null : (made?.job_id ?? null),
+    startPicture: mode === "fill" ? null : (made?.kept ?? null), // W86: the kept starting picture
+  };
 
   return (
     <form className="seed" onSubmit={start} data-testid="seed-panel" data-mode={mode}>
@@ -1509,6 +1538,8 @@ function SeedPanel({
           cast={cast}
           onResult={setMade}
           paused={paused}
+          kept={kept}
+          onRemoveKept={() => void removeKept().catch((err) => setError(errorText(err)))}
         />
       </div>
       {/* W44: with the storyboard open its beats are the opening's action: no second box asks for it. */}

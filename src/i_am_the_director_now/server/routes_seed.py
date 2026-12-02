@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -47,10 +48,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     frame: dict[str, float] | None = None, start_image: str | None = None,
                     download: bool | None = None,
                     face_only_actors: list[str] | None = None,
-                    storyboard: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                    storyboard: bool = False, start_picture: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """W16: a new scene asks first for the models it needs (the length model); a yes starts the scene after the
         download, a no starts it without (the longest segments). W41: ``keyframe``: the opening's end keyframe. W42:
-        ``storyboard``: the new scene's storyboard starts it (its picture, beat 1's words and keyframe)."""
+        ``storyboard``: the new scene's storyboard starts it (its picture, beat 1's words and keyframe). W86:
+        ``start_picture``: the kept starting picture (a Fit or Generate picture) starts it."""
         rt = runtime()
         if storyboard:
             try:
@@ -60,7 +62,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         # The crop is placed by face (Fill without a dragged window) and reference pictures get their faces found:
         # both need the face detector (W16b; one answer per launch with the Cast's photos). A storyboard's
         # starting picture is cut already.
-        faces = bool(references) or (start_image is None and frame is None and not storyboard)
+        faces = bool(references) or (start_image is None and start_picture is None and frame is None and not storyboard)
         try:
             # W17: an opening with words and the director on is directed.
             directed = bool(prompt and prompt.strip()) and not direct
@@ -83,7 +85,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             def start_later() -> None:  # after the download (the models are there now)
                 rt.rearm_detector()
                 status, body = start_seed(image, prompt, direct, references, actors, keyframe, frame, start_image,
-                                          face_only_actors, storyboard)  # fmt: skip
+                                          face_only_actors, storyboard, start_picture)  # fmt: skip
                 if status >= 400:  # its words are the user's (the download's line says them); its code is the log's
                     detail = body.get("detail")
                     raise UserError(detail if isinstance(detail, str) else None,
@@ -96,7 +98,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             except SubmissionRejected as exc:
                 return 409, {"detail": words_or_raise(exc)}
         return start_seed(image, prompt, direct, references, actors, keyframe, frame, start_image, face_only_actors,
-                          storyboard)
+                          storyboard, start_picture)
 
     def next_size() -> tuple[int, int]:
         with preferences_lock:
@@ -107,11 +109,18 @@ def register(app: FastAPI, context: RouteContext) -> None:
                    frame: dict[str, float] | None = None,
                    start_image: str | None = None,
                    face_only_actors: list[str] | None = None,
-                   storyboard: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                   storyboard: bool = False, start_picture: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         size = next_size()
         start_record = None
+        exact = False
         board: dict[str, Any] | None = None
+        if start_picture is not None:  # W86 (C4): the kept starting picture, cut already (no cut now), with its record
+            try:
+                kept = rt.kept_start(start_picture, size)
+            except SubmissionRejected as exc:
+                return 409, {"detail": words_or_raise(exc)}
+            image, start_record, exact = Path(kept["path"]).read_bytes(), kept["start"], True
         if storyboard:  # W42: it brings its own picture (the first frame as it was cut: no cut now), words and keyframe
             try:
                 rt.storyboard_opening(size)
@@ -147,6 +156,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 extra["frame"] = frame
             if start_record is not None:
                 extra["start"] = start_record
+            if start_picture is not None:
+                extra.update(exact=exact, kept_start=start_picture)
             if storyboard:  # the later beats queue behind the opening; the storyboard is the scene's now
                 board = rt.start_storyboard(size, direct=direct, **extra)
                 revision = board["queued"][0]
@@ -187,8 +198,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
         download = request.state.seed_download
         face_only_actors = request.state.seed_cast_face_only
         storyboard = request.state.seed_storyboard
+        start_picture = request.state.seed_start_picture
         fingerprint = _fingerprint(image, *([b"storyboard=new"] if storyboard else []),
                                    *([] if start is None else [b"start=" + start.encode()]),
+                                   *([] if start_picture is None else [b"start_picture=" + start_picture.encode()]),
                                    *([] if download is None else [b"download=%d" % download]),
                                    b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
@@ -201,7 +214,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         status, body, replayed = await run_in_threadpool(
             idempotency.run, "seed", key, fingerprint,
             lambda: submit_seed(image, prompt, direct, references, actors, keyframe, frame, start, download,
-                                face_only_actors, storyboard),
+                                face_only_actors, storyboard, start_picture),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
@@ -259,10 +272,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     def start_image_job(mode: str, image: bytes | None, text: str | None, actors: list[str],
                         attempt: int, fit_mode: str | None = None,
-                        download: bool | None = None, scene_size: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                        download: bool | None = None, scene_size: bool = False,
+                        starting: bool = False) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """W16: Generate and Fit's outpaint ask first for the models they need; a yes makes the picture after the
         download, a no makes none (Fit's Blurred sides needs no model). ``scene_size`` (W41): a picture for the current
-        scene's next keyframe, made at the scene's size."""
+        scene's next keyframe, made at the scene's size. ``starting`` (W86, ruling C4): the panel's starting picture:
+        once made it is kept as the next new scene's starting picture."""
         from i_am_the_director_now.application.runtime_downloads import Gate
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
@@ -273,6 +288,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if scene_size:
             profile = rt.snapshot().profile
             size = (profile.width, profile.height)
+        keep = None
+        if starting:
+            def keep(result: Any) -> None:
+                rt.keep_start_image(result.path, result.record, tuple(result.size), result.job_id)
 
         def make() -> dict[str, Any]:
             incoming = None
@@ -281,7 +300,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     incoming = _incoming(rt)
                     incoming.write_bytes(image)
                 return runner.start(mode, size=size, image=incoming, text=text, actors=actors, attempt=attempt,
-                                    fit_mode=fit_mode)  # fmt: skip
+                                    fit_mode=fit_mode, **({} if keep is None else {"keep": keep}))  # fmt: skip
             finally:
                 if incoming is not None:
                     incoming.unlink(missing_ok=True)
@@ -337,7 +356,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             raise HTTPException(422, "'for' must be start, keyframe or opening-keyframe")
         status, body = await run_in_threadpool(start_image_job, mode, image or None, text,
                                                _cast_part(parts.get("cast")), int(raw_attempt), fit_mode, download,
-                                               purpose == "keyframe")  # fmt: skip
+                                               purpose == "keyframe", purpose == "start")  # fmt: skip
         return _json(body, status)
 
     @app.put("/api/seed/start-image/fit-mode")

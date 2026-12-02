@@ -11,6 +11,8 @@
 ``.../move`` (``{"delta": -1 | 1}``), ``.../suggest`` (the director's movement suggestion; a suggestion only).
 ``PUT  /api/storyboard/start``                      multipart ``image`` + ``frame``, or ``start_image``: the new
                                                     scene's starting picture, at the next scene's size.
+``POST /api/storyboard/start/remove``               W86 ``{}``: Remove the new scene's starting picture (also the
+                                                    kept Fit / Generate picture of the starting-image panel).
 ``POST /api/storyboard/clear``                      ``{"scope"}``.
 ``POST /api/storyboard/render``                     ``{"start"?, "direct", "download"?}``: Render all / Render from here
                                                     of the current scene's storyboard (W16 asks for its models first).
@@ -37,6 +39,7 @@ from i_am_the_director_now.server.bodies import (
     BeatPatchBody,
     BeatPictureBody,
     BeatScopeBody,
+    EmptyBody,
     StoryboardRenderBody,
     TipsBody,
 )
@@ -191,6 +194,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     incoming.unlink(missing_ok=True)
 
         return await run_in_threadpool(make)
+
+    @app.post("/api/storyboard/start/remove")
+    def remove_start(body: EmptyBody) -> JSONResponse:
+        """W86: Remove the next new scene's starting picture (the kept Fit / Generate picture, the storyboard's)."""
+        rt = runtime()
+        return answer(lambda: rt.remove_storyboard_start(size=next_size()))
 
     @app.post("/api/storyboard/render")
     def render(body: StoryboardRenderBody) -> JSONResponse:

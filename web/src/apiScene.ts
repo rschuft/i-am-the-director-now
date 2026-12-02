@@ -33,9 +33,11 @@ export function postSeed(
   download: boolean | null = null, // the user's answer to downloading the models the scene needs (null: ask)
   castFaceOnly: string[] = [], // the actors of ``cast`` that start with Face & hair on
   storyboard = false, // W42: the new scene's storyboard starts it (its picture, beat 1's words and keyframe)
+  startPicture: string | null = null, // W86: the kept starting picture (a Fit / Generate picture the server keeps)
 ): Promise<SeedAccepted> {
   const form = new FormData();
   if (storyboard) form.append("storyboard", "new");
+  else if (startPicture) form.append("start_picture", startPicture);
   else if (startImage) form.append("start_image", startImage);
   else if (image) form.append("image", image, image.name || "image");
   if (seedPrompt.trim() && !storyboard) form.append("seed_prompt", seedPrompt);

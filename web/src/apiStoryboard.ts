@@ -155,6 +155,11 @@ export function clearStoryboard(scope: StoryboardScope): Promise<StoryboardView>
   return post("/api/storyboard/clear", { scope });
 }
 
+/** W86: Remove the new scene's starting picture (also the kept Fit / Generate picture of the starting-image panel). */
+export function removeStoryboardStart(): Promise<StoryboardView> {
+  return post("/api/storyboard/start/remove", {});
+}
+
 /** The new scene's starting picture: the seed panel's file (with its crop) or its Fit / Generate result. */
 export function putStoryboardStart(picture: { file: File | null; frame: unknown; startImage: string | null }): Promise<StoryboardView> {
   const form = new FormData();

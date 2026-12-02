@@ -734,6 +734,57 @@ class StoryboardMixin:
         finally:
             self._keyframes.adopted(draft)  # the saved storyboard holds it now
 
+    # -- W86 (ruling C4): the kept starting picture --------------------------------------------------------------
+
+    def keep_start_image(self, path: Path, record: Mapping[str, Any], size: tuple[int, int],
+                         job_id: str | None = None) -> dict[str, Any]:  # fmt: skip
+        """A finished Fit or Generate picture of the starting-image panel becomes the next new scene's kept starting
+        picture (the ``new`` row's ``start``, as the storyboard's): it survives closing the panel and a restart, and
+        Start scene starts from it; Remove clears it. Only the picture and its record are kept (the panel's other
+        inputs stay the page's; ``job_id``, the job that made it, lets the page that asked for it recognise it).
+        Returns the new scene's storyboard view."""
+        width, height = int(size[0]), int(size[1])
+        how: dict[str, Any] = {"start_record": dict(record), **({"job_id": job_id} if job_id else {})}
+        try:
+            stored = self._keyframes.store_draft(Path(path), width, height, how, source=kf.START)
+        except PictureRejected as exc:
+            raise SubmissionRejected(f"unusable picture: {words_or_raise(exc)}") from None
+        return self._hold_start(stored["id"], how, (width, height))
+
+    def kept_start(self, draft: str, size: tuple[int, int]) -> dict[str, Any]:
+        """What Start scene starts from when it starts from the kept starting picture ``draft``: its file and record
+        (raises SubmissionRejected: it is not the kept one any more, it is gone, or it is for another size)."""
+        with self._boards:
+            raw = self._board(sb.NEW).get("start")
+            if not isinstance(raw, Mapping) or raw.get("draft") != draft:
+                raise SubmissionRejected("that starting picture is not kept any more: make it again")
+            try:
+                record = self._keyframes.draft(draft)
+            except kf.KeyframeMissing as exc:
+                raise SubmissionRejected(words_or_raise(exc)) from None
+            if (record.get("width"), record.get("height")) != tuple(size):
+                raise SubmissionRejected(f"the starting picture is {record.get('width')}x{record.get('height')}, not "
+                                         f"the next scene's {size[0]}x{size[1]}: make it again (or pick that size)")  # fmt: skip
+            made = raw.get("start_record") or raw.get("framing")
+            return {"path": self._keyframes.path(record["file"]), "start": dict(made) if isinstance(made, Mapping) else None}
+
+    def remove_storyboard_start(self, *, size: tuple[int, int] | None = None) -> dict[str, Any]:
+        """Remove: the next new scene's starting picture goes (the user cleared it); returns the storyboard's view."""
+        self._check_open()
+        with self._boards:
+            board = self._board(sb.NEW)
+            board["start"] = None
+            self._save_or_drop(sb.NEW, None, board)
+            return self._view(sb.NEW, sb.NEW, None, board, size)
+
+    def _forget_kept_start(self, draft: str) -> None:
+        with self._boards:
+            board = self._board(sb.NEW)
+            raw = board.get("start")
+            if isinstance(raw, Mapping) and raw.get("draft") == draft:
+                board["start"] = None
+                self._save_or_drop(sb.NEW, None, board)
+
     def _save_or_drop(self, key: str, epoch: int | None, board: Mapping[str, Any]) -> None:
         """Save the row, or drop it when nothing is left in it."""
         if board.get("beats") or board.get("start") or board.get("deleted") or sb.place_drafts(board) or \
@@ -742,13 +793,16 @@ class StoryboardMixin:
         else:
             self.store.delete_storyboard(key)
 
-    def _next_scene_started(self) -> None:
+    def _next_scene_started(self, kept_start: str | None) -> None:
         """W86: a scene started from the starting-image panel, the one the next new scene's prepared pictures were for:
-        the opening's end-picture place empties (the picture sent stays with the opening's record)."""
+        the opening's end-picture place empties (the picture sent stays with the opening's record) and the kept
+        starting picture it started from (``kept_start``) leaves the row."""
         from i_am_the_director_now.application.runtime_keyframes import Place
 
         try:
             self._empty_place(Place(sb.NEW, None), None)
+            if kept_start is not None:
+                self._forget_kept_start(kept_start)
         except Exception as exc:  # noqa: BLE001 - the pictures stay; the user removes them
             _log.warning("the next new scene's pictures were not cleared: %s: %s", type(exc).__name__, exc)
 

@@ -385,7 +385,12 @@ def test_generate_asks_for_klein_yes_makes_the_picture_after_the_download_and_no
         assert r.status_code == 202 and r.json()["download"]["operation"] == dl.GENERATE
         assert rig.wait_download() is None
         view = _wait_image_job(rig.runtime.start_images)
-    assert view["last"]["state"] == "done" and view["result"]["mode"] == "generate"
+        assert view["last"]["state"] == "done" and _kept_start(rig)["mode"] == "generate"
+
+
+def _kept_start(rig) -> dict:  # noqa: ANN001
+    """W86 (ruling C4): the panel's finished starting picture is the next new scene's kept starting picture."""
+    return rig.runtime.store.load_storyboard("new")["start"]["start_record"]
 
 
 def test_fit_with_outpaint_asks_for_klein_and_its_lora_and_blurred_sides_needs_none(make_rig) -> None:
@@ -403,7 +408,7 @@ def test_fit_with_outpaint_asks_for_klein_and_its_lora_and_blurred_sides_needs_n
         assert r.status_code == 202, r.text
         assert rig.wait_download() is None
         view = _wait_image_job(rig.runtime.start_images)
-    assert view["last"]["state"] == "done" and view["result"]["fit_mode"] == "outpaint"
+        assert view["last"]["state"] == "done" and _kept_start(rig)["fit_mode"] == "outpaint"
     assert len(rig.image_jobs) == 1  # the outpaint render (blurred sides used no model)
 
 
