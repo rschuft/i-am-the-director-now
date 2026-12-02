@@ -475,7 +475,9 @@ class BundleState:
 
 def bundle_states(ctx: Context) -> list[BundleState]:
     """Compare models.lock.json with the verified manifest and the files on disk (sizes; --deep: SHA-256)."""
-    from i_am_the_director_now.models.manifest import BUNDLE_SPECS, ModelLock, files_digest, local_file, read_bundle_manifest
+    from i_am_the_director_now.models.manifest import (
+        BUNDLE_SPECS, ModelLock, entry_is_pinned, local_file, read_bundle_manifest,
+    )  # fmt: skip
 
     lock = ModelLock.load(ctx.settings.models_lock_file)
     try:
@@ -518,7 +520,7 @@ def bundle_states(ctx: Context) -> list[BundleState]:
         if entry is None:
             detail = "not installed" if missing_bytes else "files present but not verified (no bundles.json entry)"
             states.append(BundleState(name, False, detail, missing_bytes))
-        elif entry.get("bundle_id") != locked.bundle_id or entry.get("files_digest") != files_digest(locked.files):
+        elif not entry_is_pinned(entry, locked):
             states.append(BundleState(name, False, f"installed {entry.get('bundle_id')} is not the pinned "
                                                    f"{locked.bundle_id}", missing_bytes or total))  # fmt: skip
         elif problems:
@@ -559,16 +561,21 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
                                 f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         absent = state.missing_bytes and "SHA-256" not in state.detail and "not the pinned" not in state.detail
-        if state.name == "director" and not state.installed and absent and " bytes, not " not in state.detail:
+        # An update changed the pin: the verified copy is another version, which the app treats as not downloaded
+        # (models.downloads.bundle_changed): the operation that needs it asks for the new files.
+        changed = not state.installed and "not the pinned" in state.detail
+        why = "this version of the app pins a new version" if changed else "not downloaded yet"
+        if state.name == "director" and not state.installed and (changed or (absent and " bytes, not " not in
+                                                                             state.detail)):  # fmt: skip
             # W17: not downloaded is no failure (the app asks); a director that is there but wrong still FAILs.
-            checks.append(Check(name, WARN, f"director model: {state.detail}; not downloaded yet: the app asks to "
-                                            "download it when a direction, a scene start or a caption first needs it",
+            checks.append(Check(name, WARN, f"director model: {state.detail}; {why}: the app asks to download it when "
+                                            "a direction, a scene start or a caption first needs it",
                                 f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
-        if state.name == "ltx" and not state.installed and absent:  # W16c: not downloaded is no failure; the app asks
-            checks.append(Check(name, WARN, f"LTX-2.5 video model: {state.detail}; not downloaded yet: the app asks "
-                                            "to download it when a scene starts (with the Hugging Face sign-in and its "
-                                            "license, in the app)", f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
+        if state.name == "ltx" and not state.installed and (absent or changed):  # W16c: the app asks for it
+            checks.append(Check(name, WARN, f"LTX-2.5 video model: {state.detail}; {why}: the app asks to download it "
+                                            "when a scene starts (with the Hugging Face sign-in and its license, in "
+                                            "the app)", f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         if state.installed:
             checks.append(Check(name, OK, state.detail))

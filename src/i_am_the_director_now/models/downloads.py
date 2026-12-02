@@ -60,7 +60,9 @@ from i_am_the_director_now.models.manifest import (
     LTX_NVFP4_TRANSFORMER,
     BundleSpec,
     ModelLock,
+    entry_is_pinned,
     local_file,
+    read_bundle_manifest,
 )
 
 _log = logging.getLogger("i_am_the_director_now.models.downloads")
@@ -253,6 +255,26 @@ def bundle_missing(settings: Any, spec: BundleSpec) -> bool:
     return False
 
 
+def bundle_changed(settings: Any, spec: BundleSpec) -> bool:
+    """Whether the verified copy of ``spec`` (its ``bundles.json`` entry) is another version than ``models.lock.json``
+    pins: an update changed the pin. The app treats that copy as not downloaded (ADR 0017): the launch starts without it
+    and the operation that needs it asks for the new files."""
+    locked = _locked(settings, spec)
+    if locked is None:
+        return False
+    try:
+        entry = read_bundle_manifest(Path(settings.bundle_manifest_file)).get(spec.name)
+    except (OSError, ValueError):
+        return False
+    return entry is not None and not entry_is_pinned(entry, locked)
+
+
+def bundle_needed(settings: Any, spec: BundleSpec) -> bool:
+    """A bundle the launch resolves through ``bundles.json`` (the video model, the director): needed when a file is not
+    at its place with its pinned size, or when its verified copy is another version than the pin."""
+    return bundle_missing(settings, spec) or bundle_changed(settings, spec)
+
+
 def _dev_transformer_needed(settings: Any) -> bool:
     from i_am_the_director_now.models.training_assets import status
 
@@ -313,14 +335,14 @@ def app_requirements() -> tuple[Requirement, ...]:
                     operations=(HOLD, GENERATE, FIT)),
         Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
                     operations=(FIT,)),
-        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(VIDEO,)),
+        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_needed(s, LTX), operations=(VIDEO,)),
         # S14: optional, only when the user asks for it in Settings > Models (never by an operation on its own).
         Requirement(LTX_NVFP4_TRANSFORMER, "LTX-2.5 NVFP4 transformer (4-bit, optional)",
                     lambda s: bundle_missing(s, LTX_NVFP4_TRANSFORMER), operations=(VIDEO_OPTION,)),
         Requirement(None, "Face detector (YuNet)", _detector_needed, operations=(DETECTION,), url=_face_detector_url()),
         # W17: the director (ungated; fetched at setup when it can be). A training describes what it trains with it,
         # except with the photos' backgrounds kept (then the captions describe the crops as they are).
-        Requirement(DIRECTOR_SPEC, "Gemma 4 E2B director model", lambda s: bundle_missing(s, DIRECTOR_SPEC),
+        Requirement(DIRECTOR_SPEC, "Gemma 4 E2B director model", lambda s: bundle_needed(s, DIRECTOR_SPEC),
                     lambda mode: mode != backgrounds.KEEP, operations=(DIRECTOR, TRAINING)),
         # W17: the training environment, built only after the training's question (never silently).
         Requirement(None, "Training environment (Python packages and the LTX-2 trainer)", _environment_needed,
@@ -364,6 +386,14 @@ def offer_text(models: Sequence[dict[str, Any]], op: str = TRAINING) -> str:
     verb = "need" if o.plural else "needs"
     if op == VIDEO_OPTION:  # S14: asked for in Settings > Models, needed by nothing
         return f"Download {listed}? It is optional. {o.then[0 if len(models) == 1 else 1]}"
+    changed = sum(bool(m.get("changed")) for m in models)  # downloaded before, but this version pins another one
+    if changed and len(models) == 1:
+        return (f"{o.subject} {verb} a new version of a model (this version of the app pins it): {listed}. Download "
+                f"it now? {o.then[0]}")  # fmt: skip
+    if changed:
+        what = (f"new versions of {len(models)} models" if changed == len(models)
+                else f"{len(models)} models that aren't downloaded yet or have a new version")  # fmt: skip
+        return f"{o.subject} {verb} {what} (this version of the app pins them): {listed}. Download them now? {o.then[1]}"
     if len(models) == 1:
         return f"{o.subject} {verb} a model that isn't downloaded yet: {listed}. Download it now? {o.then[0]}"
     return (f"{o.subject} {verb} {len(models)} models that aren't downloaded yet: {listed}. Download them now? "
@@ -575,7 +605,8 @@ class ModelDownloads:
             size = self._bytes(req)
             drives[drive]["bytes"] += size or 0
             estimated = req.build is not None  # a build's download is an estimate
-            models.append({"name": req.name, "label": req.label, "bytes": size, "estimated": estimated,
+            changed = req.spec is not None and bundle_changed(self.settings, req.spec)
+            models.append({"name": req.name, "label": req.label, "bytes": size, "estimated": estimated, "changed": changed,
                            "size_text": ("about " if estimated else "") + size_text(size), "gated": req.gated, "drive": drive, "free_bytes": drives[drive]["free_bytes"],
                            "repo": req.repo if req.gated else None,
                            "license_url": f"https://huggingface.co/{req.repo}" if req.gated else None})  # fmt: skip

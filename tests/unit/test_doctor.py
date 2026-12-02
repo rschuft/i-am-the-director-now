@@ -164,7 +164,7 @@ def test_hf_login_is_only_an_exit_code_with_output_discarded(tmp_path) -> None:
     assert doctor.run_command([sys.executable, "-I", "-c", "print('secret')"], 30, None, True) == CommandResult(0, "")
 
 
-def test_files_present_but_unverified_and_a_foreign_manifest_entry_fail(tmp_path) -> None:
+def test_files_present_but_unverified_fail_and_another_verified_version_is_left_to_the_app(tmp_path) -> None:
     root = _clone(tmp_path)
     _install_models(root, installed=("director",), lock_only=("ltx",))
     ctx = _ctx(root, Runner({"hf.exe": CommandResult(0, "")}))
@@ -176,7 +176,8 @@ def test_files_present_but_unverified_and_a_foreign_manifest_entry_fail(tmp_path
     manifest.chmod(0o666)
     manifest.write_text(json.dumps(data), encoding="utf-8")
     director = doctor.check_models(ctx)[0]
-    assert director.status == FAIL and "not the pinned" in director.detail
+    # Another version than the pin (what an update leaves): the app asks for the pinned one (test_model_pin_change.py).
+    assert director.status == WARN and "not the pinned" in director.detail and "the app asks" in director.detail
 
 
 def test_preflight_prints_only_failures(tmp_path, capsys) -> None:

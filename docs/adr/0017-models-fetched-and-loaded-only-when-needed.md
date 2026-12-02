@@ -42,6 +42,7 @@ worker and the page says the model is loading. The image model is released when 
 ### Confirmation
 
 `tests/unit/test_model_downloads.py`, `tests/unit/test_startup_launch.py`, `tests/unit/test_director_download.py`,
+`tests/unit/test_model_pin_change.py` (a verified copy that is another version than the pin counts as not installed),
 `tests/contract/test_browser_model_downloads.py`.
 
 ## More Information

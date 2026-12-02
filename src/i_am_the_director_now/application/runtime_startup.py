@@ -66,8 +66,13 @@ def launch_video_selection(settings: Any, disabled: frozenset[str], picks: dict[
     """The launch's video model selection, or None when the video model is not downloaded (and verified) yet: the app
     then starts without it and asks at the first scene. Any other selection problem stops the launch, as before."""
     from i_am_the_director_now.inference.client import BUNDLE_MISSING_MESSAGE, WorkerUnavailable
+    from i_am_the_director_now.models.downloads import bundle_changed
+    from i_am_the_director_now.models.manifest import LTX
     from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 
+    if bundle_changed(settings, LTX):  # an update pinned a new version: asked for at the first scene, as when missing
+        _startup_log.info("starting without the video model: this version pins a new version of it")
+        return None
     try:
         return select_bundle(settings, "ltx", disabled=disabled, picks=picks)
     except BundleUnavailableError as exc:
@@ -86,12 +91,13 @@ def no_bundle_options() -> Any:
 
 def launch_director_missing(settings: Any) -> bool:
     """W17: whether the launch has no director's model (a file of the pinned director bundle is not at its place with its
-    size): the app then starts without the director and the first operation that needs it asks to download it. A
-    director that is there but does not verify or start still stops the launch, as before."""
-    from i_am_the_director_now.models.downloads import bundle_missing
+    size, or its verified copy is another version than an update pinned): the app then starts without the director and
+    the first operation that needs it asks to download it. A director that is there but does not verify or start still
+    stops the launch, as before."""
+    from i_am_the_director_now.models.downloads import bundle_needed
     from i_am_the_director_now.models.manifest import DIRECTOR
 
-    return bundle_missing(settings, DIRECTOR)
+    return bundle_needed(settings, DIRECTOR)
 
 
 def model_report(service: Any, gpu: Any, settings: Any) -> dict[str, Any]:

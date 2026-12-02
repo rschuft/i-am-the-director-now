@@ -393,6 +393,12 @@ def files_digest(files: tuple[LockedFile, ...]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def entry_is_pinned(entry: dict[str, Any], locked: LockedBundle) -> bool:
+    """Whether a verified manifest entry records exactly the bundle ``models.lock.json`` pins (its id and its files).
+    Not so after an update changed the pin: the verified copy is then another version."""
+    return entry.get("bundle_id") == locked.bundle_id and entry.get("files_digest") == files_digest(locked.files)
+
+
 def resolved_entry(name: str, bundle: LockedBundle, root: Path, verified_at: str,
                    locals_: dict[str, Path] | None = None) -> dict[str, Any]:  # fmt: skip
     """One bundle's record in the resolved manifest; every file must be verified. ``locals_``: where a
