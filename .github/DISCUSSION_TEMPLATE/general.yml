@@ -1,0 +1,13 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Talk about anything to do with the app. To ask for help, use [Q&A](https://github.com/rschuft/i-am-the-director-now/discussions/categories/q-a); to suggest something, use [Ideas](https://github.com/rschuft/i-am-the-director-now/discussions/categories/ideas).
+
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
+  - type: textarea
+    id: topic
+    attributes:
+      label: What would you like to talk about?
+    validations:
+      required: true

@@ -1,0 +1,27 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Suggest something for the app, and tell us what you want to make with it. [What fits this project](https://github.com/rschuft/i-am-the-director-now/blob/main/CONTRIBUTING.md#what-fits-this-project) explains the choices that shape it.
+
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like the app to do?
+    validations:
+      required: true
+  - type: textarea
+    id: purpose
+    attributes:
+      label: What do you want to make with it?
+      description: The scene or the task you have in mind, and why the idea would help.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: For example, another way in the app, another program, or not at all.
+    validations:
+      required: false

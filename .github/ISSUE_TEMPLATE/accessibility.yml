@@ -7,7 +7,9 @@ body:
       value: |
         Thank you. Your experience helps us make the app better. Please see [what we already know](https://github.com/rschuft/i-am-the-director-now/blob/main/ACCESSIBILITY.md#known-limitations). You can still tell us how one of those problems affects you.
 
-        **Everyone can read this issue.** You don't need to tell us about a disability, a diagnosis or anything else personal. Use made-up words and pictures, and don't include your token, prompts, pictures, videos or files from the app's `.local` folder.
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
+
+        You don't need to tell us about a disability, a diagnosis or anything else personal. Please also leave out your own pictures and videos and other files from the app's `.local` folder, and use made-up words and pictures.
 
         If you want to report it privately, [see how to contact us](https://github.com/rschuft/i-am-the-director-now/blob/main/ACCESSIBILITY.md#report-a-problem).
   - type: textarea

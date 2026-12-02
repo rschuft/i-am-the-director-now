@@ -1,6 +1,8 @@
 <!--
-Thank you! Please read CONTRIBUTING.md first. Everyone can read this pull request and its files, so don't include
-anything private. Don't report a security problem here: follow SECURITY.md instead.
+Thank you! Please read CONTRIBUTING.md first. Don't report a security problem here: follow SECURITY.md instead.
+
+**Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or
+anything else that holds your prompts. Don't share pictures of real people without their consent.
 -->
 
 ## What does this change, and why?

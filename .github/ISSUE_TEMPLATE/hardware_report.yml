@@ -1,0 +1,91 @@
+name: Hardware report
+description: Tell us how the app runs on your PC, whether everything worked or something failed.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! **Only an NVIDIA GeForce RTX 5090 (32 GB) has been tested**, so reports from other cards are welcome. [What you need](https://github.com/rschuft/i-am-the-director-now/blob/main/README.md#what-you-need) in the README says what the app requires and what was measured for smaller cards and PCs.
+
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
+
+        Please also leave out personal folder paths and the names of your own model files.
+  - type: input
+    id: graphics-card
+    attributes:
+      label: Graphics card and its memory
+      placeholder: NVIDIA GeForce RTX 4090, 24 GB
+    validations:
+      required: true
+  - type: input
+    id: ram
+    attributes:
+      label: System RAM
+      placeholder: 64 GB
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: NVIDIA driver version
+      description: "`nvidia-smi` shows it."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Run `git rev-parse HEAD` in the app's folder, or write "not sure".
+    validations:
+      required: true
+  - type: textarea
+    id: worked
+    attributes:
+      label: Which features worked?
+      description: For example, setup and the doctor, an opening, directions, an end picture, *Generate*, *Fit*, a storyboard, *Train LoRA* or *Export scene*. Say which render size and segment length you used, if you know.
+    validations:
+      required: true
+  - type: textarea
+    id: failed
+    attributes:
+      label: Which features failed, and how?
+      description: What you did, and what happened. If a message appeared, copy its exact words after removing anything private. Write "Nothing" if everything worked.
+    validations:
+      required: true
+  - type: dropdown
+    id: smaller-card-setting
+    attributes:
+      label: Did you use a setting for a smaller card or PC?
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Which settings?
+      description: For example, the 4-bit video model file (*Settings* > *Models* > *Video*), a smaller render size or a shorter *Longest segment* (*Settings* > *General*), or the director switched off.
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: For example, how long a segment took, or doctor results with everything private removed.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed everything private from this report.
+          required: true

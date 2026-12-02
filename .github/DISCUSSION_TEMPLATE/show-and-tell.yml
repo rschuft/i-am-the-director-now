@@ -1,0 +1,28 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Show something you made with the app, and tell us how you made it.
+
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
+  - type: textarea
+    id: made
+    attributes:
+      label: What did you make?
+      description: Describe it, and add the video or pictures you want to share.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How did you make it?
+      description: For example, the directions you typed, a storyboard, the settings you changed, or what worked well. Share only the words you want everyone to read.
+    validations:
+      required: false
+  - type: checkboxes
+    id: rights
+    attributes:
+      label: Before you post it
+      options:
+        - label: I have the right to share everything in it, and every real person in it agreed to be shown.
+          required: true

@@ -11,7 +11,10 @@ Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 | --- | --- |
 | Ask a question or get help | [Q&A](https://github.com/rschuft/i-am-the-director-now/discussions/categories/q-a) in Discussions |
 | Suggest something | [Ideas](https://github.com/rschuft/i-am-the-director-now/discussions/categories/ideas) in Discussions |
+| Show something you made with the app | [Show and tell](https://github.com/rschuft/i-am-the-director-now/discussions/categories/show-and-tell) in Discussions |
+| Talk about anything else | [General](https://github.com/rschuft/i-am-the-director-now/discussions/categories/general) in Discussions |
 | Report a bug, or something wrong in the documentation | [Open an issue](https://github.com/rschuft/i-am-the-director-now/issues/new/choose) |
+| Tell us how the app runs on your PC and graphics card | [Hardware report](https://github.com/rschuft/i-am-the-director-now/issues/new?template=hardware_report.yml) |
 | Report something that makes the app hard to use with a disability | [Accessibility](ACCESSIBILITY.md#report-a-problem) |
 | Report a security problem | The [security policy](SECURITY.md). Never use a public issue. |
 

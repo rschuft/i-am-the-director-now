@@ -7,13 +7,9 @@ body:
       value: |
         Thank you for telling us!
 
-        **Everyone can read this issue.** Please don't include:
-        - your Hugging Face token;
-        - your prompts, pictures or videos, or pictures of real people;
-        - files from the app's `.local` folder, which can contain all of these;
-        - personal folder paths, or the names of your own model files.
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
 
-        Use made-up words and pictures to show the problem.
+        Please also leave out your own pictures and videos, other files from the app's `.local` folder, personal folder paths and the names of your own model files. Use made-up words and pictures to show the problem.
 
         **Is it a security problem?** Don't report it here. Use [private reporting](https://github.com/rschuft/i-am-the-director-now/security/advisories/new) instead.
   - type: textarea

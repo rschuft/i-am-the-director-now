@@ -1,0 +1,43 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask about setting up or using the app. Tell us what you tried and what happened, so that we can help.
+
+        **Everyone can read this.** Never paste your Hugging Face token. Don't attach the app's session logs (in `.local\logs`) or anything else that holds your prompts. Don't share pictures of real people without their consent.
+
+        **Is it a security problem?** Don't ask here. Follow the [security policy](https://github.com/rschuft/i-am-the-director-now/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try?
+      description: The steps you took, and what you already read or checked, such as the README or the doctor.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead. If a message appeared, copy its exact words after removing anything private.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: If you can, run `git rev-parse HEAD` in the app's folder and paste the result here.
+    validations:
+      required: false
+  - type: textarea
+    id: computer
+    attributes:
+      label: Your PC
+      description: If it matters, your Windows version, graphics card and its memory, graphics driver version, and RAM.
+    validations:
+      required: false
