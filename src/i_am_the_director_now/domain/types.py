@@ -1078,10 +1078,10 @@ class WaitingDirection:
 
 @dataclass(frozen=True)
 class RestoredScene:
-    """The persisted scene a restarted coordinator resumes (S10 recovery).
+    """The persisted scene a restarted coordinator resumes (S10 recovery), or the scene the user continues (W83).
 
-    Only fully committed state: the latest epoch, its committed head (anchor + bundle) and
-    the context rebuilt from SQLite. Every restored record is terminal - recovery has marked
+    Only fully committed state: the edited scene (W83: the stored one; before any was stored, the latest epoch), its
+    committed head (anchor + bundle), the context rebuilt from SQLite and the scene's own newest records. Every restored record is terminal - recovery has marked
     interrupted work non-publishable before the coordinator sees it - except, the waiting directions
     (``waiting``, in queue order): they never reached the GPU, so they wait again (directed anew against the restored
     head); ``held_revision`` is the failed or interrupted direction that holds them.
@@ -1138,3 +1138,6 @@ class Step:
     # (revision, reference set) of each direction created in this step: the set it renders with, kept so
     # that a Retry or a re-run after a restart uses exactly that set (``scenes.reference_set_json``).
     reference_sets: tuple[tuple[int, tuple[ReferenceImage, ...]], ...] = ()
+    # W83: the scene edited from this step on, when the step changes it (a scene start, a continue, a delete that ends
+    # the live scene: 0, none); saved in the step's own transaction, so that a restart resumes that scene. None: unchanged.
+    edited: int | None = None

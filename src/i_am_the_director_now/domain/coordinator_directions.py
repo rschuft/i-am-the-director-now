@@ -87,6 +87,7 @@ class DirectionsMixin:
             self._request_bundle(ev.gpu, models)
         self._epoch = self._next_epoch
         self._next_epoch += 1
+        self._edited_step = self._epoch
         mode = SeedMode.SEEDED_OPENING if seed is not None else SeedMode.LITERAL_ANCHOR
         kind = RevisionKind(mode.value)
         revision = self._take_revision()

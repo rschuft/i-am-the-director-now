@@ -6,7 +6,7 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    ``published/`` and then commits the step to SQLite; a crash in between leaves a published
    bundle whose revision is still ``validated`` in the database. Such a bundle is ADOPTED only
    when it verifies completely (ready manifest, parts, every file's SHA-256), belongs to the
-   latest epoch, is that revision's job, and satisfies the same commit rules the coordinator
+   edited scene (W83: the stored one, :meth:`~.store.SqliteSceneStore.live_epoch`), is that revision's job, and satisfies the same commit rules the coordinator
    applies (a literal A0 is the upload; a seeded opening starts from the upload and ends
    elsewhere; a continuation starts from the committed head anchor). Adoption commits
    exactly what the live path would have committed (session record, head, next context).
@@ -28,8 +28,8 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    (no job runs at startup), are recorded as ``orphan`` assets and reported. Nothing is
    deleted here: the runtime's startup reclaimer (S12, :mod:`..media.gc`) removes them next,
    unless a journaled browser lease still holds them.
-4. **Head.** The latest epoch's committed head bundle is verified on disk and restored with
-   the context rebuilt from SQLite (:meth:`~.store.SqliteSceneStore.scene_context`), so the
+4. **Head.** The edited scene's committed head bundle is verified on disk and restored with its own newest
+   records and the context rebuilt from SQLite (:func:`restored_scene`, which continuing a scene uses too) (:meth:`~.store.SqliteSceneStore.scene_context`), so the
    scene plays again from its first segment and the next direction continues from the head
    action's tail, with the director input an uninterrupted run would have sent. A head that no longer verifies fails the epoch. The
    scene's reference frame (the opening anchor, or the result of the latest
@@ -196,7 +196,7 @@ def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session
         return ["a redo's take is not adopted after a stop: the segment keeps its active take"]
     problems = []
     if record.epoch != session.epoch:
-        problems.append(f"revision {record.revision} is of epoch {record.epoch}, the latest is {session.epoch}")
+        problems.append(f"revision {record.revision} is of epoch {record.epoch}, the edited scene is {session.epoch}")
     if record.status is not Phase.VALIDATED:
         problems.append(f"revision {record.revision} is {record.status}, not validated (ready to publish)")
     upload = session.upload.sha256
@@ -380,6 +380,52 @@ def _verified_person(person: ReferencePerson | None) -> ReferencePerson | None:
     return dataclasses.replace(person, person=kept(person.person), head=kept(person.head))
 
 
+def verified_head(media: RecoverableMedia, session: SessionRow) -> AnchorInfo | None:
+    """A ready scene's committed head where it lives now, once its bundle verifies (None: missing or altered)."""
+    head = session.head_anchor
+    if session.status is not EpochStatus.READY or session.head_bundle_id is None or head is None:
+        return None
+    info = media.inspect_published(session.head_bundle_id)
+    if info is None or info.anchor_sha256 != head.sha256:
+        return None
+    return dataclasses.replace(head, path=str(info.anchor_path))
+
+
+def restored_scene(store: SqliteSceneStore, media: RecoverableMedia, session: SessionRow,
+                   head_anchor: AnchorInfo | None, *, last_error: str | None = None,
+                   waiting: tuple[WaitingDirection, ...] = (), held: int | None = None,
+                   reruns: tuple[WaitingDirection, ...] = ()) -> RestoredScene:  # fmt: skip
+    """One scene's committed state, rebuilt from the database and re-verified on disk: what a restart restores and
+    (W83) what continuing a scene restores, by this one function. ``session.status`` READY needs ``head_anchor``
+    (:func:`verified_head`); the scene's own newest records come back (never another scene's), with its context,
+    takes, re-verified references (one that is missing or altered keeps its slot and is left out), its reference frame
+    (None when its media no longer verifies) and its size. Nothing in flight is resumed: ``waiting`` / ``held`` /
+    ``reruns`` are what recovery kept of the scene's queue (continuing a scene has none: leaving it cleared it)."""
+    ready = session.status is EpochStatus.READY and head_anchor is not None
+    context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
+    head_record = store.load_record(session.head_revision) if ready and session.head_revision else None
+    return RestoredScene(
+        epoch=session.epoch,
+        mode=session.mode,
+        status=EpochStatus.READY if ready else EpochStatus.FAILED,
+        preview=session.upload,
+        head_anchor=head_anchor if ready else None,
+        head_bundle_id=session.head_bundle_id if ready else None,
+        head_revision=session.head_revision if ready else None,
+        context=context,
+        records=store.records(epoch=session.epoch, limit=RESTORED_RECORDS),
+        last_error=last_error,
+        reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
+        profile=_scene_profile(session),
+        references=verified_references(store.references(session.epoch)),
+        takes=tuple(sorted(store.active_takes(session.epoch).items())),
+        head_slot=None if head_record is None else head_record.slot_id,
+        waiting=waiting if ready else (),
+        held_revision=held if ready and waiting else None,
+        reruns=reruns if ready else (),
+    )
+
+
 def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
     started = time.perf_counter()
     state: StoredState = store.load_state()
@@ -464,7 +510,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             if name in rejected:
                 reason = f"not adopted: {rejected[name]}"
             elif parsed is not None and session is not None and parsed[0] != session.epoch:
-                reason = f"no scene record; epoch {parsed[0]} is not the latest epoch"
+                reason = f"no scene record; epoch {parsed[0]} is not the edited scene"
             else:
                 reason = "no scene record refers to this published bundle"
             orphans.append(OrphanAsset("bundle", name, reason))
@@ -472,21 +518,18 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         orphans.append(OrphanAsset("staging", name, "staging left by an interrupted or earlier job"))
     store.record_orphans(orphans)
 
-    # 4. restore the latest epoch's committed head.
+    # 4. restore the edited scene's committed head.
     restored: RestoredScene | None = None
     if session is not None:
         status, last_error = session.status, None
-        head_anchor = session.head_anchor
+        head_anchor = None
         if status is EpochStatus.READY:
-            assert session.head_bundle_id is not None and head_anchor is not None
-            info = media.inspect_published(session.head_bundle_id)
-            if info is None or info.anchor_sha256 != head_anchor.sha256:
+            head_anchor = verified_head(media, session)
+            if head_anchor is None:
                 status = EpochStatus.FAILED
                 _log.warning("the committed scene %s is missing or does not verify", session.head_bundle_id)
                 last_error = "the saved scene is missing or does not verify; upload a starting image to start again"
                 store.save_step(Step((), (), (), epoch_status=(session.epoch, status)))
-            else:
-                head_anchor = dataclasses.replace(head_anchor, path=str(info.anchor_path))
         else:
             last_error = "the scene opening was interrupted before it was committed; upload a starting image again"
         ready = status is EpochStatus.READY
@@ -504,30 +547,9 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             held = None
         elif queue is not None and (queue.waiting or queue.held is not None):
             store.save_step(Step((), (), (), queue=(QueueState(session.epoch),)))  # nothing of it could wait again
-        context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
-        references = verified_references(store.references(session.epoch))
-        takes = store.active_takes(session.epoch)
-        head_record = store.load_record(session.head_revision) if ready and session.head_revision else None
-        restored = RestoredScene(
-            epoch=session.epoch,
-            mode=session.mode,
-            status=status,
-            preview=session.upload,
-            head_anchor=head_anchor if ready else None,
-            head_bundle_id=session.head_bundle_id if ready else None,
-            head_revision=session.head_revision if ready else None,
-            context=context,
-            records=store.records(limit=RESTORED_RECORDS),
-            last_error=last_error,
-            reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
-            profile=_scene_profile(session),
-            references=references,
-            takes=tuple(sorted(takes.items())),
-            head_slot=None if head_record is None else head_record.slot_id,
-            waiting=waiting,
-            held_revision=held if waiting else None,
-            reruns=reruns,
-        )
+        restored = restored_scene(store, media, dataclasses.replace(session, status=status), head_anchor,
+                                  last_error=last_error, waiting=waiting, held=held if waiting else None,
+                                  reruns=reruns)  # fmt: skip
 
     # 5. ids continue after the database and never below the media tree.
     floor_epoch, floor_revision = ids_after_existing_media(media)

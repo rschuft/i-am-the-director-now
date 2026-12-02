@@ -280,6 +280,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         self._take_published: tuple[str, int, int] | None = None
         self._context_step: SceneContext | None = None
         self._deletion: Deletion | None = None  # what this step deletes
+        self._edited_step: int | None = None  # W83: the scene edited from this step on (0: none), when it changes
         if restored is not None:
             self._restore(restored)
 
@@ -357,6 +358,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         self._take_changes, self._take_published, self._context_step = [], None, None
         self._deletion = None
         self._ref_sets_step = []
+        self._edited_step = None
         status_before = (self._epoch, self._status)
         handlers = {
             SeedSubmitted: self._on_seed,
@@ -396,7 +398,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
             status_after if status_after != status_before else None, self._references_step,
             tuple(self._take_changes), self._take_published, self._context_step, self._deletion,
-            self._queue_changes(), reference_sets=tuple(self._ref_sets_step),
+            self._queue_changes(), reference_sets=tuple(self._ref_sets_step), edited=self._edited_step,
         )  # fmt: skip
         self._prune()
         return step

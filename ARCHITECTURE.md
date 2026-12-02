@@ -242,8 +242,11 @@ fact and what to do: remove it first) by the app, start.ps1's preflight and the 
 moved or deleted (`migrations.refusal`). Later migrations are numbered from the baseline (28, 29, ...), run on open,
 each in one transaction, with a backup before the first one on an existing database; the backup is deleted once that
 start's checks pass. A new column is nullable and NULL means "as before". Startup
-recovery marks interrupted work non-publishable, restores the last committed head, context and queue, adopts or
-reports a bundle published without its commit, and reconciles staging and leases (`persistence/recovery.py`).
+recovery marks interrupted work non-publishable, restores the scene being edited (its committed head, context, queue
+and its own newest records: `restored_scene`), adopts or reports a bundle of that scene published without its commit,
+and reconciles staging and leases (`persistence/recovery.py`). Which scene is edited is one `preferences` key,
+`edited_scene`, written in the transaction of the step that changes it (`persistence/store.py` `save_step`,
+`live_epoch`); without it (an older database) the latest scene is restored, unless a delete ended the live scene.
 
 ## 6. Files under `.local\`
 

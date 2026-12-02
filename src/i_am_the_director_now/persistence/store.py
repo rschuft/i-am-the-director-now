@@ -13,7 +13,8 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   constraints and visually observed facts with their confidence and provenance;
 * ``assets`` / ``leases`` / ``preferences`` - media the metadata refers to with its lifecycle
   state (published/active -> retiring -> deleted; orphans found at startup), the durable
-  browser leases and server holds the S12 reclaimer honours, and the user's render preferences;
+  browser leases and server holds the S12 reclaimer honours, and the user's render preferences (W83: and which scene
+  is edited, :data:`EDITED_SCENE_KEY`, written only by :meth:`SqliteSceneStore.save_step`);
 * ``model_launches`` (S11) - per started launch, the effective director/GPU bundle ids and the
   model selection report; the newest row is the last-known-good bundle set;
 * ``scene_references`` / ``reference_descriptions`` - each scene's current ordered
@@ -120,6 +121,10 @@ _TERMINAL = tuple(str(p) for p in TERMINAL_PHASES)
 _LIVE_ASSET_STATES = ("active", "published", "orphan")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHUNK = 500  # SQL variables per statement
+# W83: the scene a restart resumes (``preferences``; 0: none), written in the transaction of the step that changes it (a
+# scene start, a continue, a delete that ends the live scene). A value naming a scene that no longer exists: none. No
+# value (a database from before it): the latest scene, unless a delete ended the live scene after it.
+EDITED_SCENE_KEY = "edited_scene"
 # W28: the tables that hold the scenes' history (Delete history empties them) and the cast's records (Delete all
 # actors empties them; W28b: with the trainings' rows and the caption drafts); every other table is the app's own
 # records (settings, launches, the media journal and the delete records that keep media ids unique, LoRA detections).
@@ -195,7 +200,7 @@ class StoredState:
     max_epoch: int
     max_revision: int
     max_context_revision: int
-    session: SessionRow | None  # the live epoch (the latest, unless a delete ended it)
+    session: SessionRow | None  # the live epoch (the edited scene: :meth:`SqliteSceneStore.live_epoch`)
     unfinished: tuple[SessionRecord, ...]  # revisions not in a terminal phase (in flight at shutdown/crash)
     known_bundles: frozenset[str]  # bundle ids some scene record committed
 
@@ -517,10 +522,14 @@ class SqliteSceneStore:
         ``storyboard`` that becomes the new scene's (W66: ``{"from", "to", "board"}``, its scopes and what it is)."""
         if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
                 or step.take_published or step.context or step.deletion or step.queue
-                or step.reference_sets):  # fmt: skip
+                or step.reference_sets or step.edited is not None):  # fmt: skip
             return
         now = self._now()
         with self._transaction() as db:
+            if step.edited is not None:  # W83: with the step that changes it, or not at all
+                db.execute("INSERT INTO preferences (key, value, schema_version) VALUES (?, ?, ?)"
+                           " ON CONFLICT (key) DO UPDATE SET value = excluded.value, schema_version = excluded.schema_version",
+                           (EDITED_SCENE_KEY, _json(int(step.edited)), SCHEMA_VERSION))  # fmt: skip
             if step.deletion is not None:  # before the head fallback it may commit
                 self._apply_deletion(db, step.deletion, now)
             if step.epoch_start is not None:
@@ -1216,9 +1225,17 @@ class SqliteSceneStore:
         )
 
     def live_epoch(self) -> int | None:
-        """The epoch a restart resumes: the latest session, unless a delete ended the live scene after it
+        """The epoch a restart resumes (W83): the stored edited scene (:data:`EDITED_SCENE_KEY`; 0, or a scene that no
+        longer exists: none); with no stored value, the latest session, unless a delete ended the live scene after it
         (then no earlier scene becomes live again)."""
         with self._lock:
+            row = self._conn.execute("SELECT value FROM preferences WHERE key = ?", (EDITED_SCENE_KEY,)).fetchone()
+            if row is not None:
+                edited = _loads(row[0])
+                if not isinstance(edited, int) or isinstance(edited, bool) or edited <= 0:
+                    return None
+                found = self._conn.execute("SELECT 1 FROM sessions WHERE epoch = ?", (edited,)).fetchone()
+                return edited if found is not None else None
             latest = int(self._conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM sessions").fetchone()[0])
             ended = int(self._conn.execute(
                 "SELECT COALESCE(MAX(max_epoch), 0) FROM deletions WHERE ended_live = 1").fetchone()[0])  # fmt: skip

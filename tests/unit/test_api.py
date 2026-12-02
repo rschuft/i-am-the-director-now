@@ -1301,7 +1301,8 @@ def test_state_after_a_restart_serves_the_committed_head_and_preferences_persist
     assert rig.runtime.closed and rig.runtime.faults == []
     store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
     try:
-        assert store.load_preferences() == STORED_PREFERENCES
+        # The stored render choice, and (W83) the scene a restart resumes, written by the scene start's own step.
+        assert store.load_preferences() == {**STORED_PREFERENCES, "edited_scene": 1}
     finally:
         store.close()
 

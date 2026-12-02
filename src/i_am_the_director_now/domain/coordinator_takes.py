@@ -246,6 +246,7 @@ class TakesMixin:
     def _end_scene(self) -> None:
         """The live scene was deleted: no scene, as before the first upload (the next upload opens the next epoch)."""
         self._epoch, self._mode, self._status, self._preview = 0, None, EpochStatus.NONE, None
+        self._edited_step = 0  # W83: no scene is edited (a restart restores none)
         self._head_anchor = self._head_bundle = self._head_revision = None
         self._reference, self._reference_note = None, "no scene yet"
         self._references, self._references_last, self._bindings_last, self._views_last = (), None, None, None
