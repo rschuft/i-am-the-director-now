@@ -26,6 +26,7 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete,
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.server.views import last_error_text
 from i_am_the_director_now.steering.director import Director, DirectorResult, DirectorSource, DirectorTimings
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
@@ -786,7 +787,7 @@ def test_an_interrupted_opening_fails_its_epoch_and_a_new_upload_starts_over(tmp
         rt.close()
 
 
-def test_a_missing_head_bundle_fails_the_epoch_instead_of_serving_nothing(tmp_path) -> None:
+def test_a_missing_head_bundle_fails_the_epoch_instead_of_serving_nothing(tmp_path, caplog) -> None:
     site = Site(tmp_path)
     rt = site.start()
     try:
@@ -794,11 +795,15 @@ def test_a_missing_head_bundle_fails_the_epoch_instead_of_serving_nothing(tmp_pa
     finally:
         rt.close()
     shutil.rmtree(site.media.published_root / a0.result.bundle_id)  # e.g. removed by hand
-    rt = site.start()
+    with caplog.at_level("WARNING", logger="i_am_the_director_now.recovery"):
+        rt = site.start()
     try:
         snap = rt.snapshot()
         assert snap.epoch_status is EpochStatus.FAILED and snap.head_bundle_id is None
-        assert a0.result.bundle_id in snap.last_error and "does not verify" in snap.last_error
+        assert "does not verify" in snap.last_error
+        # What the page may say of it names no bundle id; the log does.
+        assert last_error_text(snap.last_error) == snap.last_error and a0.result.bundle_id not in snap.last_error
+        assert any(a0.result.bundle_id in r.getMessage() for r in caplog.records)
     finally:
         rt.close()
 

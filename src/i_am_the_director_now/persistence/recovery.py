@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -73,6 +74,8 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.bundle import KIND_ACTION, KIND_ANCHOR, LEGACY_KINDS
 from i_am_the_director_now.persistence.store import OrphanAsset, SessionRow, SqliteSceneStore, StoredState
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
+
+_log = logging.getLogger("i_am_the_director_now.recovery")
 
 # A scene committed before render sizes existed (its size is NULL) was rendered at this size.
 _PRE_SIZES_SCENE: tuple[int, int] = (576, 320)
@@ -479,8 +482,8 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             info = media.inspect_published(session.head_bundle_id)
             if info is None or info.anchor_sha256 != head_anchor.sha256:
                 status = EpochStatus.FAILED
-                last_error = (f"the committed scene {session.head_bundle_id} is missing or does not verify; "
-                              "upload a starting image to start again")  # fmt: skip
+                _log.warning("the committed scene %s is missing or does not verify", session.head_bundle_id)
+                last_error = "the saved scene is missing or does not verify; upload a starting image to start again"
                 store.save_step(Step((), (), (), epoch_status=(session.epoch, status)))
             else:
                 head_anchor = dataclasses.replace(head_anchor, path=str(info.anchor_path))
