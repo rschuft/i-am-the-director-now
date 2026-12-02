@@ -111,7 +111,7 @@ def test_status_answers_while_a_crash_waits_for_the_workers_exit(tmp_path: Path)
 
     def crash() -> None:
         try:
-            client._crashed(SimpleNamespace(job_id="job_0001"), "worker exited")  # noqa: SLF001
+            client._crashed(SimpleNamespace(job_id="job_0001"), "worker exited", child)  # noqa: SLF001
         except BaseException as exc:  # noqa: BLE001 - recorded for the assertion
             errors.append(exc)
 
@@ -128,7 +128,7 @@ def test_status_answers_while_a_fatal_error_waits_for_the_workers_exit(tmp_path:
 
     def fail() -> None:
         try:
-            client._failed(ErrorMessage("job_0001", "CUDA_FATAL", "context lost", True))  # noqa: SLF001
+            client._failed(ErrorMessage("job_0001", "CUDA_FATAL", "context lost", True), child)  # noqa: SLF001
         except BaseException as exc:  # noqa: BLE001 - recorded for the assertion
             errors.append(exc)
 
@@ -325,7 +325,7 @@ def test_a_worker_started_after_a_crash_keeps_its_own_state(tmp_path: Path) -> N
 
     client._end = end  # noqa: SLF001
     with pytest.raises(WorkerCrashed, match=rf"^GPU worker failed during {JOB} \(worker exited, exit 0"):
-        client._crashed(SimpleNamespace(job_id=JOB), "worker exited")  # noqa: SLF001
+        client._crashed(SimpleNamespace(job_id=JOB), "worker exited", child)  # noqa: SLF001
     status = client.status()
     assert (status.state, status.message) == ("starting", "starting GPU worker generation 2")
     assert status.last_exit_code == 0 and (status.last_error or "").startswith(f"GPU worker failed during {JOB}")
@@ -341,3 +341,35 @@ def test_stop_without_a_worker_or_twice_is_quiet(tmp_path: Path, ready: bool) ->
     _answers(client.stop)
     _answers(client.stop)
     assert client.status().state == "stopped"
+
+
+@pytest.mark.parametrize("how", ["exited", "fatal error", "protocol violation"])
+def test_a_failed_job_is_its_own_workers_never_the_worker_the_client_has_now(tmp_path: Path, how: str) -> None:
+    """A job's failure ends the worker the job was sent to. When the client holds another worker by the time the answer
+    is read (the job's one was stopped and another started meanwhile), that one keeps serving, keeps its state and is
+    not ended."""
+    from i_am_the_director_now.inference.client import _EOF
+    from i_am_the_director_now.inference.protocol import ProtocolError
+
+    client, sent_to = _client(tmp_path)
+    client._reader = SimpleNamespace()  # noqa: SLF001 - its answers come from ``next_message``
+    now = SlowChild()
+    answer = {"exited": _EOF, "fatal error": ErrorMessage(JOB, "CUDA_FATAL", "context lost", True),
+              "protocol violation": ProtocolError("made-up line")}[how]  # fmt: skip
+
+    def next_message(reader, deadline):  # noqa: ANN001, ANN202 - read after another worker took the job's one's place
+        sent_to.exited.set()  # (a stop ended it and forgot it)
+        with client._lock:  # noqa: SLF001 - a start made another worker the client's
+            client._child = now  # noqa: SLF001
+            client._ready = SimpleNamespace(model_bundle_id=BUNDLE, worker_pid=5353, fake=True, device=None,
+                                            load_ms=1.0, load_count=1, cuda_init_count=1)  # noqa: SLF001  # fmt: skip
+            client._state, client._message = "ready", "GPU worker ready"  # noqa: SLF001
+        return answer
+
+    client._next = next_message  # noqa: SLF001
+    with pytest.raises((WorkerCrashed, WorkerJobError)):
+        client.render(_request(), timeout_s=TIMEOUT)
+    assert sent_to.written  # the job went to the worker it failed on
+    assert now.terminated == 0 and now.written == []  # the client's worker now: not ended, sent nothing
+    assert client._child is now and client.serving() == BUNDLE  # noqa: SLF001
+    assert client.status().state == "ready"

@@ -495,8 +495,11 @@ class GpuWorkerClient:
         """``child`` failed (call with the lifecycle lock held; the caller ends it next, outside: :meth:`_end`). In one
         step it is never ready and never sent anything again, and the status says so: ``cancel()`` and ``status()``
         answer while it is being ended. It stays the client's worker until its exit is confirmed, so a start in between
-        waits for that end (or finds it stuck) instead of starting another."""
-        if child is not None and self._child is child:
+        waits for that end (or finds it stuck) instead of starting another. A child that is no longer the client's
+        worker changes nothing here."""
+        if child is not None and self._child is not child:
+            return  # another worker is the client's by now (this one was ended and forgotten): its state is its own
+        if child is not None:
             self._ready = self._reader = None
             self._ending = child
         self._state, self._message = state, message
@@ -638,29 +641,29 @@ class GpuWorkerClient:
                 except OSError:
                     sent = False
             if not sent:
-                self._crashed(request, "stdin closed")
+                self._crashed(request, "stdin closed", child)
             deadline = time.monotonic() + timeout_s
             while True:
                 item = self._next(reader, deadline)
                 if item is None:
                     self._timed_out(child, f"job {request.job_id} exceeded {timeout_s:g}s; worker terminated")
                 if item is _EOF:
-                    self._crashed(request, "worker exited")
+                    self._crashed(request, "worker exited", child)
                 if isinstance(item, ProtocolError):
-                    self._crashed(request, f"protocol violation: {item}", kill=True)
+                    self._crashed(request, f"protocol violation: {item}", child, kill=True)
                 if isinstance(item, Progress) and item.job_id == request.job_id:
                     if on_progress is not None:
                         on_progress(item)
                     continue
                 if isinstance(item, Complete) and item.job_id == request.job_id:
-                    return self._completed(request, ready, item)
+                    return self._completed(request, ready, item, child)
                 if isinstance(item, ErrorMessage) and item.job_id == request.job_id:
                     if item.code == "CANCELLED" and not item.fatal:
                         with self._lock:
                             self._state, self._message = "ready", f"stopped {request.job_id}"
                         raise RenderCancelled(f"{item.code}: {item.message}")
-                    self._failed(item)
-                self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
+                    self._failed(item, child)
+                self._crashed(request, f"unexpected {type(item).__name__} for another job", child, kill=True)
         finally:
             with self._lock:
                 self._in_flight = None
@@ -708,34 +711,34 @@ class GpuWorkerClient:
                 child.stdin.write(protocol.encode(request))
                 child.stdin.flush()
             except OSError:
-                self._crashed(request, "stdin closed")
+                self._crashed(request, "stdin closed", child)
             deadline = time.monotonic() + timeout_s
             while True:
                 item = self._next(reader, deadline)
                 if item is None:
                     self._timed_out(child, f"length {request.job_id} exceeded {timeout_s:g}s; worker terminated")
                 if item is _EOF:
-                    self._crashed(request, "worker exited")
+                    self._crashed(request, "worker exited", child)
                 if isinstance(item, ProtocolError):
-                    self._crashed(request, f"protocol violation: {item}", kill=True)
+                    self._crashed(request, f"protocol violation: {item}", child, kill=True)
                 if isinstance(item, LengthResult) and item.job_id == request.job_id:
                     with self._lock:
                         self._state, self._message = "ready", f"length of {request.job_id}"
                     return item
                 if isinstance(item, ErrorMessage) and item.job_id == request.job_id:
-                    self._failed(item)
-                self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
+                    self._failed(item, child)
+                self._crashed(request, f"unexpected {type(item).__name__} for another job", child, kill=True)
         finally:
             with self._lock:
                 self._in_flight = None
             self._job_lock.release()
 
-    def _completed(self, request: RenderRequest, ready: Ready, done: Complete) -> Complete:
+    def _completed(self, request: RenderRequest, ready: Ready, done: Complete, child: ManagedChild) -> Complete:
 
         if not protocol.is_within(done.media_path, request.output_dir):
-            self._crashed(request, f"media outside output_dir: {done.media_path}", kill=True)
+            self._crashed(request, f"media outside output_dir: {done.media_path}", child, kill=True)
         if (done.media_format == protocol.MEDIA_FORMAT_FAKE) != ready.fake:
-            self._crashed(request, "media format does not match the worker kind", kill=True)
+            self._crashed(request, "media format does not match the worker kind", child, kill=True)
         with self._lock:
             self._jobs_completed += 1
             self._last = done
@@ -751,10 +754,12 @@ class GpuWorkerClient:
         self._end(child)
         raise WorkerTimeout(message)
 
-    def _failed(self, error: ErrorMessage) -> None:
+    def _failed(self, error: ErrorMessage, job_child: ManagedChild) -> None:
+        """``error`` answered the job sent to ``job_child``: a fatal one ends that worker (never another the client has
+        by then); raises."""
         with self._lock:
             self._last_error = f"{error.code}: {error.message}"
-            child = self._child if error.fatal else None
+            child = job_child if error.fatal else None
             if error.fatal:
                 self._condemn(child, "crashed", f"worker stopped after fatal {error.code}")
             else:
@@ -768,8 +773,10 @@ class GpuWorkerClient:
             self._end(child)
         raise WorkerMemoryError(error) if error.code == "HOST_MEMORY" else WorkerJobError(error)
 
-    def _crashed(self, request: RenderRequest | LengthRequest, why: str, *, kill: bool = False) -> None:
-        """Record a crash or protocol break, end the worker tree, and raise.
+    def _crashed(self, request: RenderRequest | LengthRequest, why: str, child: ManagedChild | None, *,
+                 kill: bool = False) -> None:  # fmt: skip
+        """Record a crash or protocol break of the worker ``request`` was sent to (``child``; never another the client
+        has by then), end that worker's tree, and raise.
 
         The raised message carries the worker's own crash report (its Python traceback, fatal
         error or faulthandler dump; else its last log lines), read after the worker exited and
@@ -778,7 +785,6 @@ class GpuWorkerClient:
         """
         ending = f"GPU worker failed during {request.job_id} ({why})"  # its exit code is known once it has ended
         with self._lock:
-            child = self._child
             self._last_error = ending
             self._condemn(child, "crashed", ending)
         code = None

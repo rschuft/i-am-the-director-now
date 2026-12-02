@@ -277,8 +277,9 @@ def _request(kind: str) -> SimpleNamespace:
 def test_a_failed_job_is_reported_as_it_failed_when_its_worker_cannot_be_ended(tmp_path, how) -> None:
     """A crash, a protocol break and a fatal error: the cleanup never replaces them, and the process is kept."""
     for fails, error, words in (
-            (lambda c: c._crashed(_request("job"), "protocol violation", kill=True), WorkerCrashed, "protocol violation"),
-            (lambda c: c._failed(ErrorMessage("job_1", "CUDA_FATAL", "context lost", True)), WorkerJobError,
+            (lambda c: c._crashed(_request("job"), "protocol violation", c._child, kill=True), WorkerCrashed,
+             "protocol violation"),
+            (lambda c: c._failed(ErrorMessage("job_1", "CUDA_FATAL", "context lost", True), c._child), WorkerJobError,
              "context lost")):  # fmt: skip
         client = _client(tmp_path, StuckChild(how))
         with pytest.raises(error, match=words):
