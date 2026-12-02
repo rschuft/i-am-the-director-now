@@ -18,7 +18,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parents[1] / "windows_gpu"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-SMOKES = ("close_inflight_smoke", "gpu_owner_smoke", "keyframe_smoke", "storyboard_pictures_smoke", "storyboard_smoke",
+SMOKES = ("close_inflight_smoke", "continue_smoke", "gpu_owner_smoke", "keyframe_smoke", "storyboard_pictures_smoke", "storyboard_smoke",
           "supersede_smoke")  # fmt: skip
 VIDEO = ("models", "overrides", "video")
 MODEL = (*VIDEO, "ltx-2.5")
