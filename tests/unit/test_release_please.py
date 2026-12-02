@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -29,6 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 CONFIG = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((REPO / ".release-please-manifest.json").read_text(encoding="utf-8"))
 WORKFLOW = REPO / ".github" / "workflows" / "release-please.yml"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # release-please 17.6.0 src/updaters/python/python-file-with-version.ts
 PYTHON_VERSION = re.compile(r"""(__version__ ?= ?["'])[0-9]+\.[0-9]+\.[0-9]+(?:-\w+)?(["'])""")
 # The only JSONPath shape these tests can evaluate: $.<table>[?(@.<key>(.value)==<'text'>)].<key>
@@ -128,6 +130,25 @@ def test_versions_come_from_the_commits_and_start_at_the_current_version() -> No
     assert CONFIG["bump-minor-pre-major"] is True and not CONFIG.get("bump-patch-for-minor-pre-major")
     sections = {s["type"]: bool(s.get("hidden")) for s in CONFIG["changelog-sections"]}
     assert sections == {"feat": False, "fix": False, "docs": True, "test": True, "refactor": True, "chore": True}
+
+
+def test_the_history_starts_at_the_release_setup_commit() -> None:
+    """With no release tag yet, release-please reads the commits after ``bootstrap-sha`` (not that one, nor any before
+    it), so the first release lists only what came after its own setup."""
+    start = CONFIG.get("bootstrap-sha", "")
+    assert re.fullmatch(r"[0-9a-f]{40}", start)
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=False,
+                              creationflags=NO_WINDOW)  # fmt: skip
+
+    if git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
+        pytest.skip("a shallow clone may not hold the history")
+    assert git("cat-file", "-e", f"{start}^{{commit}}").returncode == 0, f"{start} is no commit of this repository"
+    setup = git("log", "--diff-filter=A", "--format=%H", "HEAD", "--", "release-please-config.json").stdout.split()
+    assert setup, "release-please-config.json has no commit that added it"
+    assert git("merge-base", "--is-ancestor", setup[-1], start).returncode == 0  # not before the setup
+    assert git("merge-base", "--is-ancestor", start, "HEAD").returncode == 0  # on this history
 
 
 def test_the_workflow_runs_a_pinned_action_with_the_least_rights() -> None:
