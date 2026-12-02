@@ -142,6 +142,11 @@ line when it stops being true, and keep each memory file short enough to read in
   finite animation is done (`document.getAnimations().every(a => a.effect?.getTiming().iterations === Infinity)`: a
   busy indicator's endless animation never ends, so `getAnimations().length === 0` hangs while one shows);
   `not_to_contain_text` on an element that disappears fails, so assert on its container.
+- Browser tests run under the page's Content-Security-Policy (`server/security.py` `PAGE_CSP`), and a violation fails
+  the test (`tests/contract/conftest.py`). So a Playwright wait (`wait_for_function`) is an arrow function
+  (`"() => expr"`), never a bare expression string (Playwright compiles that with eval in the page, which the policy
+  refuses); add a style with a constructed `CSSStyleSheet` in `document.adoptedStyleSheets`, never `add_style_tag`;
+  and never `fetch` a `blob:` address (`connect-src` refuses it).
 - A browser test of what the user sees after an action never scrolls (or clicks, hovers or fills, which scroll too)
   between the action and its viewport check: a test that scrolled first once hid an error nobody could see. Check at
   desktop (1280) and phone (390) widths, and look at the screenshots themselves before calling UI work done.
