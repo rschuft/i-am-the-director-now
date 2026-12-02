@@ -38,9 +38,9 @@ def tree(tmp_path):
 
 def test_the_plan_marks_and_hides_what_it_chose_and_removes_nothing(tree) -> None:
     old, head = _job(1), _job(2)
-    tree.bundle(old, 300)
+    tree.bundle(old, 300, row="orphan")  # an orphan: no scene refers to it
     tree.bundle(head, 300)
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
+    gc = MediaReclaimer(tree.media, tree.store)
     holds = Holds({f"bundle:{head}": ["server:head"]})
 
     plan = gc.plan(holds, trigger="publish")
@@ -57,14 +57,14 @@ def test_the_plan_marks_and_hides_what_it_chose_and_removes_nothing(tree) -> Non
 
 def test_a_crash_between_the_mark_and_the_removal_converges_on_the_next_run(tree) -> None:
     old, head = _job(1), _job(2)
-    tree.bundle(old, 300)
+    tree.bundle(old, 300, row="orphan")  # an orphan: no scene refers to it
     tree.bundle(head, 300)
     holds = Holds({f"bundle:{head}": ["server:head"]})
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
+    gc = MediaReclaimer(tree.media, tree.store)
     gc.plan(holds, trigger="publish")  # marked ... and the app stops before the removal
     assert tree.states()[f"bundle:{old}"] == "retiring" and (tree.media / "published" / old).is_dir()
 
-    after = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)  # the next launch
+    after = MediaReclaimer(tree.media, tree.store)  # the next launch
     report = after.run(holds, trigger="startup", startup=True)
     assert report["reclaimed"]["first"] == [f"bundle:{old}"]
     assert not (tree.media / "published" / old).exists() and (tree.media / "published" / head).is_dir()
@@ -73,10 +73,10 @@ def test_a_crash_between_the_mark_and_the_removal_converges_on_the_next_run(tree
 
 def test_a_crash_inside_the_removal_converges_on_the_next_run(tree) -> None:
     old, head = _job(1), _job(2)
-    tree.bundle(old, 300)
+    tree.bundle(old, 300, row="orphan")  # an orphan: no scene refers to it
     tree.bundle(head, 300)
     holds = Holds({f"bundle:{head}": ["server:head"]})
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
+    gc = MediaReclaimer(tree.media, tree.store)
     plan = gc.plan(holds, trigger="publish")
 
     def stop(top: Path) -> list[str]:
@@ -88,7 +88,7 @@ def test_a_crash_inside_the_removal_converges_on_the_next_run(tree) -> None:
     assert not (tree.media / "published" / old).exists()  # the media id stopped resolving with the rename
     assert len(list((tree.media / "trash").iterdir())) == 1 and tree.states()[f"bundle:{old}"] == "retiring"
 
-    report = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400).run(holds, trigger="startup", startup=True)
+    report = MediaReclaimer(tree.media, tree.store).run(holds, trigger="startup", startup=True)
     assert not any((tree.media / "trash").iterdir()) and tree.states()[f"bundle:{old}"] == "deleted"
     assert report["reclaimed"]["count"] == 1  # the trash entry
 
@@ -201,7 +201,7 @@ def test_deleted_rows_whose_entry_is_gone_and_ids_are_under_the_floors_are_purge
     tree.store.update_assets([{"id": "upload:upload_00000000000000aa", "kind": "upload",
                                "path": "uploads/upload_00000000000000aa.png", "state": "deleted"}])  # fmt: skip
     tree.bundle(back, row=None)  # a deleted row whose entry is on disk again: removed (retried), never purged
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=10_000)
+    gc = MediaReclaimer(tree.media, tree.store)
     reads = []
     real = tree.store.assets
     tree.store.assets = lambda *a, **k: reads.append(a) or real(*a, **k)

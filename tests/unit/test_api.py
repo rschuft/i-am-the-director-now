@@ -200,16 +200,14 @@ class Rig:
         self.runtime: SceneRuntime | None = None
         self.settings = Settings(repo_root=root, port=PORT)
         self.persistent = False  # True: scene memory in settings.state_db_file (survives app restarts)
-        self.ceiling: int | None = None  # S12: a small managed-media ceiling for reclaim tests
 
     def factory(self, settings: Settings) -> SceneRuntime:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media)) if self.persistent else None
-        extra = {} if self.ceiling is None else {"media_ceiling_bytes": self.ceiling}
         # The editable prompts under this rig's own .local/config (the tracked default director prompt).
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
                                     gpu_bundle_id=GPU, store=store, prompts=prompts,
-                                    **{"fixed_length": recipe.SEGMENT_FRAMES, **extra})  # fmt: skip
+                                    fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
         return self.runtime
 
     def app(self, **kwargs):
@@ -773,10 +771,9 @@ def test_playback_leases_are_idempotent_and_media_must_exist(client, rig) -> Non
     assert client.post("/api/playback", json={**beat, "holder": "../x"}).status_code == 422
 
 
-def test_an_earlier_scene_is_reclaimed_while_the_current_scene_and_leases_are_kept(rig) -> None:
-    # Ceiling for 3.5 action bundles: every bundle of the CURRENT scene is always kept; an earlier
-    # scene's bundles go oldest first unless a player leases them.
-    rig.ceiling = int(3.5 * len(ACTION_BYTES))
+def test_an_earlier_scene_stays_and_a_scene_the_user_deletes_goes_once_no_player_holds_it(rig) -> None:
+    # W85 (ADR 0011): the app keeps every scene's media until the user deletes it; what the user deleted goes at once,
+    # except what a player still holds, which is never served again and goes when the player lets it go.
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as client:
         assert client.get("/").status_code == 200
 
@@ -794,35 +791,32 @@ def test_an_earlier_scene_is_reclaimed_while_the_current_scene_and_leases_are_ke
         assert [(r["holder"], r["media"], r["asset_id"], r["kind"]) for r in rows if r["kind"] == "browser"] == [
             ("tab-1", leased, f"bundle:{b2}", "browser")]  # fmt: skip  # journaled in SQLite
 
-        # A new scene: the previous one is history now, reclaimed once the tree is over the ceiling.
+        # A new scene: the previous one is another scene now, and stays whole.
         c0 = rig.wait_published(_seed(client, prompt=SEED).json()["revision"]).result.bundle_id
         c2 = direct("the new scene goes on")
         rig.runtime.wait_reclaimed()  # W46b: the removals run after the runtime's lock is released
         published = rig.media.published_root
-        assert (published / c0).is_dir() and (published / c2).is_dir()  # the current scene is whole
-        assert (published / b2).is_dir()  # leased
-        assert not (published / a0).exists() and not (published / b3).exists()
-        assert client.get(f"/media/{a0}/action.mp4").status_code == 404
-        assert client.get(f"/media/{b2}/action.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+        assert all((published / b).is_dir() for b in (a0, b2, b3, c0, c2))
+        assert client.get(f"/media/{a0}/action.mp4").status_code == 200
         state = client.get("/api/state").json()
         assert [v["bundle_id"] for v in state["segments"]] == [c0, c2]
-        views = {r["revision"]: r["media"] for r in state["revisions"]}
-        by_bundle = {r.result.bundle_id: r.revision for r in rig.runtime.snapshot().records}
-        assert views[by_bundle[b3]] is None and views[by_bundle[b2]]["bundle_id"] == b2  # live media only
-        assert client.post("/api/playback", json={**beat, "media": [f"{b3}/action.mp4"]}).status_code == 404
         media = state["diagnostics"]["media"]
-        assert media["ceiling_bytes"] == rig.ceiling and media["startup"]["trigger"] == "startup"
-        assert state["scene_media"]["bundles"] == 2 and state["scene_media"]["over_ceiling"] is False
+        assert media["startup"]["trigger"] == "startup" and media["reclaimed_total"]["count"] == 0
+        assert "ceiling_bytes" not in media and "scene_media" not in state
 
-        # Release: b2 is unprotected history now; the next publish reclaims it.
+        # The user deletes the first scene: what no player holds goes; b2 stays on disk, never served again.
+        assert client.request("DELETE", "/api/scenes/1", json={"confirm": True}).status_code == 200
+        assert not (published / a0).exists() and not (published / b3).exists() and (published / b2).is_dir()
+        assert client.get(f"/media/{a0}/action.mp4").status_code == 404
+        assert client.get(f"/media/{b2}/action.mp4", headers={"Range": "bytes=0-9"}).status_code == 404
+        assert client.post("/api/playback", json={**beat, "media": [f"{b3}/action.mp4"]}).status_code == 404
+
+        # Release: b2 goes at once.
         client.post("/api/playback", json={"holder": "tab-1", "action": "release", "media": []})
         assert [r for r in rig.runtime.store.lease_rows() if r["kind"] == "browser"] == []
-        c3 = direct("and on")
-        rig.runtime.wait_reclaimed()
-        assert not (published / b2).exists() and (published / c3).is_dir() and (published / c0).is_dir()
+        assert not (published / b2).exists() and (published / c0).is_dir() and (published / c2).is_dir()
         states = {a["id"]: a["state"] for a in rig.runtime.store.assets()}
-        assert states[f"bundle:{b2}"] == "deleted"  # removed by this run
-        assert f"bundle:{b3}" not in states  # W46b (F8): removed by an earlier run, its row purged by a later one
+        assert states.get(f"bundle:{b2}", "deleted") == "deleted"
 
 
 def test_the_segments_list_is_the_whole_scene_in_order(client, rig) -> None:

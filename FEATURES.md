@@ -71,8 +71,9 @@ feature is in [USAGE.md](USAGE.md).
 
 - **Everything is made on your PC.** No cloud service makes your pictures or videos, and the page is served only on
   this PC (`127.0.0.1`), never to another computer.
-- **Storage that looks after itself.** Other scenes' videos are kept under a 2 GiB ceiling, and *Settings* > *Storage*
-  shows what your work takes, with clean-ups that say what they free before they run.
+- **Your scenes stay until you delete them.** The app never removes a scene's videos or pictures to make room: when the
+  drive is nearly full, new segments stop and say how much is free. *Settings* > *Storage* shows what your work takes
+  and the drive's free space, with clean-ups that say what they free before they run.
 
 ## Fits the PC it runs on
 

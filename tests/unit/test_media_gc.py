@@ -1,4 +1,5 @@
-"""S12: lease-aware media reclaim, durable leases, the 2 GiB ceiling and startup reconciliation.
+"""S12: lease-aware media reclaim, durable leases and startup reconciliation; W85: no scene media is ever reclaimed
+by the app itself (ADR 0011).
 
 Synthetic media only: bundle files are sized with ``truncate`` (NTFS allocates them; nothing is
 encoded). Runtime tests drive the real coordinator and runtime with fake director/renderer
@@ -7,7 +8,6 @@ ports; waits use the runtime's own state-change signal.
 
 import _winapi
 import hashlib
-import logging
 import os
 import shutil
 import sqlite3
@@ -19,7 +19,7 @@ import pytest
 from i_am_the_director_now.application.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, RenderRequest
-from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, UnsafePath, tree_bytes
+from i_am_the_director_now.media.gc import USER_DELETED_NOTE, Holds, MediaReclaimer, UnsafePath
 from i_am_the_director_now.media.leases import LeaseBook, asset_for_media, iso_utc
 from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
@@ -31,7 +31,6 @@ DIRECTOR = "gemma4-e2b-qat@abcdef012345"
 PROMPT = hashlib.sha256(b"p").hexdigest()
 TIMEOUT = 30.0
 PNG = b"\x89PNG\r\n\x1a\n"
-MIB = 1024 * 1024
 
 
 def _sha(path: Path) -> str:
@@ -105,41 +104,53 @@ def test_eligibility_head_a0_leases_inflight_and_staging(tree) -> None:
          f"bundle:{_job(3)}": ["page-1"], f"upload:{up_now}": ["server:epoch-upload"]},
         frozenset({_job(7)}),
     )  # fmt: skip
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=10_000)
+    gc = MediaReclaimer(tree.media, tree.store)
 
-    report = gc.run(holds, trigger="test")  # under the ceiling: only orphans and superseded staging go
+    report = gc.run(holds, trigger="test")  # only orphans and superseded staging go
     assert report["reclaimed"]["first"] == ["bundle:e0000-r000099-action", f"staging:{_job(8)}"]
     assert sorted(p.name for p in (tree.media / "published").iterdir()) == [_job(r) for r in range(1, 7)]
     assert (tree.media / "staging" / _job(7)).is_dir() and not (tree.media / "staging" / _job(8)).exists()
     assert report["protected"][f"staging:{_job(7)}"] == ["in-flight job"]
     assert report["protected"][f"bundle:{_job(3)}"] == ["page-1"]
+    assert (tree.media / "uploads" / f"{up_old}.png").is_file() and (tree.media / "uploads" / f"{up_now}.png").is_file()
 
-    gc.ceiling_bytes = 400  # now history goes, oldest unreferenced first (an upload row without a
-    report = gc.run(holds, trigger="test")  # revision sorts first), down to 400 - 400 // 32 = 388
-    assert report["target_bytes"] == 388
-    assert report["reclaimed"]["first"] == [f"upload:{up_old}", f"bundle:{_job(2)}", f"bundle:{_job(4)}",
-                                            f"bundle:{_job(5)}"]  # fmt: skip
-    assert report["managed_bytes"] <= 388 and not report["over_ceiling"]
-    left = sorted(p.name for p in (tree.media / "published").iterdir())
-    assert left == [_job(1), _job(3), _job(6)]
-    assert (tree.media / "uploads" / f"{up_now}.png").is_file()
-    states = tree.states()
-    assert states[f"bundle:{_job(2)}"] == states[f"upload:{up_old}"] == "deleted"
-    assert states[f"bundle:{_job(6)}"] == "published"
-    assert {_job(2), _job(4), _job(5), up_old} <= gc.hidden
-
-    gc.ceiling_bytes = 0  # nothing held is ever removed, whatever the pressure
+    # Media the user deleted goes (unless held); a held one stays and goes once it is let go.
+    tree.store.update_assets([{"id": f"bundle:{r}", "kind": "bundle", "path": f"published/{r}", "state": "retiring",
+                               "note": USER_DELETED_NOTE} for r in (_job(2), _job(3))])  # fmt: skip
     report = gc.run(holds, trigger="test")
-    assert report["over_ceiling"] and report["reclaimed"]["count"] == 0
-    assert sorted(p.name for p in (tree.media / "published").iterdir()) == [_job(1), _job(3), _job(6)]
+    assert report["reclaimed"]["first"] == [f"bundle:{_job(2)}"] and report["protected"][f"bundle:{_job(3)}"] == ["page-1"]
+    assert sorted(p.name for p in (tree.media / "published").iterdir()) == [_job(r) for r in (1, 3, 4, 5, 6)]
+    assert tree.states()[f"bundle:{_job(2)}"] == "deleted" and _job(2) in gc.hidden and _job(4) not in gc.hidden
+    report = gc.run(Holds({f"bundle:{_job(6)}": ["server:head"]}, frozenset({_job(7)})), trigger="test")
+    assert report["reclaimed"]["first"] == [f"bundle:{_job(3)}"]
     assert (tree.media / "staging" / _job(7) / "action.mp4.partial").is_file()
+
+
+def test_committed_history_stays_however_large_the_tree_is(tree, monkeypatch) -> None:
+    """The Owner (2026-12-02): "When you are at the cap, stop creating new segments, do not remove the beginning of
+    the movie." No run removes what a scene still has (its segments, takes, starting picture, reference pictures), held
+    or not, however much the tree weighs: only leftovers the user never had and what the user deleted go."""
+    import i_am_the_director_now.media.gc as gc_module
+
+    for r in range(1, 5):
+        tree.bundle(_job(r))
+    tree.upload("upload_000000000000000a")
+    tree.upload("upload_000000000000000b", row="published")
+    monkeypatch.setattr(gc_module, "tree_bytes", lambda path: 64 << 30)  # every entry weighs 64 GiB
+    gc = MediaReclaimer(tree.media, tree.store)
+    for startup in (True, False):
+        report = gc.run(Holds({f"bundle:{_job(4)}": ["server:head"]}), trigger="test", startup=startup)
+        assert report["reclaimed"]["count"] == 0 and report["deferred_count"] == 0
+    assert sorted(p.name for p in (tree.media / "published").iterdir()) == [_job(r) for r in range(1, 5)]
+    assert len(list((tree.media / "uploads").iterdir())) == 2
+    assert set(tree.states().values()) == {"published", "active"} and gc.hidden == frozenset()
 
 
 def test_uncommitted_and_in_progress_files_are_kept_at_run_time_and_reclaimed_at_startup(tree) -> None:
     tree.bundle(_job(2), row=None)  # published, commit failed (startup recovery decides)
     tree.upload("upload_00000000000000aa", row=None)  # normalized, epoch not opened yet
     _sized(tree.media / "uploads" / "incoming_0123.bin", 20)  # a request body being written
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=0)
+    gc = MediaReclaimer(tree.media, tree.store)
     report = gc.run(Holds(), trigger="publish")
     assert report["reclaimed"]["count"] == 0 and report["protected_count"] == 3
     assert report["journal"]["untracked_on_disk"] == [f"bundle:{_job(2)}"]
@@ -150,12 +161,12 @@ def test_uncommitted_and_in_progress_files_are_kept_at_run_time_and_reclaimed_at
 
 def test_an_open_windows_handle_defers_removal_and_a_later_run_completes_it(tree) -> None:
     old, head = _job(1), _job(2)
-    tree.bundle(old, 300)
+    tree.bundle(old, 300, row="retiring")  # the user deleted it (the delete's transaction marked it)
     tree.bundle(head, 300)
     trash_dir = tree.media / "trash" / "leftover"
     trash_dir.mkdir(parents=True)
     _sized(trash_dir / "action.mp4", 10)
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
+    gc = MediaReclaimer(tree.media, tree.store)
     holds = Holds({f"bundle:{head}": ["server:head"]})
     video = open(tree.media / "published" / old / "action.mp4", "rb")  # e.g. a range response in flight
     trash_file = open(trash_dir / "action.mp4", "rb")
@@ -180,12 +191,12 @@ def test_an_open_windows_handle_defers_removal_and_a_later_run_completes_it(tree
 
 def test_browser_leases_protect_until_their_deadline(tree) -> None:
     old, head = _job(1), _job(2)
-    tree.bundle(old, 300)
+    tree.bundle(old, 300, row="retiring")  # the user deleted it while a page played it
     tree.bundle(head, 300)
     now = [1000.0]
     book = LeaseBook(lambda: now[0])
     book.heartbeat("page-1", [f"{old}/anchor.png", f"{old}/action.mp4"], ttl_s=30)
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
+    gc = MediaReclaimer(tree.media, tree.store)
 
     def holds() -> Holds:
         return Holds({**book.leased_assets(), f"bundle:{head}": ["server:head"]})
@@ -224,13 +235,13 @@ def test_the_reclaimer_cannot_delete_outside_the_managed_media_tree(tree) -> Non
     before = {path: _sha(path) for path in keep}
     # A junction planted as a "bundle", and one nested inside a real bundle, both into the model store.
     _winapi.CreateJunction(str(local / "models" / "downloaded"), str(tree.media / "published" / _job(1)))
-    nested = tree.bundle(_job(2))
+    nested = tree.bundle(_job(2), row="orphan")
     _winapi.CreateJunction(str(local / "models" / "overrides"), str(nested / "weights"))
     tree.store.update_assets([{"id": f"bundle:{_job(1)}", "kind": "bundle", "path": f"published/{_job(1)}",
                                "state": "orphan"}])  # fmt: skip
-    gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=0)
+    gc = MediaReclaimer(tree.media, tree.store)
 
-    report = gc.run(Holds(), trigger="startup", startup=True)  # ceiling 0: everything unheld goes
+    report = gc.run(Holds(), trigger="startup", startup=True)  # both orphans are due
     assert {r["entry"] for r in report["refused"]} == {f"published/{_job(1)}"}
     assert report["reclaimed"]["first"] == [f"bundle:{_job(2)}"] and not nested.exists()  # link removed, not followed
     assert {path: _sha(path) for path in keep} == before  # model store, overrides, data, config, logs intact
@@ -313,7 +324,6 @@ class SizedMedia(MediaCannot):
         for d in (self.uploads_root, self.staging_root, self.published_root):
             d.mkdir(parents=True, exist_ok=True)
         self.sizes = sizes
-        self.staged_peaks: list[int] = []  # the whole tree when a job's staging is complete (pre-publish)
 
     def normalize_upload(self, source, dest, *, width=576, height=320):
         shutil.copyfile(source, dest)
@@ -327,7 +337,6 @@ class SizedMedia(MediaCannot):
         anchor = staging / "anchor.png"
         anchor.write_bytes(PNG + f"last frame of {request.job_id}".encode())
         (staging / "conditioning.sha256").write_text(_sha(request.conditioning[0].path))
-        self.staged_peaks.append(tree_bytes(staging.parent.parent))
         return StagedAnchor(anchor, _sha(anchor))
 
     def stage_anchor(self, job_id, anchor, *, width, height):
@@ -359,7 +368,7 @@ class SizedMedia(MediaCannot):
 
 
 class Site:
-    def __init__(self, root: Path, sizes=lambda revision: 2000, ceiling: int = CEILING_BYTES) -> None:
+    def __init__(self, root: Path, sizes=lambda revision: 2000) -> None:
         self.root = root
         self.media_root = root / ".local" / "media"
         self.media = SizedMedia(self.media_root, sizes)
@@ -367,13 +376,12 @@ class Site:
         self.image = root / "table.png"
         self.image.write_bytes(PNG + b"pixels of table")
         self.renderer = Renderer()
-        self.ceiling = ceiling
         self.wall = [1_800_000_000.0]
 
     def start(self) -> SceneRuntime:
         store = SqliteSceneStore.open(self.db, MediaRoots.of(self.media))
         return SceneRuntime(director=Director(), renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
-                            store=store, media_ceiling_bytes=self.ceiling, wall_clock=lambda: self.wall[0],
+                            store=store, wall_clock=lambda: self.wall[0],
                             gc_interval_s=None)  # fmt: skip
 
 
@@ -383,88 +391,38 @@ def _published(rt: SceneRuntime, revision: int):
     return record
 
 
-def test_every_segment_of_the_current_scene_survives_above_the_cap_and_is_reported(tmp_path, caplog) -> None:
-    # Post-S13 E: 7 segments of 10 MiB under a 30 MiB cap: the current scene stays whole, whatever it weighs.
-    site = Site(tmp_path, lambda revision: 10 * MIB, ceiling=30 * MIB)
+def test_every_scenes_media_stays_however_large_the_tree_is(tmp_path, monkeypatch) -> None:
+    """The Owner (2026-12-02): the app never removes a scene's media by itself. Three scenes (the first continued, so
+    the current one, a later one left), every entry of the tree reported at 64 GiB: no publish, scene start, continue,
+    timer, collection or restart removes a segment, a take or a starting picture of any scene."""
+    import i_am_the_director_now.media.gc as gc_module
+
+    monkeypatch.setattr(gc_module, "tree_bytes", lambda path: 64 << 30)
+    site = Site(tmp_path)
     rt = site.start()
     try:
-        with caplog.at_level(logging.WARNING, logger="i_am_the_director_now.media"):
-            a0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
-            bundles = [_published(rt, rt.submit_instruction(f"beat {i}")).result.bundle_id for i in range(7)]
-            rt.wait_reclaimed()  # W46b: the last publish's run (its report) ends after the lock is released
-        published = site.media.published_root
-        for bundle in bundles:
-            assert (published / bundle / "action.mp4").is_file(), bundle
-        assert (published / a0 / "anchor.png").is_file()
-        status = rt.media_status()
-        assert status["scene"]["over_ceiling"] is True and status["scene"]["bundles"] == 8
-        assert status["scene"]["bytes"] >= 70 * MIB and status["last"]["over_ceiling"] is True
-        over = [r.getMessage() for r in caplog.records if "above the" in r.getMessage()]
-        assert len(over) == 1 and "every segment is kept" in over[0]  # reported once, not at every run
-        assert rt.scene_bundle_ids() == [a0, *bundles]
-
-        # A new scene releases the old one: its segments are reclaimed oldest first, down to the cap.
-        b0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
-        fresh = _published(rt, rt.submit_instruction("the new scene begins")).result.bundle_id
-        rt.wait_reclaimed()
-        kept = {p.name for p in published.iterdir()}
-        assert {b0, fresh} <= kept and rt.scene_bundle_ids() == [b0, fresh]
-        assert not ({a0, *bundles[:5]} & kept)  # the previous scene went first
-        assert rt.media_status()["scene"]["over_ceiling"] is False
-    finally:
-        rt.close()
-    assert rt.faults == []
-
-
-def test_a_restart_keeps_the_whole_current_scene_above_the_cap(tmp_path) -> None:
-    site = Site(tmp_path, lambda revision: 10 * MIB, ceiling=30 * MIB)
-    rt = site.start()
-    try:
-        a0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
-        bundles = [_published(rt, rt.submit_instruction(f"beat {i}")).result.bundle_id for i in range(5)]
-    finally:
-        rt.close()
-    site.ceiling = 0  # maximal pressure at startup: only the held scene may remain
-    rt = site.start()
-    try:
-        left = {p.name for p in site.media.published_root.iterdir()}
-        assert left == {a0, *bundles} and rt.scene_bundle_ids() == [a0, *bundles]
-        assert rt.gc_startup["scene"]["over_ceiling"] is True and rt.gc_startup["over_ceiling"] is True
-    finally:
-        rt.close()
-    assert rt.faults == []
-
-
-def test_earlier_scenes_plateau_under_2_gib_while_the_current_scene_is_kept(tmp_path) -> None:
-    # 12 scenes of 15 publishes of 16-34 MiB each (deterministic schedule): about 4.5 GiB in total.
-    site = Site(tmp_path, lambda revision: (16 + (revision * 7) % 19) * MIB)
-    rt = site.start()
-    target = rt.reclaimer.target_bytes
-    assert target == CEILING_BYTES - 64 * MIB
-    totals: list[int] = []
-    try:
-        for scene in range(12):
+        scenes = []
+        for scene in range(3):
             bundles = [_published(rt, rt.submit_seed(site.image)).result.bundle_id]
-            for i in range(15):
-                record = _published(rt, rt.submit_instruction(f"scene {scene} beat {i}"))
-                bundles.append(record.result.bundle_id)
-                # The publish's reclaim was planned before the waiter woke (W46b: its removals run after the lock is
-                # released): the whole current scene exists, and once the run ends the tree is under the target.
-                assert all((site.media.published_root / b / "anchor.png").is_file() for b in bundles)
-                rt.wait_reclaimed()
-                totals.append(tree_bytes(site.media_root))
-                assert totals[-1] <= target, (scene, i, totals[-1])
-        last = rt.media_status()
-        assert rt.faults == []
+            bundles += [_published(rt, rt.submit_instruction(f"scene {scene} beat {i}")).result.bundle_id
+                        for i in range(2)]  # fmt: skip
+            scenes.append(bundles)
+        rt.continue_scene(1)
+        _published(rt, rt.submit_instruction("scene 0 goes on"))
+        rt.collect_media("test")
+        assert rt.wait_reclaimed()
     finally:
         rt.close()
-    peaks = site.media.staged_peaks
-    assert max(totals) <= target and max(peaks) <= CEILING_BYTES and last["last"]["over_ceiling"] is False
-    filled = next(i for i, t in enumerate(totals) if t > target - 40 * MIB)
-    assert all(target - 41 * MIB <= t <= target for t in totals[filled:])
-    assert last["reclaimed_total"]["count"] >= 60
-    print(f"\nplateau: first full at publish {filled}; after-publish max={max(totals)}; "
-          f"staged peak max={max(peaks)}; ceiling={CEILING_BYTES} target={target}; reclaimed={last['reclaimed_total']}")
+    rt = site.start()  # the startup run
+    try:
+        published = {p.name for p in site.media.published_root.iterdir()}
+        assert {b for bundles in scenes for b in bundles} <= published
+        assert len(list(site.media.uploads_root.iterdir())) == 3  # each scene's starting picture
+        assert not any(row["state"] in ("retiring", "deleted") for row in rt.store.assets())
+        assert rt.media_status()["reclaimed_total"]["count"] == 0
+    finally:
+        rt.close()
+    assert rt.faults == []
 
 
 def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tmp_path) -> None:

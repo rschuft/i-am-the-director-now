@@ -44,7 +44,6 @@ from i_am_the_director_now.server.views import (
     queue_view,
     references_view,
     keyframes_view,
-    removed_segments,
     scene_model_view,
     split_view,
 )
@@ -257,13 +256,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 # W45 (F3): why nothing new can start after a failed database write, or None.
                 "storage_fault": rt.storage_fault,
                 "segments": _segments(rt, lib, snap),
-                # W83 (T9): segments of this scene whose video the media cap removed (a continued scene).
-                "removed_segments": removed_segments(rt, lib, snap),
                 # Each segment's takes (which one plays; which can be switched to) and the redo notes.
                 "takes": scene_takes(rt, snap),
                 "redo": {"body_experimental": recipe.REDO_BODY_EXPERIMENTAL, "body_note": recipe.REDO_BODY_NOTE,
                          "tail_frames": recipe.REDO_TAIL_FRAMES},  # fmt: skip
-                "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
                 if snap.head_bundle_id is None
                 else {**(lib.bundle_view(snap.head_bundle_id) or {"bundle_id": snap.head_bundle_id}),

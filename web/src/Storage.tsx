@@ -2,6 +2,8 @@
 // the tab opens (never while scenes play), and the cleanups, each confirmed in a dialog that lists what goes.
 // Since the Owner's request of 2026-11-28 ("Storage might need sub tabs."): a sub-tab per kind of file (storageRules.ts),
 // each with its size, what it holds and its clean-ups, including Delete all actors, Delete history and Delete logs.
+// W85 (ADR 0011): the scenes are kept until the user deletes them; the line under the heading says the drive's free
+// space and where new segments stop (the server's words), red when they are refused now.
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -9,6 +11,7 @@ import {
   fetchStoragePlan,
   runStorageClean,
   type StorageCategory,
+  type StorageDisk,
   type StoragePlan,
   type StorageReport,
   type StorageTab,
@@ -48,6 +51,7 @@ interface StoragePanelProps {
 export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProps) {
   const [categories, setCategories] = useState<StorageCategory[] | null>(null);
   const [tabs, setTabs] = useState<StorageTab[]>([]);
+  const [disk, setDisk] = useState<StorageDisk | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState<string | null>(null);
   const [wanted, setWanted] = useState<string | null>(() => linked ?? rememberedStorageTab(browserStorage()));
@@ -58,6 +62,7 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
     fetchStorage()
       .then((view) => {
         setTabs(view.tabs);
+        setDisk(view.disk ?? null);
         setCategories(view.categories);
       })
       .catch((err: unknown) => setError(errorText(err)));
@@ -83,6 +88,11 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
   return (
     <section className="settings-section storage" data-testid="settings-storage">
       <h3>Disk space</h3>
+      {disk && (
+        <p className={disk.low ? "field-error" : "field-note"} data-testid="storage-disk" data-low={disk.low}>
+          {disk.text}
+        </p>
+      )}
       {!categories && !error && (
         <p className="field-note" role="status" data-testid="storage-measuring">
           {MEASURING_TEXT}

@@ -51,10 +51,11 @@ class DirectionsMixin:
         ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``keyframe`` (W41):
         the id of the direction's end keyframe (a draft at the scene's size), approved with the words: the render ends
         on it (a split direction's last part does). ``split`` (W42): False: never split (a storyboard beat); None: the
-        "Split directions into parts" setting.
+        "Split directions into parts" setting. W85: refused while the drive is short of free space.
         """
         self._check_open()
         self._check_renders()
+        self.check_free_space()
         profile = self.snapshot().profile
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         with self._lock:  # only a director that can split is asked to
@@ -117,6 +118,7 @@ class DirectionsMixin:
         line, as a new revision; returns it. Raises ``KeyError`` (no such direction) or ``SubmissionRejected``."""
         self._check_open()
         self._check_renders()
+        self.check_free_space()  # W85
         with self._lock:
             record = self.snapshot().record(int(revision)) or self.store.load_record(int(revision))
             if record is None:
@@ -203,10 +205,11 @@ class DirectionsMixin:
         The scene's latest segment is redone freely; an earlier one keeps its start and its last frames. W41: either
         keeps the take's end keyframe (the latest renders toward it again; an earlier one's kept last frames already
         end on it). Raises ``KeyError`` for a slot that is not a segment of the current scene and
-        ``SubmissionRejected`` when the redo cannot be made now.
+        ``SubmissionRejected`` when the redo cannot be made now (W85: also while the drive is short of free space).
         """
         self._check_open()
         self._check_renders()
+        self.check_free_space()
         with self._lock:
             spec = self._redo_spec(int(slot))
             take = next((r for r in self._slots(self.snapshot().epoch) if r.slot_id == int(slot)), None)
@@ -302,11 +305,6 @@ class DirectionsMixin:
         previous = slots[index - 1] if index > 0 else None
         if previous is None and take.kind is not RevisionKind.SEEDED_OPENING:
             raise SubmissionRejected("this segment's start is not stored; it cannot be redone")
-        if previous is None and (snap.preview is None or not Path(snap.preview.path).is_file()
-                                 or self.media_hidden(Path(snap.preview.path).stem)):  # fmt: skip
-            # W83: a continued scene's starting picture may have been reclaimed (the opening renders from it)
-            raise SubmissionRejected("This scene's starting picture was removed to save space, so its first segment "
-                                     "cannot be made again.")  # fmt: skip
         base = None if previous is None else self._committed_anchor(previous)
         context = self._context_before(snap.epoch, previous)
         reference, note = self._reference_before(context, slots, previous)

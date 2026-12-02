@@ -290,9 +290,5 @@ export function statusFor(model: Model): Status {
   if (last?.status === "failed" && !takenBack(last)) {
     return status("The last direction failed", "error", revisionError(last, true, Boolean(s.renders_paused)));
   }
-  if (s.scene_media?.over_ceiling) {
-    const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
-    return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);
-  }
   return status("Ready", "ok");
 }

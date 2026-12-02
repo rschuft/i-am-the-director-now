@@ -3,8 +3,8 @@
 The rule the models decision leans on, stated before the operation was written: a restart continues the restored scene
 on the launch's selection, with a pick made before it. A continue applies the pending picks as a scene start applies
 them (adopted in its accepted step; refused for whatever reason, they stay pending), restores the scene exactly as a
-restart restores it (``recovery.restored_scene``), checked against the disk AND the reclaimer's journal (a marked entry
-counts as gone), and runs the stops a new starting picture runs (ADR 0024). The runtime is the real
+restart restores it (``recovery.restored_scene``), checked against the disk (W85: the app never removes a scene's media
+by itself, so a scene is continued whole), and runs the stops a new starting picture runs (ADR 0024). The runtime is the real
 :class:`SceneRuntime` over the fake media, director and renderer of ``test_scene_runtime.py`` (and the real model
 selections of ``test_lora_strength.py`` for the models).
 """
@@ -20,7 +20,7 @@ import pytest
 
 from i_am_the_director_now.application.runtime import ReferenceUpload, SceneRuntime, SubmissionRejected
 from i_am_the_director_now.application.runtime_gpu import BUSY_SCENE, GpuWork
-from i_am_the_director_now.application.runtime_keyframes import LEFT_WORDS, START_GONE
+from i_am_the_director_now.application.runtime_keyframes import LEFT_WORDS
 from i_am_the_director_now.application.runtime_seed import (
     CONTINUE_CLOSING,
     CONTINUE_CURRENT,
@@ -29,7 +29,6 @@ from i_am_the_director_now.application.runtime_seed import (
 )
 from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.domain.types import EpochStatus, NotFound, Phase
-from i_am_the_director_now.media.gc import Holds
 from i_am_the_director_now.models import picks as model_picks
 
 from .test_keyframe_gpu_exclusion import _running
@@ -383,7 +382,7 @@ def test_a_continue_keeps_the_next_new_scenes_drafts_and_previews_and_lets_the_l
     assert rt.faults == []
 
 
-# --- the reclaimer: a marked entry counts as gone (T5) ---------------------------------------------------------------
+# --- the media of a continued scene (W85: kept until the user deletes it) ------------------------------------------
 
 
 def _site_runtime(site: Site, **kw) -> SceneRuntime:  # noqa: ANN003
@@ -415,132 +414,52 @@ def _scenes(site: Site, rt: SceneRuntime) -> tuple:
     return opening, head, one
 
 
-def test_a_plan_that_marked_the_last_segment_before_the_continue_refuses_it(tmp_path) -> None:
-    """Barrier between the plan (it marks inside the lock) and its removals (after it): the head is still on disk, but
-    marked, so it counts as gone."""
-    site = _site(tmp_path)
-    rt = _site_runtime(site)
-    try:
-        _, head, _ = _scenes(site, rt)
-        assert rt.wait_reclaimed()  # no run outstanding: the next one is planned by collect_media itself
-        acting, go = threading.Event(), threading.Event()
-        real = rt.reclaimer.act
+def test_a_scene_continued_after_any_collection_is_whole_and_its_confirmation_names_nothing_gone(tmp_path,
+                                                                                                  monkeypatch) -> None:
+    """W85 (the Owner, 2026-12-02: "do not remove the beginning of the movie"): however much the media weighs, a
+    collection keeps every segment, starting picture and reference picture of a scene that is not the current one; it is
+    continued whole, its first segment can be made again, and the confirmation says nothing is gone."""
+    import i_am_the_director_now.media.gc as gc_module
 
-        def act(plan):  # noqa: ANN001, ANN202
-            acting.set()
-            assert go.wait(TIMEOUT)
-            return real(plan)
-
-        rt.reclaimer.act = act
-        rt.reclaimer.ceiling_bytes = 1  # every unheld segment goes
-        collector = threading.Thread(target=rt.collect_media, args=("test",))
-        collector.start()
-        assert acting.wait(TIMEOUT)
-        bundle = site.media.published_root / head.result.bundle_id
-        assert bundle.is_dir()  # marked, not removed yet
-        with pytest.raises(SubmissionRejected) as refused:
-            rt.continue_scene(1)
-        assert str(refused.value) == CONTINUE_HEAD_GONE and rt.snapshot().epoch == 2
-        go.set()
-        collector.join(TIMEOUT)
-        assert not bundle.exists()
-    finally:
-        go.set()
-        rt.close()
-
-
-def test_after_a_continue_a_plan_takes_nothing_of_the_entered_scene_and_may_take_the_left_ones(tmp_path) -> None:
-    site = _site(tmp_path)
-    rt = _site_runtime(site)
-    try:
-        _, _, one = _scenes(site, rt)
-        two = rt.snapshot()
-        rt.continue_scene(1)
-        rt.reclaimer.ceiling_bytes = 1
-        rt.collect_media("test")
-        for bundle in rt.store.epoch_take_bundles(1):
-            assert (site.media.published_root / bundle).is_dir()
-        assert Path(rt.store.session(1).upload.path).is_file()
-        assert not (site.media.published_root / two.head_bundle_id).exists()
-        assert not Path(rt.store.session(2).upload.path).exists()
-    finally:
-        rt.close()
-    assert rt.faults == []
-
-
-def test_a_partly_reclaimed_scene_continues_with_what_it_still_has(tmp_path) -> None:
-    """Its first segment, starting picture and reference picture were removed to save space; its last segment was
-    not. Recovery's rules: the missing reference is left out and recorded, no reference frame, and the first segment's
-    redo and an end picture from the starting picture are refused in plain words."""
+    monkeypatch.setattr(gc_module, "tree_bytes", lambda path: 64 << 30)  # every entry weighs 64 GiB
     site = _site(tmp_path)
     rt = _site_runtime(site)
     try:
         opening, head, one = _scenes(site, rt)
-        assert rt.wait_reclaimed()  # no run of the runtime's own is outstanding
-        with rt._lock:  # noqa: SLF001 - one reclaimer run that keeps scene 2 and scene 1's last segment only
-            holders, staging, _ = rt._holds()  # noqa: SLF001
-            holders = {**holders, f"bundle:{head.result.bundle_id}": ["test"]}
-            ceiling, rt.reclaimer.ceiling_bytes = rt.reclaimer.ceiling_bytes, 1
-            rt.reclaimer.run(Holds(holders, frozenset(staging)), trigger="test")
-            rt.reclaimer.ceiling_bytes = ceiling
-        assert not (site.media.published_root / opening.result.bundle_id).exists()
-        assert not Path(one.preview.path).exists() and not Path(one.references[0].path).exists()
+        rt.collect_media("test")
+        assert rt.continue_view(1) == {"epoch": 1, "can": True, "why": None, "notes": []}
         rt.continue_scene(1)
+        rt.collect_media("test")
         snap = rt.snapshot()
         assert snap.epoch == 1 and snap.head_bundle_id == head.result.bundle_id
-        assert snap.reference_anchor is None and [r.status for r in snap.references] == ["missing"]
-        with pytest.raises(SubmissionRejected, match="starting picture was removed"):
-            rt.submit_redo(opening.revision, "she waves", direct=True)
-        record = _published(rt, rt.submit_instruction("she lights a candle", direct=True))
-        assert record.boundary_anchor_sha256 == head.result.next_anchor_sha256
-        assert site.renderer.requests[-1].reference is None  # no scene reference frame
-        assert record.references["slots"][0]["role"] == "implicit" or record.references["source"] == "implicit"
+        assert snap.reference_anchor == one.reference_anchor and [r.status for r in snap.references] == ["ok"]
+        assert all((site.media.published_root / b).is_dir() for b in rt.store.epoch_take_bundles(2))  # the left one
+        # Its first segment can be made again from its starting picture (the fake media cannot splice the new take).
+        redo = rt.wait_for_revision(rt.submit_redo(opening.revision, "she waves", direct=True), TIMEOUT)
+        request = site.renderer.requests[-1]
+        assert request.revision == redo.revision and request.mode == "seeded_opening"
+        assert Path(request.conditioning[0].path).samefile(snap.preview.path)
     finally:
         rt.close()
     assert rt.faults == []
 
 
-def test_an_end_picture_from_a_starting_picture_that_is_gone_is_refused_in_plain_words(tmp_path) -> None:
-    rig, renderer, stills = _keyframe_rig(tmp_path)
-    rt = rig.runtime
-    try:
-        first = _scene(rig)
-        _scene(rig)
-        rt.continue_scene(first.epoch)
-        Path(rt.snapshot().preview.path).unlink()  # removed (by hand, or by the media cap)
-        with pytest.raises(SubmissionRejected) as refused:
-            rt.start_keyframe_edit("start", "she stands by the window")
-        assert str(refused.value) == START_GONE and stills.jobs == []
-    finally:
-        rt.close()
-    assert rt.faults == []
-
-
-def test_a_marked_entry_of_the_edited_scene_is_gone_at_a_restart_and_never_held(tmp_path) -> None:
-    """A plan marked a segment of scene 1 and the app stopped before its removal; scene 1 is the edited one now. The
-    marked entry counts as gone: the restart restores no reference frame from it, and the startup run removes it
-    instead of holding it (held, it would stay hidden and never be served)."""
+def test_a_scene_whose_last_segment_is_missing_on_disk_cannot_be_continued(tmp_path) -> None:
+    """The app never removes it; something outside the app did (or the file changed): the continue is refused in
+    plain words, and the scene list says so."""
     site = _site(tmp_path)
     rt = _site_runtime(site)
     try:
-        opening, head, _ = _scenes(site, rt)
-        rt.continue_scene(1)
-        bundle = opening.result.bundle_id
-        row = next(a for a in rt.store.assets() if a["id"] == f"bundle:{bundle}")
-        rt.store.update_assets([{**row, "state": "retiring", "note": "above the ceiling"}])  # the plan's mark
+        _, head, _ = _scenes(site, rt)
+        shutil.rmtree(site.media.published_root / head.result.bundle_id)
+        assert rt.continue_view(1) == {"epoch": 1, "can": False, "why": CONTINUE_HEAD_GONE, "notes": []}
+        assert rt.continue_refusal(rt.store.session(1)) == CONTINUE_HEAD_GONE
+        with pytest.raises(SubmissionRejected) as refused:
+            rt.continue_scene(1)
+        assert str(refused.value) == CONTINUE_HEAD_GONE and rt.snapshot().epoch == 2
+        assert "missing" in CONTINUE_HEAD_GONE and "space" not in CONTINUE_HEAD_GONE
     finally:
         rt.close()
-    assert (site.media.published_root / bundle).is_dir()  # the removal never happened
-    rt = _site_runtime(site)
-    try:
-        snap = rt.snapshot()
-        assert snap.epoch == 1 and snap.head_bundle_id == head.result.bundle_id
-        assert snap.reference_anchor is None  # the opening's frame was marked: gone
-        assert not (site.media.published_root / bundle).exists()  # removed at startup, not held
-        assert all(a["state"] == "deleted" for a in rt.store.assets() if a["id"] == f"bundle:{bundle}")
-    finally:
-        rt.close()
-    assert rt.faults == []
 
 
 def test_a_storyboard_beat_cleared_by_leaving_its_scene_reads_planned_with_its_reason() -> None:

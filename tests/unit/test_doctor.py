@@ -641,18 +641,18 @@ def test_preflight_stops_start_on_an_earlier_builds_database(tmp_path) -> None:
     assert db.read_bytes() == data
 
 
-def test_media_tree_against_the_ceiling(tmp_path, monkeypatch) -> None:
-    from i_am_the_director_now.media import gc
-
+def test_the_media_tree_is_reported_whatever_it_weighs(tmp_path, monkeypatch) -> None:
+    """W85 (ADR 0011): the scenes are kept until the user deletes them; the doctor reports their size, never a ceiling
+    (the free space is the disk check's)."""
     root = _clone(tmp_path)
     ctx = _ctx(root)
     published = ctx.settings.media_published_dir / "b1"
     published.mkdir(parents=True)
     (published / "a.mp4").write_bytes(b"x" * 3000)
     assert doctor.check_media(ctx).status == OK
-    monkeypatch.setattr(gc, "CEILING_BYTES", 2048)
-    over = doctor.check_media(ctx)
-    assert over.status == WARN and "start the app" in over.fix
+    monkeypatch.setattr(doctor, "tree_bytes", lambda path: 300 << 30)  # far above the 2 GiB of before
+    big = doctor.check_media(ctx)
+    assert big.status == OK and big.detail == "307200 MiB of scenes, kept until you delete them" and not big.fix
 
 
 def test_overrides_summary(tmp_path) -> None:

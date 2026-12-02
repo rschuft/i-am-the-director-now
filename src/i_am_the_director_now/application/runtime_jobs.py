@@ -336,6 +336,7 @@ class JobsMixin:
         if isinstance(effect, RenderAction):
             job = effect.job
             self._check_stopped(job)  # W47: stopped while it waited on the lane (nothing starts or loads for it)
+            self.check_free_space()  # W85: the drive filled while it waited: nothing reaches the GPU
             switched = self._switch_renderer(effect, job)  # the scene's bundle, before anything else
             out_dir = self._staging_dir(job.job_id)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -451,6 +452,7 @@ class JobsMixin:
     def _publish(self, effect: PublishBundle) -> object:
         started = self._clock()
         try:
+            self._check_publish_space()  # W85: a segment that would leave the drive below the floor is not kept
             done = self.media.publish(self._staging_dir(effect.job.job_id), effect.bundle_id)
         except Exception as exc:  # noqa: BLE001 - nothing was published; the head is kept
             return JobFailed(effect.effect_id, "publish", page_errors.recorded(exc)[:1000], self._clock())

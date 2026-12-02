@@ -319,16 +319,6 @@ def director_context_view(snap: SceneSnapshot) -> dict[str, Any]:
     }
 
 
-def removed_segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> int:
-    """T9 (W83): how many segments of the current scene lost their video to the media cap (a scene continued after
-    it was reclaimed in part); the player skips them, the page says how many."""
-    if not snap.epoch:
-        return 0
-    active = rt.active_takes(snap.epoch)  # the take rows' columns only, never whole records (W46b, F8)
-    playing = [row for row in rt.scene_takes(snap.epoch) if row.revision == active.get(row.slot_id, row.slot_id)]
-    return sum(1 for row in playing if lib.segment_timing(row.bundle_id) is None)
-
-
 def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str, Any]]:
     """Every playable segment of the current scene, oldest first (the player's whole timeline)."""
     bundle_ids = rt.scene_bundle_ids()
@@ -354,7 +344,8 @@ def active_takes(rt: Any, epoch: int | None = None) -> dict[int, int]:
 def scene_media(lib: MediaLibrary, records: Sequence[SessionRecord], active: Mapping[int, int] | None = None,
                 ) -> tuple[list[dict[str, Any]], list[ExportClip], list[MissingClip]]:  # fmt: skip
     """One scene's playable segments (verified, as the player gets them), the same as export clips, and the
-    published segments whose video is gone (reclaimed): the player skips those and the export reports them.
+    published segments whose video is gone from the media folder (the app never removes a scene's media by itself, ADR
+    0011; something outside it can): the player skips those and the export reports them.
     Each segment is its slot's active take."""
     segments: list[dict[str, Any]] = []
     clips: list[ExportClip] = []

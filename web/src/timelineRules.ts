@@ -64,7 +64,7 @@ export function missingText(missing: MissingSegment[], remaining: number, about:
       : about === "export"
         ? `The export joins the ${left}.`
         : `The player plays the ${left}, and an export joins them.`;
-  return `${missing.length} ${verb} missing (the video was removed to keep the media folder under its size cap): ${which}. ${rest}`;
+  return `${missing.length} ${verb} missing (the video file is no longer in the media folder): ${which}. ${rest}`;
 }
 
 /** The export's plain report, in frames: the joined file holds exactly the frames the player shows. */

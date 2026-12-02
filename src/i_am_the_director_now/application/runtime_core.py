@@ -79,7 +79,8 @@ from i_am_the_director_now.domain.types import (
     TakeSelected,
 )
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.media.gc import CEILING_BYTES, MediaReclaimer
+from i_am_the_director_now.application import free_space
+from i_am_the_director_now.media.gc import MediaReclaimer
 from i_am_the_director_now.media.leases import Lease, LeaseBook, from_iso_utc, iso_utc
 from i_am_the_director_now.persistence.recovery import RecoveryReport, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
@@ -149,7 +150,6 @@ class SceneRuntime(
         render_timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
         clock: Callable[[], float] = time.perf_counter,  # monotonic, sub-ms (time.monotonic ticks ~16 ms on Windows)
         owned: Sequence[Callable[[], None]] = (),
-        media_ceiling_bytes: int = CEILING_BYTES,
         wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
         gc_interval_s: float | None = GC_INTERVAL_S,
         prompts: PromptsPort | None = None,
@@ -221,6 +221,9 @@ class SceneRuntime(
         # W56: the computer's memory (RAM available, commit) at the lane's check before the video worker fills its
         # weights (None: unreadable; the check then passes): ``runtime_support.host_memory_now``, looked up at each call.
         self.host_memory: Callable[[], Any] = lambda: support.host_memory_now()
+        # W85 (ADR 0011): the free bytes of the drive that holds a path (``free_space.disk_free_bytes``), looked up at
+        # each check: work that writes new media stops at ``free_space.MARGIN_BYTES``. Tests fake it here.
+        self.disk_free: Callable[[Path], int] = free_space.disk_free_bytes
         # W46a (F2 (c)): the one owner of GPU work (the lane, the pause, early work, the crash restart, the room check,
         # the end pictures and previews); its lane opens at the end of this constructor.
         self._gpu = GpuOwner(self, lock=self._lock, changed=self._changed, run=self._run_gpu, done=self._effect_done,
@@ -282,7 +285,7 @@ class SceneRuntime(
         roots = {Path(media.uploads_root).parent, Path(media.staging_root).parent, Path(media.published_root).parent}
         if len(roots) != 1:
             raise ValueError("uploads, staging and published must share one managed media root")
-        self.reclaimer = MediaReclaimer(roots.pop(), self.store, ceiling_bytes=media_ceiling_bytes)
+        self.reclaimer = MediaReclaimer(roots.pop(), self.store)
         self.leases = LeaseBook(wall_clock)
         # W45 (F4): what each holder's last journaled heartbeat wrote (its media ids, the earliest deadline stored).
         self._lease_journal: dict[str, tuple[frozenset[str], float]] = {}
@@ -299,7 +302,6 @@ class SceneRuntime(
         self._upload_writers = 0
         self._writers_lock = threading.Lock()
         self._compact_pending = False
-        self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
         # W46b (F4): the reclaimer run planned and waiting for its removals on ``scene-gc`` (one at a time), and the
         # trigger of a run that became due meanwhile (planned when the outstanding one ends).
         self._reclaim: Any = None

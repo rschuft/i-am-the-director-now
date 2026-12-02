@@ -389,8 +389,9 @@ def test_a_restart_re_verifies_every_reference_and_records_what_is_missing_or_al
 # --- reclaim --------------------------------------------------------------------------------------
 
 
-def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased(rig) -> None:
-    rig.ceiling = int(3.5 * len(ACTION_BYTES))
+def test_references_stay_with_their_scene_and_go_when_the_user_deletes_it_unless_leased(rig) -> None:
+    """W85 (ADR 0011): a scene's reference pictures stay as long as the scene (also one taken out of its set: the
+    scene's history recorded it); deleting the scene removes them, except one a page still shows (until let go)."""
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as client:
         assert client.get("/").status_code == 200
         rig.wait_published(_seed_refs(client, [("Anna", "subject"), ("Ben", "subject")]).json()["revision"])
@@ -403,33 +404,32 @@ def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased
         beat = {"holder": "tab-1", "action": "heartbeat", "media": [leased], "ttl_s": 60}
         assert client.post("/api/playback", json=beat).status_code == 200
 
-        # A new scene: the earlier scene's references are history, reclaimed under pressure.
+        # A new scene: the earlier scene's references stay with it.
         rig.wait_published(_seed_refs(client, [("Carla", "subject"), ("Dora", "subject")]).json()["revision"])
         second = client.get("/api/references").json()["slots"]
-        assert _delete(client, second[1]['ref_id']).status_code == 200  # Dora: removed
+        assert _delete(client, second[1]['ref_id']).status_code == 200  # Dora: out of the set
         _direct(rig, client, "the new scene goes on")
         _direct(rig, client, "and on")
         rig.runtime.wait_reclaimed()  # W46b: the removals run after the runtime's lock is released
         uploads = rig.media.uploads_root
-        assert (uploads / f"{first[0]['ref_id']}.png").is_file()  # leased
-        assert not (uploads / f"{first[1]['ref_id']}.png").exists()  # the earlier scene's: reclaimed
-        assert (uploads / f"{second[0]['ref_id']}.png").is_file()  # the current scene's: held
-        assert client.get(f"/media/{first[1]['ref_id']}/image.png").status_code == 404
+        for slot in (*first, *second):
+            assert (uploads / f"{slot['ref_id']}.png").is_file(), slot["label"]
+        assert client.get(f"/media/{first[1]['ref_id']}/image.png").status_code == 200
         states = {a["id"]: a["state"] for a in rig.runtime.store.assets()}
-        assert states[f"upload:{first[1]['ref_id']}"] == "deleted"
-        assert states[f"upload:{second[0]['ref_id']}"] == states[f"upload:{second[1]['ref_id']}"] == "active"
-        # Dora, removed from the set, is no longer held: history of this scene, reclaimed with it.
+        assert {states[f"upload:{slot['ref_id']}"] for slot in (*first, *second)} == {"active"}
+        # Dora, out of the set, is no longer held by the server, and stays all the same (the scene's history).
         protected = rig.runtime.collect_media("check")["protected"]
         assert f"upload:{second[1]['ref_id']}" not in protected and f"upload:{second[0]['ref_id']}" in protected
+        assert (uploads / f"{second[1]['ref_id']}.png").is_file()
 
-        # The next scene makes this one history: under pressure its references go with it.
-        rig.wait_published(_seed(client, prompt=SEED).json()["revision"])
-        for text in ("one", "two", "three"):
-            _direct(rig, client, text)
-        rig.runtime.wait_reclaimed()
-        assert not (uploads / f"{second[0]['ref_id']}.png").exists()
-        assert not (uploads / f"{second[1]['ref_id']}.png").exists()
-        assert (uploads / f"{first[0]['ref_id']}.png").is_file()  # still leased
+        # The user deletes the first scene: Ben goes, Anna (still shown) is never served again and goes once let go.
+        assert client.request("DELETE", "/api/scenes/1", json={"confirm": True}).status_code == 200
+        assert not (uploads / f"{first[1]['ref_id']}.png").exists()
+        assert (uploads / f"{first[0]['ref_id']}.png").is_file()
+        assert client.get(f"/media/{first[0]['ref_id']}/image.png").status_code == 404
+        client.post("/api/playback", json={"holder": "tab-1", "action": "release", "media": []})
+        assert not (uploads / f"{first[0]['ref_id']}.png").exists()
+        assert all((uploads / f"{slot['ref_id']}.png").is_file() for slot in second)
 
 
 # --- an old database ------------------------------------------------------------------------------

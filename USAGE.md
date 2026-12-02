@@ -262,11 +262,16 @@ access is enough); if the license is not accepted yet, it says which one. *Check
 
 ## Storage and cleanup
 
-- **Scenes** are kept under a 2 GiB ceiling. The scene you are directing, everything the player holds and the render
-  in progress are always kept; other scenes' videos go first, oldest first, and their history stays. A scene you
-  continue keeps what it still has; the page says how many of its segments were removed. This cleanup never touches
-  models, the Cast, training, settings or logs.
-- **Settings** > **Storage** shows what your work takes on disk, one tab per kind (*Actors & LoRAs*, *Scenes &
+- **Scenes** are kept until you delete them: the app never removes a scene's segments, takes, starting picture,
+  reference pictures or end pictures by itself, however much they take. It removes only leftovers you never
+  had (a stopped render's files, half-written files) and what you deleted (a file a player still shows goes once it is
+  let go).
+- **When the drive is nearly full**, new segments stop: a direction, a redo, a *Retry*, a new scene and a storyboard's
+  video are refused with the drive's free space and what to do, while less than 2.4 GB would be free (the largest
+  segment the app can make, plus 1.1 GB kept free for the rest). A segment made while the drive filled up is not kept
+  when less than 1.1 GB would be left; the scene stays as it was. Delete scenes to make room, then send it again.
+- **Settings** > **Storage** says how much the drive that holds your scenes has free (in red when new segments are
+  refused) and shows what your work takes on disk, one tab per kind (*Actors & LoRAs*, *Scenes &
   history*, *Logs*, *Caches & leftovers*), with its clean-ups: *Delete all actors*, *Remove retired LoRA versions*,
   *Delete history*, *Delete logs*, *Clear previews and caches* and *Remove finished trainings' leftovers*. Each one
   lists what goes and the space it frees before you confirm. An actor's current LoRA (outside *Delete all actors*) and

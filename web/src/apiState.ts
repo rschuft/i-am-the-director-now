@@ -321,7 +321,6 @@ export interface StateSnapshot {
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   takes?: SlotView[]; // each segment's takes
   redo?: RedoInfo; // the redo notes
-  scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
   current: (MediaView & { revision: number | null }) | null;
   rendering: {
     active: ActiveJob | null;
@@ -330,7 +329,6 @@ export interface StateSnapshot {
   };
   revisions: RevisionView[];
   preferences: Profile; // the size the next new scene renders at
-  removed_segments?: number; // W83: segments of this scene whose video the media cap removed
   profiles: Profile[];
   scene_size?: Size; // the current scene's size
   last_error: string | null; // its words for the user (a direction's own error: its Details)

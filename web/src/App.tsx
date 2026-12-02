@@ -5,7 +5,7 @@
 // The timeline: the scene list opens another scene in the same player (its own playback state; the scene being
 // directed keeps receiving its segments meanwhile), the history shows this scene or every scene, and the player bar
 // exports the scene on screen. W83 (ADR 0032): the scene on screen can be continued (made the one being directed): a
-// confirmation first, only when something stops or is gone; every open page then shows that scene.
+// confirmation first, only when something stops or changes; every open page then shows that scene.
 
 import {
   useCallback,
@@ -80,7 +80,7 @@ import { currentSegment } from "./playback/machine";
 import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { ContinueDialog } from "./Continue";
-import { needsConfirmation, removedText } from "./continueRules";
+import { needsConfirmation } from "./continueRules";
 import { advance, progressFor, type ProgressView } from "./progress";
 import {
   failedOpening,
@@ -384,7 +384,7 @@ export function App() {
     [onDeleted, dispatch],
   );
 
-  // W83: continue the scene on screen. The server says what would stop or is gone; only then the user is asked. Done,
+  // W83: continue the scene on screen. The server says what would stop or change; only then the user is asked. Done,
   // the scene event resets and syncs every open page's player (feed.ts), and this one shows the directed scene.
   const [continuing, setContinuing] = useState<ContinueView | null>(null);
   const [continueBusy, setContinueBusy] = useState(false);
@@ -434,8 +434,6 @@ export function App() {
     const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     banner.current?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
   }, [viewing?.scene.epoch]); // eslint-disable-line react-hooks/exhaustive-deps
-  const removed = viewing ? null : removedText(snapshot?.removed_segments);
-
   const failed = viewing ? null : failedOpening(snapshot);
   const barShown = showsDirectionBar(hasScene, viewing !== null); // W6: nothing to direct without a scene
   const started = useCallback(
@@ -530,11 +528,6 @@ export function App() {
             </div>
           }
         />
-        {removed && (
-          <p className="field-note" data-testid="removed-segments">
-            {removed}
-          </p>
-        )}
         {barShown && directorOn !== null && (
           <DirectionBar
             model={model}

@@ -120,11 +120,10 @@ def test_a_latest_redo_renders_from_the_slot_before_and_moves_the_head(rig) -> N
         runtime.select_take(second.revision, new.revision)  # another slot's take
 
 
-def test_every_take_of_the_current_scene_is_held_and_survives_pressure(rig) -> None:
+def test_every_take_of_the_current_scene_is_held_and_stays(rig) -> None:
     runtime, _, media, images = rig
     first, second, third = scene(runtime, images)
     new = published(runtime, runtime.submit_redo(second.revision, TAIL_DIRECTION, direct=True))
-    runtime.reclaimer.ceiling_bytes = 1  # everything not held would go
     report = runtime.collect_media("test")
     assert (media.published_root / second.result.bundle_id).is_dir()  # the replaced take stays (history lists it)
     holders, _, server = runtime._holds()  # noqa: SLF001 - the hold reasons are the contract under test

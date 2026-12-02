@@ -1,5 +1,5 @@
-// W83 (ADR 0032): the confirmation before another scene is continued. It appears only when something stops or is
-// gone (the server's notes, one sentence each); Cancel and Escape change nothing, and Cancel has the focus.
+// W83 (ADR 0032): the confirmation before another scene is continued. It appears only when something stops or
+// changes (the server's notes, one sentence each); Cancel and Escape change nothing, and Cancel has the focus.
 
 import { useEffect, useRef } from "react";
 import type { ContinueView } from "./apiTimeline";

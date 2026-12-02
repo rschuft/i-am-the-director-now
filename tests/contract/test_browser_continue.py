@@ -5,8 +5,8 @@ real app, the real :class:`SceneRuntime` and a database on disk, with the synthe
 The task: "I am directing scene 2 and want to add to scene 1." The walkthrough, at 1280 and at 390 px: watch scene 1,
 continue it (nothing stops: no confirmation), direct it, switch back to scene 2 while scene 1 makes a segment and a
 direction waits (the confirmation names both; Escape and Cancel change nothing), restart the app: the page is still on
-the scene being directed. Every open page follows a continue. A scene with removed segments says how many, before the
-switch and once it is directed; a scene whose last segment is gone says why it cannot be continued.
+the scene being directed. Every open page follows a continue. W85: a scene is continued whole (the app never removes
+a scene's media); a scene whose last segment is missing on disk says why it cannot be continued.
 
 Each check of what the user sees after an action follows that action with no scroll, click or fill in between, at
 desktop and phone width. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots (``w83-<width>-<state>.png``).
@@ -176,32 +176,28 @@ def test_continue_direct_switch_back_and_restart_on_the_scene_being_directed(edg
 
 
 @WIDTHS
-def test_removed_segments_are_said_before_and_after_and_a_scene_without_its_last_segment_cannot_be_continued(
+def test_a_scene_is_continued_whole_and_one_whose_last_segment_is_missing_on_disk_cannot_be(
         edge, clips, tmp_path, width) -> None:
+    """W85 (ADR 0011): the app keeps every scene's media until the user deletes it, so a scene is continued whole
+    (nothing gone, no confirmation when nothing stops); only a file removed outside the app stops a continue."""
     with App(tmp_path, clips) as app:
         page = _page(edge, app, width)
         first, second = timeline._two_scenes(page, app)
-        shutil.rmtree(app.media.published_root / first[0])  # scene 1's opening segment, removed to save space
+        app.runtime.collect_media("test")
         _watch(page, 1)
         page.get_by_test_id("continue-scene").click()
-        dialog = page.get_by_test_id("continue-dialog")
-        expect(dialog).to_be_in_viewport(ratio=0.99)
-        expect(dialog.get_by_test_id("continue-lines")).to_contain_text(
-            "1 segment of Scene 1 was removed to save space and cannot be played.")
-        _shot(page, width, "confirm-removed-segment")
-        page.get_by_test_id("continue-confirm").click()
-        expect(page.get_by_test_id("removed-segments")).to_have_text(
-            "1 segment of this scene was removed to save space; it cannot be played.")
-        expect(page.get_by_test_id("removed-segments")).to_be_in_viewport(ratio=0.99)
         _directing(app, 1)
-        _shot(page, width, "continued-with-removed-segment")
+        expect(page.get_by_test_id("continue-dialog")).to_have_count(0)
+        expect(page.get_by_test_id("removed-segments")).to_have_count(0)
+        assert all((app.media.published_root / bundle).is_dir() for bundle in (*first, *second))
+        _shot(page, width, "continued-whole")
 
-        # Scene 2's last segment goes: the list and the banner say why it cannot be continued.
+        # Scene 2's last segment is removed outside the app: the list and the banner say why it cannot be continued.
         shutil.rmtree(app.media.published_root / second[-1])
         page.get_by_test_id("scenes").locator("summary").first.click()  # the list is read again when it opens
         page.wait_for_function("() => !document.querySelector('[data-testid=scenes]').open", timeout=UI_MS)
         timeline._open(page, "scenes")
-        why = ("The video of this scene's last segment was removed to save space, so the scene cannot be continued. "
+        why = ("The video of this scene's last segment is missing or changed on disk, so the scene cannot be continued. "
                "You can still watch and export what is left of it.")  # fmt: skip
         item = page.get_by_test_id("scene-item").filter(has=page.get_by_test_id("scene-open-2"))
         expect(item.get_by_test_id("scene-continue-why")).to_have_text(why)

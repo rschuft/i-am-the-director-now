@@ -7,9 +7,10 @@ with the lock released, so a reader (``snapshot()``, ``GET /api/state``) never w
 a time: a run due meanwhile is planned again, with the holds of that moment, when the outstanding one ends. The plan's
 mark is the journal the removal needs: a crash between the mark and the removal leaves ``retiring`` rows, which the
 next run (at the latest the startup run) removes, exactly as it retries a deferred removal. Nothing held when the plan
-is made is in it, and nothing can newly hold what it marked: the scene's holds leave out what a plan marked (W83, ADR
-0032: a continued scene may own marked media, which counts as gone and goes), and a browser lease is not taken on hidden
-media (a holder keeps renewing what it already held).
+is made is in it, and nothing can newly hold what it marked: a plan marks only what no scene has (leftovers, orphans)
+and what the user deleted (its rows went in the delete's transaction), and a browser lease is not taken on hidden media
+(a holder keeps renewing what it already held). W85 (ADR 0011): no run removes what a scene has, so a scene that is
+continued again is whole.
 """
 
 from __future__ import annotations
@@ -20,13 +21,9 @@ from pathlib import Path
 from typing import Any
 
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.media.gc import USER_DELETED_NOTE, Holds, ReclaimPlan, tree_bytes
+from i_am_the_director_now.application import free_space
+from i_am_the_director_now.media.gc import USER_DELETED_NOTE, Holds, ReclaimPlan
 from i_am_the_director_now.media.leases import Lease, asset_for_media, iso_utc
-
-
-# The holds of the current scene's own media (W83: none of them keeps what a plan marked).
-_SCENE_ROLES = frozenset({"head", "scene", "take", "head-anchor", "reference", "epoch-upload", "reference-image",
-                          "a0"})
 
 
 class MediaMixin:
@@ -83,6 +80,27 @@ class MediaMixin:
         else:
             self._lease_journal.pop(holder, None)
 
+    # -- W85 (ADR 0011): new media stops at a free-space margin; nothing the user made is removed to make room --------
+
+    def check_free_space(self) -> None:
+        """Refuse work that writes new media (a direction's render, a redo, a Retry, a scene start, the storyboard's
+        video) while the media tree's drive would keep less than ``free_space.MARGIN_BYTES``
+        (``free_space.DiskSpaceLow``, a ``SubmissionRejected`` with the free space and where to make room)."""
+        refused = free_space.refusal(self.reclaimer.root, self.disk_free)
+        if refused is not None:
+            raise refused
+
+    def _check_publish_space(self) -> None:
+        """Before a made segment is published: refused (``DiskSpaceLow``) when its drive keeps less than
+        ``free_space.FLOOR_BYTES``; the segment is then not kept and the scene stays as it was."""
+        short = free_space.publish_short(self.reclaimer.root, self.disk_free)
+        if short is not None:
+            raise short
+
+    def disk_space(self) -> dict[str, Any]:
+        """Settings > Storage: the drive's free space and where new segments stop (``free_space.status``)."""
+        return free_space.status(self.reclaimer.root, self.disk_free)
+
     def media_hidden(self, media_id: str) -> bool:
         """True for media the reclaimer retired (never served, even while a removal is deferred)."""
         return media_id in self.reclaimer.hidden
@@ -110,14 +128,11 @@ class MediaMixin:
     def media_status(self) -> dict[str, Any]:
         """Diagnostics: the managed media tree, the startup reconciliation and the last run."""
         return {
-            "ceiling_bytes": self.reclaimer.ceiling_bytes,
-            "target_bytes": self.reclaimer.target_bytes,
             "runs": self.reclaimer.runs,
             "reclaimed_total": dict(self.reclaimer.reclaimed_total),
             "leases": {"browser_assets": len(self.leases.leased_assets()), "startup": self.lease_reconciliation},
             "startup": _shown(self.gc_startup),
             "last": _shown(self.gc_last),
-            "scene": None if self.gc_last is None else self.gc_last.get("scene"),
         }
 
     def _still_retiring(self, assets: set[str]) -> set[str]:
@@ -129,17 +144,12 @@ class MediaMixin:
         snap = self.snapshot()
         server: list[tuple[str, str]] = []
         staging: set[str] = set()
-        # W83: what a plan marked counts as gone for the scene's own holds (a continued scene may own it; held, it would
-        # stay hidden and never served); a running job's inputs and a lease keep theirs.
-        marked = {row["id"] for row in self.store.assets() if row["state"] in ("retiring", "deleted")}
 
         def hold(role: str, path_or_asset: str | None, *, asset: bool = False) -> None:
             if not path_or_asset:
                 return
             asset_id = path_or_asset if asset else self.reclaimer.asset_of(path_or_asset)
             if asset_id is None:
-                return
-            if role in _SCENE_ROLES and asset_id in marked:
                 return
             if asset_id.startswith("staging:"):
                 staging.add(asset_id.partition(":")[2])
@@ -192,7 +202,7 @@ class MediaMixin:
         if self._reclaim is not None:
             self._gc_wake.set()
 
-    def _plan_reclaim(self, trigger: str, *, startup: bool = False) -> _Reclaim | None:
+    def _plan_reclaim(self, trigger: str, *, startup: bool = False) -> ReclaimPlan | None:
         """Plan one reclaimer run inside the critical section (the caller holds the lock): the holds, the plan and
         its mark (``MediaReclaimer.plan``)."""
         try:
@@ -200,21 +210,18 @@ class MediaMixin:
             if tuple(server) != self._server_holds:
                 self.store.save_server_holds(server)
                 self._server_holds = tuple(server)
-            plan = self.reclaimer.plan(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup,
+            return self.reclaimer.plan(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup,
                                        floors=self.store.id_floors())  # fmt: skip
-            return _Reclaim(plan, self.scene_bundle_ids())
         except Exception as exc:  # noqa: BLE001 - a reclaimer defect never stops the scene; surfaced
             self.faults.append(f"media reclaimer ({trigger}): {type(exc).__name__}: {exc}"[:1000])
             return None
 
-    def _act_reclaim(self, run: _Reclaim) -> dict[str, Any] | None:
+    def _act_reclaim(self, plan: ReclaimPlan) -> dict[str, Any] | None:
         """Carry out a planned run with the lock released (on ``scene-gc``, or the startup run in the constructor)."""
         try:
-            report = self.reclaimer.act(run.plan)
-            report["scene"] = self._scene_media(run.scene_bundles)
-            return report
+            return self.reclaimer.act(plan)
         except Exception as exc:  # noqa: BLE001 - the plan's rows stay retiring: the next run retries them
-            self._fault(f"media reclaimer ({run.plan.trigger}): {type(exc).__name__}: {exc}"[:1000])
+            self._fault(f"media reclaimer ({plan.trigger}): {type(exc).__name__}: {exc}"[:1000])
             return None
 
     def _end_reclaim(self, report: dict[str, Any] | None) -> None:
@@ -232,7 +239,6 @@ class MediaMixin:
         if report is not None:
             report.update(pruned)
             self.gc_last = report
-            self._scene_over_ceiling = report["scene"]["over_ceiling"]
         if self._deleted_pending:
             self._deleted_pending = self._still_retiring(self._deleted_pending)
 
@@ -250,20 +256,6 @@ class MediaMixin:
                 due, self._reclaim_due = self._reclaim_due, None
                 self._reclaim = None if due is None or self._closed else self._plan_reclaim(due)
                 self._changed.notify_all()
-
-    def _scene_media(self, bundles: Sequence[str]) -> dict[str, Any]:
-        """How much the current scene holds (``bundles``: its segments when the run was planned); one above the cap
-        stays complete and is reported."""
-        scene_bytes = sum(tree_bytes(self.media.published_root / bundle_id) for bundle_id in bundles)
-        over = scene_bytes > self.reclaimer.ceiling_bytes
-        if over and not self._scene_over_ceiling:
-            logging.getLogger("i_am_the_director_now.media").warning(
-                "the current scene holds %d bytes in %d segments, above the %d byte media cap; "
-                "every segment is kept so that the whole scene stays playable",
-                scene_bytes, len(bundles), self.reclaimer.ceiling_bytes,
-            )  # fmt: skip
-        return {"bundles": len(bundles), "bytes": scene_bytes, "ceiling_bytes": self.reclaimer.ceiling_bytes,
-                "over_ceiling": over}  # fmt: skip
 
     def _gc_loop(self, interval_s: float | None) -> None:
         """The ``scene-gc`` thread: the removals of each planned reclaimer run (woken by the plan), and every
@@ -316,13 +308,3 @@ def _shown(report: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     return {**report, **{key: [{"entry": item["entry"]} for item in report.get(key) or ()]
                          for key in ("deferred", "refused")}}  # fmt: skip
-
-
-class _Reclaim:
-    """One planned reclaimer run waiting for its removals: the plan, and the current scene's segments when it was made
-    (for the report's scene size)."""
-
-    __slots__ = ("plan", "scene_bundles")
-
-    def __init__(self, plan: ReclaimPlan, scene_bundles: Sequence[str]) -> None:
-        self.plan, self.scene_bundles = plan, tuple(scene_bundles)

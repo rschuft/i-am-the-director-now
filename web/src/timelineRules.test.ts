@@ -91,12 +91,12 @@ describe("the export report", () => {
 
   it("names missing segments plainly", () => {
     const missing = [
-      { bundle_id: "e1-r4", revision: 4, reason: "its video file was removed" },
-      { bundle_id: "e1-r7", revision: 7, reason: "its video file was removed" },
+      { bundle_id: "e1-r4", revision: 4, reason: "its video file is missing" },
+      { bundle_id: "e1-r7", revision: 7, reason: "its video file is missing" },
     ];
     expect(missingText([], 3)).toBeNull();
     expect(missingText(missing, 3)).toBe(
-      "2 segments are missing (the video was removed to keep the media folder under its size cap): #4, #7. " +
+      "2 segments are missing (the video file is no longer in the media folder): #4, #7. " +
         "The export joins the 3 segments that remain.",
     );
     expect(missingText(missing.slice(0, 1), 1)).toContain("1 segment is missing");

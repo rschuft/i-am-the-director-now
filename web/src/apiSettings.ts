@@ -47,9 +47,19 @@ export interface StorageReport extends StoragePlan {
   history?: DeleteReport; // Delete history: the delete of every scene (the page follows it as after any delete)
 }
 
+/** W85: the media drive's free space and where new segments stop (the server words it). */
+export interface StorageDisk {
+  drive: string;
+  free_bytes: number | null; // null: it cannot be read
+  margin_bytes: number; // new segments need at least this much free
+  low: boolean; // less than that is free now: new segments are refused
+  text: string;
+}
+
 export function fetchStorage(): Promise<{
   categories: StorageCategory[];
   tabs: StorageTab[];
+  disk: StorageDisk;
   measured_ms: number;
 }> {
   return call("/api/settings/storage");

@@ -686,7 +686,7 @@ class SqliteSceneStore:
         """The epoch's reference set becomes ``references`` (slot = order); each image is an upload asset.
 
         An image no longer in the set keeps its asset row (its revisions recorded it): it is committed
-        history, which the reclaimer removes only under pressure (no server hold keeps it).
+        history, kept until the user deletes its scene (no server hold keeps it, and the reclaimer never removes it).
         """
         db.execute("DELETE FROM scene_references WHERE epoch = ?", (epoch,))
         for slot, ref in enumerate(references, 1):

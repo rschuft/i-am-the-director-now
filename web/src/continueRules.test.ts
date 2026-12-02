@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { continueBlocked, continueLabel, needsConfirmation, removedText, watchingText } from "./continueRules";
+import { continueBlocked, continueLabel, needsConfirmation, watchingText } from "./continueRules";
 
 describe("continuing another scene (W83)", () => {
   it("names the scene on the button", () => {
@@ -7,13 +7,13 @@ describe("continuing another scene (W83)", () => {
   });
 
   it("says why a scene cannot be continued, and nothing for one that can or for the current scene", () => {
-    const gone = "The video of this scene's last segment was removed to save space, so the scene cannot be continued.";
+    const gone = "The video of this scene's last segment is missing or changed on disk, so the scene cannot be continued.";
     expect(continueBlocked({ continue: { can: false, why: gone } })).toBe(gone);
     expect(continueBlocked({ continue: { can: true, why: null } })).toBeNull();
     expect(continueBlocked({ continue: null })).toBeNull();
   });
 
-  it("asks only when something stops or is gone", () => {
+  it("asks only when something stops or changes", () => {
     expect(needsConfirmation({ epoch: 3, can: true, why: null, notes: [] })).toBe(false);
     expect(needsConfirmation({ epoch: 3, can: true, why: null, notes: ["The segment being made in Scene 5 stops."] })).toBe(true);
     expect(needsConfirmation({ epoch: 3, can: false, why: "no", notes: [] })).toBe(false);
@@ -27,15 +27,8 @@ describe("continuing another scene (W83)", () => {
     expect(watchingText(0)).toContain("Continue it to direct it again");
   });
 
-  it("counts the current scene's removed segments, or says nothing", () => {
-    expect(removedText(0)).toBeNull();
-    expect(removedText(undefined)).toBeNull();
-    expect(removedText(1)).toBe("1 segment of this scene was removed to save space; it cannot be played.");
-    expect(removedText(2)).toBe("2 segments of this scene were removed to save space; they cannot be played.");
-  });
-
   it("never says the words of the old rule", () => {
-    for (const text of [watchingText(5), watchingText(null), continueLabel(1), removedText(2) ?? ""]) {
+    for (const text of [watchingText(5), watchingText(null), continueLabel(1)]) {
       expect(text.toLowerCase()).not.toMatch(/view only|earlier scene/);
     }
   });

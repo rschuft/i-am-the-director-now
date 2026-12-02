@@ -34,7 +34,7 @@ One Windows PC with one NVIDIA graphics card. The app is tested on one machine: 
 | GPU driver | R580 branch or newer (the minimum for CUDA 13.x). No CUDA toolkit is needed |
 | Video memory | 32 GB tested. Smaller cards: see [below](#smaller-cards) |
 | RAM | 64 GB recommended; 48 GB works, more slowly. Less: see [below](#smaller-pcs) |
-| Disk | About 80 GB for the default download (the models 75.7 GB, `.venv` 3.6 GB). Optional models add up to 77 GB. Scenes are kept under 2 GiB |
+| Disk | About 80 GB for the default download (the models 75.7 GB, `.venv` 3.6 GB). Optional models add up to 77 GB. Scenes are kept until you delete them; new segments stop when less than 2.4 GB is free |
 | PowerShell | PowerShell 7 (`pwsh`) |
 | Git | On `PATH` |
 | Python | 64-bit CPython 3.12 as `py -3.12` (`py install 3.12`; 3.12.10 is tested) |

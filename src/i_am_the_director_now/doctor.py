@@ -854,14 +854,11 @@ def tree_bytes(root: Path) -> int:
 
 
 def check_media(ctx: Context) -> Check:
-    from i_am_the_director_now.media.gc import CEILING_BYTES
-
+    """The scenes' size, for the record: the app keeps them until the user deletes them (W85, ADR 0011), so there is
+    no ceiling to check; the drive's free space is :func:`check_disk`'s."""
     media = ctx.settings.media_dir
     used = tree_bytes(media) if media.is_dir() else 0
-    detail = f"{used / (1 << 20):.0f} MiB of the {CEILING_BYTES / GIB:g} GiB media ceiling"
-    if used > CEILING_BYTES:
-        return Check("media", WARN, f"{detail} (over)", "start the app: startup cleanup reclaims down to the ceiling")
-    return Check("media", OK, detail)
+    return Check("media", OK, f"{used / (1 << 20):.0f} MiB of scenes, kept until you delete them")
 
 
 def probe_app(port: int) -> str | None:

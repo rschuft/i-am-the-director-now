@@ -17,7 +17,7 @@ export interface SceneSummary {
   title: string | null; // the seed prompt, else the first direction; null for an image alone
   size: Size;
   segments: number; // segments that can still be played
-  missing: number; // published segments whose video is gone (removed to stay under the media cap)
+  missing: number; // published segments whose video file is no longer in the media folder
   frames: number;
   fps: number;
   duration_s: number;
@@ -98,7 +98,7 @@ export function postExport(epoch: number): Promise<ExportView> {
 }
 
 /** W83: what continuing a scene would do (GET /api/scenes/{epoch}/continue): whether it can be continued (and why
- * not), and one sentence for each thing that stops or is gone (none: no confirmation is needed). */
+ * not), and one sentence for each thing that stops or changes (none: no confirmation is needed). */
 export interface ContinueView {
   epoch: number;
   can: boolean;

@@ -438,8 +438,8 @@ def test_the_medias_and_the_gpus_reports_have_no_technical_words(client, caplog)
 
 def test_why_media_stays_is_in_the_log(tmp_path, caplog, monkeypatch) -> None:  # noqa: ANN001
     tree = Tree(tmp_path)
-    tree.bundle(_job(1), 300)
-    reclaimer = gc.MediaReclaimer(tree.media, tree.store, ceiling_bytes=0)
+    tree.bundle(_job(1), 300, row="orphan")
+    reclaimer = gc.MediaReclaimer(tree.media, tree.store)
     monkeypatch.setattr(gc.os, "rename", failing(unexpected(OSError)))
     with caplog.at_level(logging.WARNING):
         report = reclaimer.run(gc.Holds(), trigger="made up")

@@ -39,7 +39,8 @@ LEFT_REASON = "stopped: you went on with another scene"
 CONTINUE_CURRENT = "This is already the scene you are directing."
 CONTINUE_NEVER_OPENED = ("This scene never opened (its opening failed or was stopped), so it cannot be continued. Start "
                          "a new scene from its starting picture instead.")  # fmt: skip
-CONTINUE_HEAD_GONE = ("The video of this scene's last segment was removed to save space, so the scene cannot be "
+# The app never removes a scene's media by itself (W85, ADR 0011); something outside it can, or change the file.
+CONTINUE_HEAD_GONE = ("The video of this scene's last segment is missing or changed on disk, so the scene cannot be "
                       "continued. You can still watch and export what is left of it.")  # fmt: skip
 CONTINUE_CLOSING = "The app is closing, so the scene was not changed."
 
@@ -107,6 +108,7 @@ class SeedMixin:
         its save (W45): the new scene then runs whole, nothing else can start, and the next start of the app restores
         the scene before from the database.
         """
+        self.check_free_space()  # W85: before anything is written (the starting picture, the references)
         if len(references) + len(actors) + len(carried) > refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         for item in references:
@@ -214,7 +216,7 @@ class SeedMixin:
         lock before the runtime lock (W80). The pending video-model picks are planned first and adopted in the
         continue's one step (refused for whatever reason, they stay pending and the current scene keeps its models; the
         scene's opening record is never rewritten). Inside the lock the scene is checked against the disk and the
-        reclaimer's journal (:meth:`_continuable`) and restored exactly as a restart restores it; the step ends the
+        last segment's bundle (:meth:`_continuable`) and restored exactly as a restart restores it; the step ends the
         current scene's work in progress as a new starting picture does (ADR 0024: its render stops, its waiting
         directions are cleared, its end pictures and previews stop; work for the next new scene runs on). Raises
         ``NotFound`` (no such scene) or ``SubmissionRejected`` (it cannot be continued, or not now: a storage fault,
@@ -247,19 +249,19 @@ class SeedMixin:
 
     def continue_refusal(self, session: Any) -> str | None:
         """W83: why the scene list cannot offer to continue scene ``session`` (None: it can, or it is the current one).
-        Cheap (no hashing): a scene that never opened, or a last segment no longer on disk or marked; the continue
-        itself verifies the last segment whole (:meth:`_continuable`)."""
+        Cheap (no hashing): a scene that never opened, or a last segment no longer on disk; the continue itself
+        verifies the last segment whole (:meth:`_continuable`)."""
         if session.status is not EpochStatus.READY:
             return CONTINUE_NEVER_OPENED
         head = session.head_bundle_id
-        if head is None or self.media_hidden(head) or not (Path(self.media.published_root) / head).is_dir():
+        if head is None or not (Path(self.media.published_root) / head).is_dir():
             return CONTINUE_HEAD_GONE
         return None
 
     def continue_view(self, epoch: int) -> dict[str, Any]:
         """W83: what continuing scene ``epoch`` would do, for the page's confirmation (nothing changes): ``can`` and
-        ``why`` (its refusal in plain words), and ``notes``, one specific sentence for each thing that stops or is
-        gone; no notes: no confirmation is needed. Raises ``NotFound`` for an unknown scene."""
+        ``why`` (its refusal in plain words), and ``notes``, one specific sentence for each thing that stops or
+        changes; no notes: no confirmation is needed. Raises ``NotFound`` for an unknown scene."""
         with self._lock:
             snap = self.snapshot()
             try:
@@ -294,22 +296,9 @@ class SeedMixin:
         return notes
 
     def _entering_notes(self, scene: RestoredScene) -> list[str]:
-        """What of the scene the user continues is gone or changes (inside the lock)."""
+        """What changes for the scene the user continues (inside the lock). W85: nothing of it is gone (the app keeps
+        a scene's media until the user deletes it, ADR 0011)."""
         epoch, notes = scene.epoch, []
-        gone = [r for r in scene.references if r.status != "ok"]
-        if gone:
-            notes.append(f"{len(gone)} reference picture{'s' if len(gone) > 1 else ''} of Scene {epoch} "
-                         f"{'are' if len(gone) > 1 else 'is'} gone: new segments leave "
-                         f"{'them' if len(gone) > 1 else 'it'} out.")  # fmt: skip
-        start = Path(scene.preview.path)
-        if not start.is_file() or self.media_hidden(start.stem):
-            notes.append(f"The starting picture of Scene {epoch} is gone, so its first segment cannot be made again.")
-        marked = self._marked_media()
-        removed = sum(1 for bundle in self.store.epoch_bundles(epoch)
-                      if f"bundle:{bundle}" in marked or not (Path(self.media.published_root) / bundle).is_dir())
-        if removed:
-            notes.append(f"{removed} segment{'s' if removed > 1 else ''} of Scene {epoch} "
-                         f"{'were' if removed > 1 else 'was'} removed to save space and cannot be played.")  # fmt: skip
         session = self.store.session(epoch)
         opened = scene_models.SceneModel.from_json(None if session is None else session.model)
         ctx = self.models_context
@@ -329,17 +318,9 @@ class SeedMixin:
             return True
         return self._board_pictures_pending(epoch)
 
-    def _marked_media(self) -> frozenset[str]:
-        """W83: the asset ids the reclaimer marked (``retiring``; gone: ``deleted``) or hid: gone for a scene that is
-        continued, whatever is still on disk (a plan marks first and removes after the lock; ADR 0011 as amended)."""
-        marked = {row["id"] for row in self.store.assets() if row["state"] in ("retiring", "deleted")}
-        for media_id in self.reclaimer.hidden:
-            marked |= {f"bundle:{media_id}", f"upload:{media_id}"}
-        return frozenset(marked)
-
     def _continuable(self, epoch: int, snap: SceneSnapshot) -> RestoredScene:
-        """Scene ``epoch`` as continuing it restores it (inside the lock): ``recovery.restored_scene``, with what the
-        reclaimer marked counted as gone. Raises with plain words when it cannot be continued."""
+        """Scene ``epoch`` as continuing it restores it (inside the lock): ``recovery.restored_scene``, its last
+        segment verified on disk. Raises with plain words when it cannot be continued."""
         if snap.epoch_status is not EpochStatus.NONE and epoch == snap.epoch:
             raise SubmissionRejected(CONTINUE_CURRENT)
         session = self.store.session(epoch)
@@ -347,11 +328,10 @@ class SeedMixin:
             raise NotFound("no such scene")
         if session.status is not EpochStatus.READY:
             raise SubmissionRejected(CONTINUE_NEVER_OPENED)
-        marked = self._marked_media()
-        head = verified_head(self.media, session, marked)
+        head = verified_head(self.media, session)
         if head is None:
             raise SubmissionRejected(CONTINUE_HEAD_GONE)
-        return restored_scene(self.store, self.media, session, head, marked=marked)
+        return restored_scene(self.store, self.media, session, head)
 
     # -- the starting image's crop --------------------------------------------
 

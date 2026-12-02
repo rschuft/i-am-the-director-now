@@ -85,8 +85,6 @@ FRAME_FAILED = "that frame cannot be taken; choose another one"
 REPLACED = "A new starting picture replaced the scene this was for, so it was stopped."
 # W83: the same for a scene the user left to continue another one.
 LEFT_WORDS = "You went on with another scene, so this was stopped."
-# W83: a continued scene whose starting picture the media cap removed.
-START_GONE = "This scene's starting picture was removed to save space, so nothing can start from it."
 
 
 class _KeyframeGpu:
@@ -548,8 +546,6 @@ class KeyframesMixin:
                 preview = self._keyframe_scene().preview
                 if preview is None:
                     raise SubmissionRejected("the scene's starting image is not stored")
-                if not Path(preview.path).is_file() or self.media_hidden(Path(preview.path).stem):
-                    raise SubmissionRejected(START_GONE)  # W83: a continued scene's may have been reclaimed
                 job.base_path, job.base_sha256 = os.path.realpath(preview.path), preview.sha256
             if kf.sha256_file(Path(job.base_path)) != job.base_sha256:
                 raise SubmissionRejected(f"{BASE_LABELS[base]} changed or is missing")

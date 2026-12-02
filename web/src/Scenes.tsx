@@ -674,8 +674,8 @@ function HistoryItem({
           </button>
         )}
         {r.segment_missing && (
-          <span className="muted" data-testid="history-missing" title="Removed to keep the media folder under its size cap">
-            video removed
+          <span className="muted" data-testid="history-missing" title="Its video file is no longer in the media folder">
+            video missing
           </span>
         )}
         <span className="history-rev">#{r.revision}</span>

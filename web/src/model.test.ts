@@ -273,16 +273,6 @@ describe("events drive playback", () => {
   });
 });
 
-describe("the media cap", () => {
-  it("a current scene above the cap is reported, never hidden", () => {
-    const over = snapshot({ epoch: 1, epoch_status: "ready", scene_media: { bundles: 9, bytes: 3 * 1024 ** 3, ceiling_bytes: 2 * 1024 ** 3, over_ceiling: true } });
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: over }))).toMatchObject({
-      label: "Ready",
-      detail: "This scene holds 3.0 GiB, above the media cap; every segment is kept.",
-    });
-  });
-});
-
 describe("takes of a segment", () => {
   it("turns a redo's publish and a take switch into an in-place replacement", () => {
     const base = { seq: 9, epoch: 1, revision: 7, segment: { ...SEG2, bundle_id: "rev7", revision: 7 } };

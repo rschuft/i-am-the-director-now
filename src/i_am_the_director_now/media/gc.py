@@ -1,12 +1,12 @@
 """Lease-aware reclaimer for the managed media tree (S12).
 
 The managed media tree is ``.local\\media`` (``published/``, ``staging/``, ``uploads/`` and the
-reclaimer's own ``trash/``). It is bounded by an internal ceiling (:data:`CEILING_BYTES`,
-2 GiB): each run reclaims down to the ceiling minus a headroom for the next in-flight job.
-The model store (``.local\\models``), the database (``.local\\data``), configuration
-and logs are outside this tree, and this module cannot reach them: every removal resolves its
-path and verifies that it is a direct, non-link child of one managed area before anything is
-renamed or deleted (:meth:`MediaReclaimer.checked`).
+reclaimer's own ``trash/``). It has no size ceiling (W85, ADR 0011; the Owner on 2026-12-02: "When you are at the cap,
+stop creating new segments, do not remove the beginning of the movie."): what a scene has stays until the user deletes
+it, and new work stops at a free-space margin instead (``application/free_space.py``). The model store
+(``.local\\models``), the database (``.local\\data``), configuration and logs are outside this tree, and this module
+cannot reach them: every removal resolves its path and verifies that it is a direct, non-link child of one managed area
+before anything is renamed or deleted (:meth:`MediaReclaimer.checked`).
 
 One run is due after each publish or epoch change, at startup and on a modest timer, with the
 current *holds*: browser leases and server holds (every segment of the current scene, its upload,
@@ -14,8 +14,7 @@ the anchors the director and GPU are using, in-flight jobs' staging). W46b (F4):
 :meth:`MediaReclaimer.plan` runs inside the scene runtime's single-writer critical section: it
 reconciles the journal, chooses what goes and marks each chosen entry ``retiring`` and hidden;
 :meth:`MediaReclaimer.act` renames and deletes after the lock is released (``scene-gc``), so no
-reader waits on the disk. :meth:`MediaReclaimer.run` is both at once (the startup run). A current
-scene larger than the ceiling is kept whole; the runtime reports it instead of reclaiming from it.
+reader waits on the disk. :meth:`MediaReclaimer.run` is both at once (the startup run).
 
 Eligibility comes from references, never from age (architecture "Storage" contract):
 
@@ -25,9 +24,9 @@ Eligibility comes from references, never from age (architecture "Storage" contra
 * **always reclaimed** - superseded staging (no job writes it), orphan bundles/uploads (S10
   rules: no scene record / no epoch refers to them), rows already ``retiring`` (a deferred
   removal is retried), and ``trash/``; at startup also upload temp files of a stopped process;
-* **reclaimed under pressure** - committed history (older bundles, earlier epochs' uploads),
-  oldest revision first, only while the tree is above the ceiling. History rows (instructions,
-  prompts) stay in SQLite without their video files.
+* **never removed by a run** - committed history: every scene's segments and takes, its starting picture and its
+  reference pictures (the current scene's and every other's, held or not, however much the tree weighs). They go only
+  when the user deletes them (below).
 
 Media the user deleted is a ``retiring`` row whose note starts with :data:`USER_DELETED_NOTE` (the
 delete's own transaction marks it, with its scene rows already gone): like any retiring row it is removed by the next
@@ -43,7 +42,7 @@ blocks: the entry stays ``retiring`` and the next run retries it. A crash at any
 the mark and the rename included) leaves a ``retiring`` row and/or a ``trash/`` entry, which the
 next run (at the latest the startup run) completes. A ``deleted`` row whose entry is gone and whose
 epoch and revision the database's id floors cover is purged by the next plan (W46b, F8), so the
-journal does not grow with every segment ever reclaimed.
+journal does not grow with every entry ever removed.
 """
 
 from __future__ import annotations
@@ -63,11 +62,6 @@ from i_am_the_director_now.media.trees import UnsafePath, remove_tree
 
 _log = logging.getLogger("i_am_the_director_now.media")
 
-CEILING_BYTES = 2 * 1024**3
-# Committed media is reclaimed down to ``ceiling - headroom`` so that the job rendering next
-# (its staging grows between runs) still fits under the ceiling: 1/32 of it, 64 MiB at 2 GiB,
-# where a real 12 s segment is a few MB and the synthetic stress bundles are <= 40 MiB.
-HEADROOM_DIVISOR = 32
 AREAS = ("published", "staging", "uploads")
 TRASH = "trash"
 REPORT_LIMIT = 16
@@ -94,16 +88,8 @@ class _Entry:
     name: str
     path: Path
     bytes: int
-    order: int  # revision for ordering (oldest first); never an eligibility criterion
     row: dict[str, Any] | None = None
     link: bool = False
-
-
-def _order_of(name: str, row: dict[str, Any] | None) -> int:
-    if row is not None and row.get("revision") is not None:
-        return int(row["revision"])
-    match = _JOB_RE.match(name)
-    return int(match.group(2)) if match else 0
 
 
 def _media_id(asset_id: str) -> str:
@@ -141,13 +127,9 @@ def tree_bytes(path: Path) -> int:
 
 
 class MediaReclaimer:
-    def __init__(
-        self, media_root: Path, store: Any, *, ceiling_bytes: int = CEILING_BYTES, headroom_bytes: int | None = None
-    ) -> None:
+    def __init__(self, media_root: Path, store: Any) -> None:
         self.root = Path(os.path.realpath(media_root))
         self.store = store
-        self.ceiling_bytes = int(ceiling_bytes)
-        self.headroom_bytes = None if headroom_bytes is None else int(headroom_bytes)
         self.dirs = {name: self.root / name for name in (*AREAS, TRASH)}
         self.dirs[TRASH].mkdir(parents=True, exist_ok=True)
         for name, directory in self.dirs.items():
@@ -158,11 +140,6 @@ class MediaReclaimer:
         self.hidden: frozenset[str] = frozenset()  # media ids no longer served (retiring/deleted)
         self.runs = 0
         self.reclaimed_total = {"count": 0, "bytes": 0}
-
-    @property
-    def target_bytes(self) -> int:
-        headroom = self.ceiling_bytes // HEADROOM_DIVISOR if self.headroom_bytes is None else self.headroom_bytes
-        return max(0, self.ceiling_bytes - headroom)
 
     # -- path safety -------------------------------------------------------------------------
 
@@ -245,8 +222,7 @@ class MediaReclaimer:
                     asset_id = f"{kind}:{child.name}"
                 row = rows.get(asset_id) if asset_id else None
                 size = 0 if link else tree_bytes(path)
-                entries.append(_Entry(asset_id, kind, area, child.name, path, size, _order_of(child.name, row),
-                                      row, link))  # fmt: skip
+                entries.append(_Entry(asset_id, kind, area, child.name, path, size, row, link))
         return entries
 
     # -- one run: a plan inside the runtime's lock, its removals after it ---------------------------
@@ -294,7 +270,6 @@ class MediaReclaimer:
 
         protected: dict[str, list[str]] = {}
         always: list[_Entry] = []
-        candidates: list[_Entry] = []
         refused: list[dict[str, str]] = []
         for e in entries:
             reasons = list(holds.assets.get(e.asset_id, ())) if e.asset_id else []
@@ -315,8 +290,8 @@ class MediaReclaimer:
             state = None if e.row is None else e.row["state"]
             if e.kind in ("trash", "staging", "stray") or state in (None, "orphan", "retiring", "deleted"):
                 always.append(e)
-            else:
-                candidates.append(e)  # committed history: a published bundle or an earlier epoch's upload
+            # Anything else is committed history (a scene's segment or take, its starting or reference picture): kept
+            # until the user deletes it, whatever the tree weighs (ADR 0011).
 
         chosen: list[_Retire] = []
         for e in always:
@@ -332,14 +307,6 @@ class MediaReclaimer:
             else:
                 why = "orphan (no scene record or epoch refers to it)"
             chosen.append(_Retire(e, why))
-        target = self.target_bytes
-        projected = before - sum(r.entry.bytes for r in chosen)
-        for e in sorted(candidates, key=lambda c: (c.order, c.name)):
-            if projected <= target:
-                break
-            chosen.append(_Retire(e, f"above {target} B (ceiling {self.ceiling_bytes} B minus headroom); oldest "
-                                     "unreferenced first"))  # fmt: skip
-            projected -= e.bytes
 
         # The mark: every chosen entry with a row is ``retiring`` (journaled) and hidden before the lock is released.
         marks = [{"id": r.entry.asset_id, "kind": r.entry.kind, "path": f"{r.entry.area}/{r.entry.name}",
@@ -349,8 +316,8 @@ class MediaReclaimer:
         _apply(rows, marks)
         gone = {a for a, r in rows.items() if r["state"] in ("retiring", "deleted")} | set(purge)
         self.hidden = self.hidden | frozenset(_media_id(a) for a in gone)
-        return ReclaimPlan(trigger, startup, started, rows, entries, before, target, chosen, protected, refused,
-                           missing, untracked, purged)  # fmt: skip
+        return ReclaimPlan(trigger, startup, started, rows, entries, before, chosen, protected, refused, missing,
+                           untracked, purged)  # fmt: skip
 
     def act(self, plan: ReclaimPlan) -> dict[str, Any]:
         """Carry out ``plan`` (outside the runtime's lock): rename each chosen entry into ``trash/`` and delete it,
@@ -409,11 +376,8 @@ class MediaReclaimer:
         return {
             "trigger": plan.trigger,
             "startup": plan.startup,
-            "ceiling_bytes": self.ceiling_bytes,
-            "target_bytes": plan.target,
             "managed_bytes_before": plan.before,
             "managed_bytes": current,
-            "over_ceiling": current > self.ceiling_bytes,
             "areas_before": areas,
             "reclaimed": {"count": len(reclaimed), "bytes": reclaimed_bytes, "first": reclaimed[:REPORT_LIMIT]},
             "deferred": deferred[:REPORT_LIMIT],
@@ -458,7 +422,6 @@ class ReclaimPlan:
     rows: dict[str, dict[str, Any]]  # the journal as the plan left it (id -> row)
     entries: list[_Entry]
     before: int
-    target: int
     retire: list[_Retire]
     protected: dict[str, list[str]]
     refused: list[dict[str, str]]

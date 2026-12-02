@@ -251,8 +251,6 @@ class MediaLibrary:
         upload_id = Path(preview.path).stem
         if not UPLOAD_ID_RE.match(upload_id) or Path(preview.path).name != f"{upload_id}.png":
             return None
-        if self.hidden(upload_id) or not Path(preview.path).is_file():
-            return None  # W83: a continued scene's starting picture may have been reclaimed
         # The record's hash only names the URL; what is served under it is hashed from the file itself
         # (once per upload, :meth:`_resolve_upload`), so an upload that no longer has that hash is not served there.
         return {"id": upload_id, "url": media_url(upload_id, UPLOAD_FILE, preview.sha256), "sha256": preview.sha256}

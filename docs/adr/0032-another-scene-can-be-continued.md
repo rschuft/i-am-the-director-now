@@ -41,12 +41,13 @@ Chosen: (a).
 * **One scene is edited at a time.** Any scene that opened can be made the edited one again by the user's explicit
   action (`SceneRuntime.continue_scene`; the page's *Continue Scene N*, `POST /api/scenes/{epoch}/continue`);
   playback never switches it. The scene on screen offers it; a confirmation appears only when something stops or
-  is gone (`GET /api/scenes/{epoch}/continue`: one sentence each), and every open page then shows that scene.
+  changes (`GET /api/scenes/{epoch}/continue`: one sentence each), and every open page then shows that scene.
 * **What comes back.** The scene's committed state as a restart restores it, by one shared function
   (`persistence/recovery.py` `restored_scene`): its head, active takes, scene description and director context, its
-  reference frame (re-derived; none when its bundle is gone), its reference pictures (re-verified; a missing one keeps
-  its slot and is left out), its starting picture, mode and size, its storyboard (scope `scene:<epoch>`) and its own
-  newest records. Its queue comes back empty (leaving it cleared it); work in flight (an opening, a director call, a
+  reference frame (re-derived; none when its bundle does not verify), its reference pictures (re-verified; one missing
+  or changed on disk keeps its slot and is left out), its starting picture, mode and size, its storyboard (scope
+  `scene:<epoch>`) and its own newest records. W85 (ADR 0011 amended): the app never removes a scene's media by
+  itself, so a scene comes back whole; only something outside the app can make a file go missing. Its queue comes back empty (leaving it cleared it); work in flight (an opening, a director call, a
   render) is never resumed.
 * **Leaving a scene** ends its work in progress exactly as a new starting picture does (ADR 0024): the render in flight
   stops, its waiting directions are cleared (History keeps their words; the reason is "another scene"), its end pictures
@@ -57,9 +58,7 @@ Chosen: (a).
 * **Models.** Video-model picks apply when a scene starts, is continued, or is restored at launch: a continue plans the
   pending picks first and adopts them in its accepted step (W66), and a refused continue leaves them pending. The
   scene's opening record (`sessions.model_json`) is never rewritten; each segment records its own bundle.
-* **Which scenes can be continued.** A scene whose last segment's bundle verifies and that no reclaimer plan marked. A
-  marked entry counts as gone, at the check and for the scene's holds (ADR 0011 amended). A partly reclaimed scene keeps
-  what it still has, as recovery treats missing media.
+* **Which scenes can be continued.** A scene that opened and whose last segment's bundle verifies on disk.
 * **Stored with the step.** Which scene is edited is one `preferences` key (`edited_scene`), written in the transaction
   of the step that changes it (a scene start, a continue, a delete that ends the live scene: 0); a restart resumes it.
   A value naming a scene that no longer exists, or 0, restores none; without the value (an older database) the rule
@@ -67,10 +66,17 @@ Chosen: (a).
 * **Counters.** Revisions, context revisions, effect ids and event numbers stay monotonic across scenes; nothing may
   assume that the edited scene is the newest (the next new scene is `Coordinator.next_epoch`).
 * **Refusals, in plain words.** An exclusive GPU job (a starting image, a training), a storage fault, the app closing,
-  a scene that never opened, the current scene, a last segment that is gone.
+  a scene that never opened, the current scene, a last segment missing or changed on disk.
 
-Not decided here: rendering for a scene that is not the edited one, a per-scene queue kept across leaving, and the
-order in which the media cap reclaims (the project owner may change it later; that would be additive).
+Not decided here: rendering for a scene that is not the edited one, and a per-scene queue kept across leaving.
+
+Amended by W85 (2026-12-02): the media cap is gone (ADR 0011 amended: the scenes are kept until the user deletes them,
+and new segments stop at a free-space margin), and with it what this record added only because the cap could remove
+part of a scene: a reclaimer mark counting as gone for a continued scene (at the check, at a restart's restore and for
+the scene's holds), the confirmation's sentences for reference pictures, a starting picture and segments that are
+gone, the count of segments "removed to save space" (`GET /api/state` `removed_segments`), and the refusals of the
+first segment's redo and of an end picture from a starting picture that was removed. A last segment missing or changed
+on disk (only something outside the app can do that) still stops a continue, in those words.
 
 ### Consequences
 
@@ -78,8 +84,7 @@ order in which the media cap reclaims (the project owner may change it later; th
   single-writer.
 * Good: a restart resumes the scene the user was directing, not the newest one.
 * Bad: leaving a scene drops its waiting directions; the confirmation names what stops before the switch.
-* Bad: a scene whose last segment the media cap removed cannot be continued; one whose opening failed is stranded once
-  left (Start again is offered for the current scene only).
+* Bad: one whose opening failed is stranded once left (Start again is offered for the current scene only).
 
 ### Confirmation
 
@@ -87,9 +92,10 @@ order in which the media cap reclaims (the project owner may change it later; th
 (the coordinator's one step: the stop, the cleared and saved queue, the models, a refused event, a scene that is the
 current one again), `tests/unit/test_continue_scene.py` (the runtime: the first rule, "a restart continues the restored
 scene on the launch's selection, with a pick made before it"; picks, refusals, the publish window, the GPU place, the
-left scene's end pictures and previews, the reclaimer's marks, a partly reclaimed scene, a restart after a continue, the
-length model's "No"), `tests/unit/test_timeline.py` (the routes), `tests/contract/test_browser_continue.py` (the
-page at 1280 and 390 px: continue, direct, switch back with the confirmation, restart, removed segments), the page's
+left scene's end pictures and previews, a scene continued whole after any collection, a last segment missing on disk,
+a restart after a continue, the length model's "No"), `tests/unit/test_timeline.py` (the routes),
+`tests/contract/test_browser_continue.py` (the page at 1280 and 390 px: continue, direct, switch back with the
+confirmation, restart, a scene continued whole, one that cannot be), the page's
 rules in `web/src/continueRules.test.ts` and `web/src/model.test.ts` (the player's reset, then its sync).
 
 ## More Information
@@ -100,4 +106,4 @@ rules in `web/src/continueRules.test.ts` and `web/src/model.test.ts` (the player
   `next_epoch`), `application/runtime_seed.py` (`continue_scene`, `_continuable`), `application/runtime_media.py`
   (`_holds`), `persistence/recovery.py` (`restored_scene`, `verified_head`), `persistence/store.py` (`save_step`,
   `live_epoch`, `EDITED_SCENE_KEY`).
-* W83 (2026-12-02).
+* W83 (2026-12-02); W85 (2026-12-02).

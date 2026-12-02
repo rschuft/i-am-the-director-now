@@ -43,7 +43,7 @@ def _site(tmp_path: Path) -> Site:
 
 
 def _start(site: Site, **kw) -> SceneRuntime:  # noqa: ANN003
-    """A launch on the site's database and media (``kw``: e.g. a media ceiling)."""
+    """A launch on the site's database and media (``kw``: the runtime's other arguments)."""
     from .test_scene_runtime import FakeDirector
 
     site.director = FakeDirector()
@@ -191,16 +191,19 @@ def test_a_restart_resumes_the_stored_scene_with_its_own_state_not_the_latest(tm
     assert rt.faults == []
 
 
-def test_the_startup_reclaimer_holds_the_stored_scene_and_may_take_the_latest(tmp_path) -> None:
+def test_the_startup_reclaimer_holds_the_stored_scene_and_keeps_the_latest(tmp_path) -> None:
+    """W85 (ADR 0011): the stored scene is held; the scene after it is not, and stays all the same."""
     site = _site(tmp_path)
     made = _two_scenes(site)
     _save(site, Step((), (), (), edited=1))
-    rt = _start(site, media_ceiling_bytes=1)  # every unheld segment goes at once
+    rt = _start(site)
     try:
         bundles = [r.result.bundle_id for r in rt.store.records(epoch=1) if r.result.bundle_id]
         assert len(bundles) == 4 and all((site.media.published_root / b).is_dir() for b in bundles)
         assert Path(rt.store.session(1).upload.path).is_file()
-        assert not (site.media.published_root / made["b0"].result.bundle_id).exists()
+        held = {asset for asset, holders in rt.collect_media("check")["protected"].items()}
+        assert {f"bundle:{b}" for b in bundles} <= held and f"bundle:{made['b0'].result.bundle_id}" not in held
+        assert (site.media.published_root / made["b0"].result.bundle_id).is_dir()
         assert rt.snapshot().epoch == 1
     finally:
         rt.close()

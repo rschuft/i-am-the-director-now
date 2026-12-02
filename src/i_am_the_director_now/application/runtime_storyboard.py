@@ -668,9 +668,10 @@ class StoryboardMixin:
     def render_storyboard(self, *, start: str | None = None, direct: bool = False) -> dict[str, Any]:
         """Render all (``start`` None: every beat not done, waiting or being made) or Render from here (the beat
         ``start`` and every later one not waiting or being made) of the current scene's storyboard; returns the view
-        with ``sent``: the revisions queued."""
+        with ``sent``: the revisions queued. W85: refused while the drive is short of free space."""
         self._check_open()
         self._check_renders()
+        self.check_free_space()
         with self._boards:
             key, epoch = self._board_key("scene")
             snap = self.snapshot()

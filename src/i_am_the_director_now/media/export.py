@@ -88,11 +88,11 @@ class ExportClip:
 
 @dataclass(frozen=True)
 class MissingClip:
-    """A published segment of the scene whose video is gone (reclaimed): it cannot be in the export."""
+    """A published segment of the scene whose video is gone from the media folder: it cannot be in the export."""
 
     bundle_id: str
     revision: int | None
-    reason: str = "its video file was removed"
+    reason: str = "its video file is missing"
 
     def to_json(self) -> dict[str, Any]:
         return {"bundle_id": self.bundle_id, "revision": self.revision, "reason": self.reason}

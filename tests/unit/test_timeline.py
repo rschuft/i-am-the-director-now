@@ -146,7 +146,7 @@ def test_an_export_holds_its_clips_while_it_joins_then_releases_them(tmp_path) -
     assert join.entered.wait(TIMEOUT)
     view = job.view()
     assert view["state"] == "running" and view["expected_frames"] == 576 and view["frames"] is None
-    assert view["missing"] == [{"bundle_id": "e1-r3", "revision": 3, "reason": "its video file was removed"}]
+    assert view["missing"] == [{"bundle_id": "e1-r3", "revision": 3, "reason": "its video file is missing"}]
     assert list(leases.held.values()) == [["e1-r1/action.mp4", "e1-r2/action.mp4"]]
     with pytest.raises(ex.ExportBusy):
         jobs.start(1, clips, [])
@@ -317,7 +317,7 @@ def test_another_scene_is_continued_through_the_api_and_the_state_follows(app_cl
     done = app_client.post("/api/scenes/1/continue")
     assert done.status_code == 200 and done.json() == {"epoch": 1}
     state = app_client.get("/api/state").json()
-    assert state["epoch"] == 1 and state["epoch_status"] == "ready" and state["removed_segments"] == 0
+    assert state["epoch"] == 1 and state["epoch_status"] == "ready" and "removed_segments" not in state
     assert [s["bundle_id"] for s in state["segments"]] == [r.result.bundle_id for r in made["first"]]
     assert {r["epoch"] for r in state["revisions"]} == {1} and state["seq"] > before["seq"]
     events = rig.runtime.events_after(before["seq"])
@@ -336,7 +336,7 @@ def test_another_scene_is_continued_through_the_api_and_the_state_follows(app_cl
     assert app_client.get("/api/scenes/9/continue").status_code == 404
 
 
-def test_the_confirmation_names_what_stops_and_what_is_gone(app_client, rig) -> None:
+def test_the_confirmation_names_what_stops(app_client, rig) -> None:
     made = _two_scenes(app_client, rig)
     rig.renderer.gates["continuation"] = gate = threading.Event()
     try:
@@ -344,24 +344,20 @@ def test_the_confirmation_names_what_stops_and_what_is_gone(app_client, rig) -> 
         rig.runtime.wait_until(lambda s: s.active is not None, TIMEOUT)
         app_client.post("/api/scene", json={"instruction": "he waves", "direct": True})
         app_client.post("/api/scene", json={"instruction": "he nods", "direct": True})
-        Path(rig.runtime.store.session(1).upload.path).unlink()  # scene 1's starting picture is gone
-        shutil.rmtree(rig.media.published_root / made["first"][1].result.bundle_id)  # and one of its segments
         view = app_client.get("/api/scenes/1/continue").json()
         assert view["can"] is True and view["notes"] == [
             "The segment being made in Scene 2 stops; nothing of it is kept.",
             "The 2 directions waiting in Scene 2 are cleared; History keeps the words.",
-            "The starting picture of Scene 1 is gone, so its first segment cannot be made again.",
-            "1 segment of Scene 1 was removed to save space and cannot be played.",
         ]
         assert app_client.post("/api/scenes/1/continue").status_code == 200
         state = app_client.get("/api/state").json()
-        assert state["removed_segments"] == 1 and state["preview"] is None  # T9, T8: said, never served
+        assert state["epoch"] == 1 and len(state["segments"]) == len(made["first"])
     finally:
         gate.set()
-    shutil.rmtree(rig.media.published_root / made["first"][-1].result.bundle_id)  # scene 1's last segment
+    shutil.rmtree(rig.media.published_root / made["first"][-1].result.bundle_id)  # outside the app: never by it
     app_client.post("/api/scenes/2/continue")
     listed = {s["epoch"]: s["continue"] for s in app_client.get("/api/scenes").json()["scenes"]}
-    assert listed[1] == {"can": False, "why": "The video of this scene's last segment was removed to save space, so "
+    assert listed[1] == {"can": False, "why": "The video of this scene's last segment is missing or changed on disk, so "
                                              "the scene cannot be continued. You can still watch and export what is "
                                              "left of it."}  # fmt: skip
     refused = app_client.post("/api/scenes/1/continue")
@@ -379,15 +375,15 @@ def test_history_across_all_scenes(app_client, rig) -> None:
     assert app_client.get("/api/history?limit=2").json()["revisions"][-1]["revision"] == made["second"][-1].revision
 
 
-def test_a_reclaimed_segment_is_reported_missing_everywhere(app_client, rig, join) -> None:
+def test_a_segment_missing_on_disk_is_reported_missing_everywhere(app_client, rig, join) -> None:
     made = _two_scenes(app_client, rig)
     gone = made["first"][1].result.bundle_id
-    shutil.rmtree(rig.media.published_root / gone)  # as if the reclaimer had retired it
+    shutil.rmtree(rig.media.published_root / gone)  # the app never does (ADR 0011); something outside it did
     one = next(s for s in app_client.get("/api/scenes").json()["scenes"] if s["epoch"] == 1)
     assert (one["segments"], one["missing"], one["frames"]) == (2, 1, 576)
     detail = app_client.get("/api/scenes/1").json()
     assert detail["missing"] == [{"bundle_id": gone, "revision": made["first"][1].revision,
-                                  "reason": "its video file was removed"}]  # fmt: skip
+                                  "reason": "its video file is missing"}]  # fmt: skip
     assert gone not in [s["bundle_id"] for s in detail["segments"]]
     flagged = {r["revision"]: (r["segment"], r["segment_missing"]) for r in detail["revisions"]}
     assert flagged[made["first"][1].revision] == (False, True)
@@ -432,8 +428,9 @@ def test_export_refusals_are_plain(app_client, rig, join) -> None:
     assert gone.json()["detail"] == "Nothing to export: none of this scene's segments has its video any more."
 
 
-def test_an_export_keeps_an_earlier_scenes_segments_from_the_reclaimer(rig, join) -> None:
-    rig.ceiling = int(3.5 * len(ACTION_BYTES))  # the earlier scene is reclaimable history
+def test_an_export_holds_an_earlier_scenes_segments_and_they_stay_after_it(rig, join) -> None:
+    """W85 (ADR 0011): an export holds the segments it reads (a lease); once it is done they stay all the same, as
+    every scene's media stays until the user deletes it."""
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist", export_join=join), base_url=BASE) as client:
         assert client.get("/").status_code == 200
         first = [rig.wait_published(_seed(client, prompt=SEED).json()["revision"])]
@@ -443,7 +440,6 @@ def test_an_export_keeps_an_earlier_scenes_segments_from_the_reclaimer(rig, join
         assert join.entered.wait(TIMEOUT)
         holders = {h for holders in rig.runtime.leases.leased_assets().values() for h in holders}
         assert len(holders) == 1 and next(iter(holders)).startswith("export-")
-        # A new scene and more segments push the tree over the ceiling: the leased segments stay.
         rig.wait_published(_seed(client, prompt=SEED).json()["revision"])
         _direct(client, rig, "the new scene goes on")
         rig.runtime.collect_media()
@@ -453,8 +449,8 @@ def test_an_export_keeps_an_earlier_scenes_segments_from_the_reclaimer(rig, join
         view = _until_done(client, client.app, started["id"])
         assert view["state"] == "done" and view["frames"] == 576
         assert rig.runtime.leases.leased_assets() == {}
-        rig.runtime.collect_media()  # released: ordinary history again, reclaimed under the ceiling
-        assert not (published / first[0].result.bundle_id).exists()  # the oldest goes first
+        rig.runtime.collect_media()  # let go: another scene's segments, which stay
+        assert all((published / r.result.bundle_id).is_dir() for r in first)
     assert rig.runtime.faults == []
 
 

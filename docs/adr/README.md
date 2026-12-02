@@ -19,7 +19,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0008 | [Publish only validated, atomic action-and-anchor bundles](0008-atomic-action-anchor-bundle-publication.md) | 2026-11-17 |
 | 0009 | [Keep what was requested apart from what was observed](0009-requested-and-observed-stay-apart.md) | 2026-11-17 |
 | 0010 | [SQLite holds the metadata; the filesystem holds the media](0010-sqlite-metadata-with-numbered-migrations.md) (amended by W48a: one baseline schema) | 2026-11-18 |
-| 0011 | [Media is kept by references and leases, never by age](0011-media-kept-by-references-and-leases.md) | 2026-11-18 |
+| 0011 | [Media is kept by references and leases, never by age](0011-media-kept-by-references-and-leases.md) (amended by W85: no ceiling; scenes are kept until the user deletes them, new segments stop at a free-space margin) | 2026-11-18, 2026-12-02 |
 | 0012 | [Segments continue from the previous action's tail and play on one gapless timeline](0012-seamless-segments-on-one-gapless-timeline.md) | 2026-11-18 |
 | 0013 | [Directions queue first in, first out; a failed one holds the queue](0013-directions-queue-first-in-first-out.md) | 2026-11-27 |
 | 0014 | [Model files live in two trees; the user's tree overlays the system's, part by part](0014-model-files-in-two-trees-with-an-overlay.md) | 2026-11-25 |

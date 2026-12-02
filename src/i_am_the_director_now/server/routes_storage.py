@@ -102,7 +102,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.get("/api/settings/storage")
     def storage_view() -> JSONResponse:
-        """W7: every kind of file the app writes, its size and count (measured now, on request), by sub-tab."""
+        """W7: every kind of file the app writes, its size and count (measured now, on request), by sub-tab. W85:
+        ``disk``, the media drive's free space and where new segments stop (``free_space.status``)."""
         from i_am_the_director_now.application import storage
 
         rt = runtime()
@@ -110,7 +111,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         places, ctx = storage_parts(rt)
         started = time.perf_counter()
         categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database)
-        return _json({"categories": categories, "tabs": storage.tabs(categories),
+        return _json({"categories": categories, "tabs": storage.tabs(categories), "disk": rt.disk_space(),
                       "measured_ms": round((time.perf_counter() - started) * 1000, 1)})  # fmt: skip
 
     @app.get("/api/settings/storage/clean/{action}")

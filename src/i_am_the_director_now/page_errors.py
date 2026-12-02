@@ -40,9 +40,11 @@ def _classes() -> dict[str, type[BaseException]]:
     from i_am_the_director_now.childproc import ProcessStuckError
     from i_am_the_director_now.host_memory import HostMemoryError
     from i_am_the_director_now.inference import client
+    from i_am_the_director_now.application.free_space import DiskSpaceLow
 
     return {c.__name__: c for c in (DirectorNotDownloaded, ProcessStuckError, HostMemoryError, client.WorkerMemoryError,
-                                    client.WorkerCrashed, client.WorkerTimeout, client.WorkerUnavailable)}  # fmt: skip
+                                    client.WorkerCrashed, client.WorkerTimeout, client.WorkerUnavailable,
+                                    DiskSpaceLow)}  # fmt: skip
 
 
 def _says_its_words(name: str) -> bool:
