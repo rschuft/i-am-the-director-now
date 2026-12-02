@@ -411,7 +411,7 @@ class StoryboardMixin:
         except kf.KeyframeMissing as exc:
             raise SubmissionRejected(words_or_raise(exc)) from None
         with self._lock:
-            self._unsent_keyframes.discard(keyframe)  # the storyboard holds it now
+            self._unsent_keyframes.pop(keyframe, None)  # the storyboard holds it now
         return keyframe
 
     def add_beat(self, scope: str, *, text: str = "", keyframe: str | None = None, after: str | None = None,
@@ -1052,7 +1052,7 @@ class StoryboardMixin:
                     dropped = sb.set_picture(b, draft, made_from)
                     b["note"] = None
                     with self._lock:
-                        self._unsent_keyframes.discard(draft)  # the storyboard holds it now
+                        self._unsent_keyframes.pop(draft, None)  # the storyboard holds it now
                     self._save_board(task.key, self._board_epoch(task), board)
                     attached = True
                 self._gpu.release(task.claim)  # before its state: whoever sees it made finds the GPU free of it

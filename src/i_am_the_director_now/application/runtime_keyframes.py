@@ -177,8 +177,10 @@ class KeyframesMixin:
 
     def _init_keyframes(self, media: Any) -> None:
         self._keyframes = kf.KeyframeFiles.for_media(media)
-        self._unsent_keyframes: set[str] = set()  # drafts the page holds (this launch)
-        self._live_previews: set[str] = set()
+        # Drafts the page holds (this launch) and previews it may still show, each with the scene it is for (0: the
+        # next new scene, the starting-image panel's). W83b: continuing another scene lets only the left scene's go.
+        self._unsent_keyframes: dict[str, int] = {}
+        self._live_previews: dict[str, int] = {}
         self._scene_gone_why = REPLACED  # W83: why a scene's keyframe work stops (replaced, or left)
         self._keyframe_jobs: dict[str, _KeyframeJob] = {}
 
@@ -279,7 +281,7 @@ class KeyframesMixin:
 
     def _discard_stopped_preview(self, job: _KeyframeJob) -> None:
         with self._lock:
-            self._live_previews.discard(str(job.preview_id))
+            self._live_previews.pop(str(job.preview_id), None)
         try:
             self._keyframes.discard_preview(str(job.preview_id))
         except kf.KeyframeMissing:
@@ -307,13 +309,15 @@ class KeyframesMixin:
         profile = self._keyframe_scene().profile
         return profile.width, profile.height
 
-    def _new_draft(self, picture: Path, width: int, height: int, source: str, made: Mapping[str, Any]) -> dict[str, Any]:
+    def _new_draft(self, picture: Path, width: int, height: int, source: str, made: Mapping[str, Any], *,
+                   opening: bool = False) -> dict[str, Any]:  # fmt: skip
+        """A new draft the page holds; ``opening``: it is for the next new scene (the starting-image panel's)."""
         try:
             record = self._keyframes.store_draft(picture, width, height, made, source=source)
         except PictureRejected as exc:
             raise SubmissionRejected(f"unusable picture: {words_or_raise(exc)}") from None
         with self._lock:
-            self._unsent_keyframes.add(record["id"])
+            self._unsent_keyframes[record["id"]] = 0 if opening else self.snapshot().epoch
         self._keyframes.adopted(record["id"])
         return draft_view(record)
 
@@ -352,7 +356,7 @@ class KeyframesMixin:
         """(c) An uploaded picture as the keyframe (normalized to the scene's size, or the next scene's)."""
         self._check_open()
         width, height = self._keyframe_size(opening, size)
-        return self._new_draft(Path(picture), width, height, kf.UPLOAD, {})
+        return self._new_draft(Path(picture), width, height, kf.UPLOAD, {}, opening=opening)
 
     def keyframe_from_start_image(self, job_id: str, *, opening: bool = False,
                                   size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
@@ -370,7 +374,8 @@ class KeyframesMixin:
             raise SubmissionRejected(words_or_raise(exc)) from None
         view = self._new_draft(Path(made), width, height, kf.GENERATE,
                                {k: record.get(k) for k in ("mode", "text", "actors", "seed", "model", "attempt")
-                                if isinstance(record, Mapping) and record.get(k) is not None})  # fmt: skip
+                                if isinstance(record, Mapping) and record.get(k) is not None},
+                               opening=opening)  # fmt: skip
         try:
             runner.discard(job_id)  # the keyframe holds the picture now
         except Exception as exc:  # noqa: BLE001 - a leftover preview is the Storage tab's to clear
@@ -419,7 +424,7 @@ class KeyframesMixin:
             except AnchorError as exc:
                 page_errors.log_failure(_log, "a keyframe's frame", exc)
                 raise SubmissionRejected(FRAME_FAILED) from None
-            return self._new_draft(Path(still), width, height, source, made)
+            return self._new_draft(Path(still), width, height, source, made, opening=opening)
         finally:
             self._keyframes.discard_work(work_id)
 
@@ -428,7 +433,7 @@ class KeyframesMixin:
         direction still names it."""
         self._check_open()
         with self._lock:
-            self._unsent_keyframes.discard(draft_id)
+            self._unsent_keyframes.pop(draft_id, None)
             named = draft_id in self._named_drafts()
         if named or draft_id in self._storyboard_drafts():  # W42: a storyboard's beat or starting picture holds it
             return False
@@ -609,7 +614,7 @@ class KeyframesMixin:
             if out is None:
                 raise RuntimeError("the image model wrote no picture")
             base = {"kind": job.base, "sha256": job.base_sha256, "label": BASE_LABELS.get(str(job.base))}
-            result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, {
+            result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, opening=job.opening, made={
                 "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), "residency": made.residency, "seconds": made.seconds,
                 "load_s": made.load_s,
@@ -622,7 +627,7 @@ class KeyframesMixin:
             if job.stopped:
                 self._end_keyframe_job(job, FAILED, job.stopped)
                 with self._lock:
-                    self._unsent_keyframes.discard(result["id"])
+                    self._unsent_keyframes.pop(result["id"], None)
                 try:
                     self._keyframes.discard_draft(result["id"])
                 except kf.KeyframeMissing:
@@ -674,7 +679,7 @@ class KeyframesMixin:
                 raise SubmissionRejected("that end picture is for another size")
         preview_id = kf.new_id("p")
         with self._lock:  # W46b: kept from its folder's creation on (the keyframes collector runs beside requests)
-            self._live_previews.add(preview_id)
+            self._live_previews[preview_id] = 0 if opening else self.snapshot().epoch
         folder = self._keyframes.preview_dir(preview_id)
         folder.mkdir(parents=True, exist_ok=True)
         job = _KeyframeJob(job_id, "preview", 0 if opening else self.snapshot().epoch, opening,
@@ -701,14 +706,14 @@ class KeyframesMixin:
                     if opening:
                         self._next_scene_models(planned)
                     self._keyframe_jobs[job.id] = job
-                    self._live_previews.add(preview_id)
+                    self._live_previews[preview_id] = job.epoch
                     self._prune_keyframe_jobs()
                     self._hold_keyframe(job, job.base_path)  # W45 (F1): its start is kept until the preview is done
             threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
         except BaseException:
             self._forget_keyframe_job(job)
             with self._lock:
-                self._live_previews.discard(preview_id)
+                self._live_previews.pop(preview_id, None)
             self._keyframes.discard_preview(preview_id)
             raise
         return job.view()
@@ -852,7 +857,7 @@ class KeyframesMixin:
     def discard_preview(self, preview_id: str) -> bool:
         self._check_open()
         with self._lock:
-            self._live_previews.discard(preview_id)
+            self._live_previews.pop(preview_id, None)
             running = any(j.preview_id == preview_id and j.state not in (DONE, FAILED)
                           for j in self._keyframe_jobs.values())  # fmt: skip
         if running:
@@ -930,8 +935,8 @@ class KeyframesMixin:
         """A submission took its keyframe: the page no longer holds it unsent; every preview goes."""
         with self._lock:
             if request is not None and request.get("draft"):
-                self._unsent_keyframes.discard(str(request["draft"]))
-            previews, self._live_previews = set(self._live_previews), set()
+                self._unsent_keyframes.pop(str(request["draft"]), None)
+            previews, self._live_previews = set(self._live_previews), {}
         for preview_id in previews:
             try:
                 self._keyframes.discard_preview(preview_id)
@@ -1016,8 +1021,14 @@ class KeyframesMixin:
                 "previews": len(self._keyframes.prune_previews(previews)),
                 "work": len(self._keyframes.prune_work())}  # fmt: skip
 
-    def _keyframes_scene_changed(self) -> None:
-        """A new scene (or none): drafts made for the earlier one and every preview go (the next collector run)."""
+    def _keyframes_scene_changed(self, left: int | None = None) -> None:
+        """A new scene (or none): drafts made for the earlier one and every preview go (the next collector run). W83b:
+        ``left``, the user continued another scene: only scene ``left``'s go; the next new scene's (the starting-image
+        panel's end picture and preview) stay."""
         with self._lock:
-            self._unsent_keyframes.clear()
-            self._live_previews.clear()
+            if left is None:
+                self._unsent_keyframes.clear()
+                self._live_previews.clear()
+            else:
+                self._unsent_keyframes = {k: e for k, e in self._unsent_keyframes.items() if e != left}
+                self._live_previews = {k: e for k, e in self._live_previews.items() if e != left}

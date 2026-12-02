@@ -50,8 +50,9 @@ Chosen: (a).
   render) is never resumed.
 * **Leaving a scene** ends its work in progress exactly as a new starting picture does (ADR 0024): the render in flight
   stops, its waiting directions are cleared (History keeps their words; the reason is "another scene"), its end pictures
-  and previews stop; what is published and what is planned stays (storyboard beats read "Planned" again). Work for the
-  next new scene runs on. The coordinator does it in the continue's one step (`SceneResumed`); a render or director
+  and previews stop, and its end pictures not sent and its previews go; what is published and what is planned stays
+  (storyboard beats read "Planned" again). Work for the next new scene runs on, and its end picture and preview in the
+  starting-image panel stay. The coordinator does it in the continue's one step (`SceneResumed`); a render or director
   call of the left scene stays stale, also once the user is back in that scene, so its outcome is discarded.
 * **Models.** Video-model picks apply when a scene starts, is continued, or is restored at launch: a continue plans the
   pending picks first and adopts them in its accepted step (W66), and a refused continue leaves them pending. The

@@ -242,7 +242,7 @@ class SeedMixin:
                 self._stop_replaced_keyframe_work(left, LEFT_WORDS)
         self._stop_replaced_pictures(left)  # its storyboard's end pictures (the storyboard lock, after)
         self._gpu.drop_early_work()
-        self._keyframes_scene_changed()  # drafts not sent and previews go, unless a storyboard holds them
+        self._keyframes_scene_changed(left)  # the left scene's unsent drafts and previews go (W83b); not the next one's
         return scene.epoch
 
     def continue_refusal(self, session: Any) -> str | None:
@@ -289,7 +289,7 @@ class SeedMixin:
                          f"{'is' if count == 1 else 'are'} cleared; History keeps the words.")  # fmt: skip
         if self._left_pictures(left):
             notes.append(f"The end pictures and previews being made for Scene {left} stop.")
-        if self._unsent_keyframes:
+        if any(epoch == left for epoch in self._unsent_keyframes.values()):
             notes.append("An end picture you made and did not send yet is let go.")
         return notes
 

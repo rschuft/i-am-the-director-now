@@ -33,7 +33,7 @@ from i_am_the_director_now.media.gc import Holds
 from i_am_the_director_now.models import picks as model_picks
 
 from .test_keyframe_gpu_exclusion import _running
-from .test_keyframes import _scene
+from .test_keyframes import SIZE, _scene
 from .test_lora_strength import LTX, StrengthRig, models  # noqa: F401 - a fixture
 from .test_scene_runtime import FakeDirector, Site, _published, _status, _stop_mid_job
 from .test_scene_start_models import DISK, FAULT, _another_model, _state
@@ -352,6 +352,37 @@ def test_the_left_scenes_previews_and_end_pictures_stop_and_the_next_new_scenes_
     assert rt.faults == [] and renderer.overlaps == 0
 
 
+def test_a_continue_keeps_the_next_new_scenes_drafts_and_previews_and_lets_the_left_scenes_go(tmp_path) -> None:
+    """Q50 (W83b): the starting-image panel's end picture and preview are for the next NEW scene: a switch leaves them
+    alone. Only the left scene's unsent end picture and its preview go (at the collector's next run)."""
+    rig, renderer, stills = _keyframe_rig(tmp_path)
+    rt = rig.runtime
+    try:
+        first = _scene(rig)
+        _scene(rig)  # scene 2 is current
+        new_draft = rt.keyframe_from_upload(rig.real, opening=True, size=SIZE)["id"]
+        new_job = rt.start_keyframe_preview("he waves", direct=True, opening=True, image=rig.image)
+        assert rt.wait_keyframe_job(new_job["id"], TIMEOUT)["state"] == "done"
+        new_preview = _preview_id(rt, new_job["id"])
+        # Only the next new scene's work exists: continuing lets nothing of it go, so the confirmation says nothing.
+        assert not any("end picture" in note for note in rt.continue_view(first.epoch)["notes"])
+        left_draft = rt.keyframe_from_upload(rig.real)["id"]
+        left_job = rt.start_keyframe_preview("she sits down", direct=True)
+        assert rt.wait_keyframe_job(left_job["id"], TIMEOUT)["state"] == "done"
+        left_preview = _preview_id(rt, left_job["id"])
+        assert "An end picture you made and did not send yet is let go." in rt.continue_view(first.epoch)["notes"]
+        rt.continue_scene(first.epoch)
+        rt.collect_media("test")  # the collector's run: what nothing holds goes now
+        assert rt.keyframe(new_draft)["id"] == new_draft  # the next new scene's: kept
+        assert rt.preview_file(new_preview) is not None
+        with pytest.raises(NotFound):
+            rt.keyframe(left_draft)  # the left scene's: gone
+        assert rt.preview_file(left_preview) is None
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
 # --- the reclaimer: a marked entry counts as gone (T5) ---------------------------------------------------------------
 
 
@@ -519,6 +550,34 @@ def test_a_storyboard_beat_cleared_by_leaving_its_scene_reads_planned_with_its_r
 
     record = SimpleNamespace(status=Phase.SUPERSEDED, queue={"cleared": "other_scene"})
     assert sb.state_of(record) == (sb.DRAFT, "Stopped when you went on with another scene, before its video was made.")
+
+
+def test_the_confirmation_says_that_a_scene_that_never_opened_is_stranded_once_left(tmp_path) -> None:
+    """Finding 5 (W83b): Start again is offered for the current scene only, so leaving a scene whose opening failed (or
+    is still being made) strands it; the confirmation says so, in one sentence, before the switch."""
+    site = _site(tmp_path)
+    rt = _site_runtime(site)
+    stranded = ("Scene 2 never opened: once you leave it, it can no longer be continued or started again.")
+    try:
+        _published(rt, rt.submit_seed(site.image))  # scene 1
+        site.renderer.fail_prompts.add("never")
+        failed = rt.wait_for_revision(rt.submit_seed(site.portrait, "it never opens", direct=True), TIMEOUT)
+        assert failed.status is Phase.FAILED and rt.snapshot().epoch_status is EpochStatus.FAILED
+        assert rt.continue_view(1) == {"epoch": 1, "can": True, "why": None, "notes": [stranded]}
+        site.renderer.fail_prompts.clear()
+        site.renderer.gates["seeded_opening"] = gate = threading.Event()
+        try:
+            opening = rt.submit_seed(site.portrait, "it opens slowly", direct=True)  # scene 3, its opening rendering
+            rt.wait_until(_status(opening, Phase.RENDERING), TIMEOUT)
+            notes = rt.continue_view(1)["notes"]
+            assert notes == ["Scene 3 never opened: once you leave it, it can no longer be continued or started again."]
+        finally:
+            gate.set()
+        rt.wait_for_revision(opening, TIMEOUT)
+        assert rt.continue_view(1)["notes"] == []  # it opened: nothing is stranded, no confirmation
+    finally:
+        rt.close()
+    assert rt.faults == []
 
 
 # --- a restart after a continue ----------------------------------------------------------------------------------

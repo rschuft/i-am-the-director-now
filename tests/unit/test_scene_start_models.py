@@ -394,7 +394,7 @@ def test_a_refused_preview_of_the_next_scene_keeps_the_picks_pending_too(models,
         with pytest.raises(SubmissionRejected):
             rt.start_keyframe_preview("she smiles", direct=True, opening=True, **kw)
         ctx.reselect = real
-        assert _state(rt) == before and rt._gpu.claimed() is None and rt._live_previews == set()  # noqa: SLF001
+        assert _state(rt) == before and rt._gpu.claimed() is None and not rt._live_previews  # noqa: SLF001
         job = rt.start_keyframe_preview("she smiles", direct=True, opening=True, image=rig.image)  # the next one works
         assert rt.wait_keyframe_job(job["id"], TIMEOUT)["state"] == "done"
         planned = rig.selections[-1]
