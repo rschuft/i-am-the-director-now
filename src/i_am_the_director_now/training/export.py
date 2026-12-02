@@ -249,6 +249,34 @@ def metadata_for(*, trigger: str, actor_id: str, job_id: str, steps: int, recipe
     }
 
 
+def picture_metadata_for(*, trigger: str, actor_id: str, job_id: str, steps: int, recipe: Mapping[str, Any],
+                         trainer: str, dataset: Mapping[str, Any], base_model: str, base_image_model: str,
+                         family: str, transformer: tuple[int, int], actor_name: str | None = None) -> dict[str, str]:  # fmt: skip
+    """W87: a picture LoRA's header (the image model it was trained for, ``overrides\\image\\<model>\\trained\\``):
+    the identity keys of :func:`metadata_for` with ``iatdn.base_image_model`` and ``iatdn.family`` of the image model,
+    and the trained transformer's size (``iatdn.transformer_blocks``, ``iatdn.transformer_width``: its config's, as
+    ``imagegen/detect.py`` ``transformer_dir_shape`` reads a model folder), so that a model of another size skips it."""
+    extra = {} if actor_name is None else {"iatdn.actor_name": actor_name}
+    blocks, width = transformer
+    return {
+        **extra,
+        "iatdn.base_image_model": base_image_model,
+        "iatdn.family": family,
+        "iatdn.kind": "identity",
+        "iatdn.trigger": trigger,
+        "iatdn.base_model": base_model,
+        "iatdn.actor_id": actor_id,
+        "iatdn.job_id": job_id,
+        "iatdn.steps": str(int(steps)),
+        "iatdn.recipe": json.dumps(dict(recipe), sort_keys=True, separators=(",", ":")),
+        "iatdn.trainer": trainer,
+        "iatdn.dataset": json.dumps(dict(dataset), sort_keys=True, separators=(",", ":")),
+        "iatdn.transformer_blocks": str(int(blocks)),
+        "iatdn.transformer_width": str(int(width)),
+        "iatdn.created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
 def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadata: Mapping[str, str]) -> Path:
     """Write ``<trained>\\<lora id>\\<lora id>.safetensors`` atomically; retire the actor's earlier LoRAs into
     ``<trained>\\retired`` (``loras_dir``: the trained folder of the model it was trained on).

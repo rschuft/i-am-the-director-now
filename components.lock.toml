@@ -45,6 +45,19 @@ excluded = ["ltx-trainer", "ltx-kernels", "videoseal", "audioseal", "natten"]  #
 training_package = "ltx-trainer==1.6.2"
 training_venv = ".local/tools/training-venv"
 
+[picture_trainer]
+# W87: an actor's picture LoRA (FLUX.2 [klein] 4B) is trained by diffusers' DreamBooth LoRA script (Apache-2.0), run
+# unchanged in the training venv (training/picture_driver.py). Fetched pinned into install_dir, never vendored; its
+# bytes are checked against sha256 before it runs. Tag v0.43.0 is that commit (GitHub's tag object, read 2026-12-02).
+repository = "https://github.com/huggingface/diffusers.git"
+tag = "v0.43.0"
+commit = "423ab90580b2847998591669b8326f47b6d14d8b"
+path = "examples/dreambooth/train_dreambooth_lora_flux2_klein.py"
+bytes = 87383
+sha256 = "abb165f73fe31190370759a799836af6c7eb779640af3033c7a3c568eb684d56"
+license = "Apache-2.0"
+install_dir = ".local/tools/picture-trainer"
+
 [recipe]
 id = "distilled-2.5-two-stage"
 pipeline = "ltx_pipelines.distilled.DistilledPipeline"

@@ -196,7 +196,17 @@ LTX_DEV_TRANSFORMER = BundleSpec(
     revision=training_assets.DEV_TRANSFORMER.revision, files=(training_assets.DEV_TRANSFORMER.path,), gated=True,
     optional=True, target=f"{layout.VIDEO}/{layout.TRAINING_BASE}/{layout.TRAINING}", on_request=True,
 )  # fmt: skip
-TRAINING_SPECS = (LTX_DEV_TRANSFORMER,)
+# W87: the FLUX.2 [klein] base 4B transformer the Cast trains actors' picture LoRAs from (black-forest-labs, Apache-2.0,
+# not gated; ``training/picture_recipe.py``): 7.8 GB with its config, fetched only on request into the system image
+# model's training folder (``layout.image_training_dir``), never a render part. The text encoder, VAE, tokenizer and
+# scheduler the training uses are the installed klein's own (the same files as this repository's).
+FLUX2_KLEIN_BASE_TRANSFORMER = BundleSpec(
+    name="flux2-klein-4b-base-transformer", label="flux2-klein-4b-base-transformer",
+    repo_id="black-forest-labs/FLUX.2-klein-base-4B", revision="a3b4f4849157f664bdbc776fd7453c2783562f4d",
+    files=("transformer/config.json", "transformer/diffusion_pytorch_model.safetensors"), optional=True,
+    target=f"{layout.IMAGE}/{layout.PICTURE_TRAINING_BASE}/{layout.TRAINING}", on_request=True,
+)  # fmt: skip
+TRAINING_SPECS = (LTX_DEV_TRANSFORMER, FLUX2_KLEIN_BASE_TRANSFORMER)
 
 # S14 (the project owner, 2026-11-28: "supporting nvfp4 seems wise if we want efficient memory usage to be an option";
 # they approved downloading it through the app): the official distilled transformer in NVFP4, 18.7 GB, from the LTX bundle's
