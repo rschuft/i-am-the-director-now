@@ -115,6 +115,8 @@ export interface ModelGroup {
   bundle: ModelBundleLine | null;
   attention?: string[]; // group-wide lines that need the user's attention (the video picks not selected)
   video?: VideoChoices; // W39: the Video tab's choices (the components go under "More")
+  // W87 (the Image group): the actors' picture LoRAs' heading and what it says; their rows have the role "actor picture"
+  actor_pictures?: { title: string; note: string } | null;
 }
 
 /** W39: one part's dropdown (the model file, the text encoder): its usable files with their labels

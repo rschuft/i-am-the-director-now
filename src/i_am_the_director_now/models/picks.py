@@ -56,6 +56,10 @@ ON, OFF = "on", "off"
 # text from :data:`PICKS_ENV` and so applies exactly the stored value.
 STRENGTH_PREFIX = "lora-strength:"
 ACTOR_STRENGTH_PREFIX = "actor-strength:"
+# W87: an actor's picture LoRA strength (FLUX.2 [klein]), kept by actor like the video one so that a retrained picture
+# LoRA keeps it: ``actor-picture-strength:<actor id>``. Without one: :data:`PICTURE_STRENGTH_DEFAULT`; 0 fuses nothing.
+PICTURE_STRENGTH_PREFIX = "actor-picture-strength:"
+PICTURE_STRENGTH_DEFAULT = 1.0
 # W12b (the Owner's decision of 2026-11-27: "-2 to 2 will be fine for most LoRA. I know some slider concept LoRA
 # expect a broader range, like -10 to 10 with .097 being a typical precision." and "Just use an input field and
 # default to 1.00."): -10..10, kept to 3 decimals; a value outside the range is refused, never clamped.
@@ -157,7 +161,19 @@ def actor_strength_key(actor_id: str) -> str:
     return f"{ACTOR_STRENGTH_PREFIX}{actor_id}"
 
 
+def picture_strength_key(actor_id: str) -> str:
+    """An actor's picture LoRA strength set in the app (whichever picture LoRA the actor has)."""
+    return f"{PICTURE_STRENGTH_PREFIX}{actor_id}"
+
+
+def picture_strength(picks: Mapping[str, str] | None, actor_id: str) -> float:
+    """The strength an actor's picture LoRA is fused at: the app's value, else :data:`PICTURE_STRENGTH_DEFAULT`."""
+    value = strength_value((picks or {}).get(picture_strength_key(actor_id)))
+    return PICTURE_STRENGTH_DEFAULT if value is None else value
+
+
 def is_strength_key(key: str) -> bool:
+    """A video LoRA's strength key (the video selection's; a picture strength is an image job's, never one)."""
     return key.startswith((STRENGTH_PREFIX, ACTOR_STRENGTH_PREFIX))
 
 

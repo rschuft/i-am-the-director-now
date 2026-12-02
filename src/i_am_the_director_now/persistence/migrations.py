@@ -397,6 +397,10 @@ _BASELINE = (
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(BASELINE_VERSION, "the baseline: scenes, revisions, contexts, media, launches, references, the cast, "
                                 "trainings, takes, deletes and storyboards", _BASELINE),  # fmt: skip
+    # W87: an actor's picture LoRA (FLUX.2 [klein], ``overrides\image\<model>\trained\<id>\``), beside the video one
+    # (``lora_id``); NULL: none.
+    Migration(28, "the actor's picture LoRA (actors.image_lora_id)",
+              ("ALTER TABLE actors ADD COLUMN image_lora_id TEXT",)),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1].version

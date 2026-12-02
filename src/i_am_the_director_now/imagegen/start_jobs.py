@@ -42,8 +42,9 @@ is on the card (``still.exclusive_mode``, ADR 0031).
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the user's image-model pick when it
 is installed, else the first found (``detect.ImageModels.ranked_models``). Without a usable model the mode is unavailable, with
 the reason. Each mode takes the model's LoRAs that are on for it (``detect.default_use``: by default Fit takes no LoRA
-that changes the look; Generate takes the user's own LoRAs), at the family's recipe (``recipe.sampling``). The record
-lists each LoRA applied and each one skipped, why.
+that changes the look; Generate takes the user's own LoRAs), at the family's recipe (``recipe.sampling``). W87:
+Generate also fuses its actors' picture LoRAs after them (``actor_loras``; Fit none), their triggers put in the prompt.
+The record lists each LoRA applied and each one skipped, why.
 
 **Files**: ``<media root>\\start-images\\<job id>\\`` (inputs, ``job.json``, events, the model's output and the
 result ``image.png``). Only the latest finished result is kept (a new result replaces it, a failed or cancelled job
@@ -72,7 +73,7 @@ from i_am_the_director_now.childproc import ManagedChild, StepProcess
 from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.host_memory import ran_out
-from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
+from i_am_the_director_now.imagegen import actor_loras, cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
 from i_am_the_director_now.imagegen.still import (
     HOST_RAN_OUT, edit_size, host_busy_text, loads_in_parts, vram_busy_text,
@@ -793,6 +794,8 @@ class StartImageRunner:
         chosen, notes, why = self.choose(live.mode)
         if chosen is None:
             raise StartRejected(why or NO_IMAGE_MODEL)
+        if live.mode == GENERATE:  # W87: the actors' picture LoRAs (Fit takes none)
+            chosen = self._with_picture_loras(chosen, live.actors)
         model = chosen.model
         live.model = model.to_json()
         fam = recipe.FAMILY_RECIPES[model.family]
@@ -832,6 +835,9 @@ class StartImageRunner:
                 refs.append({"actor_id": actor_id, "name": names[-1], **rec})
             live.record["actors"] = refs
             prompt = start_prompts.generate_prompt(template, fam.picture_word, live.text or "", names)
+            prompt, triggers = actor_loras.with_triggers(prompt, chosen.cast)
+            if triggers is not None:
+                live.record["triggers"] = triggers
         seed = seed_for(live.mode, live.attempt)
         view = {"kind": live.mode, "seed": seed, "prompt": prompt, "width": ew, "height": eh, "steps": steps,
                 "guidance": fam.guidance, "images": images,
@@ -889,6 +895,21 @@ class StartImageRunner:
         return job
 
     # -- Generate: the actors' pictures ------------------------------------------------------------------
+
+    def _with_picture_loras(self, chosen: detect.Chosen, actor_ids: Sequence[str]) -> detect.Chosen:
+        """W87: ``chosen`` with the picture LoRAs of the job's actors (``actor_loras.with_cast``); unchanged, and
+        nothing read, when none of them has one. ``actors.picture_loras``: actor id -> picture LoRA id (or None)."""
+        bound = getattr(self.actors, "picture_loras", None)
+        if not actor_ids or bound is None:
+            return chosen
+        loras = bound(list(actor_ids))
+        if not any(loras.get(a) for a in actor_ids):
+            return chosen
+        from i_am_the_director_now.models.overrides import disabled_slots
+
+        cast = [actor_loras.CastMember(a, self.actors.actor_name(a), loras.get(a)) for a in actor_ids]
+        return actor_loras.with_cast(chosen, Path(self.settings.trained_picture_lora_dir), cast,
+                                     jobs.image_picks(self._stored()), disabled_slots())  # fmt: skip
 
     def _sources_plan(self, live: _Live) -> dict[str, Any]:
         mode = cutouts.normalized_mode(self._stored().get(cutouts.PREFERENCE_KEY))

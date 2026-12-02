@@ -254,6 +254,22 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
           />
         </div>
       )}
+      {actor.picture_lora_strength && (
+        <div className="cast-lora-strength" data-testid="actor-picture-strength-row">
+          <StrengthInput
+            control={actor.picture_lora_strength}
+            testId="actor-picture-strength"
+            name={`Picture LoRA ${actor.image_lora_id ?? ""}`}
+            busy={busy}
+            onSet={(key, value) =>
+              void run(async () => {
+                await putLoraStrength(key, value); // kept by actor, like the video LoRA's
+                return fetchCast();
+              })
+            }
+          />
+        </div>
+      )}
       {problem && <p className="ref-warning">{problem}</p>}
       <p className="field-note" data-testid="actor-trigger-help">
         Trigger word <code>{actor.trigger}</code>: {triggerHelp(actor.name)}

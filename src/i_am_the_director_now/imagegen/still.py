@@ -67,7 +67,10 @@ fused into klein's BF16 transformer when it loads (``imagegen/driver.py fuse_lor
 when the set of LoRAs on for the stills changes (a switch, a LoRA file added, removed or replaced), the next still or
 preload stops it and loads it again with the new set (:meth:`KleinStills._run`), and the driver refuses a job whose
 LoRAs differ from the ones it fused, so a stale fusion is never used. The steps are klein's own 4
-(``recipe.sampling``). Each still records its LoRAs and the ones skipped, why.
+(``recipe.sampling``). Each still records its LoRAs and the ones skipped, why. W87: after them, the picture LoRAs of
+the cast of the scene's reference set now (``actor_loras``; the runtime's ``picture_cast``, asked outside this maker's
+locks), for an edit in a scene and the early load alike, never for an edit of the next new scene (``StillJob.cast``
+``()``); their triggers go in the edit's prompt, and a changed cast is a changed set (loaded again once).
 """
 
 from __future__ import annotations
@@ -81,7 +84,7 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -89,7 +92,7 @@ from typing import Any
 from i_am_the_director_now import device_memory, host_memory, page_errors
 from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code, end_confirmed
 from i_am_the_director_now.domain.user_error import UserError
-from i_am_the_director_now.imagegen import detect, recipe
+from i_am_the_director_now.imagegen import actor_loras, detect, recipe
 from i_am_the_director_now.imagegen.jobs import NOT_LOADED_AGAIN
 from i_am_the_director_now.inference import vram_cap
 
@@ -467,6 +470,9 @@ class StillJob:
     height: int
     work_dir: Path  # where the job file, events and the raw output go (emptied by the caller)
     template: str = KEYFRAME_PROMPT  # the edit prompt (W41: the keyframe edit's)
+    # W87: the actors whose picture LoRAs the edit fuses (``actor_loras.CastMember``s); None: the maker's ``cast``
+    # (the scene's reference-set cast now); (): none (an edit for the next new scene).
+    cast: Sequence[Any] | None = None
 
 
 @dataclass
@@ -481,6 +487,7 @@ class StillOutcome:
     loras: list[dict[str, Any]] = field(default_factory=list)  # the LoRAs fused (recipe.lora_record)
     loras_skipped: list[dict[str, str]] = field(default_factory=list)  # ... and klein's LoRAs not used, why
     sampling: dict[str, Any] = field(default_factory=dict)  # ... the steps / guidance and their source
+    triggers: dict[str, Any] | None = None  # W87: the picture LoRAs' triggers put in the prompt (None: none)
 
 
 def default_python(settings: Any) -> Path:
@@ -494,9 +501,13 @@ class KleinStills:
                  scan: Callable[[Any], detect.ImageModels] | None = None, python: Path | None = None,
                  host_available: Callable[[], float | None] = host_available_gib,
                  timeout_s: float = JOB_TIMEOUT_S, picks: Callable[[], Mapping[str, str]] | None = None,
-                 card_total: Callable[[], float | None] = card_total_gib) -> None:  # fmt: skip
+                 card_total: Callable[[], float | None] = card_total_gib,
+                 cast: Callable[[], Sequence[Any]] | None = None) -> None:  # fmt: skip
         self.settings = settings
         self._picks = picks or (lambda: {})  # the user's image picks (jobs.image_picks)
+        # W87: the cast of the scene's reference set now (``actor_loras.CastMember``s): whose picture LoRAs an edit in
+        # the scene and the early load fuse. Called outside this maker's locks (it reads the scene).
+        self._cast: Callable[[], Sequence[Any]] = cast or (lambda: ())
         self._fused: tuple[tuple[Any, ...], ...] | None = None  # the LoRA set the running child fused
         self._mode: str | None = None  # W51: how the running child loaded klein (WHOLE | OFFLOAD)
         self._retention: str | None = None  # W58: how an offloaded one keeps its text encoder (full | lean)
@@ -521,16 +532,25 @@ class KleinStills:
 
     # -- what is installed --------------------------------------------------------------------------
 
-    def selection(self) -> tuple[detect.Chosen | None, str]:
-        """The first klein found and its LoRAs on for hold stills (:func:`choose_for`), or None and why."""
-        return choose_for(self._scan(self.settings), self._picks() or {})
+    def selection(self, cast: Sequence[Any] | None = None) -> tuple[detect.Chosen | None, str]:
+        """The first klein found and its LoRAs on for hold stills (:func:`choose_for`), or None and why; W87: with the
+        picture LoRAs of ``cast`` (None: the scene's cast now, :attr:`_cast`), ``actor_loras.with_cast``."""
+        picks = self._picks() or {}
+        chosen, note = choose_for(self._scan(self.settings), picks)
+        members = list(self._cast() if cast is None else cast)
+        if chosen is None or not any(getattr(m, "lora_id", None) for m in members):
+            return chosen, note
+        from i_am_the_director_now.models.overrides import disabled_slots
+
+        trained = Path(self.settings.trained_picture_lora_dir)
+        return actor_loras.with_cast(chosen, trained, members, picks, disabled_slots()), note
 
     def model(self) -> tuple[detect.ImageModel | None, str]:
-        chosen, note = self.selection()
+        chosen, note = self.selection(())
         return (None if chosen is None else chosen.model), note
 
     def view(self) -> dict[str, Any]:
-        chosen, note = self.selection()
+        chosen, note = self.selection(())
         model = None if chosen is None else chosen.model
         with self._lock:
             resident = self._alive()
@@ -678,15 +698,17 @@ class KleinStills:
         """Make ``job``'s end still (raises :class:`StillUnavailable` / :class:`StillFailed`). ``exclusive``: no video
         worker runs, so a klein that is not loaded yet loads by :func:`exclusive_mode`; else only whole, beside it."""
 
-        chosen, note = self.selection()
+        chosen, note = self.selection(job.cast)
         if chosen is None:
             raise StillUnavailable(NO_IMAGE_MODEL, note)
         with self._lock:
             output = job.work_dir / "edit.png"
             sample = recipe.sampling(FAMILY)
             view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output), sample, job.template)
+            view["prompt"], triggers = actor_loras.with_triggers(view["prompt"], chosen.cast)  # W87: the finished prompt
             outcome = self._run(chosen, [view], job.width, job.height, job.work_dir, keep_resident, exclusive)
             outcome.output = output
+            outcome.triggers = triggers
             if not output.is_file():
                 raise StillFailed("the image model reported a still but wrote none")
             return outcome

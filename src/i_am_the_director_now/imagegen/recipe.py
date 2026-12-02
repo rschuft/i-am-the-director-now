@@ -59,10 +59,13 @@ def sampling(family: str) -> dict[str, Any]:
 def job_loras(chosen: Any) -> list[dict[str, object]]:
     """The driver job's LoRAs of a ``detect.Chosen`` (one place for the starting images and the keyframe edits): its
     LoRAs of no known role at :data:`EXTRA_LORA_STRENGTH`, its outpaint LoRA (Fit's outpaint path) at
-    :data:`OUTPAINT_LORA_STRENGTH` (an ``image-model.toml`` strength wins), each with the use it was chosen for."""
+    :data:`OUTPAINT_LORA_STRENGTH` (an ``image-model.toml`` strength wins), then (W87) the actors' picture LoRAs at
+    their actors' strengths, in LoRA-id order (``actor_loras.choose``), each with the use it was chosen for. Without a
+    picture LoRA the list is what it was before W87, entry for entry."""
     out: list[dict[str, object]] = []
     for item, role_strength in (*((x, EXTRA_LORA_STRENGTH) for x in chosen.extra),
-                                (getattr(chosen, "outpaint", None), OUTPAINT_LORA_STRENGTH)):  # fmt: skip
+                                (getattr(chosen, "outpaint", None), OUTPAINT_LORA_STRENGTH),
+                                *((x.lora, None) for x in getattr(chosen, "cast", ()))):  # fmt: skip
         if item is not None:
             strength = item.strength if item.strength is not None else role_strength
             out.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength, "alpha": item.alpha,

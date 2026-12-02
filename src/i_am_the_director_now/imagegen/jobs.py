@@ -62,7 +62,8 @@ def default_python(settings: Any) -> Path:
 
 def image_picks(stored: Any) -> dict[str, str]:
     """The user's image-model and image-LoRA picks among the stored preferences (``stored``: the app's
-    preferences mapping): what the starting images and the hold stills read."""
+    preferences mapping): what the starting images and the hold stills read, the actors' picture strengths (W87)
+    included."""
     from i_am_the_director_now.models import layout, picks
 
     ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model
@@ -70,7 +71,8 @@ def image_picks(stored: Any) -> dict[str, str]:
     return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
                         lambda k: k == picks.IMAGE_MODEL or k.startswith(picks.LORA_USE_PREFIX)
                         or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx))
-                        or (k.startswith(picks.STRENGTH_PREFIX) and not k.startswith(ltx_strength)))  # fmt: skip
+                        or (k.startswith(picks.STRENGTH_PREFIX) and not k.startswith(ltx_strength))
+                        or k.startswith(picks.PICTURE_STRENGTH_PREFIX))  # fmt: skip
 
 
 def follow_events(events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:

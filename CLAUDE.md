@@ -239,9 +239,9 @@ line when it stops being true, and keep each memory file short enough to read in
 
 ## Code conventions and traps
 
-- The schema is one baseline (schema 27, `persistence/migrations.py` `BASELINE_VERSION`); a database
-  from before it is refused with what to do, never migrated or changed. A new migration goes forward from the
-  baseline: the next number (28, ...), an additive, nullable column or a new table (NULL means "as before"), and
+- The schema is one baseline (schema 27, `persistence/migrations.py` `BASELINE_VERSION`) and the migrations after it
+  (now 28); a database from before the baseline is refused with what to do, never migrated or changed. A new migration
+  goes forward: the next number (29, ...), an additive, nullable column or a new table (NULL means "as before"), and
   `tests/unit/test_persistence.py` `BASELINE_COLUMNS` (exactly the fresh schema) and the schema version updated with
   it. Never edit the baseline's statements once a database exists outside the tests.
 - A new coordinator event kind the page should react to goes into `EVENT_KINDS` in `web/src/feed.ts`, or the page

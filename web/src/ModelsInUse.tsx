@@ -264,6 +264,8 @@ function ModelsNotes({ view }: { view: ModelsView }) {
   );
 }
 
+const PICTURE_ROLE = "actor picture"; // W87: an actor's picture LoRA row (models_in_use.PICTURE_ROLE)
+
 /** One group's panel (exported for the tab-mark invariant test: its tab is marked iff this shows something red). */
 export function ModelGroupView({
   group,
@@ -335,10 +337,36 @@ export function ModelGroupView({
       </div>
     );
   }
+  // W87: the actors' picture LoRAs under their own heading in the Image group (each with its actor's strength).
+  const pictures = group.actor_pictures ? group.components.filter((c) => c.role === PICTURE_ROLE) : [];
+  const body = group.actor_pictures ? { ...group, components: group.components.filter((c) => c.role !== PICTURE_ROLE) } : group;
   return (
     <div className="models-group" data-testid={`models-group-${group.id}`}>
       {attentionList}
-      <GroupBody group={group} saving={saving} onPick={onPick} onStrength={onStrength} hidden={new Set()} withApplies />
+      <GroupBody group={body} saving={saving} onPick={onPick} onStrength={onStrength} hidden={new Set()} withApplies />
+      {group.actor_pictures && (
+        <div className="models-loose" data-testid={`models-group-${group.id}-actor-pictures`}>
+          <h4 className="models-sub-title">{group.actor_pictures.title}</h4>
+          <p className="field-note" data-testid={`models-group-${group.id}-actor-pictures-note`}>
+            {group.actor_pictures.note}
+          </p>
+          {pictures.length > 0 && (
+            <ul className="models-loras">
+              {pictures.map((l) => (
+                <LoraRow
+                  key={l.id}
+                  c={l}
+                  name={l.label}
+                  saving={saving}
+                  onPick={onPick}
+                  onStrength={onStrength}
+                  compact={false}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {notes}
     </div>
   );

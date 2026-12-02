@@ -88,6 +88,8 @@ export interface CastActor {
   lora_reference?: LoraReference | null; // the bound LoRA's reference image
   scene_image?: "photos" | "lora_reference" | null; // what a scene takes of the actor
   lora_strength?: StrengthControl | null; // W12: the strength of the actor's LoRA, kept by actor (none: no LoRA)
+  image_lora_id?: string | null; // W87: the actor's picture LoRA (FLUX.2 [klein]; none: null)
+  picture_lora_strength?: StrengthControl | null; // W87: its strength, kept by actor (none: no picture LoRA)
   can_join?: boolean; // a cropped photo, or the LoRA's reference image
 }
 

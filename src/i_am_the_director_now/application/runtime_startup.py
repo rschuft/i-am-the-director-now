@@ -13,6 +13,7 @@ from i_am_the_director_now.application.model_processes import ModelProcesses
 from i_am_the_director_now.application.runtime_bundles import (
     GpuSelection,
     actor_lora_pairs,
+    actor_picture_members,
     bundle_options,
     identity_loras_of,
     picks_subset,
@@ -275,15 +276,17 @@ def start_scene_runtime(
     models = ModelsContext(settings, disabled, stored_picks, save_picks, None if selected is None else selected.selection,
                            None if selected is None else selected.fallback_reason,
                            dict(options.bundles), gpu_bundle_id, dict(video_picks), reselect,
-                           actor_loras=actor_loras)  # fmt: skip
+                           actor_loras=actor_loras, actor_pictures=lambda: actor_picture_members(scene_store))  # fmt: skip
     cast = None
     try:
         cast = start_cast(settings, store, captioner=director if selected is not None else None)
         from i_am_the_director_now.imagegen.jobs import image_picks
         from i_am_the_director_now.imagegen.still import KleinStills
 
-        # Keyframe edits (W41, on the end-frame hold's machinery), with klein's LoRAs as switched for stills.
-        stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()), spawn=processes.start)
+        # Keyframe edits (W41, on the end-frame hold's machinery), with klein's LoRAs as switched for stills and (W87)
+        # the picture LoRAs of the scene's cast now (the runtime below; asked only once it exists).
+        stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()), spawn=processes.start,
+                             cast=lambda: runtime.picture_cast())  # fmt: skip
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
             store=store, owned=(director.close, client.stop), prompts=prompts, identity_loras=identity_loras,

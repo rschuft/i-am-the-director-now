@@ -100,6 +100,26 @@ class ModelsMixin:
         """The cast's actor rows (``rows.actors``: a callable), or None: no cast, or a cast without rows."""
         return None if self.cast is None or self.cast.rows is None else self.cast.rows.actors
 
+    def picture_cast(self) -> tuple[Any, ...]:
+        """W87: the cast of the scene's reference set now (ADR 0018's rule), whose picture LoRAs a keyframe edit in the
+        scene and the early image-model load fuse: each actor slot's actor, named by its label, with their picture LoRA
+        (``actor_loras.CastMember``). None without a cast or an actor in the scene, or when the cast cannot be read."""
+        from i_am_the_director_now.imagegen.actor_loras import members
+
+        rows = self._actor_rows()
+        if rows is None:
+            return ()
+        with self._lock:
+            images = self.snapshot().references
+        labels = {r.actor_id: r.label for r in images if getattr(r, "actor_id", None)}
+        if not labels:
+            return ()
+        try:
+            return tuple(members(rows(), labels, labels))
+        except Exception as exc:  # noqa: BLE001 - the edit goes on without the actors' picture LoRAs
+            _startup_log.warning("the actors' picture LoRAs could not be read: %s", exc)
+            return ()
+
     def _actor_loras_now(self) -> frozenset[tuple[str, str]]:
         """The cast's ``(actor_id, lora_id)`` pairs now (read from the cast, the last ones seen when
         it cannot be read; none without a cast)."""
@@ -300,8 +320,9 @@ class ModelsMixin:
         if actors is not None:
             with ctx.lock:
                 stored = ctx.picks()
-                gone = [k for k in stored if k.startswith(model_picks.ACTOR_STRENGTH_PREFIX)
-                        and k[len(model_picks.ACTOR_STRENGTH_PREFIX):] not in actors]  # fmt: skip
+                gone = [k for k in stored for prefix in (model_picks.ACTOR_STRENGTH_PREFIX,
+                                                         model_picks.PICTURE_STRENGTH_PREFIX)  # W87: the picture one too
+                        if k.startswith(prefix) and k[len(prefix):] not in actors]  # fmt: skip
                 if gone:
                     ctx.save_picks({k: v for k, v in stored.items() if k not in gone})
         return self._apply_strengths("an actor's LoRA deleted" if force else "an actor's LoRA changed", force=force)

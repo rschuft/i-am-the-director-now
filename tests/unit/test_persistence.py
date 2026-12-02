@@ -68,13 +68,15 @@ def _backups(directory: Path) -> list[Path]:
 
 # --- the baseline schema and its refusals (post-S13 W48a) ----------------------------------------
 
-# Exactly the baseline: every table's columns in order and every index (a later migration adds to this, never drops).
+# Exactly the fresh schema (the baseline and the migrations after it): every table's columns in order and every index (a
+# later migration adds to this, never drops).
 BASELINE_COLUMNS = {
     "actor_photos": ("photo_id", "actor_id", "position", "file", "sha256", "width", "height", "faces_json", "box_json",
                      "box_origin", "framing", "orientation", "crop_file", "crop_sha256", "crop_width", "crop_height",
                      "upscaled", "view", "view_origin", "caption", "caption_origin", "caption_error", "created_at",
                      "updated_at"),
-    "actors": ("actor_id", "name", "trigger", "trigger_origin", "lora_id", "lora_training", "created_at", "updated_at"),
+    "actors": ("actor_id", "name", "trigger", "trigger_origin", "lora_id", "lora_training", "created_at", "updated_at",
+               "image_lora_id"),  # 28: the actor's picture LoRA (W87)
     "assets": ("id", "kind", "path", "state", "bytes", "epoch", "revision", "note", "updated_at"),
     "contexts": ("context_revision", "epoch", "anchor_revision", "summary", "created_at", "appearance",
                  "appearance_origin", "appearance_revision", "references_sha256", "appearance_people"),
@@ -135,9 +137,9 @@ def test_a_fresh_database_is_exactly_the_baseline_without_backup(tmp_path, roots
     db = tmp_path / "data" / "state.sqlite3"
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.schema_version() == SCHEMA_VERSION == BASELINE_VERSION == 27
-        assert [m.version for m in MIGRATIONS] == [BASELINE_VERSION]
-        assert store.migration.from_version == 0 and store.migration.applied == (BASELINE_VERSION,)
+        assert store.schema_version() == SCHEMA_VERSION == 28 and BASELINE_VERSION == 27
+        assert [m.version for m in MIGRATIONS] == [BASELINE_VERSION, 28]
+        assert store.migration.from_version == 0 and store.migration.applied == (BASELINE_VERSION, 28)
         assert store.migration.backup is None and store.journal_mode == "wal"
         conn = sqlite3.connect(db)
         try:
@@ -145,7 +147,7 @@ def test_a_fresh_database_is_exactly_the_baseline_without_backup(tmp_path, roots
             indexes = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL "
                                    "ORDER BY name").fetchall()  # fmt: skip
             assert tuple(r[0] for r in indexes) == BASELINE_INDEXES
-            assert conn.execute("SELECT version FROM schema_version").fetchall() == [(BASELINE_VERSION,)]
+            assert conn.execute("SELECT version FROM schema_version").fetchall() == [(BASELINE_VERSION,), (28,)]
             assert conn.execute("SELECT COUNT(*) FROM preferences").fetchone()[0] == 0
             for table, gone in DROPPED.items():
                 assert not set(gone) & set(_columns(conn)[table]), table
@@ -223,9 +225,41 @@ def test_an_empty_file_becomes_the_baseline(tmp_path, roots) -> None:
     assert refusal(db) is None
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.schema_version() == BASELINE_VERSION
+        assert store.schema_version() == SCHEMA_VERSION
     finally:
         store.close()
+
+
+def test_migration_28_gives_a_baseline_databases_actors_a_picture_lora_column(tmp_path, roots) -> None:
+    """W87: a database at the baseline (27) with an actor and its video LoRA is migrated at its next open: a backup
+    first, then the additive, nullable ``actors.image_lora_id``; the actor keeps everything, with no picture LoRA."""
+    from i_am_the_director_now.persistence.cast import CastRows
+
+    db = tmp_path / "state.sqlite3"
+    conn = sqlite3.connect(db, isolation_level=None)
+    try:
+        migrate(conn, db, MIGRATIONS[:1])
+        conn.execute("INSERT INTO actors (actor_id, name, trigger, trigger_origin, lora_id, lora_training, created_at, "
+                     "updated_at) VALUES ('actor_00000000000000a1', 'Wren Example', 'wrnx', 'generated', 'wren-3f9a', 0, "
+                     "'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')")  # fmt: skip
+    finally:
+        conn.close()
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert (store.migration.from_version, store.migration.applied) == (BASELINE_VERSION, (28,))
+        assert store.migration.backup is not None and store.migration.backup.name.startswith("state.sqlite3.v27-")
+        rows = CastRows(store)
+        actor = rows.actors()[0]
+        assert actor["image_lora_id"] is None and (actor["name"], actor["lora_id"]) == ("Wren Example", "wren-3f9a")
+        rows.update_actor("actor_00000000000000a1", {"image_lora_id": "wren-pic-1"})
+        assert rows.actor("actor_00000000000000a1")["image_lora_id"] == "wren-pic-1"
+    finally:
+        store.close()
+    backup = sqlite3.connect(next(tmp_path.glob("state.sqlite3.v27-*.bak")))
+    try:  # the copy from before the migration, as it was
+        assert "image_lora_id" not in [c[1] for c in backup.execute("PRAGMA table_info(actors)")]
+    finally:
+        backup.close()
 
 
 def test_upgrade_backs_up_the_existing_database_first(tmp_path, roots) -> None:

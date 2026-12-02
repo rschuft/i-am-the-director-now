@@ -220,7 +220,9 @@ again after a failed opening does the same with the failed scene's board and the
 was when it was typed. The director describes them for the scene's appearance; the render request does not carry them
 (W48a removed its `references` key, which the worker ignored; W49 removed identity hold, which conditioned renders on
 them through a reference adapter). An actor's LoRA is fused only into the segments that actor is in
-([ADR 0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md)).
+([ADR 0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md)). An actor's picture LoRA (FLUX.2 [klein]) is
+fused, by the same rule, only into the pictures that actor is in: Generate with the actor, and a keyframe edit in a
+scene whose reference set has them (`imagegen/actor_loras.py`).
 
 **Redo and takes.** A segment is a slot; a redo is a new revision of that slot, published only while the take it
 replaces is still the active one. See `docs/architecture.html` "Takes and redo".
@@ -252,7 +254,8 @@ columns the current code reads and writes, created in one step on an empty datab
 fact and what to do: remove it first) by the app, start.ps1's preflight and the doctor; it is only read, never changed,
 moved or deleted (`migrations.refusal`). Later migrations are numbered from the baseline (28, 29, ...), run on open,
 each in one transaction, with a backup before the first one on an existing database; the backup is deleted once that
-start's checks pass. A new column is nullable and NULL means "as before". Startup
+start's checks pass. A new column is nullable and NULL means "as before". Migration 28 (W87) adds
+`actors.image_lora_id`, the actor's picture LoRA (NULL: none); the schema is 28. Startup
 recovery marks interrupted work non-publishable, restores the scene being edited (its committed head, context, queue
 and its own newest records: `restored_scene`), adopts or reports a bundle of that scene published without its commit,
 and reconciles staging and leases (`persistence/recovery.py`). Which scene is edited is one `preferences` key,
@@ -320,6 +323,7 @@ Each rule, where the code enforces it, and where it is stated. "Arch" names a se
 | FP8 is the default; NVFP4 is picked, kept 4-bit, never the default | `inference/nvfp4.py` | Arch "Compute"; [0016](docs/adr/0016-fp8-default-nvfp4-kept-four-bit.md) |
 | A model is downloaded only after asking and loaded only when a job needs it | `models/downloads.py`, `inference/client.py` | Arch "No video model ahead of need"; [0017](docs/adr/0017-models-fetched-and-loaded-only-when-needed.md) |
 | An actor's LoRA is fused only into that actor's segments | `domain/lora_bindings.py` | Arch "Identity LoRAs: triggers and the cast per segment"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
+| An actor's picture LoRA is fused only into the pictures that actor is in (Generate's actors; a keyframe edit in a scene: the cast of its reference set now; Fit and the next new scene's pictures: none), read by its header from the actor's binding, at the actor's picture strength (0: none), in LoRA-id order after the user's plain klein LoRAs, its trigger put where the prompt names the actor; one trained for another transformer size is skipped with the reason; with no picture LoRA an image job's file is byte for byte as before | `imagegen/actor_loras.py`, `imagegen/recipe.py` `job_loras`, `imagegen/start_jobs.py`, `imagegen/still.py`, `application/runtime_models.py` `picture_cast`; `tests/unit/test_picture_loras.py`, `tests/fixtures/image_jobs/` | Arch "Actor LoRA training", "Identity LoRAs: triggers and the cast per segment"; [0018](docs/adr/0018-an-actors-lora-enters-only-its-segments.md) |
 | A video LoRA's switch belongs to one model file; a key's size follows from the Windows names it is made of | `models/picks.py` | Arch "Model folders: two trees and an overlay"; [0019](docs/adr/0019-lora-switches-belong-to-a-model-file.md) |
 | A keyframe (the end picture) is made at the user's request and sent with the words; nothing makes one inside a render | `application/runtime_keyframes.py` | Arch "Keyframe directions"; [0021](docs/adr/0021-keyframe-directions.md) |
 | A scene's prepared pictures stay with it until the user removes them: each picture made is placed at once in its scene's storyboard row (released to the collector only once the row is saved); the collector keeps what a row holds and what a direction record not made into a segment names, in any scene; leaving a scene, a restart or closing a panel lets none go, and the page deletes none | `application/runtime_keyframes.py` `_new_draft`, `_named_drafts`, `_prune_keyframes`, `application/runtime_storyboard.py` `_place_draft`, `_empty_place`, `persistence/store.py` `unmade_keyframe_drafts`, `web/src/usePlace.ts`; `tests/unit/test_kept_pictures.py`, `tests/contract/test_browser_kept_pictures.py` | Arch "Keyframe directions", "Storyboard"; [0033](docs/adr/0033-a-scenes-prepared-pictures-stay-with-it.md) |

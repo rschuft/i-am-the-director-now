@@ -254,6 +254,7 @@ class ReferencesMixin:
             actor["training_result"] = (None if self.training is None
                                         else self.training.result_view(actor["actor_id"], actor["lora_id"]))  # fmt: skip
             actor["lora_strength"] = self._actor_strength_control(actor["actor_id"], actor["lora_id"])
+            actor["picture_lora_strength"] = self._picture_strength_control(actor["actor_id"], actor.get("image_lora_id"))
         # W37: what Generate sends of the actors' photos (as they are or cut out); None without the starting images.
         view["generate_photos"] = None if self.start_images is None else self.start_images.photos_view()
         view["renders_paused"] = self.renders_paused
@@ -272,6 +273,16 @@ class ReferencesMixin:
         bundle = ctx.bundles.get(ctx.plain)
         lora = next((x for x in getattr(bundle, "cast_loras", ()) if x.id == lora_id), None)
         return miu.video_strength_control(ctx.picks(), lora_id, {lora_id: actor_id}, getattr(lora, "file_strength", None))
+
+    def _picture_strength_control(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None:
+        """W87: the picture LoRA strength control on an actor's card, kept by actor (None: no picture LoRA, or this
+        runtime selects no models)."""
+        from i_am_the_director_now.application import models_in_use as miu
+
+        ctx = self.models_context
+        if ctx is None or not lora_id:
+            return None
+        return miu.picture_strength_control(ctx.picks(), actor_id)
 
     @writes_uploads
     def replace_reference(self, ref_id: str, source: Path) -> ReferenceImage:

@@ -289,6 +289,21 @@ class CastLibrary:
             self.rows.update_actor(actor_id, {"lora_id": lora_id, "lora_training": 0})
             return self.actor_view(actor_id)
 
+    def bind_picture_lora(self, actor_id: str, lora_id: str | None) -> dict[str, Any]:
+        """W87: give the actor a picture LoRA (None: none). A picture LoRA is one actor's: another actor who had it
+        has none after this."""
+        if lora_id is not None and not refs.is_lora_id(lora_id):
+            raise CastRejected("a picture LoRA is named by its LoRA folder name")
+        with self._lock:
+            self._check_open()
+            self._actor_row(actor_id)
+            if lora_id is not None:
+                for other in self.rows.actors():
+                    if other.get("image_lora_id") == lora_id and other["actor_id"] != actor_id:
+                        self.rows.update_actor(other["actor_id"], {"image_lora_id": None})
+            self.rows.update_actor(actor_id, {"image_lora_id": lora_id})
+            return self.actor_view(actor_id)
+
     def delete_actor(self, actor_id: str) -> str | None:
         """Delete the actor, their photos and folder; returns the id of the LoRA they had (their trained LoRAs are the
         training runner's to delete, ``TrainingRunner.actor_deleted``)."""
@@ -762,6 +777,7 @@ class CastLibrary:
         return {
             "actor_id": row["actor_id"], "name": row["name"], "trigger": row["trigger"],
             "trigger_origin": self._trigger_origin(row), "lora_id": row["lora_id"],
+            "image_lora_id": row.get("image_lora_id"),  # W87: the actor's picture LoRA (None: none)
             "lora_loaded": row["lora_id"] in loaded if row["lora_id"] else None,
             "lora_plain": bool(row["lora_id"]) and row["lora_id"] in plain,
             "lora_training": bool(row["lora_training"]), "lora_status": lora_status, "photos": items,

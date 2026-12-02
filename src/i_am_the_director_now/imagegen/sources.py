@@ -221,6 +221,11 @@ class ActorPhotos:
             raise NotFound("no such actor in the cast")
         return str(row["name"])
 
+    def picture_loras(self, actor_ids: list[str]) -> dict[str, str | None]:
+        """W87: each actor's picture LoRA (``actors.image_lora_id``; None: none or no such actor)."""
+        rows = {r["actor_id"]: r for r in self.cast_rows.actors()}
+        return {a: (rows[a].get("image_lora_id") or None) if a in rows else None for a in actor_ids}
+
     def sources(self, actor_id: str) -> list[SourcePhoto]:
         """The actor's cropped photos, each with its stored photo, subject box and face."""
         out = []

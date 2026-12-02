@@ -19,7 +19,7 @@ PHOTO_COLUMNS = (
     "view_origin", "caption", "caption_origin", "caption_error", "created_at", "updated_at",
 )  # fmt: skip
 _PHOTO_EDITABLE = frozenset(PHOTO_COLUMNS) - {"photo_id", "actor_id", "created_at", "updated_at"}
-_ACTOR_EDITABLE = frozenset({"name", "trigger", "trigger_origin", "lora_id", "lora_training"})
+_ACTOR_EDITABLE = frozenset({"name", "trigger", "trigger_origin", "lora_id", "lora_training", "image_lora_id"})
 
 
 def _json(value: Any) -> str:
