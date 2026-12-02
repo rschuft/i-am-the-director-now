@@ -13,6 +13,9 @@ constant schedule, batch 1, BF16, gradient checkpointing, cached latents, 1000 s
 megapixel the training pictures are cut at (1344x784 and 784x1344, height,width in the script's own order). Each picture
 has its own caption, ``"<trigger> " + caption``. Never ``--push_to_hub``, no hub token or repository, no validation by
 the script (:func:`script_args`; the driver refuses any of them again).
+
+**Needs.** The picture trainer's own, measured (:data:`HANDOFF_VRAM_FREE_GIB`, :data:`HANDOFF_HOST_FREE_GIB`): less card
+memory than the video part (18 GiB against 28), more host RAM (17 GiB against 9).
 """
 
 from __future__ import annotations
@@ -40,10 +43,14 @@ IMAGE_COLUMN, CAPTION_COLUMN = "image", "text"  # the pictures file's columns (t
 # refuses a parse that sets any of them).
 HUB_ARGUMENTS = ("--push_to_hub", "--hub_token", "--hub_model_id")
 VALIDATION_ARGUMENTS = ("--validation_prompt", "--final_validation_prompt")
-# What must be free when the picture trainer's process starts (the driver's hand-off check, before anything loads).
-# Until the picture part's own peaks are measured, the video part's needs (training/recipe.py).
-HANDOFF_VRAM_FREE_GIB = 28.0
-HANDOFF_HOST_FREE_GIB = 9.0
+# What must be free when the picture trainer's process starts (the driver's hand-off check, before anything loads),
+# measured on the RTX 5090 for the whole recipe (1000 steps, the two buckets, cached latents, 10 pictures). VRAM: the
+# card's device-wide peak less what was in use before (19,256 - 1,427 MiB = 17.4 GiB: torch's 16.8 GiB reserved plus
+# its CUDA context), rounded up. Host RAM: the 6 GiB floor + the largest fall in RAM available during the run
+# (45.1 -> 34.2 GiB; the process's working set peaked at 10.0 GiB), rounded up. Commit is not checked here, as for the
+# video part: it rose by 28.0 GiB at its peak (Windows charges card memory to commit too).
+HANDOFF_VRAM_FREE_GIB = 18.0
+HANDOFF_HOST_FREE_GIB = 17.0
 
 
 @dataclass(frozen=True)
@@ -119,8 +126,7 @@ def script_args(*, model: Path, pictures: Path, output_dir: Path, trigger: str, 
         "--rank", str(RANK),
         "--lora_alpha", str(ALPHA),
         "--learning_rate", repr(LEARNING_RATE),
-        "--lr_scheduler", SCHEDULER,
-        "--lr_warmup_steps", "0",
+        "--lr_scheduler", SCHEDULER,  # constant: diffusers' get_scheduler ignores the script's warm-up steps for it
         "--optimizer", "AdamW",
         "--train_batch_size", str(BATCH_SIZE),
         "--gradient_accumulation_steps", "1",
