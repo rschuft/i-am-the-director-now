@@ -29,6 +29,11 @@ model name.
 ``<tree>\\language\\<model>\\``                          a language model (the director): its GGUF and its vision
                                                        projector (mmproj), original file names, told apart by header
 ``<tree>\\image\\<model>\\`` (``lora\\<name>\\`` inside)  an image-edit model and its LoRAs (L6)
+``overrides\\image\\<model>\\trained\\<actor-n>\\``        the actors' picture LoRAs the app trained on that image model
+                                                       (W87); never a model part or a plain LoRA of the overlay
+``downloaded\\image\\<model>\\training\\``                the base transformer the picture trainer starts from for that
+                                                       image model (``flux2-klein-4b``: the klein base 4B); training
+                                                       only, like the video model's
 =====================================================  ==============================================================
 
 The system video model is ``ltx-2.5`` (LTX-2.5 distilled), the system language model ``gemma-4-E2B``.
@@ -51,15 +56,16 @@ from typing import Any
 
 DOWNLOADED, OVERRIDES, IMAGE, LORA = "downloaded", "overrides", "image", "lora"
 VIDEO, LANGUAGE = "video", "language"  # the kinds a model folder lives under
-TRAINED = "trained"  # overrides\video\<model>\trained\<actor-n>\
+TRAINED = "trained"  # overrides\{video,image}\<model>\trained\<actor-n>\
 TRAINED_RETIRED, TRAINED_STAGING = "retired", ".staging"  # inside trained\: never LoRAs themselves
-TRAINING = "training"  # downloaded\video\<model>\training\, the trainer's base checkpoint (not a part)
+TRAINING = "training"  # downloaded\{video,image}\<model>\training\, the trainer's base checkpoint (not a part)
 SYSTEM, OVERRIDE = "system", "override"  # an entry's source: the system tree or the overlay
 LTX_FAMILY = "ltx"
 LTX_BASE = "ltx-2.5"
 SYSTEM_VIDEO_MODEL = LTX_BASE  # the system LTX model's folder name
 SYSTEM_LANGUAGE_MODEL = "gemma-4-E2B"  # the system director model's folder name
 TRAINING_BASE = LTX_BASE  # the video model the trainer trains for (LTX-2.5 dev, recipe.BASE_MODEL_LABEL)
+PICTURE_TRAINING_BASE = "flux2-klein-4b"  # the image model the actors' picture LoRAs are trained for (W87)
 # The LTX loader's component slots (models.overrides.LTX_SLOTS), as a video model's part folders.
 VIDEO_PARTS = ("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler")
 VIDEO_MANIFEST = "video-model.toml"
@@ -161,6 +167,19 @@ def training_dir(models: Path, model: str = TRAINING_BASE) -> Path:
     asset (pinned by the app, placed like the downloaded files), read only by the trainer; the model folder scan
     (``models/containment.py``) reads named part folders only, so it is never a render part or a LoRA."""
     return model_dir(models, SYSTEM, VIDEO, model) / TRAINING
+
+
+def image_trained_dir(models: Path, model: str = PICTURE_TRAINING_BASE) -> Path:
+    """Where the actors' picture LoRAs trained for image model ``model`` live: ``overrides\\image\\<model>\\trained\\``
+    (an override, since the user made them, like :func:`trained_dir`). The image overlay scan never reads it
+    (``imagegen/detect.py``)."""
+    return model_dir(models, OVERRIDE, IMAGE, model) / TRAINED
+
+
+def image_training_dir(models: Path, model: str = PICTURE_TRAINING_BASE) -> Path:
+    """The training-only base transformer of image model ``model``: ``downloaded\\image\\<model>\\training\\`` (a
+    system asset read only by the picture trainer; the installed model's index never names it, so it is no part)."""
+    return model_dir(models, SYSTEM, IMAGE, model) / TRAINING
 
 
 def lora_root(models: Path) -> Path:

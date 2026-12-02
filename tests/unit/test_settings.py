@@ -102,6 +102,19 @@ def test_a_state_root_moves_every_state_path_and_nothing_else(tmp_path: Path) ->
         assert getattr(settings, unchanged) == getattr(plain, unchanged), unchanged
 
 
+def test_the_picture_loras_move_with_the_state_root_and_the_picture_trainers_base_stays(tmp_path: Path) -> None:
+    """W87: the actors' picture LoRAs are kept like their video LoRAs; the trainer's base is a system download."""
+    clone, scratch = tmp_path / "clone", tmp_path / "scratch"
+    settings = load_settings(port=9001, repo_root=clone, environ={STATE_ROOT_ENV: str(scratch)})
+    plain = Settings(repo_root=clone)
+    image = Path("overrides", "image", "flux2-klein-4b", "trained")
+    assert settings.trained_picture_lora_dir == scratch.resolve() / "models" / image
+    assert plain.trained_picture_lora_dir == plain.local_dir / "models" / image
+    assert settings.state_paths()["trained_picture_loras"] == settings.trained_picture_lora_dir
+    training = plain.local_dir / "models" / "downloaded" / "image" / "flux2-klein-4b" / "training"
+    assert settings.picture_training_models_dir == plain.picture_training_models_dir == training
+
+
 @pytest.mark.parametrize("value", ["", "   ", "relative\roots", ".local"])
 def test_an_empty_or_relative_state_root_is_refused(tmp_path: Path, value: str) -> None:
     with pytest.raises(StateRootError):

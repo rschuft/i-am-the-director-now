@@ -156,6 +156,44 @@ def test_the_trained_folder_of_every_video_model_is_protected_in_any_checkout(pl
     assert not guard.protected(local(r"Y:\another\checkout", "data", "x"))
 
 
+@pytest.mark.parametrize("place", PLACES)
+def test_the_trained_folder_of_every_image_model_is_protected_in_any_checkout(place) -> None:
+    """W87: the actors' picture LoRAs (``overrides\\image\\<model>\\trained``), as their video LoRAs."""
+    clone, around = PLACES[place]
+    guard = guard_at(clone)
+    for checkout in (*around, clone, r"Y:\another\checkout"):
+        for model in ("flux2-klein-4b", "made-up"):
+            trained = local(checkout, "models", "overrides", "image", model, "trained")
+            assert guard.protected(trained) and guard.protected(os.path.join(trained, "actor-1", "x").upper())
+            assert guard.protected(trained.replace("\\", "/") + "/actor-1/actor-1.safetensors")
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_what_a_picture_training_run_needs_stays_open(place) -> None:
+    clone, around = PLACES[place]
+    guard = guard_at(clone)
+    for checkout in (*around, clone):
+        scratch = local(checkout, "work", "slice", "tmp", "root")
+        image = local(checkout, "models", "overrides", "image", "flux2-klein-4b")
+        for path in (os.path.join(scratch, "models", "overrides", "image", "flux2-klein-4b", "trained", "a"),
+                     os.path.join(image, "transformer", "x"), os.path.join(image, "lora", "style", "x"),
+                     local(checkout, "models", "downloaded", "image", "flux2-klein-4b", "transformer", "x"),
+                     local(checkout, "models", "downloaded", "image", "flux2-klein-4b", "training", "transformer", "x"),
+                     local(checkout, "models", "overrides", "image", "trained", "x")):  # fmt: skip
+            assert not guard.protected(path), path
+
+
+@pytest.mark.parametrize("start", [*SPELLINGS, *ANY_DRIVE])
+def test_another_spelling_of_an_image_models_trained_folder_is_that_folder(start) -> None:
+    clone, around = PLACES["a clone in a clone"]
+    guard = guard_at(clone)
+    for checkout in (*around, clone):
+        trained = local(checkout, "models", "overrides", "image", "made-up", "trained")
+        for path in (trained, os.path.join(trained, "actor-1", "x")):
+            for spelling in spelled({**SPELLINGS, **ANY_DRIVE}[start], path):
+                assert guard.protected(spelling), (spelling, path)
+
+
 @pytest.mark.parametrize("start", [*SPELLINGS, *ANY_DRIVE])
 @pytest.mark.parametrize("place", PLACES)
 def test_another_spelling_of_a_path_is_that_path(place, start) -> None:
@@ -249,6 +287,8 @@ BREAKS = {
                                     real(path) and "\\cast" not in guard.named(path)),
     "the trained folders are forgotten": ("protected", lambda guard: lambda path, real=guard.protected:
                                           real(path) and "trained" not in guard.named(path)),
+    "the image models' trained folders are forgotten": ("protected", lambda guard: lambda path, real=guard.protected:
+                                                        real(path) and "\\image\\" not in guard.named(path)),
     "a scratch root is refused": ("protected", lambda guard: lambda path, real=guard.protected:
                                   real(path) or os.path.join("tmp", "root") in guard.named(path)),
     "the clone's FFmpeg record is refused": ("protected", lambda guard: lambda path, real=guard.protected:
@@ -306,6 +346,9 @@ tries = {
     "scandir stream": lambda: os.scandir(folder + "::$INDEX_ALLOCATION"),
     "the clone's own state": lambda: open(os.path.join(clone, ".local", "data", "own.txt")),
     "a trained folder": lambda: os.listdir(os.path.join(app, ".local", "models", "overrides", "video", "m", "trained")),
+    "an image model's trained folder": lambda: os.listdir(os.path.join(app, ".local", "models", "overrides", "image",
+                                                                       "m", "trained")),
+    "a picture LoRA": lambda: open(os.path.join(app, ".local", "models", "overrides", "image", "m", "trained", "a.txt")),
 }
 for name, attempt in tries.items():
     try:
@@ -329,7 +372,8 @@ def test_the_installed_guard_refuses_real_calls_in_a_clone_in_a_work_folder(tmp_
     shutil.copyfile(GUARD, clone / "tests" / "windows_gpu" / "guard.py")
     for path in (app / ".local" / "cast" / "photo.txt", clone / ".local" / "data" / "own.txt", app / "plain.txt",
                  clone / ".local" / "config" / "ffmpeg.json",
-                 app / ".local" / "models" / "overrides" / "video" / "m" / "trained" / "a.txt"):  # fmt: skip
+                 app / ".local" / "models" / "overrides" / "video" / "m" / "trained" / "a.txt",
+                 app / ".local" / "models" / "overrides" / "image" / "m" / "trained" / "a.txt"):  # fmt: skip
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("made up", encoding="utf-8")
     done = subprocess.run([sys.executable, "-I", "-c", CHILD, str(clone / "tests" / "windows_gpu"), str(app), str(clone)],

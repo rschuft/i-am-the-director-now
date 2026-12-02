@@ -266,6 +266,8 @@ and reconciles staging and leases (`persistence/recovery.py`). Which scene is ed
   models\downloaded\<kind>\<model>\<part>\   what the app fetched (locked by models.lock.json)
   models\overrides\<kind>\<model>\<part>\    what the user installed; overlays the same model part by part
   models\overrides\video\<model>\trained\    LoRAs the app trained for actors
+  models\overrides\image\<model>\trained\    picture LoRAs the app trains for actors; the image overlay never reads it
+  models\downloaded\<kind>\<model>\training\ the base checkpoint a trainer starts from; never a model part
   tools\        uv, llama.cpp, FFmpeg, the trainer's venv
   upstream\     the pinned LTX checkout
   cache\        download caches, recorded file hashes, the web build stamp: the app makes or downloads it again
