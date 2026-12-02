@@ -1,7 +1,7 @@
 # Models, LoRAs and prompt files
 
 Advanced reference for replacing the app's models, adding LoRAs and editing the prompt files. The
-[README](../README.md) covers everyday use.
+[USAGE.md](../USAGE.md) covers everyday use.
 
 ## The model folders
 
@@ -41,7 +41,7 @@ this PC already has is used), then the training starts; *Cancel* downloads and t
 every other system model: the length model (a scene's automatic segment lengths), FLUX.2 [klein] 4B and its outpaint
 LoRA (an *End keyframe*'s edit, *Generate*, *Fit* → *Outpaint*), BiRefNet (the training's backgrounds, *Generate*'s
 cut-out actors) and the face detector (the Cast's and the references' face boxes,
-from the OpenCV Zoo). The README lists when each is asked for and what *No* means. One download runs at a time; a
+from the OpenCV Zoo). [USAGE.md](../USAGE.md#models-the-app-downloads-when-something-needs-them) lists when each is asked for and what *No* means. One download runs at a time; a
 stopped or failed download leaves nothing in a model's place (*Retry* downloads it again), and nothing starts on its
 own after a restart. A model you put in the overrides tree (your own image-edit model) counts: then nothing is asked.
 

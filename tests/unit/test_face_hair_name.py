@@ -3,7 +3,7 @@ reference images, but not Face & Hair.").
 
 The switch was "Face only" on the reference cards and in help texts, while training calls the same idea "Face and hair
 only". Every string literal of the app's code (docstrings aside: they record history), every line of the page's sources
-(comments aside) and the README are scanned for "Face only". The director's own instructions (``steering/``: the
+(comments aside) and the user docs (README, USAGE, FEATURES) are scanned for "Face only". The director's own instructions (``steering/``: the
 system prompt's request text the model reads) keep their words: changing them changes what the director is asked,
 which this rename does not. Neither do the migrations' descriptions, which each database keeps in its migration
 history as written. The field, the API keys and the record keys stay ``face_only``.
@@ -18,6 +18,7 @@ from .test_plain_words import REPO, _docstrings, _without_comments
 OLD = "Face only"
 MODEL_FACING = ("steering",)  # the director's request texts: what the model reads, not the page
 RECORDS = ("persistence/migrations.py",)  # each database's migration history keeps these descriptions as written
+USER_DOCS = ("README.md", "USAGE.md", "FEATURES.md")
 
 
 def test_no_string_of_the_app_says_face_only() -> None:
@@ -34,7 +35,7 @@ def test_no_string_of_the_app_says_face_only() -> None:
     assert hits == []
 
 
-def test_no_line_of_the_page_or_the_readme_says_face_only() -> None:
+def test_no_line_of_the_page_or_the_user_docs_says_face_only() -> None:
     hits = []
     for path in sorted((REPO / "web" / "src").rglob("*.ts*")):
         if ".test." in path.name:
@@ -42,8 +43,9 @@ def test_no_line_of_the_page_or_the_readme_says_face_only() -> None:
         for n, line in enumerate(_without_comments(path.read_text(encoding="utf-8")), 1):
             if OLD.casefold() in line.casefold():
                 hits.append(f"{path.relative_to(REPO)}:{n}")
-    readme = (REPO / "README.md").read_text(encoding="utf-8").splitlines()
-    hits += [f"README.md:{n}" for n, line in enumerate(readme, 1) if OLD.casefold() in line.casefold()]
+    for name in USER_DOCS:
+        lines = (REPO / name).read_text(encoding="utf-8").splitlines()
+        hits += [f"{name}:{n}" for n, line in enumerate(lines, 1) if OLD.casefold() in line.casefold()]
     assert hits == []
 
 

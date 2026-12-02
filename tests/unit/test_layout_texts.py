@@ -79,9 +79,9 @@ def test_no_string_in_the_app_or_the_page_names_a_retired_lora_place() -> None:
     assert hits == []
 
 
-def test_the_readme_and_the_architecture_name_the_retired_places_only_as_old_ones() -> None:
+def test_the_user_docs_and_the_architecture_name_the_retired_places_only_as_old_ones() -> None:
     """A paragraph that names a retired place says it is an old one (read and flagged "move to")."""
-    for path in (REPO / "README.md", REPO / "docs" / "architecture.html"):
+    for path in (REPO / "README.md", REPO / "USAGE.md", REPO / "FEATURES.md", REPO / "docs" / "architecture.html"):
         text = path.read_text(encoding="utf-8")
         for paragraph in re.split(r"\n\s*\n|</?p>|</?li>", text):
             if RETIRED.search(paragraph):
