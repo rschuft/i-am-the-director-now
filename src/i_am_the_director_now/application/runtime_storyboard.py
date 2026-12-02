@@ -185,7 +185,7 @@ class StoryboardMixin:
         for b in board["beats"]:
             rec = sb.current_record(lookup, b.get("revision"))
             state, note = sb.state_of(rec)
-            if state == sb.FAILED:  # what the page may say of the record's error (None: nothing but that it failed)
+            if state == sb.FAILED:  # its note: what the page may say of the record's error (None: only that it failed)
                 note = page_errors.stored_words(rec.error)
             out.append((state, note, rec))
         return out

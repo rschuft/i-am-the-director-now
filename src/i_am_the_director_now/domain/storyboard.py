@@ -136,7 +136,8 @@ def current_record(lookup: Callable[[int], Any], revision: int | None) -> Any:
 
 
 def state_of(rec: Any) -> tuple[str, str | None]:
-    """A beat's state from its current record, and a note (why it is a draft again, why it failed)."""
+    """A beat's state from its current record, and a note (why it is a draft again). A failed beat has no note here:
+    what the page may say of its record's error is the caller's (``page_errors.stored_words``)."""
     if rec is None:
         return DRAFT, None
     status = rec.status
@@ -147,7 +148,7 @@ def state_of(rec: Any) -> tuple[str, str | None]:
     if status is Phase.PUBLISHED:
         return DONE, None
     if status is Phase.FAILED:
-        return FAILED, rec.error or "the render failed"
+        return FAILED, None
     queue = getattr(rec, "queue", None) or {}
     if status is Phase.REMOVED:
         return DRAFT, "Taken out of the video queue before its video was made."

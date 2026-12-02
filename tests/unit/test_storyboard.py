@@ -248,6 +248,16 @@ def test_a_beat_left_out_of_the_queue_is_a_draft_again_and_beats_need_words(brig
     brig.published(blocker)
 
 
+def test_a_failed_beats_state_carries_no_words_of_its_own() -> None:
+    """What the page may say of a failed beat is the caller's (``page_errors.stored_words`` of its record's error): the
+    domain gives the state and no note, never the record's technical error."""
+    failed = SimpleNamespace(status=Phase.FAILED, error="WorkerCrashed: made-up worker exit 15", queue=None)
+    assert sb.state_of(failed) == (sb.FAILED, None)
+    assert sb.state_of(SimpleNamespace(status=Phase.FAILED, error=None, queue=None)) == (sb.FAILED, None)
+    stopped = SimpleNamespace(status=Phase.SUPERSEDED, error=None, queue={"cleared": "stop"})
+    assert sb.state_of(stopped) == (sb.DRAFT, "Stopped before its video was made.")  # a draft's note stays the domain's
+
+
 # --- the default edit source and the approximate preview -----------------------------------------------------------
 
 
