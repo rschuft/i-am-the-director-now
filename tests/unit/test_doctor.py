@@ -295,7 +295,7 @@ def test_web_needs_node_only_when_dist_is_missing_or_stale(tmp_path) -> None:
     ops.write_web_stamp(root, "v24.19.0")
     runner.calls.clear()
     current = doctor.check_web(_ctx(root, runner))
-    assert current.status == OK and "v24.19.0" in current.detail and runner.calls == []  # Node not asked
+    assert current.status == OK and "Node 24.19.0" in current.detail and runner.calls == []  # Node not asked
     (web / "src" / "main.tsx").write_text("two", encoding="utf-8")
     stale = doctor.check_web(_ctx(root, Runner({"node": CommandResult(0, "v24.19.0\n")})))
     assert stale.status == FAIL and "older than the web sources" in stale.detail and "Node v24.19.0 found" in stale.detail
