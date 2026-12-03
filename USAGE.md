@@ -88,24 +88,26 @@ With the director on, a small language model on the CPU reads your words, the la
 the things it does with your words, and what that means for how you write them.
 
 - **Describe what is seen happening next, in order.** "She pours the wine, then sets the bottle down." The director
-  writes your action as one to three short, simple steps. For a longer chain, send several directions (they wait in
-  the queue) or turn on *Split directions into parts* in *Settings* > *General*, which makes one segment per action, up
-  to four.
+  keeps the steps you write, in your order, and adds none of its own. A direction is one segment, however many steps
+  it has: for a longer chain, send several directions (they wait in the queue) or turn on *Split directions into parts*
+  in *Settings* > *General*, which makes one segment per action, up to four.
 - **Short directions are fine.** For "set the table", the director works out from the picture who does it and how.
 - **Say who does what to whom.** The director keeps the person who acts and the person who receives the action as your
   words give them. Use the names of your [references](#references) and actors.
 - **People come in or leave only when you say so.** Say what a newcomer looks like if it matters; otherwise the director
   gives each newcomer an ordinary look that differs from everyone else's. Asking someone to leave does not always take
-  them out of the frame.
+  them out of the frame; the director plans the exit more often when your words say they go out of the frame ("she
+  gets up and walks out of the frame") than for a bare "she leaves".
 - **Ask for a new look or new light in words**, such as "he puts on a red scarf" or "the light slowly dims". The
   director shows the change happening and keeps the scene description up to date for the next directions. The
   opening action is the exception: it cannot change the place or the light, so start from an image that shows them.
 - **The camera stays still unless you ask.** Use *Camera…* or your own words ("the camera slowly pushes in") for a
   move or a new framing. *Handheld* is not confirmed: its shake did not show in its check.
-- **Show feelings as something visible.** The director writes expressions, posture and gestures, never feelings as
-  labels, so "she frowns and crosses her arms" says more than "she is annoyed".
-- **Expect quiet, natural sound.** The director writes one subtle sound from the action or the place, with no speech
-  or music.
+- **Show feelings as something visible.** Write the expression, posture or gesture you want to see: the director keeps
+  them as you write them. A feeling given as a word stays in the prompt as that word, usually with a gesture the
+  director picks, so "she frowns and crosses her arms" says more than "she is annoyed".
+- **Expect quiet, natural sound.** The director adds no speech or music of its own and usually writes one subtle sound
+  from the action or the place. Speech or music you ask for stays in the prompt.
 - **Give slow or travelling actions room.** Each segment lasts as long as its action, up to the *Longest segment*
   (*Settings* > *General*). Slow or travelling actions can be cut short: raise the longest segment, or turn off
   *Predict length from the prompt*.
