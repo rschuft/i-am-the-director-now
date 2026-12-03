@@ -332,8 +332,9 @@ def test_a_picture_lora_whose_earlier_one_cannot_be_retired_is_withdrawn(rig, mo
     rig.wait()
     video2, picture2 = rig.rows()[2:]
     assert (video2["state"], picture2["state"]) == ("done", "failed"), picture2["message"]
-    saving = jobs.PICTURE_LABELS["exporting"].lower()
-    assert picture2["message"] == f"Training failed while {saving}: {jobs.PICTURE_SAVING_FAILED}. The video LoRA is kept."
+    # #86: the step's name keeps its spelling ("LoRA"), only its first letter lowercased.
+    assert picture2["message"] == (f"Training failed while saving the LoRA: {jobs.PICTURE_SAVING_FAILED}. The video LoRA is "
+                                   "kept.")  # fmt: skip
     assert picture2["lora_id"] is None and len(held) == 1  # the new one, withdrawn ...
     assert sorted(p.name for p in pictures.iterdir() if p.is_dir() and not p.name.startswith(".")) == [
         picture1["lora_id"], "retired"]  # fmt: skip

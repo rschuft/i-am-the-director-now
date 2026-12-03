@@ -686,7 +686,10 @@ def test_a_retrained_lora_whose_earlier_one_cannot_be_retired_is_withdrawn(job_r
     monkeypatch.setattr(export, "retire_earlier", held)
     rig.runner.start(aid)
     job = rig.wait()
-    assert job["state"] == "failed" and "could not be saved" in job["message"], job
+    assert job["state"] == "failed", job
+    # #86: the step's name keeps its spelling ("LoRA"), only its first letter lowercased.
+    assert job["message"] == ("Training failed while saving the LoRA: the LoRA could not be saved; check that the disk "
+                              "has free space, then train again")  # fmt: skip
     _keeps_the_earlier_lora(rig, aid, folder, before)
 
 
