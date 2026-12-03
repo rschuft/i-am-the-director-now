@@ -13,7 +13,7 @@ Slot                    Holds
 ======================  =====================================================================
 ``director\\``           ``model.gguf`` + ``mmproj.gguf`` (+ optional ``manifest.toml``): a Gemma 4
                         E2B-compatible multimodal GGUF and its matching vision projector
-``transformer\\``        one LTX-2.5 distilled transformer ``.safetensors`` (+ optional manifest)
+``transformer\\``        one LTX-2.5 distilled transformer ``.safetensors`` or ``.gguf`` (+ optional manifest)
 ``text_encoder\\``       one LTX-2.5 Gemma text encoder ``.safetensors`` (+ optional manifest)
 ``video_vae\\``          one LTX-2.5 video VAE ``.safetensors`` (+ optional manifest)
 ``audio_vae\\``          one LTX-2.5 audio VAE ``.safetensors`` (+ optional manifest)
@@ -45,9 +45,11 @@ otherwise it is refused with a reason, and a slot with nothing usable keeps the 
   ``comfy_quant`` configs; no weights are loaded). The ``transformer\\`` and ``text_encoder\\``
   slots accept every format of the decoder table in :mod:`.weight_formats` (native, float casts,
   plain/scaled FP8, ComfyUI INT8), which the pipeline reads directly through a decode stage
-  (``inference.weight_decode``); the other LTX slots take the default's own dtypes only. A
-  wrong-role file (an audio VAE in ``video_vae\\``), a GGUF (deferred), a format outside the table
-  and a truncated/partial file are refused; the slot report names the detected format. A text encoder with its own
+  (``inference.weight_decode``); the other LTX slots take the default's own dtypes only. The
+  ``transformer\\`` slot also takes a GGUF whose tensors are exactly the default's (ADR 0035,
+  :func:`validate_gguf_file`); a GGUF in any other LTX slot is refused. A wrong-role file (an audio
+  VAE in ``video_vae\\``), a format outside the table and a truncated/partial file are refused; the
+  slot report names the detected format. A text encoder with its own
   Gemma configuration must name exactly the official file's classes (:mod:`.text_encoder_code`).
 * Director slot: both files must be complete GGUF; ``model.gguf`` must have the default's
   architecture and structure (``gemma4``: block count, embedding width, attention heads,
@@ -154,6 +156,8 @@ DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be d
 GEMMA_CONFIG_KEY = "gemma_config"
 ASSETS_FROM_DEFAULT = "default"
 ASSETS_NOTE = "weights: override; config and tokenizer: default (override has none)"
+METADATA_NOTE = "weights: override (GGUF); configuration and version: default"
+GGUF_SLOT = "transformer"  # the one slot a GGUF is read in (ADR 0035)
 NATIVE_FORMAT = "native"
 DIRECTOR_MODEL_NAME = "model.gguf"
 DIRECTOR_MMPROJ_NAME = "mmproj.gguf"
@@ -249,6 +253,9 @@ class FileIdentity:
     # configuration and packed tokenizer/processor assets (this file, whose sha256 joins the identity).
     assets_from: Path | None = None
     assets_sha256: str | None = None
+    # A GGUF transformer (ADR 0035) is read with the default file's configuration and version (``__metadata__``): that
+    # file (the lock's, verified at download). The format descriptor in the identity already says it is a GGUF.
+    metadata_from: Path | None = None
 
     @property
     def decoded(self) -> bool:
@@ -271,6 +278,8 @@ class FileIdentity:
         if self.assets_from is not None:
             data["assets"] = ASSETS_NOTE
             data["assets_sha256"] = self.assets_sha256
+        if self.metadata_from is not None:
+            data["metadata"] = METADATA_NOTE
         return data
 
 
@@ -561,10 +570,7 @@ def validate_ltx_file(
     """
     kind = sniff(path)
     if kind == "gguf":
-        raise SlotRejected(
-            f"{path.name} is a GGUF file; LTX slots take a safetensors checkpoint (GGUF weights are not "
-            "supported yet, and an ordinary Gemma GGUF cannot occupy an LTX slot)"
-        )
+        return validate_gguf_file(slot, path, defaults, manifest)
     if kind != "safetensors":
         raise SlotRejected(f"{path.name} is not a safetensors checkpoint")
     try:
@@ -612,12 +618,46 @@ def validate_ltx_file(
             f"{path.name} is {fmt.descriptor}; the {slot.replace('_', ' ')} slot takes the default's own dtypes "
             f"(decoded formats are read in the {' and '.join(DECODED_SLOTS)} slots only)"
         )
-    data = None
-    if manifest is not None:
-        data = read_manifest(manifest, _LTX_MANIFEST_KEYS)
-        if "recipe_id" in data and data["recipe_id"] != recipe.RECIPE_ID:
-            raise SlotRejected(f"manifest.toml declares recipe {data['recipe_id']!r}; the locked recipe is {recipe.RECIPE_ID}")
-    return data, fmt, borrow
+    return _ltx_manifest(manifest), fmt, borrow
+
+
+def _ltx_manifest(manifest: Path | None) -> dict[str, Any] | None:
+    if manifest is None:
+        return None
+    data = read_manifest(manifest, _LTX_MANIFEST_KEYS)
+    if "recipe_id" in data and data["recipe_id"] != recipe.RECIPE_ID:
+        raise SlotRejected(f"manifest.toml declares recipe {data['recipe_id']!r}; the locked recipe is {recipe.RECIPE_ID}")
+    return data
+
+
+def validate_gguf_file(
+    slot: str, path: Path, defaults: dict[str, Callable[[], SafetensorsHeader]], manifest: Path | None
+) -> tuple[dict[str, Any] | None, WeightFormat, bool]:
+    """Header-only checks of a GGUF override (ADR 0035, :mod:`.gguf_checkpoint`): the transformer slot only; a complete
+    file whose every block type the app decodes, whose tensors are exactly the default transformer's (its names, or
+    them without the ``model.diffusion_model.`` prefix) with the default's shapes, read by the loader this app serves
+    GGUF to. Key/value metadata is never read for any of it. Returns what :func:`validate_ltx_file` returns."""
+    from i_am_the_director_now.models import gguf_checkpoint
+
+    if slot != GGUF_SLOT:
+        raise SlotRejected(f"{path.name} is a GGUF file; a GGUF is read in the {GGUF_SLOT} slot only, and the "
+                           f"{slot.replace('_', ' ')} slot takes a safetensors checkpoint")  # fmt: skip
+    try:
+        header = read_gguf_header(path)
+    except FormatError as exc:
+        raise SlotRejected(f"{path.name}: {refusal(exc)}") from None
+    want = defaults[slot]().structure()
+    try:
+        fmt = gguf_checkpoint.detect(header, want)
+    except UnsupportedFormat as exc:
+        raise SlotRejected(f"{path.name} uses an unsupported weight format: {refusal(exc)}") from None
+    diff = _structure_diff(want, fmt.structure())
+    if diff:
+        raise SlotRejected(f"{path.name} (GGUF) does not match the {slot} of the locked recipe: {diff}")
+    loader = gguf_checkpoint.loader_refusal()
+    if loader is not None:
+        raise SlotRejected(f"{path.name}: {loader}")
+    return _ltx_manifest(manifest), fmt, False
 
 
 def _packed(dtype: str, shape: tuple[int, ...]) -> bool:
@@ -913,11 +953,12 @@ def part_ref(source: str, slot: str, name: str) -> str:
 
 
 def _part_identity(role: str, slot: str, part: Any, hashes: HashCache, fmt: WeightFormat | None = None,
-                   assets_from: Path | None = None) -> FileIdentity:  # fmt: skip
+                   assets_from: Path | None = None, metadata_from: Path | None = None) -> FileIdentity:  # fmt: skip
     descriptor = fmt.descriptor if fmt is not None else NATIVE_FORMAT
     source = OVERRIDE if part.source == layout.OVERRIDE else DEFAULT
     return FileIdentity(role, source, part_ref(part.source, slot, part.name), part.path, os.stat(part.path).st_size,
-                        hashes.sha256(part.path), descriptor, fmt, assets_from=assets_from)  # fmt: skip
+                        hashes.sha256(part.path), descriptor, fmt, assets_from=assets_from,
+                        metadata_from=metadata_from)  # fmt: skip
 
 
 def _plain_format(validated: Any, default_header: Callable[[], SafetensorsHeader]) -> str:
@@ -1051,7 +1092,8 @@ def select_video(
                 if n in unusable:
                     raise SlotRejected(unusable[n])
                 manifest, fmt, borrow = validated[n]
-                return _part_identity(role, slot, part, hashes, fmt, lock[role].path if borrow else None), manifest
+                return _part_identity(role, slot, part, hashes, fmt, lock[role].path if borrow else None,
+                                      lock[role].path if fmt.gguf else None), manifest  # fmt: skip
 
             formats = tuple((n, f"refused: {unusable[n]}" if n in unusable
                              else _plain_format(validated.get(n), headers[slot])) for n in by)  # fmt: skip

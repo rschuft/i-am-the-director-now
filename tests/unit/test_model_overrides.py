@@ -418,8 +418,10 @@ def test_borrowed_assets_join_the_bundle_identity(tmp_path: Path) -> None:
         ("video_vae", lambda d: (d / "manifest.toml").write_text('base_model = "x"\n'), "ambiguous: no model file"),
         ("video_vae", lambda d: write_safetensors(d / "audio.safetensors", STRUCTURES["audio_vae"]),
          "belongs in the audio_vae slot"),
-        ("transformer", lambda d: write_model(d / "gemma.gguf"), "is a GGUF file"),
-        ("transformer", lambda d: write_model(d / "gemma.gguf"), "GGUF weights are not supported yet"),
+        # ADR 0035: a GGUF is read in the transformer slot only, and only one holding the default's tensors
+        # (tests/unit/test_gguf_overlay.py); an ordinary Gemma GGUF is refused in either.
+        ("transformer", lambda d: write_model(d / "gemma.gguf"), "gemma.gguf (GGUF) does not match the transformer"),
+        ("text_encoder", lambda d: write_model(d / "gemma.gguf"), "is a GGUF file; a GGUF is read in the transformer slot only"),
         ("transformer", lambda d: write_comfy(d / "mxfp8.safetensors", STRUCTURES["transformer"], {
             "model.diffusion_model.block.0.attn1.to_q": {"format": "mxfp8"}}),
          "uses an unsupported weight format: model.diffusion_model.block.0.attn1.to_q: ComfyUI quantization format "

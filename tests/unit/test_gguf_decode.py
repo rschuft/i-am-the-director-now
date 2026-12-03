@@ -141,3 +141,23 @@ def test_a_hand_made_q4_0_block_reads_low_nibbles_first() -> None:
     values = gd.dequantize("Q4_0", raw)
     want = [0.5 * (j - 8) for j in range(16)] + [0.5 * (15 - j - 8) for j in range(16)]
     assert values.tolist() == want
+
+
+# --- bytes the loader already read (a GGUF transformer's decode stage, models/gguf_checkpoint.py) -----------------------
+
+
+@pytest.mark.parametrize("name", [n for n in gb.DECODABLE if n not in ("F32", "F16", "BF16")])
+@pytest.mark.parametrize("most", [1, 300, 1 << 22])
+def test_bytes_read_by_the_loader_decode_like_the_file_in_any_chunk_size(name, most) -> None:
+    path, header, blocks, expected = golden(name)
+    start = header.data_offset + blocks.offset
+    raw = torch.frombuffer(bytearray(path.read_bytes()[start : start + blocks.nbytes]), dtype=torch.uint8)
+    decoded = gd.decode_bytes(name, raw, (4, 256), torch.float32, max_elements=most)
+    assert decoded.shape == (4, 256) and torch.equal(bits(decoded), bits(expected)), (name, most)
+    as_bf16 = gd.decode_bytes(name, raw, (4, 256), torch.bfloat16, max_elements=most)
+    assert as_bf16.dtype == torch.bfloat16 and torch.equal(as_bf16, expected.to(torch.bfloat16))
+
+
+def test_bytes_of_another_length_than_the_shape_needs_are_refused() -> None:
+    with pytest.raises(ValueError, match=r"Q4_K \[4, 256\] takes 576 bytes, not torch.uint8 \[575\]"):
+        gd.decode_bytes("Q4_K", torch.zeros(575, dtype=torch.uint8), (4, 256), torch.float32)
