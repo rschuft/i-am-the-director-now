@@ -253,6 +253,8 @@ class ReferencesMixin:
         for actor in view["actors"]:  # what each actor's LoRA learned
             actor["training_result"] = (None if self.training is None
                                         else self.training.result_view(actor["actor_id"], actor["lora_id"]))  # fmt: skip
+            actor["picture_training_result"] = (None if self.training is None else  # W87: what the picture LoRA learned
+                                                self.training.result_view(actor["actor_id"], actor.get("image_lora_id")))
             actor["lora_strength"] = self._actor_strength_control(actor["actor_id"], actor["lora_id"])
             actor["picture_lora_strength"] = self._picture_strength_control(actor["actor_id"], actor.get("image_lora_id"))
         # W37: what Generate sends of the actors' photos (as they are or cut out); None without the starting images.

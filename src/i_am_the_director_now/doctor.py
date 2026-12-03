@@ -571,7 +571,7 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
     for state in states if states is not None else bundle_states(ctx):
         name = f"models.{state.name}"
         spec = BUNDLE_SPECS.get(state.name)
-        if spec in TRAINING_SPECS:  # the dev transformer: models.training reports it (hand-placed or fetched)
+        if spec in TRAINING_SPECS:  # the training bases: models.training and models.picture-training report them
             continue
         if spec is not None and spec.on_request:  # a system image-edit model or LoRA, a video LoRA
             what = "video LoRA (system)" if spec.directory.startswith("video/") else "image-edit (system)"
@@ -663,6 +663,34 @@ def check_training(ctx: Context) -> Check:
                                  f"an actor LoRA is next trained, after asking; {env}", fallback)  # fmt: skip
     how = "SHA-256 verified" if state["state"] == "verified" else "size matches (SHA-256 checked at the first training)"
     return Check(name, OK, f"{file_name}: {how}; {env}")
+
+
+def check_picture_training(ctx: Context) -> Check:
+    """#71: an actor's picture LoRA training: the FLUX.2 [klein] base 4B transformer and the pinned trainer script, as
+    :func:`check_training` reports the video LoRA's files. WARN when either is not there (only the picture LoRA needs
+    them, and the Cast downloads them after asking); never hashes the 7.75 GB file (each training does)."""
+    from i_am_the_director_now.models.manifest import FLUX2_KLEIN_BASE_TRANSFORMER, fetch_command
+    from i_am_the_director_now.training import picture_assets
+
+    name = "models.picture-training"
+    state = picture_assets.base_status(ctx.settings)
+    script = picture_assets.script_status(ctx.settings)
+    file_name = "diffusion_pytorch_model.safetensors"
+    what = f"the FLUX.2 [klein] base 4B transformer ({file_name})"
+    trainer = ("the trainer script is downloaded" if script == "verified" else
+               "the trainer script is not downloaded yet: the same question asks for it (87 KB from GitHub)")  # fmt: skip
+    fallback = f"or fetch the transformer now with {fetch_command(FLUX2_KLEIN_BASE_TRANSFORMER)}"
+    if state["state"] == "missing":
+        return Check(name, WARN, f"{what} is not downloaded yet: the app downloads it (about 7.8 GB) when an actor's "
+                                 f"picture LoRA is first trained, after asking; {trainer}", fallback)  # fmt: skip
+    if state["state"] in ("wrong-size", "mismatch"):
+        return Check(name, WARN, f"{what} does not match its pin: the app downloads it again (about 7.8 GB) when an "
+                                 f"actor's picture LoRA is next trained, after asking; {trainer}", fallback)  # fmt: skip
+    how = "SHA-256 verified at the last training" if state["state"] == "verified" else (
+        "size matches (SHA-256 checked before each training)")  # fmt: skip
+    if script != "verified":
+        return Check(name, WARN, f"{what}: {how}; {trainer}", "")
+    return Check(name, OK, f"{what}: {how}; {trainer}")
 
 
 def check_image_models(ctx: Context) -> Check:
@@ -936,6 +964,7 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
         guarded("models", lambda: check_models(ctx, states))
     guarded("models.face-detector", lambda: check_face_detector(ctx))
     guarded("models.training", lambda: check_training(ctx))
+    guarded("models.picture-training", lambda: check_picture_training(ctx))
     guarded("models.image", lambda: check_image_models(ctx))
     ltx = next((s for s in states if s.name == "ltx"), None)
     guarded("huggingface", lambda: check_huggingface(ctx, bool(ltx and ltx.installed)))

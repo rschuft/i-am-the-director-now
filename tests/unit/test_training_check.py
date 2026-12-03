@@ -129,7 +129,7 @@ def rig(tmp_path, check):  # noqa: ANN001, ANN201
     made.runner = jobs.TrainingRunner(
         made.settings, made.store, made.cast, made.host, assets=lambda s: Path("dev.safetensors"),
         base_files=lambda s: (Path("te"), Path("vae")), measure=made.measure, steps=6, checkpoint_every=3, poll_s=0.01,
-        downloads=made.runner.downloads)  # fmt: skip
+        picture=None, downloads=made.runner.downloads)  # fmt: skip
     made.stamp = _ready_but_for_the_apps_packages(made.settings)
     made.before = made.stamp.read_bytes()
     yield made

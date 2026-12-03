@@ -75,7 +75,7 @@ class EnvRig(DownloadRig):
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: assets.verified_transformer(s, DEV_ASSET), base_files=lambda s: (Path("te"), Path("vae")),
             detect=fake_detect, measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01,
-            downloads=downloads,
+            picture=None, downloads=downloads,
         )  # fmt: skip
 
 

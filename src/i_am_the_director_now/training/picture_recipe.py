@@ -47,10 +47,16 @@ VALIDATION_ARGUMENTS = ("--validation_prompt", "--final_validation_prompt")
 # measured on the RTX 5090 for the whole recipe (1000 steps, the two buckets, cached latents, 10 pictures). VRAM: the
 # card's device-wide peak less what was in use before (19,256 - 1,427 MiB = 17.4 GiB: torch's 16.8 GiB reserved plus
 # its CUDA context), rounded up. Host RAM: the 6 GiB floor + the largest fall in RAM available during the run
-# (45.1 -> 34.2 GiB; the process's working set peaked at 10.0 GiB), rounded up. Commit is not checked here, as for the
-# video part: it rose by 28.0 GiB at its peak (Windows charges card memory to commit too).
+# (45.1 -> 34.2 GiB; the process's working set peaked at 10.0 GiB), rounded up. Commit (#72): it rose by 28.0 GiB at its
+# peak (Windows charges card memory to commit too): that with host_memory's margin (28.7) and the 6 GiB floor.
 HANDOFF_VRAM_FREE_GIB = 18.0
 HANDOFF_HOST_FREE_GIB = 17.0
+HANDOFF_COMMIT_FREE_GIB = 34.7
+# The paused note's estimate only (RTX 5090): the median step of the whole recipe (1.234 s), and the rest of the part:
+# the trainer's own start and save (18 s in the 1252 s run) plus the background step, the probe and the pair's two
+# pictures (each loads the image model), about a minute; not a measured sum.
+MEASURED_STEP_S = 1.234
+MEASURED_OVERHEAD_S = 90.0
 
 
 @dataclass(frozen=True)

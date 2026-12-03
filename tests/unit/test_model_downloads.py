@@ -488,7 +488,7 @@ def test_one_download_at_a_time_across_training_and_a_scene(make_rig, hub) -> No
             rig.settings, rt.store, rt.cast, rt, spawn=lambda args, **kw: FakeChild(args, script=train_ok, **kw),
             environment=lambda s, log: Path("python.exe"), assets=lambda s: assets.verified_transformer(s, DEV_ASSET),
             base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect, measure=plenty_memory, steps=6,
-            checkpoint_every=3, poll_s=0.01, downloads=rt.downloads)  # fmt: skip
+            checkpoint_every=3, poll_s=0.01, picture=None, downloads=rt.downloads)  # fmt: skip
         ada = _ready_actor(c, photos=9)["actor_id"]
         r = c.post(f"/api/cast/actors/{ada}/train", json={"download": True})
         assert r.status_code == 202 and r.json()["training"]["download"]["operation"] == dl.TRAINING
@@ -568,14 +568,15 @@ def test_every_operation_says_what_no_means_and_names_no_terminal_command(tmp_pa
         "now? What is waiting renders when it's ready, with a predicted length.")  # fmt: skip
     names = {r.name: set(r.operations) for r in dl.app_requirements()}
     assert names == {"ltx-dev-transformer": {dl.TRAINING}, "birefnet": {dl.TRAINING, dl.GENERATE},
-                     "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.GENERATE, dl.FIT},
+                     "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.GENERATE, dl.FIT, dl.TRAINING},
+                     "flux2-klein-4b-base-transformer": {dl.TRAINING}, "picture-trainer": {dl.TRAINING},
                      "flux2-klein-4b-outpaint": {dl.FIT}, "ltx": {dl.VIDEO, dl.TRAINING},
                      "face-detector": {dl.DETECTION}, "director": {dl.DIRECTOR, dl.TRAINING},
                      "training-environment": {dl.TRAINING},
                      "ltx-nvfp4-transformer": {dl.VIDEO_OPTION}}  # fmt: skip (S14: asked for in Settings only)
     from i_am_the_director_now.models.face_detector import YUNET
 
-    detector = next(r for r in dl.app_requirements() if r.url is not None)
+    detector = next(r for r in dl.app_requirements() if r.name == "face-detector")
     assert (detector.url.url, detector.url.bytes, detector.url.sha256) == (YUNET.url, YUNET.size, YUNET.sha256)
 
 

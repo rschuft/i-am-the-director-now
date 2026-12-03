@@ -85,6 +85,7 @@ export interface CastActor {
   views: string[];
   training_set?: TrainingSet; // photos ready to train / needed
   training_result?: TrainingResult | null; // what the actor's current trained LoRA learned
+  picture_training_result?: TrainingResult | null; // W87: what the actor's picture LoRA learned (its with/without pair)
   lora_reference?: LoraReference | null; // the bound LoRA's reference image
   scene_image?: "photos" | "lora_reference" | null; // what a scene takes of the actor
   lora_strength?: StrengthControl | null; // W12: the strength of the actor's LoRA, kept by actor (none: no LoRA)
@@ -111,15 +112,18 @@ export interface TrainingResult {
     seed: number;
     width: number;
     height: number;
-    frames: number;
+    frames: number | null; // a picture LoRA's pair: null
     without_step: number;
     with_step: number;
     without_url: string;
     with_url: string;
+    media?: "image"; // W87: a picture LoRA's pair is two pictures (else two clips)
+    made_with?: string | null; // the image model that made the pair
   } | null;
   added_s: number | null; // the training time the samples added
   model: string; // the model the samples were rendered with
   prepared?: PreparedImages | null; // the images it trained on
+  kind?: "video" | "picture"; // W87: which LoRA it is
 }
 
 /** What a training job did with the photos' backgrounds, and the images as they were trained. */
@@ -200,6 +204,8 @@ export interface TrainingJob {
   rendering_paused: boolean;
   finished_at?: string | null;
   prepared?: PreparedImages | null;
+  part?: "video" | "picture"; // W87: which LoRA the job trains
+  then?: "video" | "picture" | null; // what the same press trains next
 }
 
 /** One model a training needs and has not downloaded, with the free space of the drive that will hold it. */
@@ -242,7 +248,9 @@ export interface TrainingDownload {
 export interface TrainingView {
   available: boolean;
   running: TrainingJob | null;
-  last: Record<string, TrainingJob>;
+  last: Record<string, TrainingJob>; // each actor's last video LoRA job
+  last_picture?: Record<string, TrainingJob>; // W87: each actor's last picture LoRA job
+  picture?: boolean; // W87: Train trains the picture LoRA too (and "Train the picture LoRA" is offered)
   min_photos: number;
   good_photos: number;
   paused_note: string | null; // only while the running training holds the GPU (null: rendering goes on)
@@ -325,13 +333,14 @@ export function removeCastPhoto(photoId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}`, { method: "DELETE", body: "{}", headers: JSON_HEADERS });
 }
 
-/** Train the actor's identity LoRA (the job runs in the background; the cast view reports it). When the training
- * needs models that are not downloaded the server refuses with the question (``models_needed``); ``download`` is the
- * user's yes: they download first and the training starts when they verify. */
-export function trainActor(actorId: string, download = false): Promise<CastView> {
+/** Train the actor's identity LoRAs, the video LoRA then the picture LoRA (``pictureOnly``: the picture LoRA alone);
+ * the job runs in the background and the cast view reports it. When the training needs models that are not downloaded
+ * the server refuses with the question (``models_needed``); ``download`` is the user's yes: they download first and
+ * the training starts when they verify. */
+export function trainActor(actorId: string, download = false, pictureOnly = false): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, {
     method: "POST",
-    body: JSON.stringify(download ? { download: true } : {}),
+    body: JSON.stringify({ ...(download ? { download: true } : {}), ...(pictureOnly ? { picture_only: true } : {}) }),
     headers: JSON_HEADERS,
   });
 }

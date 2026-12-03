@@ -407,7 +407,7 @@ class JobRig:
         return jobs.TrainingRunner(
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
-            measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01, downloads=no_downloads(self.settings),
+            measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01, picture=None, downloads=no_downloads(self.settings),
         )  # fmt: skip
 
     def actor(self, photos: int = 9, name: str = "Ada") -> str:
@@ -720,7 +720,7 @@ class TrainRig(CastRig):
         self.runtime.training = jobs.TrainingRunner(
             settings, store, cast, self.runtime, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
-            measure=plenty_memory, steps=6, checkpoint_every=3, poll_s=0.01, downloads=no_downloads(settings),
+            measure=plenty_memory, steps=6, checkpoint_every=3, poll_s=0.01, picture=None, downloads=no_downloads(settings),
         )  # fmt: skip
         return self.runtime
 

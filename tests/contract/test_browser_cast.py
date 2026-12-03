@@ -270,7 +270,7 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         assert lora.locator("option").all_inner_texts()[0] == "No LoRA"
         assert lora.locator("option[value=training]").count() == 0
         expect(page.get_by_test_id("actor-lora-status")).to_have_text(
-            "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes")
+            "No LoRA yet: the Train button below trains one from these photos and binds it here when it finishes")
         lora.select_option("bound:ben-v1")
         expect(page.get_by_test_id("actor-lora-status")).to_have_text("bound ben-v1")
         page.evaluate("window.scrollTo(0, 0)")
@@ -340,7 +340,7 @@ def test_an_actor_made_in_the_cast_reaches_the_starting_image_panel(edge, clips,
         expect(page.get_by_test_id("actor-use-next")).to_have_text(
             "To use Ada: close the Cast, choose the starting image, pick Ada under Cast below it, then Start scene.")
         expect(page.get_by_test_id("actor-use-lora")).to_have_text(
-            "LoRA: none, so scenes with Ada use the photos only (Train LoRA below makes one).")
+            "LoRA: none, so scenes with Ada use the photos only (the Train button below makes one).")
         _shot(page, "c2e-02-actor-card-next-step")
 
         # Without a cropped photo the row stays, with the reason.

@@ -12,12 +12,14 @@ and checks what is left against what the trainer needs. The driver checks the sa
 process, before each phase loads anything (``driver.check_handoff``).
 
 * Host RAM: ``GlobalMemoryStatusEx`` available physical memory (Windows; None elsewhere).
+* Commit (#72): what Windows can still commit, RAM plus the page file (``host_memory.read``; None elsewhere). A trainer
+  takes much of it: Windows charges the card's memory to commit too. Unmeasured commit passes, as unmeasured RAM does.
 * VRAM: the card's free memory device-wide (``device_memory.read``, ADR 0031; "used" is everything that is not free,
   the driver's reserve included); None when it cannot be read, which refuses the training (here and in the driver).
 
-Needs (``recipe.HANDOFF_VRAM_FREE_GIB`` / ``HANDOFF_HOST_FREE_GIB``) come from the trainer's measured peaks; see the
-recipe. What is measured is compared as it was read; only the words round it. Nothing here kills or waits for anything:
-the job decides.
+Needs (``recipe.HANDOFF_*`` for the video LoRA, ``picture_recipe.HANDOFF_*`` for the picture LoRA) come from the
+trainers' measured peaks; see the recipes. What is measured is compared as it was read; only the words round it.
+Nothing here kills or waits for anything: the job decides.
 """
 
 from __future__ import annotations
@@ -44,17 +46,18 @@ def read_card() -> device_memory.Card | None:
     return device_memory.read()
 
 
-def card_too_small(total_gib: float) -> str | None:
-    """Why no training runs on a card with ``total_gib`` of memory (user-facing; the doctor says it too), or None."""
-    if total_gib >= recipe.HANDOFF_VRAM_FREE_GIB:
+def card_too_small(total_gib: float, need_gib: float = recipe.HANDOFF_VRAM_FREE_GIB, what: str = "an actor") -> str | None:
+    """Why no training runs on a card with ``total_gib`` of memory (user-facing; the doctor says it too), or None.
+    ``need_gib``, ``what``: another training's (the picture LoRA alone, ``picture_recipe``)."""
+    if total_gib >= need_gib:
         return None
-    return (f"training an actor needs {host_memory.gb(recipe.HANDOFF_VRAM_FREE_GIB)} GB of free video memory, so it "
-            "cannot run on this card")  # fmt: skip
+    return f"training {what} needs {host_memory.gb(need_gib)} GB of free video memory, so it cannot run on this card"
 
 
-def card_refusal(card: device_memory.Card | None) -> str | None:
+def card_refusal(card: device_memory.Card | None, need_gib: float = recipe.HANDOFF_VRAM_FREE_GIB,
+                 what: str = "an actor") -> str | None:  # fmt: skip
     """Why no training runs on this PC's card, whatever is free on it now (user-facing), or None."""
-    return UNREADABLE_CARD if card is None else card_too_small(card.total_gib)
+    return UNREADABLE_CARD if card is None else card_too_small(card.total_gib, need_gib, what)
 
 
 class _MemoryStatus(ctypes.Structure):
@@ -74,14 +77,28 @@ def host_available_gib() -> float | None:
     return status.ullAvailPhys / GIB
 
 
+def commit_available_gib() -> float | None:
+    """What Windows can still commit (RAM plus the page file, GiB) as ``GlobalMemoryStatusEx`` reads it
+    (``ullAvailPageFile``), or None when it cannot be read (not Windows)."""
+    if sys.platform != "win32":
+        return None
+    status = _MemoryStatus()
+    status.dwLength = ctypes.sizeof(_MemoryStatus)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return status.ullAvailPageFile / GIB
+
+
 def measure(*, host: Callable[[], float | None] = host_available_gib,
-            gpu: Callable[[], device_memory.Card | None] = device_memory.read) -> dict[str, float | None]:  # fmt: skip
-    """Host available, VRAM used / total / free (GiB) now; a value that cannot be read is None."""
+            gpu: Callable[[], device_memory.Card | None] = device_memory.read,
+            commit: Callable[[], float | None] = commit_available_gib) -> dict[str, float | None]:  # fmt: skip
+    """Host available, commit available, VRAM used / total / free (GiB) now; a value that cannot be read is None."""
     card = gpu()
+    figures = {"host_avail_gib": host(), "commit_avail_gib": commit()}
     if card is None:
-        return {"host_avail_gib": host(), "vram_used_gib": None, "vram_total_gib": None, "vram_free_gib": None}
-    return {"host_avail_gib": host(), "vram_used_gib": card.total_gib - card.free_gib,
-            "vram_total_gib": card.total_gib, "vram_free_gib": card.free_gib}
+        return {**figures, "vram_used_gib": None, "vram_total_gib": None, "vram_free_gib": None}
+    return {**figures, "vram_used_gib": card.total_gib - card.free_gib, "vram_total_gib": card.total_gib,
+            "vram_free_gib": card.free_gib}
 
 
 def freed(before: dict[str, Any], after: dict[str, Any]) -> dict[str, float | None]:
@@ -94,9 +111,10 @@ def freed(before: dict[str, Any], after: dict[str, Any]) -> dict[str, float | No
     return {"host_gib": diff("host_avail_gib", 1.0), "vram_gib": diff("vram_used_gib", -1.0)}
 
 
-def shortfall(after: dict[str, Any], need_vram_gib: float, need_host_gib: float) -> str | None:
+def shortfall(after: dict[str, Any], need_vram_gib: float, need_host_gib: float,
+              need_commit_gib: float | None = None) -> str | None:  # fmt: skip
     """Why the trainer cannot load beside what is left (user-facing), or None. A card that cannot be read refuses it
-    (ADR 0031); unmeasured RAM passes. The driver checks both again inside the trainer process."""
+    (ADR 0031); unmeasured RAM or commit passes. The driver checks them again inside the trainer process."""
     problems = []
     free = after.get("vram_free_gib")
     if free is None:
@@ -107,6 +125,9 @@ def shortfall(after: dict[str, Any], need_vram_gib: float, need_host_gib: float)
     host = after.get("host_avail_gib")
     if host is not None and host < need_host_gib:
         problems.append(host_short_text(host, need_host_gib))
+    commit = after.get("commit_avail_gib")
+    if need_commit_gib is not None and commit is not None and commit < need_commit_gib:
+        problems.append(commit_short_text(commit, need_commit_gib))
     return "; ".join(problems) or None
 
 
@@ -122,3 +143,10 @@ def host_short_text(avail_gib: float, need_gib: float) -> str:
     """Too little RAM is available for the trainer (here and in the driver)."""
     avail, need = host_memory.short_figures(avail_gib, need_gib, "{:.1f}".format, "{:.0f}".format)
     return f"{avail} GiB of RAM is available; training needs {need} GiB (close other programs)"
+
+
+def commit_short_text(avail_gib: float, need_gib: float) -> str:
+    """Windows cannot commit what the trainer needs (here and in the driver; #72)."""
+    avail, need = host_memory.short_figures(max(0.0, avail_gib), need_gib, "{:.1f}".format, "{:.1f}".format)
+    return (f"Windows can give {avail} GiB more memory (RAM plus page file); training needs {need} GiB (close other "
+            f"programs, or let Windows size the page file: {host_memory.PAGE_FILE_SHORT})")  # fmt: skip
