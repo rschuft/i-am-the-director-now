@@ -52,9 +52,18 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.domain.user_error import UserError, words_or_raise
-from i_am_the_director_now.models.formats import FormatError, read_safetensors_header, refusal, toml_refusal
+from i_am_the_director_now.imagegen import gguf_transformer
+from i_am_the_director_now.models.formats import (
+    FormatError,
+    read_gguf_header,
+    read_safetensors_header,
+    refusal,
+    toml_refusal,
+)
 from i_am_the_director_now.models import layout
+from i_am_the_director_now.models.gguf_checkpoint import descriptor as gguf_descriptor
 from i_am_the_director_now.models.manifest import FLUX2_KLEIN
+from i_am_the_director_now.models.weight_formats import UnsupportedFormat, plain_words
 
 LTX_FAMILY = layout.LTX_FAMILY
 # Where the user puts a LoRA or image model by hand, as the messages name it (from the layout, never
@@ -76,6 +85,8 @@ IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md"
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
+GGUF_SUFFIX = ".gguf"  # a GGUF transformer: a model folder's single file (ADR 0035)
+GGUF_PLACE = f"a GGUF is read only as an image model's transformer, the one file of its model folder ({OWN_IMAGE_MODEL_PLACE})"
 OTHER_ROLE = "other"
 # A green-border outpainting LoRA (fal's flux-2-klein-4B-outpaint-lora): applied by Fit's outpaint path
 # only, automatically, never by a switch (:func:`default_use`, :meth:`ImageModels.use_on`). Its role from its model
@@ -570,6 +581,9 @@ def diffusers_model(name: str, index: tuple[Path, str] | None, parts: Mapping[st
         raise ImageModelRejected(words)
     transformer_dir_shape(transformer)
     used = {k: v for k, v in parts.items() if isinstance(data.get(k), list)}  # the components the index names
+    stray = sorted(p.name for folder, _ in used.values() for p in folder.iterdir() if is_gguf(p))
+    if stray:
+        raise ImageModelRejected(f"{stray[0]}: {GGUF_PLACE}, not in a part folder")
     partial = [p.name for folder, _ in used.values() for p in folder.rglob("*")
                if p.suffix in (".part", ".incomplete", ".tmp", ".partial")
                and HF_CACHE.parts[0] not in p.relative_to(folder).parts]  # fmt: skip
@@ -606,12 +620,13 @@ def _family_of_keys(keys: set[str]) -> str | None:
     return None
 
 
-def _shape_of_file(fam: Family, tensors: Mapping[str, Any]) -> tuple[int, int] | None:
+def _shape_of_file(fam: Family, shapes: Mapping[str, tuple[int, ...]]) -> tuple[int, int] | None:
+    """(blocks, width) of a single transformer file from its tensor names and shapes."""
     for pattern, width_key in zip(fam.block_patterns, fam.width_keys, strict=True):
-        if width_key not in tensors:
+        if width_key not in shapes:
             continue
-        indices = {int(m.group(1)) for k in tensors if (m := re.match(pattern, k))}
-        return (max(indices) + 1 if indices else 0), int(tensors[width_key].shape[0])
+        indices = {int(m.group(1)) for k in shapes if (m := re.match(pattern, k))}
+        return (max(indices) + 1 if indices else 0), int(shapes[width_key][0])
     return None
 
 
@@ -697,12 +712,63 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
         raise ImageModelRejected(f"{file.name} holds {', '.join(sorted(dtypes - FLOAT_DTYPES))} weights; the app reads "
                                  "BF16/FP16/FP32 transformer files only")  # fmt: skip
     fam = FAMILIES[family]
-    shape = _shape_of_file(fam, stripped)
+    shape = _shape_of_file(fam, {k: tuple(v.shape) for k, v in stripped.items()})
     if shape is None:
         raise ImageModelRejected(f"{file.name} has no {fam.label} block structure the app can read")
     how = f"header keys match the {fam.label} transformer ({shape[0]} blocks, width {shape[1]})"
     return ImageModel(folder.name, family, SINGLE_FILE, str(file), "", "", commit, header.file_bytes, how,
                       pairs=manifest.get("components"))  # fmt: skip
+
+
+def is_gguf(path: Path) -> bool:
+    """Whether a file in an image folder is offered as a GGUF (its name; its header then decides what it is)."""
+    return path.suffix.lower() == GGUF_SUFFIX
+
+
+def gguf_plan(file: Path, model_names: Iterable[str] = ()) -> tuple[Any, dict[str, gguf_transformer.Target]]:
+    """The GGUF transformer ``file``'s header and its plan onto a model of ``model_names``
+    (:func:`.gguf_transformer.plan`); a file the app cannot read is :class:`ImageModelRejected` with the reason."""
+    try:
+        header = read_gguf_header(file)
+    except FormatError as exc:
+        raise ImageModelRejected(f"{file.name} is not a complete GGUF file: {refusal(exc)}") from None
+    except OSError as exc:
+        raise ImageModelRejected(f"{file.name}: {refusal(exc)}") from None
+    try:
+        return header, gguf_transformer.plan(header, set(model_names))
+    except UnsupportedFormat as exc:
+        raise ImageModelRejected(f"{file.name} cannot be read as a transformer: {refusal(exc)}") from None
+
+
+def detect_gguf(folder: Path, file: Path, manifest: Mapping[str, Any]) -> ImageModel:
+    """A GGUF transformer alone in its model folder (ADR 0035): an image model's single file, by its header's tensor
+    infos only (never its key/value metadata). Its tensors as diffusers converts them must be a family's transformer;
+    whether they are exactly the one it pairs with is :func:`_pair`'s check."""
+    if manifest.get("kind") == "lora":
+        raise ImageModelRejected(f"{MANIFEST_NAME} says lora, but {file.name} is a GGUF: a GGUF is read as an image "
+                                 "model's transformer only")  # fmt: skip
+    header, targets = gguf_plan(file)
+    family = manifest.get("family") or _family_of_keys({t.name for t in header.tensors})
+    if family is None:
+        raise ImageModelRejected(f"{file.name} is not a transformer of a family the app runs "
+                                 f"({', '.join(f.label for f in FAMILIES.values())})")  # fmt: skip
+    fam = FAMILIES[family]
+    shape = _shape_of_file(fam, gguf_transformer.structure(targets))
+    if shape is None:
+        raise ImageModelRejected(f"{file.name} has no {fam.label} block structure the app can read")
+    commit, _ = hf_record(folder, file.name)
+    how = (f"{plain_words(gguf_descriptor(header))}: the tensors of a {fam.label} transformer ({shape[0]} blocks, "
+           f"width {shape[1]})")  # fmt: skip
+    return ImageModel(folder.name, family, SINGLE_FILE, str(file), "", "", commit, header.file_bytes, how,
+                      pairs=manifest.get("components"))  # fmt: skip
+
+
+def transformer_structure(transformer: Path) -> dict[str, tuple[int, ...]]:
+    """Name -> shape of every tensor of a diffusers transformer folder's ``.safetensors`` files (headers only)."""
+    shapes: dict[str, tuple[int, ...]] = {}
+    for path in sorted(Path(transformer).glob("*.safetensors")):
+        shapes.update({n: tuple(t.shape) for n, t in read_safetensors_header(path).tensors.items()})
+    return shapes
 
 
 def lora_family(keys: Iterable[str]) -> str | None:
@@ -729,26 +795,55 @@ def foreign_to_ltx(header: Any) -> str | None:
     return f"is a {FAMILIES[family].label} LoRA, not an LTX-2.5 one: it belongs in {where}"
 
 
-def _pair(model: ImageModel, folders: Mapping[str, ImageModel]) -> ImageModel:
-    """A single transformer file with the diffusers model of its family it takes its other parts from."""
+def _pair(model: ImageModel, folders: Mapping[str, ImageModel], own: ImageModel | None = None) -> ImageModel:
+    """A single transformer file with the diffusers model of its family it takes its other parts from: the folder its
+    manifest names, else the model of its own name below it (``own``: a single file in ``overrides\\image\\<model>\\``
+    replaces the transformer of the system's ``<model>``), else the first of its family whose transformer has its size.
+    A GGUF (ADR 0035) pairs only where its tensors, as diffusers converts them, are exactly that transformer's names and
+    shapes; it is refused with the difference otherwise."""
     fam = FAMILIES[model.family]
-    header = read_safetensors_header(Path(model.path))
-    stripped = {_strip(k, MODEL_PREFIXES): v for k, v in header.tensors.items()}
-    shape = _shape_of_file(fam, stripped)
+    path = Path(model.path)
+    header = None
+    if is_gguf(path):
+        header, targets = gguf_plan(path)
+        shape = _shape_of_file(fam, gguf_transformer.structure(targets))
+    else:
+        stripped = {_strip(k, MODEL_PREFIXES): v for k, v in read_safetensors_header(path).tensors.items()}
+        shape = _shape_of_file(fam, {k: tuple(v.shape) for k, v in stripped.items()})
+    if shape is None:
+        raise ImageModelRejected(f"{path.name} has no {fam.label} block structure the app can read")
     if model.pairs and (model.pairs not in folders or folders[model.pairs].family != model.family):
         raise ImageModelRejected(f"{MANIFEST_NAME} components {model.pairs!r} is not a {fam.label} diffusers folder here")
-    candidates = [folders[model.pairs]] if model.pairs else [m for m in folders.values() if m.family == model.family]
+    if model.pairs:
+        candidates = [folders[model.pairs]]
+    elif own is not None and own.family == model.family:
+        candidates = [own]
+    else:
+        candidates = [m for m in folders.values() if m.family == model.family]
+    mismatch: tuple[str, str] | None = None
     for folder in candidates:
-        if transformer_dir_shape(part_path(folder, "transformer")) == shape:
+        transformer = part_path(folder, "transformer")
+        if transformer_dir_shape(transformer) != shape:
+            continue
+        if header is None:
             return replace(model, components=folder.components, pipeline=folder.pipeline, pairs=folder.id,
                            parts=folder.parts, evidence=f"{model.evidence}; encoders, VAE and scheduler from {folder.id}")  # fmt: skip
+        want = transformer_structure(transformer)
+        diff = gguf_transformer.structure_diff(want, gguf_transformer.structure(gguf_plan(path, want)[1]))
+        if diff:
+            mismatch = mismatch or (folder.id, diff)
+            continue
+        return replace(model, components=folder.components, pipeline=folder.pipeline, pairs=folder.id,
+                       parts=folder.parts, evidence=f"{model.evidence}; its configuration, text encoder, VAE, tokenizer "
+                                                    f"and scheduler from {folder.id}")  # fmt: skip
+    if mismatch is not None:
+        raise ImageModelRejected(f"{path.name} does not map onto the {fam.label} transformer of {mismatch[0]} exactly: "
+                                 f"{mismatch[1]}")  # fmt: skip
     if not candidates:
         raise ImageModelRejected(f"a single {fam.label} transformer file needs a {fam.label} diffusers folder in the image "
                                  "slot for its text encoder and VAE")  # fmt: skip
     raise ImageModelRejected(f"no {fam.label} diffusers folder here has a transformer of its size "
                              f"({shape[0]} blocks, width {shape[1]})")  # fmt: skip
-
-
 # --- the trees -----------------------------------------------------------------------
 
 
@@ -786,6 +881,9 @@ def _lora_folder(folder: Path, manifest: Mapping[str, Any]) -> list[ImageLora]:
     """Every LoRA file of one LoRA folder (a README and the manifest aside)."""
     files = [p for p in _entries(folder) if p.is_file()]
     weights = [p for p in files if p.suffix.lower() == ".safetensors"]
+    gguf = next((p for p in files if is_gguf(p)), None)
+    if gguf is not None:
+        raise ImageModelRejected(f"{gguf.name}: {GGUF_PLACE}, never as a LoRA")
     if not weights or len(weights) != len(files):
         raise ImageModelRejected("a LoRA folder holds one or more .safetensors LoRA files (a README and the manifest aside)")
     found_all = [detect_single(folder, w, manifest, len(weights)) for w in weights]
@@ -842,7 +940,13 @@ def _read_entry(entry: Path, source: str, show: Any,
     if index is None and not parts:
         files = sorted((p for p in seen if p.name.lower() not in IGNORED_NAMES and p.is_file()), key=lambda p: p.name.lower())
         weights = [p for p in files if p.suffix.lower() == ".safetensors"]
-        if weights:
+        ggufs = [p for p in files if is_gguf(p)]
+        if ggufs:  # ADR 0035: a GGUF transformer, alone in its folder (a README, the manifest and lora aside)
+            if len(files) != 1:
+                others = [p.name for p in files if p != ggufs[0]]
+                raise ImageModelRejected(f"{ggufs[0].name}: {GGUF_PLACE}, alone there (beside it: {others[0]})")
+            found.single = detect_gguf(entry, ggufs[0], manifest)
+        elif weights:
             if len(weights) != len(files):
                 raise ImageModelRejected("a model folder holds a diffusers layout (model_index.json), one .safetensors "
                                          "file, or several LoRA files (a README and the manifest aside)")  # fmt: skip
@@ -856,7 +960,7 @@ def _read_entry(entry: Path, source: str, show: Any,
                 found.single = found_all[0]  # type: ignore[assignment]
         elif lora_dir is None:
             raise ImageModelRejected("the folder is empty: a model folder holds a diffusers layout (model_index.json and "
-                                     "its component folders) or one transformer .safetensors file, and optionally "
+                                     "its component folders) or one transformer file (.safetensors or .gguf), and optionally "
                                      "its LoRAs in lora\\<name>\\")  # fmt: skip
     loras, rejected = _model_loras(lora_dir, entry.name, source, show) if lora_dir is not None else ([], [])
     return found, loras, loose, rejected
@@ -973,6 +1077,17 @@ def _merge_model(name: str, stack: list[_Entry]) -> ImageModel | None:
     return replace(model, where=top.where, move_to=move_to)
 
 
+def _below(name: str, stack: list[_Entry]) -> ImageModel | None:
+    """The diffusers model of ``name`` that the folders under a single file's folder make (the system copy a single file
+    in ``overrides\\image\\<model>\\`` pairs with), or None: there is none, or it is not usable."""
+    rest = [e for e in stack[1:] if e.single is None]
+    try:
+        model = _merge_model(name, rest) if rest else None
+    except (ImageModelRejected, OSError):
+        return None
+    return model if model is not None and model.layout == DIFFUSERS else None
+
+
 def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_root: Path | None,
               extra_rejected: list[Rejected], note: str | None = None) -> ImageModels:  # fmt: skip
     """The models and LoRAs of the image folders ``layers`` (top first): one model per name, its
@@ -982,7 +1097,7 @@ def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_ro
     for layer in layers:
         names += [n for n in layer.entries if n not in names]
     folders: dict[str, ImageModel] = {}
-    singles: list[ImageModel] = []
+    singles: list[tuple[ImageModel, ImageModel | None]] = []  # each with the diffusers model of its name below it
     for name in names:
         stack = [layer.entries[name] for layer in layers if name in layer.entries]
         try:
@@ -998,13 +1113,13 @@ def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_ro
                                      stack[0].where))  # fmt: skip
             continue
         if model.layout == SINGLE_FILE:
-            singles.append(model)
+            singles.append((model, _below(name, stack)))
         else:
             folders[model.id] = model
     paired: list[ImageModel] = []
-    for model in singles:
+    for model, own in singles:
         try:
-            paired.append(_pair(model, folders))
+            paired.append(_pair(model, folders, own))
         except (ImageModelRejected, FormatError, OSError) as exc:
             rejected.append(Rejected(model.id, refusal(exc), model.where))
     models = sorted([*folders.values(), *paired], key=lambda m: (m.source != layout.OVERRIDE, m.id.lower(), m.id))

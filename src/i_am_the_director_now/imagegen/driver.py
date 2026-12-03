@@ -33,7 +33,10 @@ runs it. The transformer and the text encoder are built empty and filled tensor 
 by positional reads (:func:`load_positional`: nothing is mapped, so host RAM holds one tensor at a time instead of a
 whole mapped file; HR measured the mapped load lowering available RAM by up to 8.3 GiB), straight onto the GPU in BF16,
 then handed to the pipeline; the VAE, tokenizer and scheduler load as before. A single-file transformer (another
-naming) still loads through ``from_single_file``. The job's LoRAs (a user's LoRA in ``overrides\\image\\<model>\\lora\\``,
+naming) still loads through ``from_single_file``, except a GGUF (ADR 0035, told by its header): its tensors are decoded
+to BF16 straight onto the device the model loads on, a chunk of whole blocks at a time, as diffusers' FLUX.2 single-file
+conversion names and cuts them (:func:`klein_gguf_transformer`), so memory, speed and the LoRAs' fusing are as with the
+official files. The job's LoRAs (a user's LoRA in ``overrides\\image\\<model>\\lora\\``,
 on by default) are fused into the BF16 transformer once it is built, each ``W += strength * alpha / rank * B @ A``
 (:func:`fuse_loras`); a LoRA in the original FLUX.2 naming (``double_blocks`` / ``single_blocks``, ai-toolkit's
 layout) is mapped to the diffusers module names by diffusers' own FLUX.2 LoRA converter (:func:`klein_lora_deltas`); a
@@ -109,6 +112,7 @@ from i_am_the_director_now.imagegen.still import (
     offload_retention,
 )
 from i_am_the_director_now.inference import vram_cap
+from i_am_the_director_now.models.formats import sniff
 from i_am_the_director_now.training.driver import Events, memory
 
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
@@ -298,6 +302,47 @@ def klein_transformer(folder: Path, events: Events, device: str = "cuda") -> Any
     return model.eval()
 
 
+def klein_gguf_transformer(path: Path, folder: Path, events: Events, device: str = "cuda") -> Any:
+    """klein's diffusers transformer (the configuration of the paired model's ``transformer`` ``folder``) from the GGUF
+    ``path`` (ADR 0035): each tensor decoded to BF16 straight onto ``device`` (the GPU, or the CPU when it loads
+    offloaded) from its blocks in the file, a chunk of whole blocks at a time (``gguf_decode.decode_pieces``), as
+    diffusers' FLUX.2 single-file conversion names and cuts it (``gguf_transformer.plan``, against the model's own
+    tensors). The file's key/value metadata is never read. Every tensor must be the model's and none missing, as for
+    :func:`klein_transformer`."""
+    import torch
+    from accelerate import init_empty_weights
+    from accelerate.utils import set_module_tensor_to_device
+    from diffusers import Flux2Transformer2DModel
+
+    from i_am_the_director_now.imagegen import gguf_transformer
+    from i_am_the_director_now.inference.gguf_decode import decode_pieces
+    from i_am_the_director_now.models.formats import read_gguf_header
+
+    config = Flux2Transformer2DModel.load_config(str(folder))
+    with init_empty_weights():
+        model = Flux2Transformer2DModel.from_config(config)
+    wanted = {name for name, _ in model.named_parameters()} | {
+        name for name, _ in model.named_buffers() if not _non_persistent(model, name)}  # fmt: skip
+    header = read_gguf_header(Path(path))
+    targets = gguf_transformer.plan(header, wanted)
+    unknown = sorted(set(targets) - wanted)
+    if unknown:
+        raise ValueError(f"transformer: the GGUF has a tensor the model does not: {unknown[0]}")
+    missing = sorted(wanted - set(targets))
+    if missing:
+        raise ValueError(f"the GGUF transformer lacks {len(missing)} tensors (e.g. {missing[0]})")
+    bf16 = torch.bfloat16
+    with Path(path).open("rb") as handle:
+        for done, target in enumerate(targets.values(), start=1):
+            value = decode_pieces(handle, header, target.pieces, target.shape, dtype=bf16, device=device)
+            set_module_tensor_to_device(model, target.name, device, value=value, dtype=bf16)
+            del value
+            if done % 100 == 0 or done == len(targets):
+                events.emit("load", part="transformer", done=done, total=len(targets), **memory())
+    model.to(device)  # non-persistent buffers built at init
+    return model.eval()
+
+
 def klein_text_encoder(folder: Path, events: Events, device: str = "cuda") -> Any:
     """klein's text encoder from its ``text_encoder`` folder, positionally filled (see the module) onto
     ``device`` (W51: ``cpu`` when it loads offloaded); its tied output head is tied after."""
@@ -467,7 +512,10 @@ class Flux2Klein:
         events.emit("phase", phase="pipeline", **({"mode": OFFLOAD, "retention": LEAN if lean else FULL} if offload
                                                   else {}), **memory())  # fmt: skip
         extra: dict[str, Any] = {}
-        if model["layout"] == "single-file":
+        if model["layout"] == "single-file" and sniff(Path(model["path"])) == "gguf":  # ADR 0035: by its header
+            extra["transformer"] = klein_gguf_transformer(Path(model["path"]), part(model, "transformer"), events, device)
+            events.emit("loaded", part="transformer", **memory())
+        elif model["layout"] == "single-file":
             extra["transformer"] = Flux2Transformer2DModel.from_single_file(
                 model["path"], config=str(part(model, "transformer").parent), subfolder="transformer", torch_dtype=bf16)
         else:

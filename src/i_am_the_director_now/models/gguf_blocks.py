@@ -82,6 +82,23 @@ def decoded_shape(tensor: GgufTensor) -> tuple[int, ...]:
     return tuple(reversed(tensor.dims))
 
 
+def row_slice(tensor: GgufTensor, first: int, last: int) -> GgufTensor:
+    """Rows ``first`` to ``last`` (exclusive) of the tensor's outermost decoded dim, as a tensor of their own: the same
+    block type, its data a run of whole blocks inside the tensor's (a row of a 2-D or larger tensor is whole blocks: the
+    header checked its innermost dim). A 1-D tensor's rows are its values, so a cut must fall between blocks; else
+    :class:`UnsupportedFormat`."""
+    rows = tensor.dims[-1]
+    if not 0 <= first <= last <= rows:
+        raise ValueError(f"rows {first}:{last} are outside {tensor.name}'s {rows}")
+    elements, size = block_layout(tensor)
+    if len(tensor.dims) == 1:
+        if first % elements or last % elements:
+            raise UnsupportedFormat(f"{tensor.name} would be cut inside a {type_name(tensor)} block of {elements} values")
+        return GgufTensor(tensor.name, (last - first,), tensor.ggml_type, tensor.offset + first // elements * size)
+    row_bytes = GgufTensor(tensor.name, (*tensor.dims[:-1], 1), tensor.ggml_type, 0).nbytes
+    return GgufTensor(tensor.name, (*tensor.dims[:-1], last - first), tensor.ggml_type, tensor.offset + first * row_bytes)
+
+
 @dataclass(frozen=True)
 class Chunk:
     """A run of whole blocks of one tensor: its bytes from the tensor's start, and the values they decode to."""

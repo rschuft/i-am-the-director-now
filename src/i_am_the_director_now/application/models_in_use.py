@@ -426,8 +426,21 @@ def _component(id_: str, label: str, path: str | None, source: str, *, state: st
 
 def image_parts(model: Any, models: Path) -> list[dict[str, str]]:
     """An image model's parts with their folders and sources (an override folder overlays the system
-    copy part by part)."""
-    return [{"name": name, "path": layout.shown(path, models), "source": source} for name, path, source in model.parts]
+    copy part by part). A single transformer file's transformer is that file (the paired folder gives the rest)."""
+    from i_am_the_director_now.imagegen import detect
+
+    single = model.layout == detect.SINGLE_FILE
+    return [{"name": name, "path": layout.shown(model.path, models), "source": model.source}
+            if single and name == "transformer" else {"name": name, "path": layout.shown(path, models), "source": source}
+            for name, path, source in model.parts]  # fmt: skip
+
+
+def single_file_notes(model: Any) -> list[str]:
+    """What a single transformer file is, as the detection read it from its header (a GGUF's types, ADR 0035), and
+    where its other parts come from."""
+    from i_am_the_director_now.imagegen import detect
+
+    return [f"{Path(model.path).name}: {model.evidence}"] if model.layout == detect.SINGLE_FILE else []
 
 
 LORA_PART = "lora:"  # a scene part kind for a LoRA: "lora:<its kind>", "lora:video" for a plain video LoRA
@@ -1217,7 +1230,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
         ranked = found.ranked_models()
         model = chosen.model
         picker = _image_picker(picks_module.IMAGE_MODEL, [(m.id, m.where) for m in ranked], picks, model.id)
-        notes = [n for n in chosen.notes if "image model" in n]
+        notes = [n for n in chosen.notes if "image model" in n] + single_file_notes(model)
         label = "Image-edit model (starting images)"
         if stills_shared:
             label = "Image-edit model (starting images, keyframe edits)"
@@ -1231,7 +1244,8 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
     components += pictures
     if stills_model is not None and not stills_shared:
         components.append(_component("stills-model", "End pictures model (FLUX.2 [klein])", stills_model.where,
-                                     stills_model.source, notes=stills_notes, move_to=stills_model.move_to,
+                                     stills_model.source, notes=stills_notes + single_file_notes(stills_model),
+                                     move_to=stills_model.move_to,
                                      parts=image_parts(stills_model, _models(ctx)),
                                      used_by=image_uses(stills_model, per_use) or [IMAGE_USED_BY[detect.STILLS]]))  # fmt: skip
     for r in found.rejected:

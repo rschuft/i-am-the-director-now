@@ -54,6 +54,144 @@ def klein_transformer_keys(blocks: int = 1, width: int = 8) -> dict[str, tuple[s
     return keys
 
 
+# ADR 0035: a tiny FLUX.2 [klein] transformer, complete (diffusers 0.43.0 builds exactly these tensors from this config:
+# width 32, one double and one single block, mlp ratio 3), and the same transformer as a community GGUF stores it.
+TINY_KLEIN_CONFIG = {"_class_name": "Flux2Transformer2DModel", "attention_head_dim": 16, "num_attention_heads": 2,
+                     "num_layers": 1, "num_single_layers": 1, "in_channels": 32, "joint_attention_dim": 32,
+                     "timestep_guidance_channels": 32, "axes_dims_rope": [4, 4, 4, 4], "mlp_ratio": 3.0,
+                     "guidance_embeds": False, "patch_size": 1}  # fmt: skip
+_W, _M = 32, 96
+TINY_KLEIN: dict[str, tuple[int, ...]] = {
+    "time_guidance_embed.timestep_embedder.linear_1.weight": (_W, 32),
+    "time_guidance_embed.timestep_embedder.linear_2.weight": (_W, _W),
+    "double_stream_modulation_img.linear.weight": (6 * _W, _W), "double_stream_modulation_txt.linear.weight": (6 * _W, _W),
+    "single_stream_modulation.linear.weight": (3 * _W, _W), "x_embedder.weight": (_W, 32), "context_embedder.weight": (_W, 32),
+    **{f"transformer_blocks.0.attn.{n}.weight": (_W, _W) for n in ("to_q", "to_k", "to_v", "to_out.0", "add_q_proj",
+                                                                   "add_k_proj", "add_v_proj", "to_add_out")},
+    **{f"transformer_blocks.0.attn.{n}.weight": (16,) for n in ("norm_q", "norm_k", "norm_added_q", "norm_added_k")},
+    "transformer_blocks.0.ff.linear_in.weight": (2 * _M, _W), "transformer_blocks.0.ff.linear_out.weight": (_W, _M),
+    "transformer_blocks.0.ff_context.linear_in.weight": (2 * _M, _W),
+    "transformer_blocks.0.ff_context.linear_out.weight": (_W, _M),
+    "single_transformer_blocks.0.attn.to_qkv_mlp_proj.weight": (3 * _W + 2 * _M, _W),
+    "single_transformer_blocks.0.attn.norm_q.weight": (16,), "single_transformer_blocks.0.attn.norm_k.weight": (16,),
+    "single_transformer_blocks.0.attn.to_out.weight": (_W, _W + _M),
+    "norm_out.linear.weight": (2 * _W, _W), "proj_out.weight": (32, _W),
+}  # fmt: skip
+# Each GGUF tensor (the original FLUX.2 names, as unsloth/FLUX.2-klein-4B-GGUF has them): the diffusers rows it holds,
+# one after the other ((name, first row, last row); the fused qkv is q, k and v; the final modulation is shift then
+# scale, diffusers' scale then shift), and its type as that file stores it.
+_D, _S = "transformer_blocks.0.attn.", "single_transformer_blocks.0.attn."
+_ALL = None
+TINY_KLEIN_GGUF: dict[str, tuple[tuple[tuple[str, int | None, int | None], ...], str]] = {
+    "img_in.weight": ((("x_embedder.weight", _ALL, _ALL),), "BF16"),
+    "txt_in.weight": ((("context_embedder.weight", _ALL, _ALL),), "BF16"),
+    "time_in.in_layer.weight": ((("time_guidance_embed.timestep_embedder.linear_1.weight", _ALL, _ALL),), "BF16"),
+    "time_in.out_layer.weight": ((("time_guidance_embed.timestep_embedder.linear_2.weight", _ALL, _ALL),), "BF16"),
+    "double_stream_modulation_img.lin.weight": ((("double_stream_modulation_img.linear.weight", _ALL, _ALL),), "BF16"),
+    "double_stream_modulation_txt.lin.weight": ((("double_stream_modulation_txt.linear.weight", _ALL, _ALL),), "BF16"),
+    "single_stream_modulation.lin.weight": ((("single_stream_modulation.linear.weight", _ALL, _ALL),), "BF16"),
+    "final_layer.adaLN_modulation.1.weight": ((("norm_out.linear.weight", _W, 2 * _W), ("norm_out.linear.weight", 0, _W)),
+                                              "BF16"),
+    "final_layer.linear.weight": ((("proj_out.weight", _ALL, _ALL),), "BF16"),
+    "double_blocks.0.img_attn.qkv.weight": (((_D + "to_q.weight", _ALL, _ALL), (_D + "to_k.weight", _ALL, _ALL),
+                                             (_D + "to_v.weight", _ALL, _ALL)), "Q8_0"),
+    "double_blocks.0.txt_attn.qkv.weight": (((_D + "add_q_proj.weight", _ALL, _ALL), (_D + "add_k_proj.weight", _ALL, _ALL),
+                                             (_D + "add_v_proj.weight", _ALL, _ALL)), "Q8_0"),
+    "double_blocks.0.img_attn.proj.weight": (((_D + "to_out.0.weight", _ALL, _ALL),), "Q8_0"),
+    "double_blocks.0.txt_attn.proj.weight": (((_D + "to_add_out.weight", _ALL, _ALL),), "Q8_0"),
+    "double_blocks.0.img_attn.norm.query_norm.scale": (((_D + "norm_q.weight", _ALL, _ALL),), "F32"),
+    "double_blocks.0.img_attn.norm.key_norm.scale": (((_D + "norm_k.weight", _ALL, _ALL),), "F32"),
+    "double_blocks.0.txt_attn.norm.query_norm.scale": (((_D + "norm_added_q.weight", _ALL, _ALL),), "F32"),
+    "double_blocks.0.txt_attn.norm.key_norm.scale": (((_D + "norm_added_k.weight", _ALL, _ALL),), "F32"),
+    "double_blocks.0.img_mlp.0.weight": ((("transformer_blocks.0.ff.linear_in.weight", _ALL, _ALL),), "Q8_0"),
+    "double_blocks.0.img_mlp.2.weight": ((("transformer_blocks.0.ff.linear_out.weight", _ALL, _ALL),), "Q8_0"),
+    "double_blocks.0.txt_mlp.0.weight": ((("transformer_blocks.0.ff_context.linear_in.weight", _ALL, _ALL),), "Q8_0"),
+    "double_blocks.0.txt_mlp.2.weight": ((("transformer_blocks.0.ff_context.linear_out.weight", _ALL, _ALL),), "Q8_0"),
+    "single_blocks.0.linear1.weight": (((_S + "to_qkv_mlp_proj.weight", _ALL, _ALL),), "Q8_0"),
+    "single_blocks.0.linear2.weight": (((_S + "to_out.weight", _ALL, _ALL),), "Q8_0"),
+    "single_blocks.0.norm.query_norm.scale": (((_S + "norm_q.weight", _ALL, _ALL),), "F32"),
+    "single_blocks.0.norm.key_norm.scale": (((_S + "norm_k.weight", _ALL, _ALL),), "F32"),
+}  # fmt: skip
+GGUF_TYPES = {"F32": (0, 1, 4), "BF16": (30, 1, 2), "Q8_0": (8, 32, 34), "Q4_K": (12, 256, 144), "Q2_0": (42, 64, 18),
+              "IQ2_XXS": (16, 256, 66)}  # name -> (ggml type number, values per block, bytes per block)
+
+
+def _gguf_string(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def write_gguf(path: Path, tensors: list[tuple[str, str, tuple[int, ...], bytes | None]], kv: dict[str, str] | None = None,
+               *, cut: int = 0) -> Path:  # fmt: skip
+    """A GGUF v3 file of ``tensors`` (name, type, shape outermost first, their bytes, or a byte pattern when None), each
+    at an offset aligned to 32, with string key/values ``kv`` (which the app never reads); ``cut`` bytes short."""
+    kv = {"general.architecture": "flux", "general.name": "a model card's words, never read"} if kv is None else kv
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv))
+    for key, value in kv.items():
+        out += _gguf_string(key) + struct.pack("<I", 8) + _gguf_string(value)
+    data = b""
+    for name, kind, shape, raw in tensors:
+        number, per, size = GGUF_TYPES[kind]
+        count = 1
+        for d in shape:
+            count *= d
+        nbytes = count // per * size
+        raw = bytes(i * 13 % 251 for i in range(nbytes)) if raw is None else raw
+        assert len(raw) == nbytes, (name, len(raw), nbytes)
+        data += b"\0" * (-len(data) % 32)
+        out += _gguf_string(name) + struct.pack("<I", len(shape)) + b"".join(struct.pack("<Q", d) for d in reversed(shape))
+        out += struct.pack("<IQ", number, len(data))
+        data += raw
+    out += b"\0" * (-len(out) % 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blob = out + data
+    path.write_bytes(blob[: len(blob) - cut])
+    return path
+
+
+def gguf_bytes(kind: str, values: np.ndarray) -> bytes:
+    """``values`` (rows of whole blocks) stored as ``kind``: F32 as is, BF16 its top 16 bits, Q8_0 an f16 scale of each
+    32 values (their largest magnitude / 127) and their rounded codes, as ggml quantizes."""
+    values = np.ascontiguousarray(values, dtype=np.float32)
+    if kind == "F32":
+        return values.tobytes()
+    if kind == "BF16":
+        return (values.view(np.uint32) >> 16).astype("<u2").tobytes()
+    assert kind == "Q8_0"
+    blocks = values.reshape(-1, 32)
+    d = (np.abs(blocks).max(axis=1) / 127).astype(np.float16)
+    scale = d.astype(np.float32)
+    q = np.round(np.divide(blocks, scale[:, None], out=np.zeros_like(blocks), where=scale[:, None] != 0))
+    q = np.clip(q, -127, 127).astype(np.int8)
+    out = np.zeros((blocks.shape[0], 34), dtype=np.uint8)
+    out[:, 0:2] = d.view(np.uint8).reshape(-1, 2)
+    out[:, 2:] = q.view(np.uint8)
+    return out.tobytes()
+
+
+def tiny_klein_gguf(path: Path, values: dict | None = None, *, extra: list | None = None, drop: tuple[str, ...] = (),
+                    types: dict[str, str] | None = None, kv: dict[str, str] | None = None, cut: int = 0) -> Path:
+    """:data:`TINY_KLEIN` as a community GGUF (:data:`TINY_KLEIN_GGUF`). ``values``: diffusers name -> array (else a
+    byte pattern); ``extra`` more (name, type, shape, bytes) tensors; ``drop`` GGUF names left out; ``types`` another
+    type for some."""
+    tensors = []
+    for name, (rows, kind) in TINY_KLEIN_GGUF.items():
+        if name in drop:
+            continue
+        kind = (types or {}).get(name, kind)
+        parts = []
+        for source, first, last in rows:
+            shape = TINY_KLEIN[source]
+            first, last = first or 0, shape[0] if last is None else last
+            parts.append((source, first, last, shape))
+        shape = (sum(p[2] - p[1] for p in parts), *parts[0][3][1:])
+        raw = None
+        if values is not None:
+            raw = gguf_bytes(kind, np.concatenate([np.asarray(values[s])[a:b] for s, a, b, _ in parts]))
+        tensors.append((name, kind, shape, raw))
+    return write_gguf(path, tensors + list(extra or []), kv, cut=cut)
+
+
 def diffusers_folder(root: Path, name: str, index: dict, config: dict, *, revision: str | None = COMMIT,
                      keys: dict | None = None) -> Path:  # fmt: skip
     folder = root / name
