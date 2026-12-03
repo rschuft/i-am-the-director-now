@@ -1295,7 +1295,8 @@ class TrainingRunner:
         lora_id, entry = self._export_picture(live, assets, done, summary)
         steps = int(done.get("step") or self.picture_steps)
         try:
-            pair = self._pair(live, entry, job_dir)
+            pair = self._pair(live, entry, job_dir,
+                              picture_part.pair_prompt(live.trigger, picture_part.pair_caption(pictures)))
         except BaseException:  # cancelled or cut off before it was bound: the actor keeps the picture LoRA they had
             export.withdraw(Path(self.settings.trained_picture_lora_dir), Path(self.settings.training_dir), lora_id)
             raise
@@ -1406,10 +1407,10 @@ class TrainingRunner:
                                  "it again") from None  # fmt: skip
         return lora_id, entry
 
-    def _pair(self, live: _Live, entry: dict[str, Any], job_dir: Path) -> dict[str, Any] | None:
-        """The with/without pair (``picture_part.pair_job``), each picture by the app's image model in its own step;
-        None when it could not be made (the LoRA is good: its result has no pair then). A cancel or the app's close
-        is raised."""
+    def _pair(self, live: _Live, entry: dict[str, Any], job_dir: Path, prompt: str) -> dict[str, Any] | None:
+        """The with/without pair (``picture_part.pair_job``) with ``prompt``, each picture by the app's image model in
+        its own step; None when it could not be made (the LoRA is good: its result has no pair then). A cancel or the
+        app's close is raised."""
         assert self.picture is not None
         live.step_label = PAIR_LABEL
         self._persist(live, force=True)
@@ -1418,10 +1419,10 @@ class TrainingRunner:
             model, sampling = self.picture.image_model(self.settings)
             folder = job_dir / picture_part.PAIR_DIR
             folder.mkdir(parents=True, exist_ok=True)
-            made: dict[str, Any] = {"model": model.get("id")}
+            made: dict[str, Any] = {"model": model.get("id"), "prompt": prompt}
             for name, loras in (("without", []), ("with", [entry])):
                 output = folder / f"{name}.png"
-                job = picture_part.pair_job(model, loras, trigger=live.trigger, output=output, sampling=sampling)
+                job = picture_part.pair_job(model, loras, prompt=prompt, output=output, sampling=sampling)
                 job_file = folder / f"{name}.json"
                 job_file.write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
                 self._render(live, job_file, folder / f"{name}.events.jsonl")
@@ -1486,7 +1487,7 @@ class TrainingRunner:
             files = [(Path(pair["without"]), without), (Path(pair["with"]), with_)]
             samples = [{"step": 0, "file": without, "s": None}, {"step": steps, "file": with_, "s": None}]
             width, height = picture_part.PAIR_SIZE
-            comparison = {"media": "image", "prompt": picture_part.pair_prompt(live.trigger),
+            comparison = {"media": "image", "prompt": pair["prompt"],
                           "seed": picture_part.PAIR_SEED, "width": width, "height": height, "frames": None,
                           "without": without, "without_step": 0, "with": with_, "with_step": steps,
                           "made_with": pair.get("model")}  # fmt: skip

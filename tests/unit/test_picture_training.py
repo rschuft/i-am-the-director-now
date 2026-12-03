@@ -150,10 +150,13 @@ def test_the_picture_lora_s_with_and_without_pair_is_its_result(rig) -> None:
     (a,), (b,) = without.config["views"], with_.config["views"]
     assert {k: v for k, v in a.items() if k != "output"} == {k: v for k, v in b.items() if k != "output"}
     trigger = rig.actor_row(aid)["trigger"]
-    assert (a["prompt"], a["seed"], a["width"], a["height"]) == (picture_part.pair_prompt(trigger), 42, 784, 1344)
+    # Its words: a training picture's caption as trained (the rig's pictures are all landscape: the first one's).
+    trained = picture_recipe.read_pictures(rig.settings.training_jobs_dir / picture["job_id"] / "pictures.json")
+    assert trained[0]["text"].startswith(f"{trigger} ") and len(trained[0]["text"]) > len(trigger) + 1
+    assert (a["prompt"], a["seed"], a["width"], a["height"]) == (trained[0]["text"], 42, 784, 1344)
     view = rig.runner.result_view(aid, picture["lora_id"])
     c = view["comparison"]
-    assert view["kind"] == "picture" and c["media"] == "image" and c["prompt"].startswith(trigger)
+    assert view["kind"] == "picture" and c["media"] == "image" and c["prompt"] == trained[0]["text"]
     assert c["without_url"].split("?")[0] == f"/training/results/{picture['lora_id']}/step-00000.png"
     assert c["with_url"].split("?")[0] == f"/training/results/{picture['lora_id']}/step-{PICTURE_STEPS:05d}.png"
     assert [s["step"] for s in view["samples"]] == [0, PICTURE_STEPS] and len(view["loss"]) == PICTURE_STEPS
@@ -165,6 +168,25 @@ def test_the_picture_lora_s_with_and_without_pair_is_its_result(rig) -> None:
     # The video LoRA's result is its own (one id space, one result folder each).
     video = rig.rows()[0]
     assert video["lora_id"] != picture["lora_id"] and rig.runner.result_view(aid, video["lora_id"])["kind"] == "video"
+
+
+def test_the_pair_describes_its_person_with_a_training_caption() -> None:
+    def pic(name: str, size: tuple[int, int], caption: str) -> picture_part.Picture:
+        return picture_part.Picture(name, Path(f"{name}.png"), "0" * 64, *size, caption)
+
+    wide, tall = picture_part.size_for("landscape"), picture_part.size_for("portrait")
+    pictures = [pic("a", wide, "a woman with short grey hair, outdoors"), pic("b", tall, "  "),
+                pic("c", tall, "a woman with short grey hair, smiling"), pic("d", tall, "another")]  # fmt: skip
+    # The pair's own shape (portrait) first, the first with a caption; else the first picture with one.
+    assert picture_part.pair_caption(pictures) == "a woman with short grey hair, smiling"
+    assert picture_part.pair_caption([p for p in pictures if p.width > p.height]) == pictures[0].caption
+    assert picture_part.pair_caption([pic("e", tall, ""), pic("f", wide, "")]) == ""
+    # As the pictures file gives it to the trainer: the trigger first.
+    caption = picture_part.pair_caption(pictures)
+    as_trained = picture_recipe.pictures_rows([("x.png", caption)], "zqx")[0]["text"]
+    assert picture_part.pair_prompt(" zqx ", caption) == as_trained == f"zqx {caption}"
+    # Without any caption: the fixed sentence with the trigger.
+    assert picture_part.pair_prompt("zqx", "") == picture_part.PAIR_PROMPT.format(trigger="zqx")
 
 
 def test_the_video_and_picture_loras_share_one_id_space(rig, monkeypatch) -> None:
@@ -590,14 +612,14 @@ def test_the_picture_part_checks_its_needs_again_after_the_video_part_commit_inc
 
 def test_the_video_part_checks_free_commit_at_the_hand_off(rig) -> None:
     readings = iter([{"host_avail_gib": 40.0, "commit_avail_gib": 70.0, "vram_free_gib": 30.0, "vram_total_gib": 31.8},
-                     {"host_avail_gib": 44.0, "commit_avail_gib": 37.2, "vram_free_gib": 30.9, "vram_total_gib": 31.8}])
+                     {"host_avail_gib": 44.0, "commit_avail_gib": 45.0, "vram_free_gib": 30.9, "vram_total_gib": 31.8}])
     rig.measure = lambda: next(readings)
     rig.runner = rig.make_runner()
     rig.runner.start(rig.actor())
     rig.wait()
     assert _parts(rig.rows()) == [("video", "failed")]
     message = rig.rows()[0]["message"]
-    assert "not enough memory for the trainer: Windows can give 37.2 GiB more memory" in message and "37.3 GiB" in message
+    assert "not enough memory for the trainer: Windows can give 45.0 GiB more memory" in message and "45.1 GiB" in message
     assert rig.kinds() == []  # refused before any trainer's process
 
 
