@@ -479,7 +479,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
 
     ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
     segment cast's identity LoRAs fused from one that serves another model."""
-    from i_am_the_director_now.models.overrides import ASSETS_NOTE
+    from i_am_the_director_now.models.overrides import ASSETS_NOTE, METADATA_NOTE
 
     loaded = ctx.bundles.get(loaded_id) if loaded_id else None
     files = _bundle_files(planned)
@@ -501,6 +501,8 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
             notes.append(f"{report.reason}: the shipped default is used")
         if getattr(f, "assets_from", None) is not None:
             notes.append(ASSETS_NOTE)
+        if getattr(f, "metadata_from", None) is not None:  # a GGUF transformer (ADR 0035)
+            notes.append(METADATA_NOTE)
         # S14: what each candidate file is, as the app detected it from its header (or why it is refused).
         if report is not None and getattr(report, "formats", ()):
             notes += [f"{name}: {words}" for name, words in report.formats]
