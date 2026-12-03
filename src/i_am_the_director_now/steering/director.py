@@ -498,6 +498,14 @@ def parse_scene_description(content: str) -> SceneDescription | None:
 
 NO_DESCRIPTION = ("Scene description: none yet. The attached image shows the scene as it is: exactly the people it "
                   "shows (or nobody), the place and the light.")
+# (#110) After everyone had left (People: 0), a direction that asks for no action, such as "a quiet moment passes",
+# got a prompt with a new person in 15 of 48 held-out samples, mostly the last direction played again ("the woman ...
+# stands up and walks out"). The rule was only in the system prompt; the task text never said that nobody is there.
+# Only for a description that counts nobody (the director's own count): the same note for every scene shifted the
+# exit prompts of scenes with people.
+EMPTY_SCENE_NOTE = ("Nobody is in the scene now (the scene description has People: 0): the shot shows the place alone, "
+                    "and a person the recent directions name has left. Nobody comes in unless the user's words bring "
+                    "someone in.")
 OBSERVED_HEADER = "Scene description (the scene as observed in this image, before the seed prompt):"
 CAST_HEADER = ("Cast (the people the user put in this scene, as their pictures show them; a name before a colon is "
                "the user's name for that person):")
@@ -602,7 +610,7 @@ def continuation_task_text(context: SceneContext, cast: CastContext | None = Non
         _with_keyframe(_with_length("## Current task: next shot\nThe attached image is the last frame of the scene so "
                                     "far: the exact first frame of the next shot.", length), keyframe),
         neutralize_markup(context.render()),
-        "" if context.appearance else NO_DESCRIPTION,
+        (EMPTY_SCENE_NOTE if context.appearance_people == 0 else "") if context.appearance else NO_DESCRIPTION,
         cast_block(cast),
         REPLY_NOTE,
     ]
