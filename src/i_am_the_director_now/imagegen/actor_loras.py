@@ -1,9 +1,11 @@
-"""The actors' picture LoRAs an image job fuses (W87; no torch, header reads only).
+"""The actors' picture LoRAs an image job fuses (W87; no torch).
 
 An actor's picture LoRA is trained for FLUX.2 [klein] (``training/picture_driver.py``) and kept in the image model it
 was trained for, ``overrides\\image\\<model>\\trained\\<id>\\<id>.safetensors`` (:attr:`Settings.trained_picture_lora_dir`).
 The image overlay scan never reads that folder (``detect._seen``); an actor's binding (``actors.image_lora_id``,
-migration 28) names the one folder read here, and only its file's header: the tensors (a klein LoRA the app fuses,
+migration 28) names the one folder read here, and of its file the header (and, for a job, its SHA-256: #74, cached by
+path, size and time in the model files' hash cache, ``models/overrides.py`` ``HashCache``, as the video LoRAs' are;
+Settings reads the header only): the tensors (a klein LoRA the app fuses,
 ``detect.detect_single``) and the export's metadata (``training/export.py`` ``picture_metadata_for``): ``iatdn.kind``
 ``identity``, ``iatdn.actor_id`` the actor's, ``iatdn.trigger``, and the trained transformer's size
 (``iatdn.transformer_blocks``, ``iatdn.transformer_width``), which must be the image model's own
@@ -20,7 +22,8 @@ same set as the edit; Fit none; the next new scene's pictures none yet. Each LoR
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import logging
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -32,8 +35,10 @@ from i_am_the_director_now.imagegen import detect
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header, refusal
-from i_am_the_director_now.models.overrides import TRAINED_SLOT
+from i_am_the_director_now.models.overrides import TRAINED_SLOT, HashCache
 from i_am_the_director_now.safe_paths import inside
+
+_log = logging.getLogger(__name__)
 
 IDENTITY = "identity"  # the role of an actor's picture LoRA (a job's ``loras`` entry)
 MAX_ACTORS = 4  # as many as Generate sends (``start_jobs.MAX_ACTORS``)
@@ -87,9 +92,11 @@ def _size(meta: Mapping[str, str]) -> tuple[int, int] | None:
         return None
 
 
-def read(trained: Path, member: CastMember, model: detect.ImageModel,
-         shape: tuple[int, int]) -> tuple[ActorLora | None, str | None]:  # fmt: skip
-    """``member``'s picture LoRA for ``model`` (whose transformer is ``shape``), or (None, why it is not used)."""
+def read(trained: Path, member: CastMember, model: detect.ImageModel, shape: tuple[int, int],
+         sha256: Callable[[Path], str] | None = None) -> tuple[ActorLora | None, str | None]:  # fmt: skip
+    """``member``'s picture LoRA for ``model`` (whose transformer is ``shape``), or (None, why it is not used).
+    ``sha256``: the file's SHA-256 for a job's record (``HashCache.sha256``); None: the header only (its ``sha256``
+    stays None)."""
     lora_id = str(member.lora_id)
     folder = inside(trained, lora_id) if is_lora_id(lora_id) else None
     if folder is None:
@@ -117,16 +124,32 @@ def read(trained: Path, member: CastMember, model: detect.ImageModel,
         return None, (f"it was trained for a transformer of {size[0]} blocks and width {size[1]}; {model.id} has "
                       f"{shape[0]} blocks and width {shape[1]}")  # fmt: skip
     trigger, _ = usable_trigger(meta.get("iatdn.trigger"))
-    lora = replace(found, id=lora_id, role=IDENTITY, model=model.id, source=layout.OVERRIDE, where="",
+    digest = found.sha256
+    if sha256 is not None:
+        try:
+            digest = sha256(file)
+        except OSError as exc:
+            return None, refusal(exc)
+    lora = replace(found, id=lora_id, role=IDENTITY, model=model.id, source=layout.OVERRIDE, where="", sha256=digest,
                    evidence=f"{found.evidence}; an actor's picture LoRA")  # fmt: skip
     return ActorLora(member.actor_id, member.name, trigger, lora), None
 
 
+def hash_cache(settings: Any) -> HashCache:
+    """The model files' hash cache (``.local\\cache\\model-hashes.json``, ``models.resolver.hash_cache_file``): the
+    one the video LoRAs' SHA-256 are kept in, by path, size and time."""
+    from i_am_the_director_now.models.resolver import hash_cache_file
+
+    return HashCache(hash_cache_file(settings))
+
+
 def choose(trained: Path | None, model: detect.ImageModel, cast: Sequence[Any], picks: Mapping[str, str] | None,
-           disabled: Iterable[str] = ()) -> tuple[tuple[ActorLora, ...], tuple[tuple[str, str], ...]]:  # fmt: skip
+           disabled: Iterable[str] = (),
+           hashes: HashCache | None = None) -> tuple[tuple[ActorLora, ...], tuple[tuple[str, str], ...]]:  # fmt: skip
     """The picture LoRAs a job on ``model`` fuses for ``cast`` (members with ``actor_id``, ``name``, ``lora_id``), each
     at its actor's strength, in LoRA-id order, at most :data:`MAX_ACTORS`; and ``(LoRA id, why)`` of each bound one not
-    used. Nothing is read for a cast without a picture LoRA."""
+    used. Nothing is read for a cast without a picture LoRA. ``hashes`` (a :func:`hash_cache`): each used LoRA's
+    SHA-256 from it (a job's record); None: none (Settings)."""
     bound: dict[str, Any] = {}
     for m in cast:
         if m.lora_id and m.lora_id not in bound:
@@ -150,7 +173,7 @@ def choose(trained: Path | None, model: detect.ImageModel, cast: Sequence[Any], 
                 shape = shape_of(model)
             except detect.ImageModelRejected as exc:
                 return (), tuple((x.lora_id, words_or_raise(exc)) for x in ordered)
-        found, why = read(Path(trained), member, model, shape)
+        found, why = read(Path(trained), member, model, shape, None if hashes is None else hashes.sha256)
         if found is None:
             skipped.append((member.lora_id or "", str(why)))
             continue
@@ -162,9 +185,15 @@ def choose(trained: Path | None, model: detect.ImageModel, cast: Sequence[Any], 
 
 
 def with_cast(chosen: detect.Chosen, trained: Path | None, cast: Sequence[Any], picks: Mapping[str, str] | None,
-              disabled: Iterable[str] = ()) -> detect.Chosen:  # fmt: skip
-    """``chosen`` with the cast's picture LoRAs (:func:`choose`); those not used are added to its ``skipped``."""
-    applied, skipped = choose(trained, chosen.model, cast, picks, disabled)
+              disabled: Iterable[str] = (), hashes: HashCache | None = None) -> detect.Chosen:  # fmt: skip
+    """``chosen`` with the cast's picture LoRAs (:func:`choose`, each with its SHA-256 from ``hashes`` when given, the
+    cache saved after); those not used are added to its ``skipped``."""
+    applied, skipped = choose(trained, chosen.model, cast, picks, disabled, hashes)
+    if hashes is not None:
+        try:
+            hashes.save()
+        except OSError as exc:  # only the cache: the next job hashes the file again
+            _log.warning("the model files' hash cache was not saved: %s", exc)
     if not applied and not skipped:
         return chosen
     return replace(chosen, cast=applied, skipped=(*chosen.skipped, *skipped))

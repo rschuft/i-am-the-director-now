@@ -534,7 +534,8 @@ class KleinStills:
 
     def selection(self, cast: Sequence[Any] | None = None) -> tuple[detect.Chosen | None, str]:
         """The first klein found and its LoRAs on for hold stills (:func:`choose_for`), or None and why; W87: with the
-        picture LoRAs of ``cast`` (None: the scene's cast now, :attr:`_cast`), ``actor_loras.with_cast``."""
+        picture LoRAs of ``cast`` (None: the scene's cast now, :attr:`_cast`), ``actor_loras.with_cast``, each with its
+        SHA-256 (#74)."""
         picks = self._picks() or {}
         chosen, note = choose_for(self._scan(self.settings), picks)
         members = list(self._cast() if cast is None else cast)
@@ -543,7 +544,8 @@ class KleinStills:
         from i_am_the_director_now.models.overrides import disabled_slots
 
         trained = Path(self.settings.trained_picture_lora_dir)
-        return actor_loras.with_cast(chosen, trained, members, picks, disabled_slots()), note
+        return actor_loras.with_cast(chosen, trained, members, picks, disabled_slots(),
+                                     actor_loras.hash_cache(self.settings)), note  # fmt: skip
 
     def model(self) -> tuple[detect.ImageModel | None, str]:
         chosen, note = self.selection(())
