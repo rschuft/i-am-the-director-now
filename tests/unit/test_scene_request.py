@@ -17,8 +17,10 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now.steering.director import (
+    DESCRIBE_SCENE_TEXT,
     DIRECTION_MAX_TOKENS,
     ENHANCEMENT_FAILED,
+    NO_DESCRIPTION,
     NO_PREVIOUS,
     PREVIOUS_HEADER,
     REPLY_FORM_LABELS,
@@ -34,7 +36,7 @@ from i_am_the_director_now.steering.director import (
     guard_description,
     parse_prompt_reply,
 )
-from i_am_the_director_now.steering.llama_server import ChatReply, LlamaRequestTimeout
+from i_am_the_director_now.steering.llama_server import ChatReply, LlamaRequestTimeout, LlamaServerError
 from i_am_the_director_now.steering.prompts import DIRECTOR_SYSTEM, PromptCatalog
 from i_am_the_director_now.steering.scene_context import SceneContext
 
@@ -120,12 +122,22 @@ def test_a_direction_that_changes_nothing_is_one_request_and_keeps_the_descripti
     assert result.timings.description_ms is None and result.timings.description_replies is None
 
 
+# A scene started from a picture alone: the frame as the first direction's describe request sees it (made up).
+FRAME = "People: 1\nA man with short grey hair in a green jacket stands by a window.\nPlace: A bright kitchen in morning light."
+
+
+def _user_text(call: tuple[dict, float]) -> str:
+    return call[0]["messages"][1]["content"][-1]["text"]
+
+
 def test_a_scene_without_a_description_yet_asks_for_it_even_when_nothing_changes(prompts, png) -> None:  # noqa: F811
-    """A picture-only start: the first direction's second request writes the first description from the frame."""
-    transport = FakeTransport(_prompt_only(PROMPT), scenes=[description()])
+    """A picture-only start: the frame is described first (#111), and the first direction's scene description request
+    writes the first stored description from that one, the Cast and the prompt, also when nothing changes."""
+    transport = FakeTransport(FRAME, _prompt_only(PROMPT), scenes=[description()])
     result = _direct(transport, prompts, png, "she smiles", context=_context(None))
-    assert NO_PREVIOUS in transport.calls[-1][0]["messages"][1]["content"][1]["text"]
-    assert "none yet" in transport.calls[0][0]["messages"][0]["content"]  # the prompt request is told so too
+    assert len(transport.calls) == 3 and is_scene_request(transport.calls[-1][0])
+    assert f"{PREVIOUS_HEADER}\n{guard_description(FRAME)[2]}" in _user_text(transport.calls[-1])
+    assert NO_DESCRIPTION in transport.calls[1][0]["messages"][0]["content"]  # the prompt request is as before
     assert (result.appearance, result.appearance_origin, result.appearance_people, result.changes) == (
         description(), "observed", 1, ())  # fmt: skip
 
@@ -144,16 +156,44 @@ def test_the_scene_request_says_the_frame_is_the_shots_start_and_the_count_is_it
     still counted a person the prompt had taken out of the frame (People: 1 after 6 of 6 exits from a picture alone),
     and the next direction was told to keep that person in frame. The request now says what the frame is and what the
     count is; the count stays the director's own, stored as its reply typed it."""
-    transport = FakeTransport(_prompt_only(EXIT_PROMPT, "people"), scenes=[description(())])
+    first = () if appearance else (FRAME,)  # a picture alone: its frame is described first (#111)
+    transport = FakeTransport(*first, _prompt_only(EXIT_PROMPT, "people"), scenes=[description(())])
     result = _direct(transport, prompts, png, "she leaves", context=_context(appearance))
-    text = transport.calls[-1][0]["messages"][1]["content"][1]["text"]
+    text = _user_text(transport.calls[-1])
     assert is_scene_request(transport.calls[-1][0])
     assert '"People:" counts the people still in view at the end of the prompt, not the people in the image.' in text
-    if appearance is None:
-        assert "The attached image is the shot's first frame, before the prompt's action" in text
-        assert "who is still in the scene at the end from the prompt" in text
     assert text.endswith(f"{SCENE_USER_LABEL}: {EXIT_PROMPT}")
     assert (result.appearance, result.appearance_people, result.changes) == (description(()), 0, ("people",))
+
+
+def test_a_scene_from_a_picture_alone_describes_its_frame_first_and_the_scene_request_changes_that(prompts,
+                                                                                                    png) -> None:  # noqa: F811
+    """#111: from a picture alone (no description yet), the scene description request had to write the scene from
+    the frame, which still shows a person the prompt then takes out, and the prompt in one reply: it kept that person
+    in about half the exits (held-out exits: 12 of 20 dropped), while given a description to change it drops them (20
+    of 20). So the frame is described first, as an opening's upload is, with the same image, and that description is
+    the scene before the shot; the prompt request is sent as before."""
+    transport = FakeTransport(FRAME, _prompt_only(EXIT_PROMPT, "people"), scenes=[description(())])
+    result = _direct(transport, prompts, png, "he leaves", context=_context(None))
+    describe, ask, scene = transport.calls
+    assert _user_text(describe).endswith(f"Task: {DESCRIBE_SCENE_TEXT}")
+    assert describe[0]["messages"][1]["content"][0] == ask[0]["messages"][1]["content"][0]  # the same frame
+    assert not is_scene_request(ask[0]) and NO_DESCRIPTION in ask[0]["messages"][0]["content"]
+    text = _user_text(scene)
+    assert f"{PREVIOUS_HEADER}\n{guard_description(FRAME)[2]}" in text and NO_PREVIOUS not in text
+    assert (result.appearance, result.appearance_origin, result.appearance_people) == (description(()), "requested", 0)
+
+
+def test_a_frame_that_cannot_be_described_leaves_the_scene_request_as_before(prompts, png) -> None:  # noqa: F811
+    """#111: when the frame's describe request fails, the scene description request is sent without a description
+    before the shot (NO_PREVIOUS), as it was before the frame was described first."""
+    transport = FakeTransport(LlamaServerError("HTTP 500"), _prompt_only(EXIT_PROMPT, "people"),
+                              scenes=[description(())])  # fmt: skip
+    result = _direct(transport, prompts, png, "he leaves", context=_context(None))
+    text = _user_text(transport.calls[-1])
+    assert is_scene_request(transport.calls[-1][0]) and NO_PREVIOUS in text
+    assert "The attached image is the shot's first frame, before the prompt's action" in text
+    assert (result.enhanced, result.appearance, result.appearance_people) == (True, description(()), 0)
 
 
 def test_a_light_change_is_requested_by_the_second_reply(prompts, png) -> None:  # noqa: F811

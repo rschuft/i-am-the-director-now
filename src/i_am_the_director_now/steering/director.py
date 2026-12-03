@@ -1256,13 +1256,20 @@ class Director:
         url = image_data_url(data, mime)
         started = self._clock()
         kept = _Described(context.appearance or None, APPEARANCE_KEPT, None, None, people=context.appearance_people)
+        if not context.appearance:
+            # (#111) A scene started from a picture alone has no description yet. Asked to write one from the frame
+            # (which still shows a person the prompt then takes out) and the prompt in one reply, the director kept
+            # that person in about half the exits; given a description to change, as every later shot is, it drops
+            # them. So the frame is described first, as an opening's upload is (one more short request, once per
+            # scene), and is the description before this shot. A failed description leaves NO_PREVIOUS, as before.
+            kept = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         cast = self._cast(revision.text, references or (), descriptions, timeout_s, image_area(data))
         task = continuation_task_text(context, cast.context, self.shot_length, keyframe_url is not None)
         messages = build_messages(revision.text, task, url, "Direction (the user's exact words)", instruction,
                                   keyframe_url=keyframe_url)  # fmt: skip
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, started, kept, cast,
-                             previous=context.appearance, system_prompt=revision.text, image_url=url,
-                             keyframe_url=keyframe_url)  # fmt: skip
+                             previous=context.appearance or kept.stored or kept.text, system_prompt=revision.text,
+                             image_url=url, keyframe_url=keyframe_url)  # fmt: skip
 
     def prewarm(self, timeout_s: float = PREWARM_TIMEOUT_S) -> float | None:
         """One tiny request after the startup probe: the stable system prompt, a one-word user turn and
@@ -1474,8 +1481,9 @@ class Director:
             garments = picture_garments(cast.pictures, f"{previous or ''} {original}")
         parsed, failure = self._backstopped(parsed, failure, garments)
         scene_ms = scene_replies = None
-        # An opening's scene has no stored description yet (the observed one is its context), as a scene without one.
-        if parsed is not None and (parsed.changes or not previous or mode == MODE_OPENING):
+        # A scene without a stored description (an opening, or a scene started from a picture alone: their observed
+        # description is only context) always gets the scene description request, which also has the Cast.
+        if parsed is not None and (parsed.changes or described.origin != APPEARANCE_KEPT):
             # W24: the scene as that prompt leaves it, in its own short request (the prompt as LTX gets it).
             scene_started = self._clock()
             scene_messages = build_messages(system_prompt,
