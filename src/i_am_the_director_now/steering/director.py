@@ -522,7 +522,10 @@ NO_PREVIOUS = ("Scene description before this shot: none yet. The attached image
 SCENE_REPLY_NOTE = ("This task writes no shot: no Changes line and no Prompt. Reply in the scene description task's form "
                     "only: \"People:\" and the number of people on one line, then one sentence for each person on its "
                     "own line, then \"Place:\" and the place and the light. \"People:\" counts the people still in view "
-                    "at the end of the prompt, not the people in the image.")
+                    "at the end of the prompt, not the people in the image. Only the people still in view get a "
+                    "sentence, each with their look once the prompt's action is over: what the action changes in their "
+                    "clothing, hair or appearance is written as it then is, without the action, and not as the prompt's "
+                    "first sentence shows them at the start.")
 SCENE_USER_LABEL = "Prompt of this shot (what the video model renders from the attached image)"
 
 

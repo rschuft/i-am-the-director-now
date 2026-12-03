@@ -102,8 +102,10 @@ the things it does with your words, and what that means for how you write them.
   the exit out (the person left the frame in 12 of 18 measured exit renders); when the last frame still shows them,
   the next direction goes by that frame.
 - **Ask for a new look or new light in words**, such as "he puts on a red scarf" or "the light slowly dims". The
-  director shows the change happening and keeps the scene description up to date for the next directions. The
-  opening action is the exception: it cannot change the place or the light, so start from an image that shows them.
+  director shows the change happening. The scene description it keeps for the next directions usually takes in a
+  new light, a new hairstyle or something put on (23 of 25 measured), but not yet something taken off: a coat or
+  glasses taken off stay in it, and the next direction may bring them back. The opening action is the exception: it
+  cannot change the place or the light, so start from an image that shows them.
 - **The camera stays still unless you ask.** Use *Camera…* or your own words ("the camera slowly pushes in") for a
   move or a new framing. *Handheld* is not confirmed: its shake did not show in its check.
 - **Show feelings as something visible.** Write the expression, posture or gesture you want to see: the director keeps
