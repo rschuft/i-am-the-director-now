@@ -363,12 +363,12 @@ def picture_probe_args(python: Path, script: Path) -> list[str]:
     return [str(python), "-I", "-m", "i_am_the_director_now.training.picture_driver", "probe", str(script)]
 
 
-def picture_probe(settings: Any, script: Path, *, check: Runner | None = None) -> dict[str, Any]:
-    """W87: the picture trainer's imports, in the training environment, in a process of their own (the pinned script,
-    its bytes checked, then the app's loaders; ``training/picture_driver.py``): its versions, or
-    :class:`TrainingEnvironmentError` with the import error."""
-    code, output = (check or run_check)(picture_probe_args(venv_python(settings.training_venv_dir), script),
-                                        child_env(settings))  # fmt: skip
+def picture_probe(settings: Any, script: Path, *, check: Runner | None = None, python: Path | None = None) -> dict[str, Any]:
+    """W87: the picture trainer's imports, in the training environment (``python``: its interpreter, default the
+    settings'), in a process of their own (the pinned script, its bytes checked, then the app's loaders;
+    ``training/picture_driver.py``): its versions, or :class:`TrainingEnvironmentError` with the import error."""
+    python = Path(python) if python is not None else venv_python(settings.training_venv_dir)
+    code, output = (check or run_check)(picture_probe_args(python, script), child_env(settings))
     if code != 0:
         raise TrainingEnvironmentError("the training environment does not import the picture trainer: " + _error(output))
     try:

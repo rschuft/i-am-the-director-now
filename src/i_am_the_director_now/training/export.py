@@ -88,12 +88,13 @@ def _suffix() -> str:
     return uuid.uuid4().hex[:4]
 
 
-def new_lora_id(loras_dir: Path, name: str, suffix: Any = None) -> str:
-    """``<slug of the actor's name>-<4 hex>``, unused among the trained folder's current and retired LoRAs
-    (``suffix``: a callable giving the suffix; default :func:`_suffix`)."""
+def new_lora_id(loras_dir: Path, name: str, suffix: Any = None, also: Sequence[Path] = ()) -> str:
+    """``<slug of the actor's name>-<4 hex>``, unused among the trained folder's current and retired LoRAs and those of
+    the trained folders ``also`` (W87: the video and the picture LoRAs share one id space; ``suffix``: a callable giving
+    the suffix; default :func:`_suffix`)."""
     make = suffix or _suffix
     taken: set[str] = set()
-    for folder in (Path(loras_dir), Path(loras_dir) / RETIRED):
+    for folder in (p for root in (Path(loras_dir), *map(Path, also)) for p in (root, root / RETIRED)):
         try:
             taken |= {p.name.lower() for p in folder.iterdir()}
         except OSError:
@@ -277,9 +278,11 @@ def picture_metadata_for(*, trigger: str, actor_id: str, job_id: str, steps: int
     }
 
 
-def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadata: Mapping[str, str]) -> Path:
+def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadata: Mapping[str, str], *,
+            retire: bool = True) -> Path:  # fmt: skip
     """Write ``<trained>\\<lora id>\\<lora id>.safetensors`` atomically; retire the actor's earlier LoRAs into
-    ``<trained>\\retired`` (``loras_dir``: the trained folder of the model it was trained on).
+    ``<trained>\\retired`` (``loras_dir``: the trained folder of the model it was trained on), unless not ``retire``
+    (W87: the picture LoRA retires them only once it passed its checks, :func:`retire_earlier`).
 
     Returns the new folder.
     """
@@ -297,15 +300,30 @@ def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadat
     tmp.mkdir()
     try:
         rewrite_metadata(Path(weights), tmp / f"{lora_id}{LORA_SUFFIX}", metadata)
-        for older in actor_loras(loras, actor_id):  # by its header, whatever its name
-            target = retired / older.name
-            shutil.rmtree(target, ignore_errors=True)
-            os.replace(older, target)
+        if retire:
+            retire_earlier(loras, actor_id)
         os.replace(tmp, final)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return final
+
+
+def retire_earlier(loras_dir: Path, actor_id: str, keep: str | None = None) -> list[str]:
+    """Move the actor's LoRAs in ``loras_dir`` (by their header or sidecar, whatever their names), but ``keep``, into
+    ``<trained>\\retired``; returns their names."""
+    loras = Path(loras_dir)
+    retired = loras / RETIRED
+    retired.mkdir(parents=True, exist_ok=True)
+    moved = []
+    for older in actor_loras(loras, actor_id):
+        if keep is not None and older.name.lower() == keep.lower():
+            continue
+        target = retired / older.name
+        shutil.rmtree(target, ignore_errors=True)
+        os.replace(older, target)
+        moved.append(older.name)
+    return moved
 
 
 def earlier_loras(loras: Path, actor_id: str) -> list[Path]:

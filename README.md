@@ -154,6 +154,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `FAIL  ffmpeg` | Run `scripts\bootstrap.ps1` (it downloads the pinned FFmpeg when none is on this PC), or pass `-FFmpegDir <folder>` for one you have |
 | `WARN  models.ltx`, `models.director`, `models.duration-head`, `models.face-detector`, `models.image`: not downloaded yet | Nothing to do: the app asks to download each one the first time something needs it |
 | `WARN  models.training` | Only LoRA training needs it: the Cast asks to download it the first time you train |
+| `WARN  models.picture-training` | Only the picture LoRA's training needs it: the Cast asks to download it the first time you train |
 | `WARN  gpu` | The card is smaller than the tested one: see [Smaller cards](#smaller-cards) |
 | `WARN  commit` | RAM plus the page file is below what the app can use at its peak: let Windows manage the page file size, or set it to the size the doctor names |
 | `FAIL  database: The scene database ... is from an earlier build of the app` | Stop the app and move `state.sqlite3` out of `.local\data` (or delete it); the next start makes a new, empty one. The app never removes it for you |

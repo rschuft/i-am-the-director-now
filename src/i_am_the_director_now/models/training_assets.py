@@ -94,6 +94,27 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def remembered(settings: Any, path: Path, st: os.stat_result) -> str | None:
+    """The SHA-256 recorded for ``path`` at this size and modification time, or None (W87: the picture base's files
+    share this record)."""
+    found = _read_stamps(settings).get(_key(Path(path), st))
+    return found if isinstance(found, str) else None
+
+
+def remember(settings: Any, path: Path, st: os.stat_result, sha256: str) -> None:
+    """Record ``path``'s SHA-256 at this size and modification time (an earlier record of it is replaced)."""
+    key = _key(Path(path), st)
+    with _lock:
+        stamps = {k: v for k, v in _read_stamps(settings).items()
+                  if not k.startswith(os.path.normcase(str(path)) + "|")}  # fmt: skip
+        stamps[key] = sha256
+        target = _stamp_file(settings)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(stamps, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+
+
 def status(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER) -> dict[str, Any]:
     """The asset's state without hashing: ``missing``, ``wrong-size``, ``verified`` (a matching record) or ``unverified``."""
     path = asset_path(settings, asset)

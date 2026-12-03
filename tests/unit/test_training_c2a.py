@@ -142,17 +142,18 @@ def test_the_handoff_measures_frees_and_checks_with_numbers() -> None:
     assert "4.0 GiB of RAM is available" in handoff.shortfall({**after, "host_avail_gib": 4.0}, 28.0, 9.0)
     # ADR 0031: a card that cannot be read refuses the training (before, it passed here); unmeasured RAM still passes
     assert handoff.shortfall({"host_avail_gib": None, "vram_free_gib": None}, 28.0, 9.0) == handoff.UNREADABLE_CARD
-    measured = handoff.measure(host=lambda: 40.0, gpu=lambda: Card(30.59, 31.84))
-    assert measured == {"host_avail_gib": 40.0, "vram_used_gib": 1.25, "vram_total_gib": 31.84, "vram_free_gib": 30.59}
-    assert handoff.measure(host=lambda: None, gpu=lambda: None)["vram_free_gib"] is None
+    measured = handoff.measure(host=lambda: 40.0, gpu=lambda: Card(30.59, 31.84), commit=lambda: 70.5)
+    assert measured == {"host_avail_gib": 40.0, "commit_avail_gib": 70.5, "vram_used_gib": 1.25, "vram_total_gib": 31.84,
+                        "vram_free_gib": 30.59}  # fmt: skip
+    assert handoff.measure(host=lambda: None, gpu=lambda: None, commit=lambda: None)["vram_free_gib"] is None
 
 
 def test_the_driver_checks_the_handoff_before_loading(tmp_path) -> None:
     events = driver.Events(tmp_path / "e.jsonl")
-    row = driver.check_handoff("preprocess", events, gpu=lambda: Card(30.5, 31.84), host=lambda: 41.0)
+    row = driver.check_handoff("preprocess", events, gpu=lambda: Card(30.5, 31.84), host=lambda: 41.0, commit=lambda: 90.0)
     assert row["ok"] and row["vram_free_gib"] == 30.5 and row["need_vram_gib"] == recipe.HANDOFF_VRAM_FREE_GIB
     with pytest.raises(driver.HandoffRefused, match="the GPU has 12.0 GiB free"):
-        driver.check_handoff("train", events, gpu=lambda: Card(12.0, 31.84), host=lambda: 41.0)
+        driver.check_handoff("train", events, gpu=lambda: Card(12.0, 31.84), host=lambda: 41.0, commit=lambda: 90.0)
     lines = [json.loads(x) for x in (tmp_path / "e.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(x["event"], x["phase"], x["ok"]) for x in lines] == [("handoff", "preprocess", True),
                                                                    ("handoff", "train", False)]  # fmt: skip
@@ -172,7 +173,7 @@ def test_the_job_records_the_handoff_and_the_drivers_checks(tmp_path) -> None:
         hand = job["stats"]["handoff"]
         assert hand["freed"] == {"host_gib": 29.7, "vram_gib": 8.5}
         assert hand["released"] == {"klein_released": True, "worker_state": "stopped"}
-        assert hand["need"] == {"vram_free_gib": 28.0, "host_avail_gib": 9.0}
+        assert hand["need"] == {"vram_free_gib": 28.0, "host_avail_gib": 9.0, "commit_avail_gib": recipe.HANDOFF_COMMIT_FREE_GIB}
         assert [(d["phase"], d["ok"]) for d in hand["driver"]] == [("preprocess", True), ("train", True)]
     finally:
         rig.close()

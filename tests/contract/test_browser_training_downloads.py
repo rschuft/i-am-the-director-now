@@ -59,7 +59,7 @@ class App(training_contract.App):
             settings, old.store, old.cast, runtime, spawn=old._spawn, environment=old._environment,
             assets=lambda s: assets.verified_transformer(s, download_fakes.DEV_ASSET), base_files=old._base_files,
             detect=old._detect, measure=self.fakes.plenty_memory, steps=6, checkpoint_every=3, poll_s=0.02,
-            downloads=download_fakes.make_downloads(settings, self.hub),
+            picture=None, downloads=download_fakes.make_downloads(settings, self.hub),
         )  # fmt: skip
         runtime.training.downloads._disk_free = lambda p: self.free
         return runtime

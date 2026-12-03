@@ -24,7 +24,11 @@ import {
   type ModelsOfferLike,
   modelsOfferFrom,
   movingAverage,
+  nextPartText,
+  partResultLines,
+  pictureTrainState,
   preparedHeadline,
+  trainButtonText,
   trainingFraction,
   trainingProgressParts,
   trainingSetText,
@@ -49,6 +53,8 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
   const running = training?.running ?? null;
   const mine = running && running.actor_id === actor.actor_id ? running : null;
   const last = !mine ? training?.last?.[actor.actor_id] ?? null : null;
+  const lastPicture = !mine ? training?.last_picture?.[actor.actor_id] ?? null : null; // W87: the picture LoRA's
+  const both = Boolean(training?.picture); // Train trains the video LoRA, then the picture LoRA
   const set = actor.training_set;
   const download = training?.download ?? null;
   const gate = trainState(set, running, actor.actor_id, Boolean(training?.available), download);
@@ -61,20 +67,23 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
   const failed = myDownload && !myDownload.running && myDownload.state === "failed" ? myDownload : null;
   const ended = myDownload && !myDownload.running && myDownload.state === "cancelled" ? myDownload : null;
   const [asked, setAsked] = useState<ModelsOfferLike | null>(null); // the question of the last Train press
+  const [askedPictureOnly, setAskedPictureOnly] = useState(false); // ... and which of the two buttons asked it
   const offer = downloading ? null : (asked ?? failed?.offer ?? null);
   const downloadFill = downloading ? downloadFraction(downloading) : null;
+  const picture = pictureTrainState(gate, Boolean(actor.lora_id), both);
 
   // Train: the server asks first when models are missing (409 with the question); Download is the yes.
-  const train = (withDownload: boolean) =>
+  const train = (withDownload: boolean, pictureOnly: boolean) =>
     run(async () => {
       try {
-        const next = await trainActor(actor.actor_id, withDownload);
+        const next = await trainActor(actor.actor_id, withDownload, pictureOnly);
         setAsked(null);
         return next;
       } catch (err) {
         const question = err instanceof ApiError ? modelsOfferFrom(err.body) : null;
         if (!question || !(err instanceof ApiError)) throw err;
         setAsked(question);
+        setAskedPictureOnly(pictureOnly);
         return err.body as CastView; // the refusal carries the cast view: nothing changed
       }
     });
@@ -91,12 +100,29 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
           className="primary small"
           data-testid="actor-train"
           disabled={busy || !gate.enabled || Boolean(downloading)}
-          title="Train an identity LoRA from this actor's cropped, captioned photos, here on this PC"
+          title={
+            both
+              ? "Train this actor's video LoRA (for scenes), then their picture LoRA (for Generate and keyframe pictures), from the cropped, captioned photos, here on this PC"
+              : "Train an identity LoRA from this actor's cropped, captioned photos, here on this PC"
+          }
           {...greyedOut(waits)}
-          onClick={() => void train(false)}
+          onClick={() => void train(false, false)}
         >
-          {actor.lora_id && (actor.training_result || actor.lora_id.startsWith(`${actor.actor_id}-`)) ? "Train again" : "Train LoRA"}
+          {trainButtonText(Boolean(actor.lora_id && (actor.training_result || actor.lora_id.startsWith(`${actor.actor_id}-`))), both)}
         </button>
+        {picture.shown && (
+          <button
+            type="button"
+            className="secondary small"
+            data-testid="actor-train-picture"
+            disabled={busy || !picture.enabled || Boolean(downloading)}
+            title="Train only this actor's picture LoRA (for Generate and keyframe pictures), here on this PC; their video LoRA stays as it is"
+            {...greyedOut(waits)}
+            onClick={() => void train(false, true)}
+          >
+            Train the picture LoRA
+          </button>
+        )}
         {set && (
           <span className="field-note" data-testid="actor-training-set">
             {trainingSetText(set)}
@@ -110,7 +136,14 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
       </div>
       {offer && !mine && (
         // The one question every operation asks (ModelsQuestion), here where Train was pressed.
-        <ModelsQuestion offer={offer} testid="actor-train-confirm" busy={busy} decline="Cancel" onDownload={() => void train(true)} onDecline={decline}>
+        <ModelsQuestion
+          offer={offer}
+          testid="actor-train-confirm"
+          busy={busy}
+          decline="Cancel"
+          onDownload={() => void train(true, asked ? askedPictureOnly : false)}
+          onDecline={decline}
+        >
           {failed && (
             <p className="field-error" data-testid="actor-train-download-failed" data-kind={failed.kind}>
               {failed.message}
@@ -199,13 +232,20 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
       )}
       {mine?.prepared && <PreparedView prepared={mine.prepared} when="now" />}
       {!mine && !actor.training_result?.prepared && last?.prepared && <PreparedView prepared={last.prepared} when="last" />}
-      {last && (
-        <p className={last.state === "failed" ? "field-error" : "field-note"} data-testid="actor-train-result" data-state={last.state}>
-          {last.state === "done" ? "" : `${last.label}: `}
-          {last.message}
+      {partResultLines(last, lastPicture, both).map((line) => (
+        // One line per LoRA (W87): each part's last job.
+        <p
+          key={line.part}
+          className={line.state === "failed" ? "field-error" : "field-note"}
+          data-testid={line.part === "picture" ? "actor-train-picture-result" : "actor-train-result"}
+          data-state={line.state}
+        >
+          {line.text}
         </p>
+      ))}
+      {!mine && (actor.training_result || actor.picture_training_result) && (
+        <TrainingResultView result={actor.training_result ?? null} picture={actor.picture_training_result ?? null} />
       )}
-      {!mine && actor.training_result && <TrainingResultView result={actor.training_result} />}
     </div>
   );
 }
@@ -213,6 +253,7 @@ export function TrainingPanel({ actor, view, busy, run, paused }: TrainingPanelP
 /** The training's progress line; the health hint has the tooltip, and "wrong" is styled as a warning. */
 function TrainingStatus({ job }: { job: TrainingJob }) {
   const { before, health, after } = trainingProgressParts(job);
+  const next = nextPartText(job);
   return (
     <span data-testid="actor-train-status" data-health={health ?? undefined}>
       {before}
@@ -229,6 +270,7 @@ function TrainingStatus({ job }: { job: TrainingJob }) {
         </>
       )}
       {after && ` · ${after}`}
+      {next && `. ${next}`}
     </span>
   );
 }
@@ -272,17 +314,60 @@ const CURVE_W = 320;
 
 const CURVE_H = 96;
 
-function TrainingResultView({ result }: { result: TrainingResult }) {
+function TrainingResultView({ result, picture }: { result: TrainingResult | null; picture: TrainingResult | null }) {
+  const shown = result ?? picture;
+  if (!shown) return null;
+  return (
+    <details className="cast-train-result" data-testid="train-result" data-lora={shown.lora_id} open>
+      <summary>
+        What the training learned · {shown.lora_id} · {shown.steps} steps
+      </summary>
+      {result && <VideoResult result={result} />}
+      {picture && <PictureResult result={picture} titled={result !== null} />}
+    </details>
+  );
+}
+
+/** W87: what the picture LoRA learned: the with/without pair, made by the app's image model, and its loss. */
+function PictureResult({ result, titled }: { result: TrainingResult; titled: boolean }) {
+  const c = result.comparison;
+  return (
+    <div className="cast-picture-result" data-testid="train-picture-result" data-lora={result.lora_id}>
+      {titled && (
+        <p className="field-note cast-picture-result-head">
+          Picture LoRA · {result.lora_id} · {result.steps} steps
+        </p>
+      )}
+      {c && (
+        <div className="cast-compare" data-testid="train-picture-compare">
+          <figure>
+            <img src={c.without_url} data-testid="train-picture-without" alt="Made without the picture LoRA" width={c.width} height={c.height} loading="lazy" />
+            <figcaption>Without the picture LoRA</figcaption>
+          </figure>
+          <figure>
+            <img src={c.with_url} data-testid="train-picture-with" alt="Made with the picture LoRA" width={c.width} height={c.height} loading="lazy" />
+            <figcaption>With the picture LoRA</figcaption>
+          </figure>
+          <p className="field-note cast-compare-note" data-testid="train-picture-compare-prompt">
+            Same prompt and seed {c.seed}, {c.width}×{c.height}, made by the app's image model{c.made_with ? ` (${c.made_with})` : ""}: “{c.prompt}”
+          </p>
+        </div>
+      )}
+      <p className="field-note" data-testid="train-picture-loss">
+        {lossSummary(result.loss, 25) ?? "No loss recorded."} · steps 1–{result.steps}
+      </p>
+    </div>
+  );
+}
+
+function VideoResult({ result }: { result: TrainingResult }) {
   const trend = movingAverage(result.loss, 25);
   const values = result.loss.map((p) => p[1]);
   const lo = values.length ? Math.min(...values) : 0;
   const hi = values.length ? Math.max(...values) : 1;
   const c = result.comparison;
   return (
-    <details className="cast-train-result" data-testid="train-result" data-lora={result.lora_id} open>
-      <summary>
-        What the training learned · {result.lora_id} · {result.steps} steps
-      </summary>
+    <>
       {c && (
         <div className="cast-compare" data-testid="train-compare">
           <figure>
@@ -319,6 +404,6 @@ function TrainingResultView({ result }: { result: TrainingResult }) {
           ))}
         </div>
       )}
-    </details>
+    </>
   );
 }

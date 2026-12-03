@@ -111,14 +111,16 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.post("/api/cast/actors/{actor_id}/train")
     def train_actor(actor_id: str, body: TrainBody | None = None) -> JSONResponse:
-        """Train the actor's identity LoRA (the job runs in the background). When it needs models that are not
-        downloaded: 409 with ``models_needed`` (the question; nothing started), or with ``download`` the models download
-        first and the training starts when they verify (``training/downloads.py``)."""
+        """Train the actor's identity LoRAs, the video LoRA then the picture LoRA (the job runs in the background), or
+        with ``picture_only`` the picture LoRA alone (W87). When it needs models that are not downloaded: 409 with
+        ``models_needed`` (the question; nothing started), or with ``download`` the models download first and the
+        training starts when they verify (``training/downloads.py``)."""
         from i_am_the_director_now.training.jobs import ModelsNeeded, TrainingRejected
 
         runner = training_runner()
         try:
-            runner.start(actor_id, download=body is not None and body.download)
+            runner.start(actor_id, download=body is not None and body.download,
+                         picture_only=body is not None and body.picture_only)  # fmt: skip
         except NotFound:
             return _json({"detail": "no such actor in the cast"}, 404)
         except ModelsNeeded as exc:

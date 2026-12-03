@@ -121,7 +121,7 @@ class App(base.App):
             settings, store, cast, rt, spawn=lambda args, **kw: child.FakeChild(args, script=train, **kw),
             environment=lambda s, log: Path("python.exe"), assets=lambda s: Path("dev.safetensors"),
             base_files=lambda s: (Path("te"), Path("vae")), detect=child.fake_detect, measure=child.plenty_memory,
-            steps=6, checkpoint_every=3, poll_s=0.02, downloads=child.no_downloads(settings))  # fmt: skip
+            steps=6, checkpoint_every=3, poll_s=0.02, picture=None, downloads=child.no_downloads(settings))  # fmt: skip
         return rt
 
     def cast_an_actor(self) -> None:

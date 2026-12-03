@@ -205,12 +205,21 @@ people who agreed, or fictional characters.
 
 - **Add an actor** and **add photos**. The face detector proposes each crop; click the right face when there are
   several, or draw a box. The director drafts a caption for each crop; edit any of them.
-- **Train LoRA** (at least 8 captioned photos; 15 or more with varied angles are better) trains an identity LoRA of the
-  actor on this PC. Rendering pauses meanwhile, and the Cast shows the progress and about how long is left. Training
-  needs 28 GB of free video memory. The first training asks to download what it needs (see
+- **Train LoRAs** (at least 8 captioned photos; 15 or more with varied angles are better) trains two LoRAs of the
+  actor on this PC, one after the other: the **video LoRA** (for scenes), then the **picture LoRA** (for *Generate* and
+  end pictures). Rendering pauses meanwhile, and the Cast shows which LoRA is training, its progress, about how long is
+  left and what trains next. Training needs 28 GB of free video memory, and enough memory that Windows can still give
+  (RAM plus the page file). The first training asks to download what it needs (see
   [the downloads table](#models-the-app-downloads-when-something-needs-them)); without enough free space there is no
-  *Download*: free some in *Settings* > *Storage* first. When it is done, the actor's scenes use it.
-- **Photo backgrounds** (under *Train LoRA*, one setting for every actor): *Mask* (the default) teaches the LoRA the
+  *Download*: free some in *Settings* > *Storage* first. Afterwards the Cast shows one line per LoRA, and *What the
+  training learned* shows two pictures made with the same words and seed, without and with the picture LoRA. When the
+  video LoRA fails or is cancelled, the picture LoRA does not train. When the picture LoRA fails or is cancelled, the
+  new video LoRA is kept and the actor keeps the picture LoRA they had.
+- **Train the picture LoRA** (for an actor who has a video LoRA) trains only the picture LoRA: the retry after a picture
+  LoRA that failed, or a picture LoRA for an actor trained before the app made them. It needs 18 GB of free video
+  memory.
+- **Photo backgrounds** (under *Train LoRAs*, one setting for every actor; the picture LoRA follows it too:
+  *Mask* trains the person cut out on plain grey, *Face and hair only* just the head on plain grey): *Mask* (the default) teaches the LoRA the
   person and not the places in the photos. *Face and hair only* teaches just the face and the hair, so the clothes in the
   photos do not come back in scenes; a photo without a face found in it, or with a face too small, is left out, and
   with fewer than 8 left *Train* asks for closer photos of the face. *Grey* and *Varied* replace the
@@ -280,7 +289,8 @@ access is enough); if the license is not accepted yet, it says which one. *Check
 | *End picture…* → *Edit with the image model*, or a storyboard beat's end picture | FLUX.2 [klein] 4B (16 GB) | press *Edit* (or *Make the end picture*) again once it is there | no picture; *Upload* and *Pick a frame* still work |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (with its outpaint LoRA for *Fit*; BiRefNet for *Generate* with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
 | A Cast photo or a reference picture is added, or a starting image is cropped | the face detector (0.2 MB) | the pictures get their face boxes, the crop is placed around the faces | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
-| *Train LoRA* | the training transformer (42 GB), the training environment (about 80 MB), the video model when it is not there or this version of the app pins a new version of it, and, for most *Photo backgrounds*, BiRefNet and the director | the training starts after the download | no training |
+| *Train LoRAs* | the training transformer (42 GB), the picture training transformer (7.8 GB) and its trainer script (87 KB), the image model when it is not there, the training environment (about 80 MB), the video model when it is not there or this version of the app pins a new version of it, and, for most *Photo backgrounds*, BiRefNet and the director | the training starts after the download | no training |
+| *Train the picture LoRA* | the picture training transformer (7.8 GB) and its trainer script, the image model when it is not there, the training environment, and, for most *Photo backgrounds*, BiRefNet | the training starts after the download | no training |
 | A direction or a new scene with the director on, *Retry*, a Cast photo's caption | the director (about 4 GB) | the director starts and what you asked for goes ahead | nothing that needs the director happens; with the director off your words still go as typed |
 
 ## Storage and cleanup

@@ -31,6 +31,19 @@ a job that had the GPU then selects the models again (except when the app closes
 goes on; the next video job starts the worker. A job found unfinished at startup was interrupted by the app stopping and
 is marked failed. The view says that rendering is paused only while the job holds the GPU (``_Live.paused``).
 
+**Two parts (W87, #26).** One press of Train runs the video LoRA's part (above), then the picture LoRA's
+(:meth:`TrainingRunner._picture_part`, ``training/picture_part.py``), under the one GPU hold, each part with its own
+``training_jobs`` row and folder (told apart by the recipe's id). The video part ends completely (export, reference image,
+bind, models re-selected) before the picture part starts; a video part that fails or is cancelled starts no picture
+part. A picture part that fails, is cancelled or is cut off by the app's close leaves the video LoRA trained, bound and
+selected, and the actor keeps the picture LoRA they had; its row ends with its own words. "Train the picture LoRA"
+(``start(picture_only=True)``, for an actor who has a video LoRA; also the retry) runs the picture part alone. The picture
+part: ``preparing`` (the base transformer's SHA-256 verified, the trainer's imports probed, the pictures cut) ->
+``pausing`` (alone: the hand-off with the picture trainer's needs; after the video part: its needs checked again) ->
+``preprocessing`` (the background step at the picture size) -> ``loading`` -> ``training`` -> ``exporting`` (the LoRA
+into ``overrides\\image\\flux2-klein-4b\\trained\\<id>\\``, checked as the image jobs read it, bound; then the
+with/without pair made by the app's image model) -> ``done``. Both parts check free commit too (#72).
+
 Files: ``<state>\\training\\jobs\\<job id>\\`` holds the crops (``stills``), ``dataset.json``, ``config.json`` and the
 progress events (and ``prepared.json`` with, when backgrounds were replaced, ``prepared\\`` - the images
 as they were trained - and the step's request); the precomputed latents and the checkpoints are removed when the job
@@ -40,6 +53,7 @@ output goes to ``<logs>\\training.log`` (no captions or user photo paths are log
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import math
@@ -54,6 +68,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import (
@@ -69,11 +84,12 @@ from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.domain.types import NotFound
 from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.media import cache_policy
+from i_am_the_director_now.models.downloads import PICTURE_PART, VIDEO_PART
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.models.downloads import AccessNeeded
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
 from i_am_the_director_now.safe_paths import inside
-from i_am_the_director_now.training import backgrounds, dataset, export, health, recipe
+from i_am_the_director_now.training import backgrounds, dataset, export, health, picture_part, picture_recipe, recipe
 
 _log = logging.getLogger("i_am_the_director_now.training")
 
@@ -107,6 +123,28 @@ STEP_STUCK = "the training step before could not be ended, so this step did not 
 PERSIST_EVERY_S = 5.0
 LOSS_POINTS = 60  # loss curve samples kept in the job record
 TRAINER = "ltx-trainer 1.6.2 (Lightricks/LTX-2 f0f2f86), flexible LoRA"
+# W87: the picture LoRA's part. Its rows' own words (user-facing); the recipe id tells its rows from the video LoRA's.
+PART_NAMES = {VIDEO_PART: "Video LoRA", PICTURE_PART: "Picture LoRA"}
+PICTURE_LABELS = {**LABELS, "preparing": "Preparing the pictures", "preprocessing": "Preparing the pictures' backgrounds"}
+PAIR_LABEL = "Making the with and without pictures"
+PICTURE_AGAIN = "Press Train the picture LoRA to train it again; if it fails again, restart the app."
+PICTURE_INTERRUPTED = "Interrupted: the app stopped while this picture LoRA trained. " + PICTURE_AGAIN
+PICTURE_CANCELLED = "Cancelled. The video LoRA is kept."
+PICTURE_DRIVER = "i_am_the_director_now.training.picture_driver"
+VIDEO_DRIVER = "i_am_the_director_now.training.driver"
+IMAGE_DRIVER = "i_am_the_director_now.imagegen.driver"
+NO_VIDEO_LORA = "{name} has no video LoRA yet: press Train LoRAs, which trains the video LoRA, then the picture LoRA."
+NO_PICTURE_PART = "picture LoRA training is not available in this runtime"
+
+
+def part_of(recipe_record: Any) -> str:
+    """Which part a job's row is (its recorded recipe's id)."""
+    found = recipe_record.get("id") if isinstance(recipe_record, dict) else None
+    return PICTURE_PART if found == picture_recipe.RECIPE_ID else VIDEO_PART
+
+
+def interrupted_text(part: str) -> str:
+    return PICTURE_INTERRUPTED if part == PICTURE_PART else INTERRUPTED
 
 
 def exception_line(lines: list[str]) -> str | None:
@@ -199,6 +237,100 @@ class _Live:
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     persisted: float = 0.0
+    part: str = VIDEO_PART  # W87: which LoRA this job trains
+    then: str | None = None  # the part the same press trains next (None: the last)
+    press: _Press | None = None
+    step_label: str | None = None  # a step inside a state that has its own words (the picture pair)
+
+
+@dataclass
+class _Press:
+    """One press of Train (its parts in order) or of Train the picture LoRA: the GPU hold its parts share, whether the
+    models were selected again, the background setting at its start and what the video part trained on (W87)."""
+
+    parts: tuple[str, ...]
+    mode: str
+    hold: Any = None
+    reloaded: bool = False
+    photos: list[dict[str, Any]] | None = None  # the photo rows the video part read (one snapshot for both)
+    video_job: str | None = None  # the video part's job id, once it is done
+
+
+@dataclass(frozen=True)
+class PictureTools:
+    """What the picture part reads beyond the runner's own collaborators (W87; tests replace each):
+
+    * ``assets(settings)``: the verified files (``picture_assets.verified``: the base's SHA-256 checked each time);
+    * ``check(settings, folder, actor_id, name, lora_id)``: the exported LoRA as an image job reads it
+      (``imagegen/actor_loras.read``): its job entry (the eight keys of ``imagegen/recipe.job_loras``), or raises;
+    * ``image_model(settings)``: the installed image model the pair is made with (``to_json``) and its sampling;
+    * ``shape(path)``: the trained transformer's (blocks, width), from its folder's config;
+    * ``probe(settings, script, check=, python=)``: the picture trainer's imports in the training environment
+      (``environment.picture_probe``); None: not probed (rigs whose training environment is a stand-in)."""
+
+    assets: Callable[[Any], Any]
+    check: Callable[..., dict[str, Any]]
+    image_model: Callable[[Any], tuple[dict[str, Any], dict[str, Any]]]
+    shape: Callable[[Path], tuple[int, int]]
+    probe: Callable[..., Any] | None = None
+
+    @classmethod
+    def default(cls) -> PictureTools:
+        from i_am_the_director_now.training.environment import picture_probe
+
+        return cls(default_picture_assets, default_picture_check, default_image_model, default_transformer_shape,
+                   picture_probe)  # fmt: skip
+
+
+def default_picture_assets(settings: Any) -> Any:
+    from i_am_the_director_now.models.training_assets import TrainingAssetUnavailable
+    from i_am_the_director_now.training import picture_assets
+
+    try:
+        return picture_assets.verified(settings)
+    except TrainingAssetUnavailable as exc:
+        raise TrainingFailed(words_or_raise(exc)) from None
+
+
+def _installed_klein(settings: Any) -> Any:
+    from i_am_the_director_now.imagegen import detect
+    from i_am_the_director_now.models import layout
+
+    found = detect.scan(Path(settings.models_downloaded_dir) / layout.IMAGE)
+    model = next((m for m in found.models if m.id == layout.PICTURE_TRAINING_BASE), None)
+    if model is None:
+        raise TrainingFailed("the FLUX.2 [klein] 4B image model is not downloaded; train the picture LoRA again: the app "
+                             "asks to download it")  # fmt: skip
+    return model
+
+
+def default_image_model(settings: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    from i_am_the_director_now.imagegen import recipe as image_recipe
+
+    model = _installed_klein(settings)
+    return model.to_json(), image_recipe.sampling(model.family)
+
+
+def default_picture_check(settings: Any, folder: Path, actor_id: str, name: str, lora_id: str) -> dict[str, Any]:
+    from i_am_the_director_now.imagegen import actor_loras
+    from i_am_the_director_now.imagegen import recipe as image_recipe
+
+    model = _installed_klein(settings)
+    member = actor_loras.CastMember(actor_id, name, lora_id)
+    found, why = actor_loras.read(Path(folder), member, model, actor_loras.shape_of(model))
+    if found is None:
+        raise TrainingFailed(f"the saved picture LoRA did not pass the app's checks ({why}); train it again")
+    # The pair shows the LoRA at its own full strength (1.0, an actor's default), whatever the actor's strength is set
+    # to; the detection leaves it unset (an image job sets the actor's, actor_loras.choose).
+    found = dataclasses.replace(found, lora=dataclasses.replace(found.lora, strength=1.0))
+    chosen = SimpleNamespace(extra=(), outpaint=None, cast=(found,), use="generate")
+    return image_recipe.job_loras(chosen)[0]
+
+
+def default_transformer_shape(path: Path) -> tuple[int, int]:
+    from i_am_the_director_now.imagegen import detect
+
+    return detect.transformer_dir_shape(Path(path))
 
 
 LTX_CHANGED = "the video model's files are from an earlier version; press Train again to download the new ones"
@@ -267,8 +399,14 @@ class TrainingRunner:
                  backgrounds_model: Callable[[Any], Any] = default_backgrounds_model,
                  downloads: Any = None,
                  steps: int | None = None, checkpoint_every: int | None = None,
+                 picture: PictureTools | None | str = "default", picture_steps: int | None = None,
                  poll_s: float = 0.5) -> None:  # fmt: skip
+        """``picture``: the picture part's tools (W87; default :meth:`PictureTools.default`); None: no picture part
+        (rigs that test the video LoRA's part alone: Train then trains the video LoRA only). ``picture_steps``: the
+        picture recipe's steps (default ``picture_recipe.STEPS``; a short run for tests and the smoke)."""
         self.settings = settings
+        self.picture = PictureTools.default() if picture == "default" else picture
+        self.picture_steps = picture_steps or picture_recipe.STEPS
         self.store = store
         self.rows = TrainingRows(store)
         self._backgrounds_model = backgrounds_model
@@ -303,7 +441,7 @@ class TrainingRunner:
         """Mark jobs a previous run left unfinished as interrupted and remove their heavy files."""
         ids = []
         for job in self.rows.unfinished():
-            self.rows.update(job["job_id"], {"state": "failed", "message": INTERRUPTED})
+            self.rows.update(job["job_id"], {"state": "failed", "message": interrupted_text(part_of(job["recipe"]))})
             self._cleanup(job["job_id"])
             ids.append(job["job_id"])
         return ids
@@ -315,7 +453,7 @@ class TrainingRunner:
             live = self._live
         self.downloads.close()  # a download is stopped (nothing installed half-way) and never trains later
         if live is not None:
-            live.message = INTERRUPTED
+            live.message = interrupted_text(live.part)
             self._cancel(live)
         thread = self._thread
         if thread is not None:
@@ -725,44 +863,68 @@ class TrainingRunner:
 
     # -- commands ------------------------------------------------------------------------------
 
-    def start(self, actor_id: str, *, download: bool = False) -> dict[str, Any]:
-        """Start training ``actor_id``'s identity LoRA (raises KeyError / :class:`TrainingRejected`). When the
-        training needs models that are not downloaded it raises :class:`ModelsNeeded` (the question), unless
-        ``download`` (the user said yes): then they download and the training starts when they verify.
+    def start(self, actor_id: str, *, download: bool = False, picture_only: bool = False) -> dict[str, Any]:
+        """Start training ``actor_id``'s identity LoRAs (raises KeyError / :class:`TrainingRejected`): the video LoRA,
+        then the picture LoRA (W87), or with ``picture_only`` the picture LoRA alone ("Train the picture LoRA", for an
+        actor who has a video LoRA). When the training needs models that are not downloaded it raises
+        :class:`ModelsNeeded` (the question: the models of the parts it trains), unless ``download`` (the user said
+        yes): then they download and the training starts when they verify.
 
-        A card that cannot hold the trainer is refused before that question (``handoff.card_refusal``). It is read with
-        no lock held (the reading can take 15 s), after the cheaper checks, which are then made again in the step that
-        starts the job: another press, a download, a render or the app's close may have come meanwhile."""
+        A card that cannot hold the trainer is refused before that question (``handoff.card_refusal``; the picture
+        LoRA alone needs less of it). It is read with no lock held (the reading can take 15 s), after the cheaper
+        checks, which are then made again in the step that starts the job: another press, a download, a render or the
+        app's close may have come meanwhile."""
         from i_am_the_director_now.training import handoff
 
+        parts = self._parts(picture_only)
         with self._lock:
-            self._startable(actor_id)
-        refused = handoff.card_refusal(handoff.read_card())
+            self._startable(actor_id, parts)
+        if parts == (PICTURE_PART,):
+            refused = handoff.card_refusal(handoff.read_card(), picture_recipe.HANDOFF_VRAM_FREE_GIB, "a picture LoRA")
+        else:
+            refused = handoff.card_refusal(handoff.read_card())
         with self._lock:
-            actor = self._startable(actor_id)
+            actor = self._startable(actor_id, parts)
             if refused:
                 raise TrainingRejected(refused)
             mode = self.background_mode()
-            offer = self.models_offer(mode)
+            offer = self.models_offer(mode, parts)
             if offer is not None:
                 if not download or not offer["enough_space"]:
                     raise ModelsNeeded(offer)
                 try:
-                    view = self.downloads.start(TRAINING_OP, lambda: self._downloaded(actor_id), mode=mode,
-                                                key=actor_id, who=actor["name"])  # fmt: skip
+                    view = self.downloads.start(TRAINING_OP, lambda: self._downloaded(actor_id, picture_only),
+                                                names=self._names(parts), mode=mode, key=actor_id,
+                                                who=actor["name"])  # fmt: skip
                 except AccessNeeded as exc:  # W16c: sign in or accept the license first; nothing staged
                     raise ModelsNeeded(exc.offer) from None
                 return {"download": view}
-            job_id = f"train_{uuid.uuid4().hex[:16]}"
-            self.rows.insert(job_id, actor_id, recipe.recipe_summary(self.steps), {PAGE_MESSAGE: True})
-            live = _Live(job_id, actor_id, actor["name"], actor["trigger"], total=self.steps)
+            live = self._new_part(_Press(parts, mode), parts[0], actor)
             self._live = live
             self._thread = threading.Thread(target=self._run, args=(live,), name="lora-training", daemon=True)
             self._thread.start()
-            _log.info("training job %s started", job_id)
+            _log.info("training job %s started", live.job_id)
             return self.job_view(live)
 
-    def _startable(self, actor_id: str) -> dict[str, Any]:
+    def _parts(self, picture_only: bool) -> tuple[str, ...]:
+        """The parts one press trains (W87)."""
+        if picture_only:
+            if self.picture is None:
+                raise TrainingRejected(NO_PICTURE_PART)
+            return (PICTURE_PART,)
+        return (VIDEO_PART,) if self.picture is None else (VIDEO_PART, PICTURE_PART)
+
+    def _new_part(self, press: _Press, part: str, actor: dict[str, Any]) -> _Live:
+        """A part's job: its row (its own recipe) and its live state (call with the lock held)."""
+        job_id = f"train_{uuid.uuid4().hex[:16]}"
+        steps = self.picture_steps if part == PICTURE_PART else self.steps
+        summary = picture_recipe.recipe_summary(steps) if part == PICTURE_PART else recipe.recipe_summary(steps)
+        self.rows.insert(job_id, actor["actor_id"], summary, {PAGE_MESSAGE: True})
+        later = press.parts[press.parts.index(part) + 1:]
+        return _Live(job_id, actor["actor_id"], actor["name"], actor["trigger"], total=steps, part=part,
+                     then=later[0] if later else None, press=press)  # fmt: skip
+
+    def _startable(self, actor_id: str, parts: tuple[str, ...] = (VIDEO_PART,)) -> dict[str, Any]:
         """The actor, when their training may start by what is known without reading the card (call with the lock held);
         otherwise raises as :meth:`start`."""
         if self._closed:
@@ -774,6 +936,8 @@ class TrainingRunner:
         actor = self.cast.rows.actor(actor_id)
         if actor is None:
             raise NotFound("no such actor in the cast")
+        if parts == (PICTURE_PART,) and not actor.get("lora_id"):
+            raise TrainingRejected(NO_VIDEO_LORA.format(name=actor["name"]))
         ready = dataset.readiness(self.cast.rows.photos(actor_id))
         if not ready["can_train"]:
             raise TrainingRejected(ready["note"])
@@ -786,11 +950,17 @@ class TrainingRunner:
             raise TrainingRejected(busy)
         return actor
 
-    def models_offer(self, mode: str) -> dict[str, Any] | None:
-        """The question Train asks when a training with background setting ``mode`` needs models (None: none)."""
-        return self.downloads.offer(TRAINING_OP, mode=mode)
+    def models_offer(self, mode: str, parts: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+        """The question Train asks when a training with background setting ``mode`` needs models (None: none):
+        the models of ``parts`` (default: every part Train trains)."""
+        return self.downloads.offer(TRAINING_OP, names=self._names(parts or self._parts(False)), mode=mode)
 
-    def _downloaded(self, actor_id: str) -> None:
+    def _names(self, parts: tuple[str, ...]) -> list[str]:
+        """The training's requirements that ``parts`` need (``models.downloads.Requirement.parts``)."""
+        return [r.name for r in self.downloads.requirements
+                if TRAINING_OP in r.operations and set(r.parts) & set(parts)]  # fmt: skip
+
+    def _downloaded(self, actor_id: str, picture_only: bool = False) -> None:
         """Every model the training needed verified: start it as Train would have, its checks and the card's made again
         (raises TrainingRejected, which the page shows with the download). W17: a
         director model downloaded for its descriptions starts the director first."""
@@ -798,7 +968,7 @@ class TrainingRunner:
         if callable(adopt):
             adopt()
         try:
-            self.start(actor_id)
+            self.start(actor_id, picture_only=picture_only)
         except NotFound:
             raise TrainingRejected("the actor was deleted") from None
 
@@ -810,7 +980,7 @@ class TrainingRunner:
         if live is None:
             download = self.downloads.cancel()
             return None if download is None else {"download": download}
-        live.message = "Cancelled."
+        live.message = PICTURE_CANCELLED if live.part == PICTURE_PART else "Cancelled."
         self._cancel(live)
         return self.job_view(live)
 
@@ -837,8 +1007,10 @@ class TrainingRunner:
         if live.state == "training" and live.step and live.total and live.step_times:
             per = sum(live.step_times) / len(live.step_times)
             eta = round(per * (live.total - live.step), 1)
-        label = LABELS[live.state]
+        label = (PICTURE_LABELS if live.part == PICTURE_PART else LABELS)[live.state]
         step, total = live.step, live.total
+        if live.step_label is not None:
+            label = live.step_label
         if live.state == "training" and live.sampling is not None:
             label = SAMPLING_LABEL
         if live.preparing_backgrounds:  # inside "preprocessing", before the encoding
@@ -850,26 +1022,38 @@ class TrainingRunner:
                 "step": step, "total": total, "loss": live.loss, "health": training_health(live), "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
                 "running": live.state in ACTIVE, "rendering_paused": live.paused,
-                "prepared": live.prepared}  # fmt: skip
+                "prepared": live.prepared, "part": live.part, "then": live.then}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
-        """The running job (or None) and each actor's last job, for the Cast screen."""
+        """The running job (or None) and each actor's last job of each part (``last``: the video LoRA's,
+        ``last_picture``: the picture LoRA's, W87), for the Cast screen."""
         with self._lock:
             live = self._live
         latest = self.job_view(live) if live is not None else None
         current = latest if latest is not None and latest["running"] else None  # ended: only its cleanup is left
         last: dict[str, dict[str, Any]] = {}
+        last_picture: dict[str, dict[str, Any]] = {}
         for job in self.rows.jobs(limit=200):
-            if job["actor_id"] not in last:
+            if part_of(job["recipe"]) == PICTURE_PART:
+                last_picture.setdefault(job["actor_id"], _row_view(job))
+            elif job["actor_id"] not in last:
                 last[job["actor_id"]] = {**_row_view(job), "prepared": self.prepared_view(job["job_id"])}
         if latest is not None:
-            last[latest["actor_id"]] = latest
-        return {"running": current, "last": last, "recipe": recipe.recipe_summary(self.steps),
+            (last_picture if latest["part"] == PICTURE_PART else last)[latest["actor_id"]] = latest
+        return {"running": current, "last": last, "last_picture": last_picture,
+                "recipe": recipe.recipe_summary(self.steps), "picture": self.picture is not None,
                 "backgrounds": self.backgrounds_view(), "face_plans": self._face_plans(),
                 "download": self.downloads.view(),
                 "min_photos": recipe.MIN_PHOTOS, "good_photos": recipe.GOOD_PHOTOS,
                 "paused_note": None if current is None or not current["rendering_paused"] else PAUSED_NOTE.format(
-                    name=current_name(live), minutes=minutes(self.steps))}  # fmt: skip
+                    name=current_name(live), minutes=self._minutes(live))}  # fmt: skip
+
+    def _minutes(self, live: _Live | None) -> int:
+        """The rough duration of what the running press still trains (each part's measured step time and cost)."""
+        later = () if live is None or live.press is None else live.press.parts[live.press.parts.index(live.part):]
+        if not later:
+            return minutes(self.steps)
+        return sum(minutes(self.steps) if p == VIDEO_PART else picture_minutes(self.picture_steps) for p in later)
 
     # -- the job -------------------------------------------------------------------------------
 
@@ -895,90 +1079,31 @@ class TrainingRunner:
         if live.cancel.is_set():
             raise _Cancelled()
 
-    def _run(self, live: _Live) -> None:
-        hold: Any = None  # the GPU, once taken
-        reloaded = False
+    def _run(self, first: _Live) -> None:
+        """One press: its parts in order under one GPU hold (W87). A part that does not end done starts no later part;
+        the hold is given back, and the models selected again when no part did, after the last part that ran."""
+        press = first.press or _Press((first.part,), self.background_mode())
+        live = first
         outcome = ("failed", "the job ended without a result")
-        job_dir = Path(self.settings.training_jobs_dir) / live.job_id
         try:
-            self._set(live, "preparing")
-            transformer = self._assets(self.settings)
-            encoder, vae = self._base_files(self.settings)
-            self._check(live)
-            python = self._python(live)
-            self._check(live)
-            photos = self.cast.rows.photos(live.actor_id)
-            stills = dataset.stills_of(photos, Path(self.cast.root) / live.actor_id)
-            mode = self.background_mode()
-            heads: dict[str, list[float]] = {}
-            left_out: list[dict[str, Any]] = []
-            if mode == backgrounds.FACE:  # the photos without a face box, or with a face too small, are left out
-                stills, heads, left_out = face_stills(stills, photos)
-                if len(stills) < recipe.MIN_PHOTOS:
-                    raise TrainingFailed(backgrounds.too_few_text(len(stills), recipe.MIN_PHOTOS))
-            try:
-                summary = dataset.write_dataset(stills, job_dir)
-            except dataset.DatasetRejected as exc:
-                raise TrainingFailed(words_or_raise(exc)) from None
-            self.rows.update(live.job_id, {"dataset_json": summary})
-            plan = self._background_plan(mode)  # kept, or replaced after the hand-off
-            if mode == backgrounds.FACE:  # never trained unmasked: no model, no training (before the pause)
-                if plan["used"] != backgrounds.FACE:
-                    raise TrainingFailed(FACE_NO_MASKS.format(reason=plan["reason"]))
-                plan.update(heads=heads, left_out=left_out)
-            paths = recipe.Paths(job_dir, Path(transformer), Path(encoder), Path(vae))
-            config = recipe.trainer_config(paths, live.trigger, steps=self.steps, checkpoint_every=self.checkpoint_every)
-            paths.config_file.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
-            self._check(live)
-            self._set(live, "pausing")
-            hold = self.host.pause_renders(PAUSED_NOTE.format(name=live.name, minutes=minutes(self.steps)))
-            live.paused = True
-            self._hand_off(live, hold)
-            self._check(live)
-            self._set(live, "preprocessing", step=None)
-            summary = self._prepare_backgrounds(live, python, paths, stills, plan, summary)
-            self._check(live)
-            self._phase(live, python, "preprocess", paths)
-            self._set(live, "loading", step=None)
-            masked = summary["backgrounds"]["used"] in backgrounds.MASKING  # the loss counts the person (or head) only
-            done = self._phase(live, python, "train", paths,
-                               extra=(str(job_dir / backgrounds.LOSS_MASKS_FILE),) if masked else ())  # fmt: skip
-            self._check(live)
-            self._set(live, "exporting", step=live.total)
-            lora_id = self._export(live, done, summary)
-            self._save_reference(live, lora_id, [s.photo_id for s in stills])
-            self.cast.bind_trained_lora(live.actor_id, lora_id)
-            self._set(live, "restarting", lora_id=lora_id)
-            reload = self.host.reload_models()
-            reloaded = True
-            if lora_id in reload.get("loaded", ()):
-                message = f"Bound: {lora_id}. Scenes with {live.name} use it from the next segment."
-            else:
-                message = (f"Bound: {lora_id}, but not loaded now: at most two identity LoRAs load at once "
-                           "(see Settings → Models).")  # fmt: skip
-            outcome = ("done", message)
-        except _Cancelled:
-            outcome = ("cancelled", live.message or "Cancelled.")
-        except AppStopping:  # the close refuses the GPU and every process start just before it cancels the job
-            outcome = ("cancelled", live.message or INTERRUPTED)
-        except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
-            if live.cancel.is_set():
-                outcome = ("cancelled", live.message or "Cancelled.")
-            else:
-                page_errors.log_failure(_log, f"training job {live.job_id} failed in {live.state}", exc)
-                said = page_errors.words(exc)
-                outcome = ("failed", f"Training failed while {LABELS[live.state].lower()}"
-                                     f"{f': {said}' if said else f'. {TRAIN_AGAIN}'}"[:1500])  # fmt: skip
+            while True:
+                outcome = self._run_part(live, press)
+                following = self._following(live, outcome)
+                if following is None:
+                    break
+                self._cleanup(live.job_id)
+                self._finish(live, *outcome)  # the video LoRA's part has ended before the picture LoRA's starts
+                live = following
         finally:
             try:
-                if hold is not None and not self._closed and not reloaded:
+                if press.hold is not None and not self._closed and not press.reloaded:
                     self._set(live, "restarting")
                     self.host.reload_models()  # the models selected again (no worker start)
             except Exception as exc:  # noqa: BLE001 - reported; the next render selects and starts as it can
                 _log.warning("training job %s: selecting the models again failed: %s", live.job_id, str(exc)[:300])
-            if hold is not None:
+            if press.hold is not None:
                 try:
-                    self.host.resume_renders(hold)
+                    self.host.resume_renders(press.hold)
                 except Exception as exc:  # noqa: BLE001 - the job still ends
                     _log.warning("training job %s: giving the GPU back: %s", live.job_id, str(exc)[:300])
                 live.paused = False
@@ -987,6 +1112,366 @@ class TrainingRunner:
             with self._lock:
                 if self._live is live:
                     self._live = None
+
+    def _following(self, live: _Live, outcome: tuple[str, str]) -> _Live | None:
+        """The press's next part, its row made and its job the running one; None when there is none or it may not
+        start: the part before did not end done, the app is closing, or the part before was cancelled."""
+        if outcome[0] != "done" or live.then is None or live.press is None:
+            return None
+        with self._lock:
+            if self._closed or live.cancel.is_set():
+                return None
+            actor = self.cast.rows.actor(live.actor_id)
+            if actor is None:
+                return None
+            following = self._new_part(live.press, live.then, actor)
+            following.paused = live.paused
+            self._live = following
+        _log.info("training job %s (the picture LoRA) follows %s", following.job_id, live.job_id)
+        return following
+
+    def _run_part(self, live: _Live, press: _Press) -> tuple[str, str]:
+        """One part to its end: ``(state, message)``; every failure ends it with plain words of its own part."""
+        picture = live.part == PICTURE_PART
+        try:
+            message = self._picture_part(live, press) if picture else self._video_part(live, press)
+            return ("done", message)
+        except _Cancelled:
+            return ("cancelled", live.message or (PICTURE_CANCELLED if picture else "Cancelled."))
+        except AppStopping:  # the close refuses the GPU and every process start just before it cancels the job
+            return ("cancelled", live.message or interrupted_text(live.part))
+        except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
+            if live.cancel.is_set():
+                return ("cancelled", live.message or (PICTURE_CANCELLED if picture else "Cancelled."))
+            page_errors.log_failure(_log, f"training job {live.job_id} failed in {live.state}", exc)
+            said = page_errors.words(exc)
+            if picture:
+                return ("failed", f"Training failed while {PICTURE_LABELS[live.state].lower()}"
+                                  f"{f': {said}. The video LoRA is kept.' if said else f'. {PICTURE_AGAIN}'}"[:1500])
+            return ("failed", f"Training failed while {LABELS[live.state].lower()}"
+                              f"{f': {said}' if said else f'. {TRAIN_AGAIN}'}"[:1500])  # fmt: skip
+
+    def _video_part(self, live: _Live, press: _Press) -> str:
+        """The video LoRA's part (the job of before W87, unchanged): returns its message."""
+        job_dir = Path(self.settings.training_jobs_dir) / live.job_id
+        self._set(live, "preparing")
+        transformer = self._assets(self.settings)
+        encoder, vae = self._base_files(self.settings)
+        self._check(live)
+        python = self._python(live)
+        self._check(live)
+        photos = self.cast.rows.photos(live.actor_id)
+        press.photos = photos
+        stills = dataset.stills_of(photos, Path(self.cast.root) / live.actor_id)
+        mode = self.background_mode()
+        heads: dict[str, list[float]] = {}
+        left_out: list[dict[str, Any]] = []
+        if mode == backgrounds.FACE:  # the photos without a face box, or with a face too small, are left out
+            stills, heads, left_out = face_stills(stills, photos)
+            if len(stills) < recipe.MIN_PHOTOS:
+                raise TrainingFailed(backgrounds.too_few_text(len(stills), recipe.MIN_PHOTOS))
+        try:
+            summary = dataset.write_dataset(stills, job_dir)
+        except dataset.DatasetRejected as exc:
+            raise TrainingFailed(words_or_raise(exc)) from None
+        self.rows.update(live.job_id, {"dataset_json": summary})
+        plan = self._background_plan(mode)  # kept, or replaced after the hand-off
+        if mode == backgrounds.FACE:  # never trained unmasked: no model, no training (before the pause)
+            if plan["used"] != backgrounds.FACE:
+                raise TrainingFailed(FACE_NO_MASKS.format(reason=plan["reason"]))
+            plan.update(heads=heads, left_out=left_out)
+        paths = recipe.Paths(job_dir, Path(transformer), Path(encoder), Path(vae))
+        config = recipe.trainer_config(paths, live.trigger, steps=self.steps, checkpoint_every=self.checkpoint_every)
+        paths.config_file.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
+        self._check(live)
+        self._set(live, "pausing")
+        self._take_gpu(live, press)
+        self._hand_off(live, press.hold)
+        self._check(live)
+        self._set(live, "preprocessing", step=None)
+        summary = self._prepare_backgrounds(live, python, paths, stills, plan, summary)
+        self._check(live)
+        self._phase(live, python, "preprocess", paths)
+        self._set(live, "loading", step=None)
+        masked = summary["backgrounds"]["used"] in backgrounds.MASKING  # the loss counts the person (or head) only
+        done = self._phase(live, python, "train", paths,
+                           extra=(str(job_dir / backgrounds.LOSS_MASKS_FILE),) if masked else ())  # fmt: skip
+        self._check(live)
+        self._set(live, "exporting", step=live.total)
+        lora_id = self._export(live, done, summary)
+        self._save_reference(live, lora_id, [s.photo_id for s in stills])
+        self.cast.bind_trained_lora(live.actor_id, lora_id)
+        self._set(live, "restarting", lora_id=lora_id)
+        reload = self.host.reload_models()
+        press.reloaded = True
+        press.video_job = live.job_id
+        if lora_id in reload.get("loaded", ()):
+            return f"Bound: {lora_id}. Scenes with {live.name} use it from the next segment."
+        return (f"Bound: {lora_id}, but not loaded now: at most two identity LoRAs load at once "
+                "(see Settings → Models).")  # fmt: skip
+
+    def _take_gpu(self, live: _Live, press: _Press) -> None:
+        """The press takes the GPU (once: its later parts keep the same hold); rendering is paused while it holds it."""
+        if press.hold is None:
+            press.hold = self.host.pause_renders(PAUSED_NOTE.format(name=live.name, minutes=self._minutes(live)))
+        live.paused = True
+
+    # -- the picture LoRA's part (W87) -----------------------------------------------------------
+
+    def _picture_part(self, live: _Live, press: _Press) -> str:
+        """The picture LoRA's part (``training/picture_part.py``): returns its message. Nothing of the actor changes
+        until the new LoRA passed its checks and its pair is made (or failed): then the actor's earlier picture LoRA is
+        retired and the new one bound."""
+        assert self.picture is not None
+        job_dir = Path(self.settings.training_jobs_dir) / live.job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        self._set(live, "preparing")
+        assets = self.picture.assets(self.settings)  # the base's SHA-256 verified now, before each training
+        self._check(live)
+        python = self._python(live)
+        self._check(live)
+        self._probe_picture(live, python, assets.script)
+        self._check(live)
+        photos = press.photos if press.photos is not None else self.cast.rows.photos(live.actor_id)
+        if press.video_job is not None:  # what the video LoRA trained on, with its captions
+            items, mode = picture_part.video_set(Path(self.settings.training_jobs_dir) / press.video_job)
+            plan = self._background_plan(mode)
+        else:
+            mode = press.mode
+            plan = self._background_plan(mode)
+            stills = dataset.stills_of(photos, Path(self.cast.root) / live.actor_id)
+            if mode == backgrounds.FACE:
+                stills, _heads, _left = face_stills(stills, photos)
+            items = picture_part.rule_captions(stills, plan["used"])
+        if mode == backgrounds.FACE and plan["used"] != backgrounds.FACE:  # never the whole picture: no model, no LoRA
+            raise TrainingFailed(FACE_NO_MASKS.format(reason=plan["reason"]))
+        pictures, left = picture_part.cut_pictures({p["photo_id"]: p for p in photos}, items, Path(self.cast.root),
+                                                   job_dir, heads=plan["used"] == backgrounds.FACE)  # fmt: skip
+        if len(pictures) < recipe.MIN_PHOTOS:
+            raise TrainingFailed(f"{len(pictures)} of the photos could be cut again for the picture LoRA; it needs at "
+                                 f"least {recipe.MIN_PHOTOS} (a photo whose file changed is left out)")  # fmt: skip
+        summary = picture_part.set_summary(pictures, plan["used"], left)
+        self.rows.update(live.job_id, {"dataset_json": summary})
+        self._check(live)
+        if press.hold is None:  # the picture LoRA alone: the hand-off with its own needs
+            self._set(live, "pausing")
+            self._take_gpu(live, press)
+            self._hand_off(live, press.hold)
+        else:  # after the video LoRA: the GPU is the press's already; what this trainer needs is checked again
+            live.paused = True
+            self._check_needs(live, self._measure())
+        self._check(live)
+        self._set(live, "preprocessing", step=None)
+        paths = recipe.Paths(job_dir, Path(assets.base_transformer), Path(assets.model), Path(assets.model))
+        trained, used = self._picture_backgrounds(live, python, paths, pictures, plan)
+        if used != plan["used"]:
+            summary = {**summary, "backgrounds": used}
+            self.rows.update(live.job_id, {"dataset_json": summary})
+        picture_recipe.write_job(job_dir, script=Path(assets.script), model=Path(assets.model),
+                                 base_transformer=Path(assets.base_transformer), items=trained, trigger=live.trigger,
+                                 steps=self.picture_steps)  # fmt: skip
+        self._check(live)
+        self._set(live, "loading", step=None)
+        done = self._phase(live, python, "train", paths, module=PICTURE_DRIVER)
+        self._check(live)
+        self._set(live, "exporting", step=live.total)
+        lora_id, entry = self._export_picture(live, assets, done, summary)
+        steps = int(done.get("step") or self.picture_steps)
+        try:
+            pair = self._pair(live, entry, job_dir)
+        except BaseException:  # cancelled or cut off before it was bound: the actor keeps the picture LoRA they had
+            export.withdraw(Path(self.settings.trained_picture_lora_dir), Path(self.settings.training_dir), lora_id)
+            raise
+        export.retire_earlier(Path(self.settings.trained_picture_lora_dir), live.actor_id, keep=lora_id)
+        self.cast.bind_picture_lora(live.actor_id, lora_id)
+        live.lora_id = lora_id
+        self._persist(live, force=True)
+        try:
+            self._save_picture_result(live, lora_id, steps, pair)
+        except (OSError, export.ExportError, ValueError) as exc:  # the LoRA is good; only its result view is missing
+            _log.warning("training job %s: the training result was not saved: %s", live.job_id, str(exc)[:300])
+        return f"Bound: {lora_id}. Pictures with {live.name} use it from the next one."
+
+    def _probe_picture(self, live: _Live, python: Path, script: Path) -> None:
+        """The picture trainer's imports, in the training environment, in a step of this job (cancellable)."""
+        if self.picture is None or self.picture.probe is None:
+            return
+        from i_am_the_director_now.training import environment
+
+        def check(args: Any, env: dict[str, str]) -> tuple[int, str]:
+            return environment.run_check(args, env, child=lambda a, **kw: self._step(live, a, **kw),
+                                         cancelled=live.cancel.is_set)  # fmt: skip
+
+        try:
+            self.picture.probe(self.settings, script, check=check, python=python)
+        except environment.TrainingEnvironmentError as exc:
+            page_errors.log_failure(_log, f"training job {live.job_id}: the picture trainer's probe", exc)
+            raise TrainingFailed(page_errors.page_text(exc, CHECK_FAILED)) from None
+
+    def _picture_backgrounds(self, live: _Live, python: Path, paths: recipe.Paths, pictures: list[Any],
+                             plan: dict[str, Any]) -> tuple[list[tuple[str, str]], str]:  # fmt: skip
+        """The background step once more, at the pictures' size (``picture_part``): ``(picture, caption)`` as trained
+        and the setting used. A failed step trains the cuts as they are, with the reason logged; Face and hair only
+        then trains nothing (never the whole picture)."""
+        used = plan["used"]
+        cuts = [(str(p.path), p.caption) for p in pictures]
+        if used == backgrounds.KEEP:
+            return cuts, used
+        mode = used if backgrounds.replaces(used) else backgrounds.GREY  # Mask, Face: the person on plain grey
+        items = [{"photo_id": p.photo_id, "src": p.path, "media": f"{picture_part.PICTURES_DIR}/{p.photo_id}.png"}
+                 for p in pictures]  # fmt: skip
+        request = backgrounds.request_for(paths.job_dir, items, mode, plan["model"].path, plan["model"].sha256)
+        request_file = paths.job_dir / backgrounds.REQUEST_FILE
+        request_file.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
+        live.preparing_backgrounds, live.matted, live.matte_total = True, 0, len(items)
+        live.masking, live.face = used in backgrounds.MASKING, used == backgrounds.FACE
+        self._persist(live, force=True)
+        try:
+            self._phase(live, python, "backgrounds", paths, config=request_file)
+            out = []
+            for picture, item in zip(pictures, request["items"], strict=True):
+                dest = Path(item["dest"])
+                _check_png(dest, (picture.width, picture.height))
+                if used == backgrounds.FACE:
+                    picture_part.grey_outside(dest, picture.head)
+                out.append((str(dest), picture.caption))
+            return out, used
+        except (_Cancelled, AppStopping):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the backgrounds are optional, except for Face and hair only
+            if live.cancel.is_set():
+                raise _Cancelled() from None
+            page_errors.log_failure(_log, f"training job {live.job_id}: the pictures' background step failed", exc)
+            if used == backgrounds.FACE:
+                raise TrainingFailed(FACE_NO_MASKS.format(reason="the background step failed")) from None
+            return cuts, backgrounds.KEEP
+        finally:
+            live.preparing_backgrounds = False
+
+    def _export_picture(self, live: _Live, assets: Any, done: dict[str, Any],
+                        summary: dict[str, Any]) -> tuple[str, dict[str, Any]]:  # fmt: skip
+        """The trained picture LoRA into ``overrides\\image\\flux2-klein-4b\\trained\\<id>\\`` with its metadata, checked
+        as an image job reads it (else withdrawn). The actor's earlier picture LoRA is not retired here. Returns its id
+        and its job entry."""
+        from i_am_the_director_now.imagegen.detect import KLEIN_FAMILY
+        from i_am_the_director_now.models import layout
+        from i_am_the_director_now.settings import find_repo_root
+
+        assert self.picture is not None
+        loras_dir = Path(self.settings.trained_picture_lora_dir)
+        training_dir = Path(self.settings.training_dir)
+        lora_id = export.new_lora_id(loras_dir, live.name, also=(Path(self.settings.trained_lora_dir),))
+        pin = picture_recipe.script_pin(find_repo_root() / "components.lock.toml")
+        metadata = export.picture_metadata_for(
+            trigger=live.trigger, actor_id=live.actor_id, job_id=live.job_id,
+            steps=int(done.get("step") or self.picture_steps), recipe=picture_recipe.recipe_summary(self.picture_steps),
+            trainer=picture_recipe.trainer_label(pin), dataset=summary, base_model=picture_recipe.BASE_MODEL_LABEL,
+            base_image_model=layout.PICTURE_TRAINING_BASE, family=KLEIN_FAMILY,
+            transformer=self.picture.shape(Path(assets.base_transformer)), actor_name=live.name)  # fmt: skip
+        try:
+            export.install(loras_dir, live.actor_id, lora_id, Path(done["checkpoint"]), metadata, retire=False)
+        except (OSError, export.ExportError) as exc:
+            page_errors.log_failure(_log, f"training job {live.job_id}: the picture LoRA was not saved", exc)
+            raise TrainingFailed("the picture LoRA could not be saved; check that the disk has free space, then train "
+                                 "it again") from None  # fmt: skip
+        try:
+            entry = self.picture.check(self.settings, loras_dir, live.actor_id, live.name, lora_id)
+        except Exception as exc:
+            export.withdraw(loras_dir, training_dir, lora_id)
+            page_errors.log_failure(_log, f"training job {live.job_id}: the saved picture LoRA was refused", exc)
+            raise TrainingFailed(page_errors.words(exc) or "the saved picture LoRA did not pass the app's checks; train "
+                                 "it again") from None  # fmt: skip
+        return lora_id, entry
+
+    def _pair(self, live: _Live, entry: dict[str, Any], job_dir: Path) -> dict[str, Any] | None:
+        """The with/without pair (``picture_part.pair_job``), each picture by the app's image model in its own step;
+        None when it could not be made (the LoRA is good: its result has no pair then). A cancel or the app's close
+        is raised."""
+        assert self.picture is not None
+        live.step_label = PAIR_LABEL
+        self._persist(live, force=True)
+        started = time.time()
+        try:
+            model, sampling = self.picture.image_model(self.settings)
+            folder = job_dir / picture_part.PAIR_DIR
+            folder.mkdir(parents=True, exist_ok=True)
+            made: dict[str, Any] = {"model": model.get("id")}
+            for name, loras in (("without", []), ("with", [entry])):
+                output = folder / f"{name}.png"
+                job = picture_part.pair_job(model, loras, trigger=live.trigger, output=output, sampling=sampling)
+                job_file = folder / f"{name}.json"
+                job_file.write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
+                self._render(live, job_file, folder / f"{name}.events.jsonl")
+                _check_png(output, picture_part.PAIR_SIZE)
+                made[name] = output
+            made["s"] = round(time.time() - started, 1)
+            return made
+        except (_Cancelled, AppStopping):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the LoRA is good; only its pair is missing
+            if live.cancel.is_set():
+                raise _Cancelled() from None
+            page_errors.log_failure(_log, f"training job {live.job_id}: the with/without pair was not made", exc)
+            return None
+        finally:
+            live.step_label = None
+
+    def _render(self, live: _Live, job_file: Path, events: Path) -> None:
+        """One picture by the image model (``imagegen/driver.py render`` in the app's ``.venv``), a step of this job."""
+        from i_am_the_director_now.imagegen.jobs import LOG_NAME as IMAGE_LOG
+        from i_am_the_director_now.imagegen.jobs import follow_events
+
+        python = Path(self.settings.venv_dir) / "Scripts" / "python.exe"
+        env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
+                                extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
+        args = [str(python), "-I", "-m", IMAGE_DRIVER, "render", str(job_file), str(events)]
+        Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
+        refused: list[str] = []
+
+        def each(event: dict[str, Any]) -> None:
+            if event.get("event") == "refused":
+                refused.append(str(event.get("reason")))
+
+        offset = 0
+        with self._step(live, args, env=env, cwd=job_file.parent, log_file=Path(self.settings.logs_dir) / IMAGE_LOG
+                        ) as child:  # fmt: skip
+            while True:
+                try:
+                    code = child.wait(self.poll_s)
+                except subprocess.TimeoutExpired:
+                    code = None
+                offset = follow_events(events, offset, each)
+                if code is not None:
+                    break
+                if live.cancel.is_set():
+                    raise _Cancelled()
+            child.drain(5.0)
+            follow_events(events, offset, each)
+        self._check(live)
+        if code != 0:
+            reason = refused[0] if refused else (exception_line(child.output.lines()) or "no output")
+            raise StepStopped(f"the image model stopped (exit {describe_exit_code(code)}): {reason[:400]}")
+
+    def _save_picture_result(self, live: _Live, lora_id: str, steps: int, pair: dict[str, Any] | None) -> None:
+        """The picture LoRA's loss and its with/without pair (``step-00000.png``: without, ``step-<steps>.png``: with)
+        into ``training\\results\\<lora id>``."""
+        files: list[tuple[Path, str]] = []
+        samples: list[dict[str, Any]] = []
+        comparison = None
+        if pair is not None:
+            without, with_ = "step-00000.png", f"step-{steps:05d}.png"
+            files = [(Path(pair["without"]), without), (Path(pair["with"]), with_)]
+            samples = [{"step": 0, "file": without, "s": None}, {"step": steps, "file": with_, "s": None}]
+            width, height = picture_part.PAIR_SIZE
+            comparison = {"media": "image", "prompt": picture_part.pair_prompt(live.trigger),
+                          "seed": picture_part.PAIR_SEED, "width": width, "height": height, "frames": None,
+                          "without": without, "without_step": 0, "with": with_, "with_step": steps,
+                          "made_with": pair.get("model")}  # fmt: skip
+        result = {"schema": export.RESULT_SCHEMA, "kind": PICTURE_PART, "lora_id": lora_id, "job_id": live.job_id,
+                  "actor_id": live.actor_id, "steps": steps, "loss": [[step, loss] for step, loss in live.losses],
+                  "samples": samples, "comparison": comparison, "validation_setup_s": None,
+                  "added_s": None if pair is None else pair.get("s"), "model": picture_recipe.BASE_MODEL_LABEL}  # fmt: skip
+        export.install_result(Path(self.settings.training_dir), lora_id, result, files)
 
     def _save_reference(self, live: _Live, lora_id: str, photo_ids: list[str]) -> None:
         """The new LoRA's sidecar (its actor) and reference image, one of the photos it trained on (never
@@ -1006,7 +1491,7 @@ class TrainingRunner:
             _log.warning("training job %s: the reference image was not saved: %s", live.job_id, str(exc)[:300])
 
     def _hand_off(self, live: _Live, hold: Any) -> None:
-        """Stop the video model (and klein) and check that what the trainer needs is free."""
+        """Stop the video model (and klein) and check that what the trainer needs is free (``_needs`` of its part)."""
         from i_am_the_director_now.training import handoff
 
         before = self._measure()
@@ -1015,11 +1500,19 @@ class TrainingRunner:
         except ProcessStuckError as exc:  # ADR 0031: the video or the image model may still be there
             raise TrainingFailed(words_or_raise(exc)) from None
         after = self._measure()
-        live.handoff = {"before": before, "after": after, "freed": handoff.freed(before, after),
-                        "released": released, "need": {"vram_free_gib": recipe.HANDOFF_VRAM_FREE_GIB,
-                                                       "host_avail_gib": recipe.HANDOFF_HOST_FREE_GIB}}  # fmt: skip
+        live.handoff = {"before": before, "after": after, "freed": handoff.freed(before, after), "released": released}
+        self._check_needs(live, after)
+
+    def _check_needs(self, live: _Live, after: dict[str, Any]) -> None:
+        """What is free now (``after``) against what this part's trainer needs: card, RAM and commit (#72); its
+        figures are kept with the job's stats."""
+        from i_am_the_director_now.training import handoff
+
+        vram, host, commit = _needs(live.part)
+        live.handoff.update(after=after, need={"vram_free_gib": vram, "host_avail_gib": host,
+                                               "commit_avail_gib": commit})  # fmt: skip
         _log.info("training job %s: hand-off %s", live.job_id, json.dumps(live.handoff, default=str))
-        short = handoff.shortfall(after, recipe.HANDOFF_VRAM_FREE_GIB, recipe.HANDOFF_HOST_FREE_GIB)
+        short = handoff.shortfall(after, vram, host, commit)
         if short:
             raise TrainingFailed(f"not enough memory for the trainer: {short}")
 
@@ -1080,13 +1573,14 @@ class TrainingRunner:
             raise TrainingFailed(page_errors.page_text(exc, CHECK_FAILED)) from None
 
     def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths, *,
-               config: Path | None = None, extra: tuple[str, ...] = ()) -> dict[str, Any]:  # fmt: skip
+               config: Path | None = None, extra: tuple[str, ...] = (),
+               module: str = VIDEO_DRIVER) -> dict[str, Any]:  # fmt: skip
         """Run one driver command to its end, following its events; returns the ``done`` event (train). ``config``:
         the command's input file (default: the trainer's config); ``extra``: arguments after the events file
-        (``train``'s loss masks file)."""
+        (``train``'s loss masks file); ``module``: the driver (the picture LoRA's, W87)."""
         env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
-        args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command,
+        args = [str(python), "-I", "-m", module, command,
                 str(config or paths.config_file), str(paths.events_file), *extra]  # fmt: skip
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         offset = paths.events_file.stat().st_size if paths.events_file.exists() else 0
@@ -1162,8 +1656,8 @@ class TrainingRunner:
                                  "s": float(event.get("s") or 0.0)})  # fmt: skip
         elif kind == "matte":  # one photo's background replaced
             live.matted, live.matte_total = int(event.get("index") or 0), int(event.get("total") or live.matte_total)
-        elif kind == "load":
-            live.step, live.total = int(event.get("blocks", 0)), int(event.get("total", 0))
+        elif kind == "load":  # the video trainer's blocks; the picture trainer's loads count tensors ("done")
+            live.step, live.total = int(event.get("blocks", event.get("done", 0))), int(event.get("total", 0))
         elif kind == "phase" and event.get("phase") == "train":
             self._set(live, "training", step=0, total=int(event.get("total") or self.steps))
             live.tracker = health.HealthTracker(live.total)
@@ -1191,7 +1685,8 @@ class TrainingRunner:
         weights = Path(done["checkpoint"])
         training_dir = Path(self.settings.training_dir)
         loras_dir = Path(self.settings.trained_lora_dir)  # overrides\video\ltx-2.5\trained
-        lora_id = export.new_lora_id(loras_dir, live.name)  # named after the actor (unique suffix)
+        # Named after the actor (unique suffix), in one id space with the picture LoRAs (W87).
+        lora_id = export.new_lora_id(loras_dir, live.name, also=(Path(self.settings.trained_picture_lora_dir),))
         metadata = export.metadata_for(trigger=live.trigger, actor_id=live.actor_id, job_id=live.job_id,
                                        steps=int(done.get("step") or self.steps), recipe=recipe.recipe_summary(self.steps),
                                        trainer=TRAINER, dataset=summary, base_model=recipe.BASE_MODEL_LABEL,
@@ -1269,7 +1764,8 @@ class TrainingRunner:
                 "prepared": self.prepared_view(result.get("job_id")),  # the images it trained on
                 "loss": loss[::stride], "samples": [{"step": s["step"], "url": url(s["file"])}
                                                     for s in result.get("samples") or ()],
-                "comparison": comparison, "added_s": result.get("added_s"), "model": result.get("model")}  # fmt: skip
+                "comparison": comparison, "added_s": result.get("added_s"), "model": result.get("model"),
+                "kind": result.get("kind") or VIDEO_PART}  # fmt: skip
 
     def _cleanup(self, job_id: str) -> None:
         job_dir = Path(self.settings.training_jobs_dir) / job_id
@@ -1338,6 +1834,32 @@ def minutes(steps: int) -> int:
     return max(5, round((steps * recipe.MEASURED_STEP_S + recipe.MEASURED_OVERHEAD_S) / 60))
 
 
+def picture_minutes(steps: int) -> int:
+    """The same for the picture LoRA's part (W87)."""
+    return max(1, round((steps * picture_recipe.MEASURED_STEP_S + picture_recipe.MEASURED_OVERHEAD_S) / 60))
+
+
+def _needs(part: str) -> tuple[float, float, float]:
+    """What a part's trainer needs free when it starts (GiB): the card, RAM and commit (#72); its recipe's figures."""
+    if part == PICTURE_PART:
+        return (picture_recipe.HANDOFF_VRAM_FREE_GIB, picture_recipe.HANDOFF_HOST_FREE_GIB,
+                picture_recipe.HANDOFF_COMMIT_FREE_GIB)  # fmt: skip
+    return recipe.HANDOFF_VRAM_FREE_GIB, recipe.HANDOFF_HOST_FREE_GIB, recipe.HANDOFF_COMMIT_FREE_GIB
+
+
+def _check_png(path: Path, size: tuple[int, int]) -> None:
+    """A step's picture exists and is a PNG of ``size`` (else :class:`TrainingFailed`)."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            found, kind = image.size, image.format
+    except OSError:
+        raise TrainingFailed(f"a step left no picture ({Path(path).name})") from None
+    if kind != "PNG" or found != tuple(size):
+        raise TrainingFailed(f"a step made a {found[0]}x{found[1]} {kind}, not a {size[0]}x{size[1]} PNG")
+
+
 def _finite(value: Any) -> float | None:
     """``value`` when it is a finite number, else None (a NaN or infinite loss recorded before T2 must
     not break the JSON views)."""
@@ -1359,14 +1881,18 @@ def shown_message(job: dict[str, Any]) -> str | None:
     """What the page shows of a stored job's ``message``: it as it is, unless the job failed in an earlier build, whose
     message may be technical (see :data:`PAGE_MESSAGE`; a job the app's stop cut off says :data:`INTERRUPTED`)."""
     message = job["message"]
-    if job["state"] != "failed" or message == INTERRUPTED or (job.get("stats") or {}).get(PAGE_MESSAGE) is True:
+    if job["state"] != "failed" or message in (INTERRUPTED, PICTURE_INTERRUPTED) or \
+            (job.get("stats") or {}).get(PAGE_MESSAGE) is True:  # fmt: skip
         return message
     return EARLIER_FAILURE
 
 
 def _row_view(job: dict[str, Any]) -> dict[str, Any]:
-    return {"job_id": job["job_id"], "actor_id": job["actor_id"], "state": job["state"], "label": LABELS[job["state"]],
+    part = part_of(job.get("recipe"))
+    labels = PICTURE_LABELS if part == PICTURE_PART else LABELS
+    return {"job_id": job["job_id"], "actor_id": job["actor_id"], "state": job["state"], "label": labels[job["state"]],
             "step": job["step"], "total": job["total"], "loss": _finite(job["loss"]), "health": None, "eta_s": None,
             "elapsed_s": None, "message": shown_message(job), "lora_id": job["lora_id"],
-            "running": job["state"] in ACTIVE, "rendering_paused": False, "finished_at": job["finished_at"]}  # fmt: skip
+            "running": job["state"] in ACTIVE, "rendering_paused": False, "finished_at": job["finished_at"],
+            "part": part, "then": None}  # fmt: skip
 

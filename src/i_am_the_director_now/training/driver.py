@@ -212,26 +212,30 @@ class HandoffRefused(RuntimeError):
     """What the trainer needs is not free on this machine; the message is user-facing."""
 
 
-def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = None, need_vram_gib: float | None = None,
-                  need_host_gib: float | None = None) -> dict[str, Any]:  # fmt: skip
+def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = None, commit: Any = None,
+                  need_vram_gib: float | None = None, need_host_gib: float | None = None,
+                  need_commit_gib: float | None = None) -> dict[str, Any]:  # fmt: skip
     """Before a phase loads anything, and before this process's CUDA context exists: the card's free memory,
-    device-wide (``device_memory.read``, ADR 0031: torch's own view leaves other processes out), and available host RAM
-    against the recipe's needs (the Owner's rule; ``need_*``: another recipe's, the picture trainer's); emits a
-    ``handoff`` event with the numbers, raises :class:`HandoffRefused` when either is short or the card cannot be
-    read."""
+    device-wide (``device_memory.read``, ADR 0031: torch's own view leaves other processes out), available host RAM
+    and what Windows can still commit (#72) against the recipe's needs (the Owner's rule; ``need_*``: another recipe's,
+    the picture trainer's); emits a ``handoff`` event with the numbers, raises :class:`HandoffRefused` when one is short
+    or the card cannot be read (unmeasured RAM or commit passes)."""
     from i_am_the_director_now import device_memory
     from i_am_the_director_now.training import recipe
     from i_am_the_director_now.training.handoff import (
-        UNREADABLE_CARD, card_short_text, host_available_gib, host_short_text,
+        UNREADABLE_CARD, card_short_text, commit_available_gib, commit_short_text, host_available_gib, host_short_text,
     )  # fmt: skip
 
     vram_need = recipe.HANDOFF_VRAM_FREE_GIB if need_vram_gib is None else need_vram_gib
     host_need = recipe.HANDOFF_HOST_FREE_GIB if need_host_gib is None else need_host_gib
+    commit_need = recipe.HANDOFF_COMMIT_FREE_GIB if need_commit_gib is None else need_commit_gib
     card = (gpu or device_memory.read)()
     host_avail = (host or host_available_gib)()
+    commit_avail = (commit or commit_available_gib)()
     row = {"phase": phase, "vram_free_gib": None if card is None else card.free_gib,
            "vram_total_gib": None if card is None else card.total_gib,
-           "host_avail_gib": host_avail, "need_vram_gib": vram_need, "need_host_gib": host_need}  # fmt: skip
+           "host_avail_gib": host_avail, "commit_avail_gib": commit_avail, "need_vram_gib": vram_need,
+           "need_host_gib": host_need, "need_commit_gib": commit_need}  # fmt: skip
     problems = []
     if card is None:
         problems.append(UNREADABLE_CARD)
@@ -239,6 +243,8 @@ def check_handoff(phase: str, events: Events, *, gpu: Any = None, host: Any = No
         problems.append(card_short_text(card.free_gib, card.total_gib, vram_need))
     if host_avail is not None and host_avail < host_need:
         problems.append(host_short_text(host_avail, host_need))
+    if commit_avail is not None and commit_avail < commit_need:
+        problems.append(commit_short_text(commit_avail, commit_need))
     row["ok"] = not problems
     if problems:
         row["reason"] = "; ".join(problems)

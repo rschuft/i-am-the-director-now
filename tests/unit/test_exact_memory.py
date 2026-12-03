@@ -18,16 +18,19 @@ from .test_end_hold import KleinRig
 from .test_memory_figures import _figures
 
 GIB = float(1 << 30)
-VRAM, HOST = recipe.HANDOFF_VRAM_FREE_GIB, recipe.HANDOFF_HOST_FREE_GIB
+VRAM, HOST, COMMIT = recipe.HANDOFF_VRAM_FREE_GIB, recipe.HANDOFF_HOST_FREE_GIB, recipe.HANDOFF_COMMIT_FREE_GIB
 ONE_MIB = 1 / 1024
 NEAR = [(-ONE_MIB, True), (-0.004, True), (0.0, False), (0.004, False)]  # what is missing (or over), refused
 
 
-def _available(monkeypatch, gib: float) -> None:  # noqa: ANN001
-    """Windows says that ``gib`` of RAM is available (to whatever asks it in these tests)."""
+def _available(monkeypatch, gib: float, commit_gib: float = 150.0) -> None:  # noqa: ANN001
+    """Windows says that ``gib`` of RAM is available and that ``commit_gib`` more can be committed (#72; a 200 GiB
+    limit), to whatever asks it in these tests."""
 
     def status(ref) -> int:  # noqa: ANN001
         ref._obj.ullAvailPhys = round(gib * GIB)
+        ref._obj.ullTotalPageFile = round(200.0 * GIB)
+        ref._obj.ullAvailPageFile = math.ceil(commit_gib * GIB)  # whole bytes, never below what is meant
         return 1
 
     monkeypatch.setattr(handoff.ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=status)),
@@ -37,7 +40,7 @@ def _available(monkeypatch, gib: float) -> None:  # noqa: ANN001
 
 def _app(card: Card) -> str | None:
     """The app's check at the hand-off, on what it measures."""
-    return handoff.shortfall(handoff.measure(gpu=lambda: card), VRAM, HOST)
+    return handoff.shortfall(handoff.measure(gpu=lambda: card), VRAM, HOST, COMMIT)
 
 
 def _driver(tmp_path, card: Card) -> str | None:  # noqa: ANN001
@@ -65,6 +68,18 @@ def test_both_checks_of_a_training_compare_the_ram_as_it_was_read(tmp_path, monk
     for said in (_app(Card(31.0, 31.84)), _driver(tmp_path, Card(31.0, 31.84))):
         assert (said is not None) is short, said
         if said:
+            avail, need = _figures(said)
+            assert avail < need, said
+
+
+@pytest.mark.parametrize("off, short", NEAR)
+def test_both_checks_of_a_training_compare_the_commit_as_it_was_read(tmp_path, monkeypatch, off, short) -> None:  # noqa: ANN001
+    """#72: what Windows can still commit, read as the reading says (injected; nothing is filled)."""
+    _available(monkeypatch, HOST + 10.0, COMMIT + off)
+    for said in (_app(Card(31.0, 31.84)), _driver(tmp_path, Card(31.0, 31.84))):
+        assert (said is not None) is short, said
+        if said:
+            assert said.startswith("Windows can give ") and "page file" in said, said
             avail, need = _figures(said)
             assert avail < need, said
 

@@ -64,7 +64,7 @@ describe("where and how an actor is used next", () => {
 describe("the actor's LoRA line shows the state, not a do-nothing choice", () => {
   it("says how to get a LoRA when there is none", () => {
     expect(loraStatusText("none", null, false)).toBe(
-      "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes",
+      "No LoRA yet: the Train button below trains one from these photos and binds it here when it finishes",
     );
   });
 

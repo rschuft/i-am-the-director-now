@@ -68,7 +68,7 @@ class DownloadRig(JobRig):
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: assets.verified_transformer(s, DEV_ASSET), base_files=lambda s: (Path("te"), Path("vae")),
             detect=fake_detect, measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01,
-            downloads=downloads,
+            picture=None, downloads=downloads,
         )  # fmt: skip
 
     def placed(self) -> dict[str, bool]:
@@ -337,7 +337,7 @@ class ApiDownloadRig(TrainRig):
             settings, old.store, old.cast, runtime, spawn=old._spawn, environment=old._environment,
             assets=lambda s: assets.verified_transformer(s, DEV_ASSET), base_files=old._base_files,
             detect=old._detect, measure=plenty_memory, steps=6, checkpoint_every=3, poll_s=0.01,
-            downloads=make_downloads(settings, self.hub),
+            picture=None, downloads=make_downloads(settings, self.hub),
         )  # fmt: skip
         return runtime
 
@@ -403,15 +403,20 @@ def test_the_page_facing_refusal_names_no_terminal_command(tmp_path) -> None:
 
 
 def test_the_production_requirements_name_the_real_models() -> None:
-    from i_am_the_director_now.models.downloads import TRAINING_ENVIRONMENT
-    from i_am_the_director_now.models.manifest import BIREFNET, DIRECTOR, LTX, LTX_DEV_TRANSFORMER
+    from i_am_the_director_now.models.downloads import PICTURE_PART, PICTURE_TRAINER, TRAINING_ENVIRONMENT, VIDEO_PART
+    from i_am_the_director_now.models.manifest import (
+        BIREFNET, DIRECTOR, FLUX2_KLEIN, FLUX2_KLEIN_BASE_TRANSFORMER, LTX, LTX_DEV_TRANSFORMER,
+    )  # fmt: skip
     from i_am_the_director_now.training.downloads import REQUIREMENTS as REAL
 
     # W17: the director (it describes what is trained, except with the backgrounds kept) and the environment too; the
-    # video model, whose text encoder and VAE it reads (at the version the app pins).
-    assert [(r.spec or r.name, r.for_mode("keep"), r.for_mode("mask")) for r in REAL] == [
-        (LTX_DEV_TRANSFORMER, True, True), (BIREFNET, False, True), (LTX, True, True), (DIRECTOR, False, True),
-        (TRAINING_ENVIRONMENT, True, True)]
+    # video model, whose text encoder and VAE it reads (at the version the app pins). W87: the picture LoRA's part
+    # needs the image model, its base transformer and its trainer script (and BiRefNet and the environment too).
+    video, picture, both = (VIDEO_PART,), (PICTURE_PART,), (VIDEO_PART, PICTURE_PART)
+    assert [(r.spec or r.name, r.for_mode("keep"), r.for_mode("mask"), r.parts) for r in REAL] == [
+        (LTX_DEV_TRANSFORMER, True, True, video), (BIREFNET, False, True, both), (FLUX2_KLEIN, True, True, picture),
+        (FLUX2_KLEIN_BASE_TRANSFORMER, True, True, picture), (PICTURE_TRAINER, True, True, picture),
+        (LTX, True, True, video), (DIRECTOR, False, True, video), (TRAINING_ENVIRONMENT, True, True, both)]
     assert all(r.for_mode(m) for m in ("grey", "varied") for r in REAL)
 
 

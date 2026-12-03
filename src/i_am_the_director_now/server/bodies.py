@@ -293,10 +293,12 @@ class OptionalModelBody(BaseModel):
 
 
 class TrainBody(BaseModel):
-    """Train: ``download`` is the user's yes to downloading the models the training needs first."""
+    """Train: ``download`` is the user's yes to downloading the models the training needs first; ``picture_only``
+    trains the picture LoRA alone ("Train the picture LoRA", W87)."""
 
     model_config = ConfigDict(extra="forbid")
     download: StrictBool = False
+    picture_only: StrictBool = False
 
 
 class FitModeBody(BaseModel):

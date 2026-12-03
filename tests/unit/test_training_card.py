@@ -238,7 +238,7 @@ def test_the_doctor_and_train_decide_and_say_the_same(total, refused) -> None:
 def _driver_says(tmp_path, card: Card) -> str:  # noqa: ANN001
     events = driver.Events(tmp_path / "events.jsonl")
     with pytest.raises(driver.HandoffRefused) as refused:
-        driver.check_handoff("train", events, gpu=lambda: card, host=lambda: 41.0)
+        driver.check_handoff("train", events, gpu=lambda: card, host=lambda: 41.0, commit=lambda: 90.0)
     return str(refused.value)
 
 

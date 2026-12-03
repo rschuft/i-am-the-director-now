@@ -206,7 +206,8 @@ def test_the_handoff_check_runs_first_with_the_picture_needs_and_a_refusal_loads
     with pytest.raises(HandoffRefused):
         rig.train(rig.config(), needs=short)
     assert rig.needs == [{"need_vram_gib": picture_recipe.HANDOFF_VRAM_FREE_GIB,
-                          "need_host_gib": picture_recipe.HANDOFF_HOST_FREE_GIB}]  # fmt: skip
+                          "need_host_gib": picture_recipe.HANDOFF_HOST_FREE_GIB,
+                          "need_commit_gib": picture_recipe.HANDOFF_COMMIT_FREE_GIB}]  # fmt: skip
     assert picture_driver.SCRIPT_MODULE not in sys.modules and rig.loads == [] and rig.checked == []
 
 

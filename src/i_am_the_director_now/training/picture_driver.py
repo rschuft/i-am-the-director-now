@@ -241,7 +241,8 @@ def train(config_path: Path, events: Events, *, needs: Callable[..., Any] = chec
     """One training (see the module); returns the LoRA file the script saved."""
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
     needs("train", events, need_vram_gib=picture_recipe.HANDOFF_VRAM_FREE_GIB,
-          need_host_gib=picture_recipe.HANDOFF_HOST_FREE_GIB)  # fmt: skip
+          need_host_gib=picture_recipe.HANDOFF_HOST_FREE_GIB,
+          need_commit_gib=picture_recipe.HANDOFF_COMMIT_FREE_GIB)  # fmt: skip
     model = Path(config["model"])
     check_model(model)
     pin = picture_recipe.script_pin(components_lock())

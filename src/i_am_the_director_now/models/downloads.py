@@ -54,6 +54,7 @@ from i_am_the_director_now.models.manifest import (
     DIRECTOR as DIRECTOR_SPEC,
     DURATION_HEAD,
     FLUX2_KLEIN,
+    FLUX2_KLEIN_BASE_TRANSFORMER,
     FLUX2_KLEIN_OUTPAINT,
     LTX,
     LTX_DEV_TRANSFORMER,
@@ -180,11 +181,15 @@ class UrlFile:
     folder: Callable[[Any], Path]
 
 
+# The parts of an actor's training (W87): the video LoRA, then the picture LoRA (``training/jobs.py``).
+VIDEO_PART, PICTURE_PART = "video", "picture"
+
+
 @dataclass(frozen=True)
 class Requirement:
     """A model an operation may need: its bundle (or ``url`` file), its name on the page, whether it is needed now
     (missing or not matching its pin), the operations that need it and, for a training, for which background
-    settings."""
+    settings and which of its parts (``parts``: :data:`VIDEO_PART`, :data:`PICTURE_PART`)."""
 
     spec: BundleSpec | None
     label: str
@@ -193,6 +198,7 @@ class Requirement:
     operations: tuple[str, ...] = (TRAINING,)
     url: UrlFile | None = None
     build: EnvironmentBuild | None = None
+    parts: tuple[str, ...] = (VIDEO_PART,)
 
     def __post_init__(self) -> None:
         if sum(x is not None for x in (self.spec, self.url, self.build)) != 1:
@@ -314,6 +320,32 @@ def _training_environment() -> EnvironmentBuild:
                             lambda settings: Path(settings.training_venv_dir))  # fmt: skip
 
 
+def _picture_base_needed(settings: Any) -> bool:
+    from i_am_the_director_now.training.picture_assets import base_needed
+
+    return base_needed(settings)
+
+
+def _picture_trainer_needed(settings: Any) -> bool:
+    from i_am_the_director_now.training.picture_assets import script_needed
+
+    return script_needed(settings)
+
+
+PICTURE_TRAINER = "picture-trainer"  # the picture LoRA's trainer script (W87), a pinned file from GitHub
+
+
+def _picture_trainer_url() -> UrlFile:
+    """The pinned trainer script (``components.lock.toml`` ``[picture_trainer]``) into
+    ``.local\\tools\\picture-trainer\\<commit>\\`` (``training/picture_assets.py``)."""
+    from i_am_the_director_now.settings import find_repo_root
+    from i_am_the_director_now.training import picture_recipe
+
+    pin = picture_recipe.script_pin(find_repo_root() / "components.lock.toml")
+    return UrlFile(PICTURE_TRAINER, pin.url, pin.file_name, pin.bytes, pin.sha256,
+                   lambda settings: Path(settings.tools_dir) / PICTURE_TRAINER / pin.commit)  # fmt: skip
+
+
 def _face_detector_url() -> UrlFile:
     from i_am_the_director_now.models import face_detector
 
@@ -326,13 +358,21 @@ def app_requirements() -> tuple[Requirement, ...]:
     """Every model an operation of the app can ask to download (see the module)."""
     from i_am_the_director_now.training import backgrounds
 
+    both = (VIDEO_PART, PICTURE_PART)
     return (
         Requirement(LTX_DEV_TRANSFORMER, "LTX-2.5 dev transformer", _dev_transformer_needed, operations=(TRAINING,)),
         Requirement(BIREFNET, "BiRefNet background removal", _birefnet_needed,
-                    lambda mode: mode in backgrounds.USES_MODEL, operations=(TRAINING, GENERATE)),
+                    lambda mode: mode in backgrounds.USES_MODEL, operations=(TRAINING, GENERATE), parts=both),
         Requirement(DURATION_HEAD, "LTX-2.5 length model", _head_needed, operations=(LENGTH,)),
+        # W87: the picture LoRA trains with the image model's text encoder, VAE, tokenizer and scheduler, and its
+        # with/without pair is made by it.
         Requirement(FLUX2_KLEIN, "FLUX.2 [klein] 4B image model", lambda s: bundle_missing(s, FLUX2_KLEIN),
-                    operations=(HOLD, GENERATE, FIT)),
+                    operations=(HOLD, GENERATE, FIT, TRAINING), parts=(PICTURE_PART,)),
+        # W87: what the picture LoRA trains on (Apache-2.0, not gated), and its pinned trainer script (Apache-2.0).
+        Requirement(FLUX2_KLEIN_BASE_TRANSFORMER, "FLUX.2 [klein] base 4B transformer (for training)",
+                    _picture_base_needed, operations=(TRAINING,), parts=(PICTURE_PART,)),
+        Requirement(None, "Picture LoRA trainer (diffusers script)", _picture_trainer_needed, operations=(TRAINING,),
+                    url=_picture_trainer_url(), parts=(PICTURE_PART,)),
         Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
                     operations=(FIT,)),
         # A training reads its text encoder and VAE: asked for there too, also a new version an update pinned.
@@ -347,7 +387,7 @@ def app_requirements() -> tuple[Requirement, ...]:
                     lambda mode: mode != backgrounds.KEEP, operations=(DIRECTOR, TRAINING)),
         # W17: the training environment, built only after the training's question (never silently).
         Requirement(None, "Training environment (Python packages and the LTX-2 trainer)", _environment_needed,
-                    operations=(TRAINING,), build=_training_environment()),
+                    operations=(TRAINING,), build=_training_environment(), parts=both),
     )  # fmt: skip
 
 

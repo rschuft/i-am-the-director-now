@@ -25,7 +25,7 @@ def _figures(text: str) -> list[float]:
 
 def _training_says(tmp_path, card: Card, ram: float) -> str:  # noqa: ANN001
     with pytest.raises(driver.HandoffRefused) as refused:
-        driver.check_handoff("train", driver.Events(tmp_path / "e.jsonl"), gpu=lambda: card, host=lambda: ram)
+        driver.check_handoff("train", driver.Events(tmp_path / "e.jsonl"), gpu=lambda: card, host=lambda: ram, commit=lambda: 90.0)
     return str(refused.value)
 
 

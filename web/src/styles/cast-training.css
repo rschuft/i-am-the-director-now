@@ -120,6 +120,24 @@
   margin: 0;
 }
 
+/* W87: the picture LoRA's pair: two portrait pictures side by side, also on a phone. */
+.cast-compare img {
+  width: 160px;
+  max-width: calc(50vw - 40px);
+  height: auto;
+  border-radius: 6px;
+  background: #000;
+}
+
+.cast-picture-result {
+  margin-top: 10px;
+}
+
+.cast-picture-result-head {
+  margin: 0;
+  font-weight: 600;
+}
+
 .cast-loss {
   display: flex;
   flex-wrap: wrap;

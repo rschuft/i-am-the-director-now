@@ -58,6 +58,12 @@ SAMPLE_PROMPT = ("{trigger}, a person, looks into the camera, smiles and slowly 
 # reserved) is lower. Host RAM: the 6 GiB floor + the trainer's working set (L1b: 2.6 GiB peak), rounded up.
 HANDOFF_VRAM_FREE_GIB = 28.0
 HANDOFF_HOST_FREE_GIB = 9.0
+# What Windows must still be able to commit (RAM plus the page file) when the trainer's process starts a phase (#72).
+# DERIVED, NOT MEASURED for this trainer: Windows charges a process's card memory to commit too, so the rise is taken as
+# the card memory above (28.0) plus the trainer's host working set (2.6), 30.6 GiB, with host_memory's margin and the
+# 6 GiB floor. (The picture trainer, whose rise was measured, rose by 28.0 GiB against its 17.4 of card memory and
+# 10.0 of working set: the same sum, within 0.6 GiB.)
+HANDOFF_COMMIT_FREE_GIB = 37.3
 
 
 @dataclass(frozen=True)

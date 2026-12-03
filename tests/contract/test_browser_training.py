@@ -122,7 +122,7 @@ class App(cast_contract.App):
             settings, store, cast, self.runtime, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")),
             detect=fakes.fake_detect, measure=fakes.plenty_memory, steps=6, checkpoint_every=3, poll_s=0.02,
-            downloads=fakes.no_downloads(settings),
+            picture=None, downloads=fakes.no_downloads(settings),
         )  # fmt: skip
         return self.runtime
 

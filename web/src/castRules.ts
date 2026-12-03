@@ -129,7 +129,7 @@ export function triggerHelp(name: string): string {
 
 /** The actor's LoRA line, in plain words (the Owner: "The option for the LoRA is 'Training later' which
  * isn't clear what it does"). "Training later" was a choice that did nothing: a flag only this line showed, which no
- * training read. Training is the Train LoRA button; a finished training binds its LoRA to the actor, replacing a bound
+ * training read. Training is the Train button (W87: "Train LoRAs"); a finished training binds its LoRA to the actor, replacing a bound
  * one. So the line shows the state: bound, training now, or none yet and how to get one. */
 export function loraStatusText(status: string, loraId: string | null, trainingNow: boolean): string {
   if (trainingNow) {
@@ -138,7 +138,7 @@ export function loraStatusText(status: string, loraId: string | null, trainingNo
       : "Training now: the new LoRA is bound to this actor when it finishes";
   }
   if (loraId) return status;
-  return "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes";
+  return "No LoRA yet: the Train button below trains one from these photos and binds it here when it finishes";
 }
 
 /** The scene pickers' line when the cast has actors but none can join a scene yet. */
@@ -190,7 +190,7 @@ export function sceneUseText(name: string, ready: number, hasScene: boolean, lor
 /** What a scene with the actor uses of their LoRA. ``loaded``: loaded in this launch.
  * ``canJoin`` false (no image a scene can use yet): the line does not promise a scene. */
 export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, canJoin = true, plain = false): string {
-  if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
+  if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (the Train button below makes one).`;
   // W23b: a LoRA of no declared role is a plain video LoRA now; the actor's binding no longer applies to it.
   if (plain) return `LoRA ${loraId}: now a video LoRA used in every render; set its strength in Settings → Models.`;
   if (loaded && !canJoin) return `LoRA ${loraId}: loaded.`; // W6: what is missing is said once, below
@@ -281,6 +281,51 @@ export interface TrainingJobLike {
   health?: TrainingHealth | null; // only while it trains
   eta_s: number | null;
   running: boolean;
+  part?: TrainingPart; // W87: which LoRA the job trains (a job of before has none: the video LoRA)
+  then?: TrainingPart | null; // the part the same press trains next
+}
+
+/** W87: an actor's Train makes a video LoRA, then a picture LoRA; each part has its own job. */
+export type TrainingPart = "video" | "picture";
+
+export const PART_LABEL: Record<TrainingPart, string> = { video: "Video LoRA", picture: "Picture LoRA" };
+
+/** What the running press trains after this part ("The picture LoRA trains next."), or "". */
+export function nextPartText(job: { then?: TrainingPart | null }): string {
+  return job.then ? `The ${job.then} LoRA trains next.` : "";
+}
+
+/** Train's button names what it starts: both LoRAs where the runtime trains the picture LoRA too. */
+export function trainButtonText(trainedBefore: boolean, bothParts: boolean): string {
+  if (bothParts) return trainedBefore ? "Train LoRAs again" : "Train LoRAs";
+  return trainedBefore ? "Train again" : "Train LoRA";
+}
+
+/** Whether "Train the picture LoRA" shows (the runtime trains picture LoRAs and the actor has a video LoRA) and can
+ * be pressed now: Train's own gate. */
+export function pictureTrainState(
+  gate: { enabled: boolean; reason: string | null },
+  hasVideoLora: boolean,
+  available: boolean,
+): { shown: boolean; enabled: boolean } {
+  const shown = available && hasVideoLora;
+  return { shown, enabled: shown && gate.enabled };
+}
+
+/** One line per LoRA after a training: each part's last job, "Video LoRA: Bound: ..." (a job that did not end done
+ * says its state first). ``prefixed`` false (a runtime without the picture LoRA): the video line as before W87. */
+export function partResultLines(
+  video: { state: string; label: string; message: string | null } | null | undefined,
+  picture: { state: string; label: string; message: string | null } | null | undefined,
+  prefixed: boolean,
+): { part: TrainingPart; state: string; text: string }[] {
+  const out: { part: TrainingPart; state: string; text: string }[] = [];
+  for (const [part, job] of [["video", video], ["picture", picture]] as const) {
+    if (!job) continue;
+    const head = prefixed ? `${PART_LABEL[part]}: ` : "";
+    out.push({ part, state: job.state, text: `${head}${job.state === "done" ? "" : `${job.label}: `}${job.message ?? ""}` });
+  }
+  return out;
 }
 
 /** (the Owner's decision of 2026-11-25): the hint the progress line shows instead of the loss, and the
@@ -296,7 +341,7 @@ export const HEALTH_TEXT: Record<TrainingHealth, { text: string; title: string }
 
 /** The progress line in three parts: before the health hint, the hint (null: none), after it. */
 export function trainingProgressParts(job: TrainingJobLike): { before: string; health: TrainingHealth | null; after: string } {
-  const before = [job.label];
+  const before = [job.part ? `${PART_LABEL[job.part]}: ${job.label}` : job.label];
   if (job.state === "training" && job.step !== null && job.total) before.push(`step ${job.step} of ${job.total}`);
   if (job.state === "loading" && job.step !== null && job.total) before.push(`block ${job.step} of ${job.total}`);
   const health = job.state === "training" && job.health && job.health in HEALTH_TEXT ? job.health : null;
@@ -309,7 +354,9 @@ export function trainingProgressParts(job: TrainingJobLike): { before: string; h
  * (the health hint where the loss was). */
 export function trainingProgressText(job: TrainingJobLike): string {
   const { before, health, after } = trainingProgressParts(job);
-  return [before, health ? HEALTH_TEXT[health].text : "", after].filter((part) => part !== "").join(" · ");
+  const line = [before, health ? HEALTH_TEXT[health].text : "", after].filter((part) => part !== "").join(" · ");
+  const next = nextPartText(job);
+  return next ? `${line}. ${next}` : line;
 }
 
 /** The fraction a job's progress bar shows (training steps; other running phases show no bar). */
@@ -318,7 +365,7 @@ export function trainingFraction(job: TrainingJobLike): number | null {
   return Math.max(0, Math.min(1, job.step / job.total));
 }
 
-/** Whether "Train LoRA" can be pressed for an actor, and why not. */
+/** Whether Train can be pressed for an actor, and why not. */
 export function trainState(
   set: { can_train: boolean; note: string | null } | undefined,
   running: { actor_id: string } | null | undefined,

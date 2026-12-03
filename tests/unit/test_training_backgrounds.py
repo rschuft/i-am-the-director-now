@@ -159,7 +159,7 @@ class BgRig(JobRig):
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
             measure=self.measure, backgrounds_model=lambda s: self.model, steps=self.steps, checkpoint_every=3,
-            poll_s=0.01, downloads=no_downloads(self.settings),
+            poll_s=0.01, picture=None, downloads=no_downloads(self.settings),
         )  # fmt: skip
 
 
