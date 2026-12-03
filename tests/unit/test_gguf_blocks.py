@@ -95,8 +95,10 @@ def test_a_type_number_the_app_does_not_know_is_refused_when_the_header_is_read(
 
 
 # ggml-common.h at the pinned llama.cpp commit: block_nvfp4 is 4 E4M3 scale bytes + 32 bytes for 64 values; block_q1_0
-# an f16 scale + 16 bytes of bits for 128 values.
-@pytest.mark.parametrize(("number", "name", "values", "size"), [(40, "NVFP4", 64, 36), (41, "Q1_0", 128, 18)])
+# an f16 scale + 16 bytes of bits for 128 values; block_q2_0 an f16 scale + 16 bytes of 2-bit codes for 64 values
+# (QK2_0 64, ggml.h GGML_TYPE_Q2_0 = 42).
+@pytest.mark.parametrize(("number", "name", "values", "size"),
+                         [(40, "NVFP4", 64, 36), (41, "Q1_0", 128, 18), (42, "Q2_0", 64, 18)])  # fmt: skip
 def test_the_newer_ggml_types_are_known_by_name_with_ggml_s_block_sizes_and_refused_by_name(
     tmp_path, number, name, values, size
 ) -> None:
