@@ -138,6 +138,12 @@ NO_VIDEO_LORA = "{name} has no video LoRA yet: press Train LoRAs, which trains t
 NO_PICTURE_PART = "picture LoRA training is not available in this runtime"
 
 
+def while_label(label: str) -> str:
+    """A step label inside "Training failed while ...": only its first letter lowercased, so a name in it keeps its
+    spelling ("Saving the LoRA" -> "saving the LoRA")."""
+    return label[:1].lower() + label[1:]
+
+
 def part_of(recipe_record: Any) -> str:
     """Which part a job's row is (its recorded recipe's id)."""
     found = recipe_record.get("id") if isinstance(recipe_record, dict) else None
@@ -1157,9 +1163,9 @@ class TrainingRunner:
             page_errors.log_failure(_log, f"training job {live.job_id} failed in {live.state}", exc)
             said = page_errors.words(exc)
             if picture:
-                return ("failed", f"Training failed while {PICTURE_LABELS[live.state].lower()}"
+                return ("failed", f"Training failed while {while_label(PICTURE_LABELS[live.state])}"
                                   f"{f': {said}. The video LoRA is kept.' if said else f'. {PICTURE_AGAIN}'}"[:1500])
-            return ("failed", f"Training failed while {LABELS[live.state].lower()}"
+            return ("failed", f"Training failed while {while_label(LABELS[live.state])}"
                               f"{f': {said}' if said else f'. {TRAIN_AGAIN}'}"[:1500])  # fmt: skip
 
     def _video_part(self, live: _Live, press: _Press) -> str:
