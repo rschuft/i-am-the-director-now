@@ -140,7 +140,9 @@ smallest measurement rounded down. Not measured: an idle worker after larger ren
   28.0 GiB, or that cannot be read. What is free then is not asked: the hand-off frees more and keeps its own check,
   which on such a card no longer says to close other programs. The card is read with no lock held, after the cheaper
   checks, which are made again after it, and all of it again when the download that Train started has ended
-  (`training/handoff.py` `card_refusal`, `card_too_small`, the doctor's sentence too).
+  (`training/handoff.py` `card_refusal`, `card_too_small`, the doctor's sentence too). Amended by ADR 0034 (W87,
+  2026-12-03): *Train the picture LoRA*, which trains the picture LoRA alone, is refused the same way below the picture
+  trainer's own need, 18 GiB; Train, which trains both, below the video trainer's 28.0 GiB.
 * **An unreadable card** counts as small. A new picture stops the worker, when the offload's host RAM would fit, and
   loads offloaded with torch limited to 3.28 GiB (what the offload was measured to reserve: 3.9 minus the context). That
   needs no free reading and bounds klein, not the rest of the card. klein goes before video work. A training and

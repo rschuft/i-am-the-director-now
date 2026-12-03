@@ -26,7 +26,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0015 | [A model file is identified by reading its header](0015-model-files-identified-by-their-headers.md) | 2026-11-18 |
 | 0016 | [FP8 stays the default; an NVFP4 transformer is an option kept 4-bit](0016-fp8-default-nvfp4-kept-four-bit.md) | 2026-11-29 |
 | 0017 | [Models are downloaded and loaded only when an operation needs them, after asking](0017-models-fetched-and-loaded-only-when-needed.md) | 2026-11-27 |
-| 0018 | [An actor's LoRA is fused only into the segments that actor is in](0018-an-actors-lora-enters-only-its-segments.md) | 2026-11-26 |
+| 0018 | [An actor's LoRA is fused only into the segments that actor is in](0018-an-actors-lora-enters-only-its-segments.md) (amended by W87: an actor's picture LoRA, only into the pictures that actor is in) | 2026-11-26, 2026-12-03 |
 | 0019 | [A video LoRA's on/off switch belongs to one model file](0019-lora-switches-belong-to-a-model-file.md) | 2026-11-29 |
 | 0020 | [Files of a retired download are removed by exact path and size, never by listing](0020-retired-downloads-removed-by-exact-path.md) (deprecated by W49) | 2026-11-29 |
 | 0021 | [A direction may carry an end keyframe the user made and approved with the words](0021-keyframe-directions.md) | 2026-11-29 |
@@ -41,7 +41,8 @@ maps the repository and lists each rule with the record that explains it.
 | 0030 | [On a PC with little memory the 4-bit video model is recommended, and on a very small one the director is off until used](0030-small-pcs-get-the-4-bit-model-recommended-and-the-director-off.md) | 2026-11-30 |
 | 0031 | [The card's memory is read device-wide, and a small card holds one model at a time](0031-the-cards-memory-is-read-device-wide-and-a-small-card-holds-one-model.md) (also: no model loads while another model's process may still be there) | 2026-11-30 |
 | 0032 | [Another scene can be continued; one scene is edited at a time](0032-another-scene-can-be-continued.md) | 2026-12-02 |
-| 0033 | [A scene's prepared pictures stay with it until the user removes them](0033-a-scenes-prepared-pictures-stay-with-it.md) | 2026-12-02 |
+| 0033 | [A scene's prepared pictures stay with it until the user removes them](0033-a-scenes-prepared-pictures-stay-with-it.md) (amended by W87: a changed picture LoRA is not a clear) | 2026-12-02, 2026-12-03 |
+| 0034 | [An actor's Train makes a video LoRA, then a picture LoRA](0034-an-actors-train-makes-a-video-lora-then-a-picture-lora.md) | 2026-12-03 |
 
 ## Format
 
