@@ -1495,6 +1495,7 @@ function SeedPanel({
     frame: mode === "fill" ? frame : null,
     startImage: mode === "fill" || made?.kept ? null : (made?.job_id ?? null),
     startPicture: mode === "fill" ? null : (made?.kept ?? null), // W86: the kept starting picture
+    cast, // #28: the next new scene's pictures use these actors' picture LoRAs
   };
 
   return (

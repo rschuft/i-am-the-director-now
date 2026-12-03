@@ -38,7 +38,7 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -148,6 +148,8 @@ class _KeyframeJob:
     # W57: what the edit did to the video worker to make room (released its optional parts, or stopped it); None: nothing
     video_worker: dict[str, Any] | None = None
     place: Place | None = None  # W86: where the edit's picture is kept (its scene's end-picture place, or a beat)
+    # #28: an opening's edit: the actors chosen in the seed panel (ids), whose picture LoRAs it fuses; (): none
+    cast: tuple[str, ...] = ()
     started: float = field(default_factory=time.time)
     timings: dict[str, float] = field(default_factory=dict)
 
@@ -537,7 +539,8 @@ class KeyframesMixin:
                             start_image: str | None = None, frame: Mapping[str, Any] | None = None,
                             segment: str | None = None, segment_frame: int | None = None,
                             scene_epoch: int | None = None, beat: str | None = None,
-                            beat_request: bool = False, start_picture: str | None = None) -> dict[str, Any]:  # fmt: skip
+                            beat_request: bool = False, start_picture: str | None = None,
+                            cast: Sequence[str] | None = None) -> dict[str, Any]:  # fmt: skip
         """Edit ``base`` (the keyframe ``keyframe``: the current one or, W42, any earlier beat's; the previous segment's
         last frame ``last``; the starting image ``start``; W42: frame ``segment_frame`` of the scene's published segment
         ``segment``, base ``frame``) into ``description`` with the image model; returns the job's view (poll
@@ -546,9 +549,13 @@ class KeyframesMixin:
         Fit / Generate result ``start_image``. Each edit takes a new seed (Redo). ``scene_epoch`` (W47s): the scene the
         edit was asked for (a storyboard picture of that scene's storyboard); refused when a new starting picture has
         replaced it since. W86: the request is kept as its place's last one, and the picture made is its place's result
-        not used yet (``beat``: it joins that storyboard beat's pictures instead)."""
+        not used yet (``beat``: it joins that storyboard beat's pictures instead). #28: ``cast``, an opening's only, the
+        actors chosen in the seed panel (ids): the edit fuses their picture LoRAs (none sent: none, as before)."""
         self._check_open()
         self._check_gpu(GpuWork.END_PICTURE)  # W45 (F1): not while another job holds the GPU
+        if cast is not None and not opening:
+            raise SubmissionRejected("a cast goes only with a picture for the next new scene")
+        seed_cast = self.checked_seed_cast(cast) or ()
         if base not in EDIT_BASES:
             raise SubmissionRejected(f"an edit starts from {', '.join(EDIT_BASES)}")
         text = description if isinstance(description, str) else ""
@@ -567,7 +574,7 @@ class KeyframesMixin:
         if beat_request:  # the storyboard's own request for the beat's picture (it sets it, or takes it out, next)
             place = dataclasses.replace(place, trim=False)
         job = _KeyframeJob(kf.new_id("w"), "edit", epoch, opening, width, height, base=base,
-                           description=text.strip(), seed=secrets.randbits(63), place=place)  # fmt: skip
+                           description=text.strip(), seed=secrets.randbits(63), place=place, cast=seed_cast)  # fmt: skip
         work = self._keyframes.work_dir(job.id)
         try:
             if base == "keyframe":
@@ -649,10 +656,11 @@ class KeyframesMixin:
         self._set_activity(GPU_LOADING_IMAGE)
         started = self._clock()
         try:
-            # W87: an edit in a scene fuses the picture LoRAs of the scene's cast now (the maker asks); one for the next
-            # new scene none yet.
+            # W87: an edit in a scene fuses the picture LoRAs of the scene's cast now (the maker asks); #28: one for the
+            # next new scene those of the actors chosen in the seed panel (none chosen: none).
+            cast = self.seed_picture_cast(job.cast) if job.opening else None
             still = StillJob(job.id, str(job.base_path), description_clause(job.description or ""), int(job.seed or 0),
-                             job.width, job.height, work / "edit", cast=() if job.opening else None)  # fmt: skip
+                             job.width, job.height, work / "edit", cast=cast)  # fmt: skip
             def unloading() -> None:
                 job.swapped, job.state = True, "unloading"
                 self._picture_changed()  # a storyboard beat's line says it too

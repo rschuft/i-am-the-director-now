@@ -683,7 +683,7 @@ def test_a_preload_never_runs_on_a_small_card_so_it_never_stops_a_worker(total, 
     host.snapshot = lambda: type("Snap", (), {"active": None})()
     host.renderer.stop = lambda: pytest.fail("a preload stopped the worker")
     owner = _owner(host)
-    owner._prepare_klein = (768, 448, "an edit was opened")
+    owner._prepare_klein = (768, 448, "an edit was opened", None)
     assert owner.blockers() == why
 
 

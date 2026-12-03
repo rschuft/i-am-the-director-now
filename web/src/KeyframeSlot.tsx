@@ -180,7 +180,8 @@ export function KeyframeSlot({
     setSource(s);
     reset();
     if (s === "edit") {
-      void putKeyframePrepare(opening !== null).catch(() => undefined); // klein may load early
+      // klein may load early (#28: for the next new scene with the seed panel's actors' picture LoRAs, as its edit)
+      void putKeyframePrepare(opening !== null, opening?.cast ?? null).catch(() => undefined);
       onPlaced?.(); // W86: the place as the server keeps it now (an edit may have finished while the panel was closed)
     }
   };

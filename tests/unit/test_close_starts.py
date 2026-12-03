@@ -231,7 +231,7 @@ def test_a_preload_past_its_check_starts_no_image_model(launch) -> None:  # noqa
     rt = launch.rt
     launch.hold_before(still, "child_environment")
     launch.monkeypatch.setattr(runtime_gpu.GpuOwner, "blockers", lambda self: None)
-    rt._gpu._prepare_klein = (768, 448, "a keyframe edit was opened")  # noqa: SLF001
+    rt._gpu._prepare_klein = (768, 448, "a keyframe edit was opened", None)  # noqa: SLF001
     rt._gpu.put(_PrepareGpu())  # noqa: SLF001
     launch.close_meanwhile()
     assert launch.started == [] and rt.faults == [] and not rt.stills.process_left()

@@ -77,6 +77,12 @@ export interface SceneToBe {
   frame: FrameBox | null;
   startImage: string | null; // a Fit / Generate result instead of the file
   startPicture?: string | null; // W86: the kept starting picture (a Fit / Generate picture the server keeps)
+  cast?: string[]; // #28: the actors chosen in the seed panel: the next new scene's pictures use their picture LoRAs
+}
+
+/** #28: the seed panel's actors sent with a picture for the next new scene (none chosen: not sent, as before). */
+export function seedCast(opening: SceneToBe | null): string[] | null {
+  return opening?.cast && opening.cast.length > 0 ? opening.cast : null;
 }
 
 /** W86: the last image-model edit asked for a place (the edit panel reopens with it). */
@@ -152,6 +158,8 @@ export function postKeyframeEdit(
   }
   if (beat) form.append("beat", beat);
   withSceneToBe(form, opening);
+  const cast = seedCast(opening);
+  if (cast) form.append("cast", JSON.stringify(cast));
   if (download !== null) form.append("download", download ? "true" : "false");
   return call<KeyframeJob>("/api/keyframes/edit", { method: "POST", body: form });
 }
@@ -197,6 +205,9 @@ export function discardPreview(id: string): Promise<{ removed: boolean }> {
   return call("/api/keyframes/previews/discard", { method: "POST", body: JSON.stringify({ id }), headers: JSON_HEADERS });
 }
 
-export function putKeyframePrepare(opening: boolean): Promise<unknown> {
-  return call("/api/keyframes/prepare", { method: "PUT", body: JSON.stringify({ opening }), headers: JSON_HEADERS });
+/** ``cast`` (#28, the next new scene's): the early load takes the seed panel's actors' picture LoRAs, as its edit does
+ * (an empty list: none). */
+export function putKeyframePrepare(opening: boolean, cast: string[] | null = null): Promise<unknown> {
+  const body = opening && cast !== null ? { opening, cast } : { opening };
+  return call("/api/keyframes/prepare", { method: "PUT", body: JSON.stringify(body), headers: JSON_HEADERS });
 }

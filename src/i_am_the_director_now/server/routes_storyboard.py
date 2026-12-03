@@ -6,7 +6,8 @@
                                                     words or end picture (``null``: none; W44: one of its history);
                                                     a queued beat is made anew in its place in line.
 ``POST /api/storyboard/beats/{id}/picture``         W44 ``{"scope", "end"?, "again"?, "direct", "download"?}``: its end
-                                                    picture (202: made in the background; the view follows it).
+                                                    picture (202: made in the background; the view follows it);
+                                                    #28 ``"cast"?`` (scope ``new``): the seed panel's actors.
 ``POST /api/storyboard/beats/{id}/duplicate``, ``.../delete``, ``.../restore`` (W44: Undo of the last Delete),
 ``.../move`` (``{"delta": -1 | 1}``), ``.../suggest`` (the director's movement suggestion; a suggestion only).
 ``PUT  /api/storyboard/start``                      multipart ``image`` + ``frame``, or ``start_image``: the new
@@ -128,6 +129,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         first unless ``end`` is given or ``direct``). The image model and the director's model are asked for first."""
         rt = runtime()
         name = beat_id(beat)
+        if body.cast is not None and body.scope != "new":
+            raise HTTPException(422, "'cast' goes with the next new scene's storyboard only (scope 'new')")
         direct = body.direct
         gates = [rt.hold_gate(True)]
         if body.end is None and not body.again and not direct:
@@ -141,7 +144,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
         def make() -> dict[str, Any]:
             return rt.make_beat_picture(body.scope, name, end=body.end, direct=direct, again=body.again,
-                                        size=size_for(body.scope))  # fmt: skip
+                                        size=size_for(body.scope), cast=body.cast)  # fmt: skip
 
         if gates and rt.needed_offer(gates) is not None:
             status, result = gated(lambda: rt.models_gate(gates, body.download, make), lambda view: (202, view))

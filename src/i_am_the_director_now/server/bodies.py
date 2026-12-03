@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS
@@ -13,6 +13,17 @@ from i_am_the_director_now.models import picks as model_picks
 
 
 # --- request bodies ----------------------------------------------------------------------
+
+
+def _distinct(ids: list[str]) -> list[str]:
+    if len(set(ids)) != len(ids):
+        raise ValueError("the actors must be distinct")
+    return ids
+
+
+# #28: the cast chosen in the seed panel, sent with a picture for the next new scene (as the seed form's ``cast`` part)
+SeedCast = Annotated[list[Annotated[StrictStr, Field(pattern=r"^actor_[0-9a-f]{16}$")]],
+                     Field(max_length=refs.MAX_REFERENCES), AfterValidator(_distinct)]  # fmt: skip
 
 
 class SceneBody(BaseModel):
@@ -107,6 +118,7 @@ class BeatPictureBody(BeatScopeBody):
     again: StrictBool = False  # Try again: the beat's "Ends on" as it is (a new seed)
     direct: StrictBool = False
     download: StrictBool | None = None
+    cast: SeedCast | None = None  # #28: scope ``new`` only: the seed panel's actors, whose picture LoRAs it fuses
 
 
 class BeatMoveBody(BeatScopeBody):
@@ -163,10 +175,12 @@ class EndPictureBody(BaseModel):
 
 
 class KeyframePrepareBody(BaseModel):
-    """The page opened a keyframe edit: the image model may load early (``opening``: for the scene about to start)."""
+    """The page opened a keyframe edit: the image model may load early (``opening``: for the scene about to start;
+    #28 ``cast``, with ``opening`` only: the seed panel's actors, whose picture LoRAs the load fuses)."""
 
     model_config = ConfigDict(extra="forbid")
     opening: StrictBool = False
+    cast: SeedCast | None = None
 
 
 class PromptBody(BaseModel):
