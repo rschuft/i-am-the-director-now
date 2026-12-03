@@ -269,7 +269,9 @@ people who agreed, or fictional characters.
   another scene); a video LoRA's
   strength from the next segment (the video model loads again, so that segment starts later), an image LoRA's from the
   next picture. The **Image** tab lists **Actors' picture LoRAs**: each actor's picture LoRA, whether it is used (or
-  why not), and its strength, the same field as on the actor's card.
+  why not), and its strength, the same field as on the actor's card. It is checked against the image model each use
+  loads: *Generate* the one picked for starting images, keyframe edits the first FLUX.2 [klein] found; when the two
+  differ, the row says which use takes it and why the other does not.
 - **Prompts**: edit the director's instructions; *Restore original* brings back the shipped text. An edit of the
   director's system prompt must keep its reply labels (`Changes:`, `Prompt:`, `People:`, `Place:`) and its
   `## Scene description task` section; an edit written for another form is kept but not used, and the card says so.

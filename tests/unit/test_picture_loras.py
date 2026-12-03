@@ -508,7 +508,8 @@ def test_settings_lists_each_actors_picture_lora_with_its_strength_and_the_api_s
         assert (ada["label"], ada["state"], ada["role"], ada["source"]) == (
             "Picture LoRA ada-pic-1 (Ada's), trigger 'adx woman'", "in use", "actor picture", "trained")
         assert ada["path"].endswith("\\overrides\\image\\flux2-klein-4b\\trained\\ada-pic-1\\ada-pic-1.safetensors")
-        assert ada["used_by"] == ["Generate with Ada", "keyframe edits in scenes Ada is in"]
+        # This rig makes no keyframe edits (its runtime has no image-edit maker): only Generate is checked (#75).
+        assert ada["used_by"] == ["Generate with Ada"]
         assert not [h for h in hashed if "-pic-" in h]  # #74: Settings reads the headers only, never hashes
         control = ada["strength_control"]
         assert (control["key"], control["value"], control["source"]) == (picks.picture_strength_key(ACTOR), 1.0, "default")
@@ -531,3 +532,55 @@ def test_settings_lists_each_actors_picture_lora_with_its_strength_and_the_api_s
         assert c.put("/api/settings/lora-strength", json={"key": picks.picture_strength_key(ACTOR),
                                                            "value": None}).status_code == 200  # Reset  # fmt: skip
         assert rig.runtime.model_picks() == {}
+
+
+def test_settings_checks_a_picture_lora_against_the_model_each_use_loads(tmp_path) -> None:
+    """#75: Generate follows the image-model pick, keyframe edits take the first klein found (``still.choose_for``):
+    each picture LoRA row is checked against the model each use loads, and says which use takes it and why another
+    does not."""
+    from i_am_the_director_now.application import models_in_use as miu
+    from i_am_the_director_now.imagegen import actor_loras, still
+    from i_am_the_director_now.models import picks
+
+    from .test_models_in_use_api import ModelsRig
+
+    rig = ModelsRig(tmp_path)
+    settings = rig.site.settings
+    config = dict(fakes.FLUX_CONFIG, num_layers=2)  # an override klein of another transformer size, found first
+    fakes.diffusers_folder(settings.models_overrides_dir / "image", "a-klein", fakes.FLUX_INDEX, config,
+                           keys=fakes.klein_transformer_keys(blocks=2))  # fmt: skip
+    trained = settings.trained_picture_lora_dir
+    picture_lora(trained, "ada-pic-1", ACTOR, trigger="adx woman")  # trained for klein 4B's size (1 x 8 here)
+    picture_lora(trained, "bo-pic-1", OTHER, blocks=2)  # trained for a-klein's size (2 x 8)
+    members = [actor_loras.CastMember(ACTOR, "Ada", "ada-pic-1"), actor_loras.CastMember(OTHER, "Bo", "bo-pic-1")]
+    ctx = miu.ModelsContext(settings, frozenset(), dict, lambda p: None, None, None, {}, "gpu", {},
+                            actor_pictures=lambda: list(members))  # fmt: skip
+    found = detect.installed(settings)
+    edits = still.choose_for(found, {})[0].model
+    assert edits.id == "a-klein"  # what a keyframe edit loads, whatever the image-model pick
+
+    def rows(chosen: dict, stills_model) -> dict:  # noqa: ANN001
+        group = miu.image_group(ctx, found, chosen, stills_model)
+        return {c["id"]: c for c in group["components"] if c["role"] == miu.PICTURE_ROLE}
+
+    ada_size = "it was trained for a transformer of 1 blocks and width 8; a-klein has 2 blocks and width 8"
+    bo_size = "it was trained for a transformer of 2 blocks and width 8; flux2-klein-4b has 1 blocks and width 8"
+    apart = rows({"image-model": "flux2-klein-4b"}, edits)  # Generate on klein 4B, the edits on a-klein
+    ada, bo = apart["lora:picture:ada-pic-1"], apart["lora:picture:bo-pic-1"]
+    assert (ada["state"], ada["used_by"], ada["notes"]) == (
+        "in use", ["Generate with Ada"], [f"not used for keyframe edits: {ada_size}"])  # fmt: skip
+    assert ada["label"] == "Picture LoRA ada-pic-1 (Ada's), trigger 'adx woman'"
+    assert (bo["state"], bo["used_by"], bo["notes"]) == (
+        "in use", ["keyframe edits in scenes Bo is in"], [f"not used for Generate: {bo_size}"])  # fmt: skip
+    together = rows({}, edits)  # no pick: Generate takes a-klein too, one model for both
+    ada, bo = together["lora:picture:ada-pic-1"], together["lora:picture:bo-pic-1"]
+    assert (ada["state"], ada["used_by"], ada["notes"]) == ("not used", [], [f"not used: {ada_size}"])
+    assert (bo["state"], bo["used_by"], bo["notes"]) == (
+        "in use", ["Generate with Bo", "keyframe edits in scenes Bo is in"], [])  # fmt: skip
+    alone = rows({"image-model": "flux2-klein-4b"}, None)  # a launch without keyframe edits: Generate's model only
+    assert (alone["lora:picture:ada-pic-1"]["used_by"], alone["lora:picture:ada-pic-1"]["notes"]) == (
+        ["Generate with Ada"], [])  # fmt: skip
+    assert alone["lora:picture:bo-pic-1"]["notes"] == [f"not used: {bo_size}"]
+    zero = {"image-model": "flux2-klein-4b", picks.picture_strength_key(ACTOR): "0.0"}
+    ada = rows(zero, edits)["lora:picture:ada-pic-1"]
+    assert (ada["state"], ada["used_by"], ada["notes"]) == ("off", [], [miu.PICTURE_ZERO])

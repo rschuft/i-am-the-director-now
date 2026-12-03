@@ -98,6 +98,9 @@ PICTURES_NOTE = ("An actor's picture LoRA is fused only into the pictures that a
                  "keyframe edits in a scene whose cast has them (a changed cast loads the image model again once). Its "
                  "trigger is put where the prompt names the actor.")  # fmt: skip
 PICTURE_ZERO = "not used: its strength is 0"
+# #75: each use a picture LoRA is checked for (its row's ``used_by`` and its notes), with the model that use loads.
+PICTURE_USES = {"generate": "Generate", "stills": "keyframe edits"}
+PICTURE_USED_BY = {"generate": "Generate with {name}", "stills": "keyframe edits in scenes {name} is in"}
 
 
 def transformer_file(bundle: Any) -> tuple[str, str | None]:
@@ -932,34 +935,55 @@ def picture_strength_control(picks: Mapping[str, str], actor_id: str) -> dict[st
                             note=STRENGTH_IMAGE_NOTE)  # fmt: skip
 
 
-def picture_lora_components(ctx: ModelsContext, found: Any, picks: Mapping[str, str]) -> list[dict[str, Any]]:
-    """W87: one row per actor's picture LoRA, for the image model Generate uses (each read by its header, as a job reads
-    it, ``actor_loras.choose``): in use, or not used and why; with its actor's strength control."""
+def picture_lora_components(ctx: ModelsContext, found: Any, picks: Mapping[str, str],
+                            per_use: Mapping[str, Any]) -> list[dict[str, Any]]:  # fmt: skip
+    """W87: one row per actor's picture LoRA, each read by its header (as a job reads it, ``actor_loras.choose``) for the
+    image model each use loads (#75; ``per_use``: :func:`uses_chosen`): Generate's (it follows the image-model pick)
+    and the keyframe edits' (the first klein found, ``still.choose_for``; none when this launch makes no keyframe
+    edits). The row is in use when a use takes it (``used_by`` names those), or not used and why (per use when the
+    two uses' models differ); with its actor's strength control."""
     from i_am_the_director_now.imagegen import actor_loras, detect
 
     members = sorted(pictures_of(ctx), key=lambda m: m.lora_id)
     if not members:
         return []
-    chosen = found.choose(dict(picks), detect.GENERATE)
+    uses = [(detect.GENERATE, per_use.get(detect.GENERATE))]
+    if per_use.get(detect.STILLS) is not None:
+        uses.append((detect.STILLS, per_use[detect.STILLS]))
     trained = Path(ctx.settings.trained_picture_lora_dir)
     rows = []
     for m in members:
         file = trained / m.lora_id / f"{m.lora_id}.safetensors"
         label = f"Picture LoRA {m.lora_id} ({m.name}'s)"
-        if chosen is None:
-            applied, skipped = (), ((m.lora_id, "not used: no image model is installed"),)
+        checked: dict[str, tuple[Any, str | None]] = {}  # a model's folder -> (the LoRA as read for it, or why not)
+        taken: list[tuple[str, Any, str | None]] = []  # (use, the LoRA as read, or None and why)
+        for use, chosen in uses:
+            if chosen is None:
+                taken.append((use, None, "no image model is installed"))
+                continue
+            where = chosen.model.where
+            if where not in checked:
+                applied, skipped = actor_loras.choose(trained, chosen.model, [m], picks, ctx.disabled)
+                checked[where] = (applied[0], None) if applied else (None, skipped[0][1] if skipped else "not used")
+            taken.append((use, *checked[where]))
+        used = [(use, lora) for use, lora, _why in taken if lora is not None]
+        missed = [(use, why) for use, lora, why in taken if lora is None]
+        notes: list[str] = []
+        if used:
+            state = "in use"  # the heading says how it is used
+            if used[0][1].trigger:
+                label += f", trigger {used[0][1].trigger!r}"
+        elif missed and all(why == actor_loras.STRENGTH_ZERO for _use, why in missed):
+            state, notes = "off", [PICTURE_ZERO]
         else:
-            applied, skipped = actor_loras.choose(trained, chosen.model, [m], picks, ctx.disabled)
-        if applied:
-            state, notes = "in use", []  # the heading says how it is used
-            if applied[0].trigger:
-                label += f", trigger {applied[0].trigger!r}"
-            used_by = [f"Generate with {m.name}", f"keyframe edits in scenes {m.name} is in"]
-        else:
-            why = skipped[0][1] if skipped else "not used"
-            state = "off" if why == actor_loras.STRENGTH_ZERO else "not used"
-            notes = [PICTURE_ZERO if state == "off" else why if why.startswith("not used") else f"not used: {why}"]
-            used_by = []
+            state = "not used"
+        if state != "off":
+            same = not used and len({why for _use, why in missed}) == 1
+            for use, why in missed[:1] if same else missed:
+                text = why.removeprefix("not used: ") if why.startswith("not used") else why
+                notes.append(f"not used: {text}" if same else f"not used for {PICTURE_USES[use]}: {text}")
+        named = {use for use, _lora in used}
+        used_by = [text.format(name=m.name) for use, text in PICTURE_USED_BY.items() if use in named]
         control = picture_strength_control(picks, m.actor_id)
         row = _component(f"lora:picture:{m.lora_id}", label, layout.shown(file, layout.models_root(ctx.settings)),
                          "trained", state=state, notes=notes, role=PICTURE_ROLE, strength=control["value"],
@@ -1200,7 +1224,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
                                      parts=image_parts(model, _models(ctx)),
                                      used_by=image_uses(model, per_use)))  # fmt: skip
     components += image_lora_components(found, per_use, picks)
-    pictures = picture_lora_components(ctx, found, picks)  # W87
+    pictures = picture_lora_components(ctx, found, picks, per_use)  # W87; #75: each use's own model
     components += pictures
     if stills_model is not None and not stills_shared:
         components.append(_component("stills-model", "End pictures model (FLUX.2 [klein])", stills_model.where,
