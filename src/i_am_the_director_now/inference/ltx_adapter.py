@@ -140,6 +140,7 @@ from i_am_the_director_now.inference.engine import (
     WorkerFailure,
     host_memory,
 )
+from i_am_the_director_now.models import text_encoder_code
 from i_am_the_director_now.models.overrides import ASSETS_NOTE
 from i_am_the_director_now.models.weight_formats import kept_layers
 from i_am_the_director_now.inference.protocol import (
@@ -491,6 +492,18 @@ def install_gemma_asset_sources(sources: Mapping[Path, Path]) -> None:
                            "which is not installed")  # fmt: skip
     for weights, assets in sources.items():
         _GEMMA_ASSET_SOURCES[_asset_key(weights)] = Path(assets)
+
+
+def check_text_encoder_code(bundle: Any) -> None:
+    """Refuse to build a text encoder whose Gemma configuration or processor names classes other than the official
+    file's (``models/text_encoder_code.py``), from the file it is built from (a weights-only override's borrowed
+    one). The overlay refuses such a file already; this is the same check at the load."""
+    path = Path(bundle.files[TEXT_ENCODER])
+    key = _asset_key(path)
+    assets = next((a for w, a in gemma_asset_sources(bundle).items() if _asset_key(w) == key), path)
+    words = text_encoder_code.refusal(assets)
+    if words is not None:
+        raise StartupFailure(f"the text encoder {path.name} was not loaded: {words}", code="BUNDLE_UNAVAILABLE")
 
 
 def check_upstream_gemma_assets(source: str, version: str) -> None:
@@ -1150,6 +1163,7 @@ class LtxAdapter:
         It is built here with upstream's own loader, beside the pipeline (never part of it, nor of the bundle id).
         ``lean`` (W57): only the transformer's units are kept page-locked (``recipe.RETENTION_LEAN``)."""
         started = time.perf_counter()
+        check_text_encoder_code(bundle)  # before anything of the model is built
         if not torch.cuda.is_available():
             raise StartupFailure("CUDA is not available to the GPU worker", code="CUDA_UNAVAILABLE")
         card = vram_cap.worker_card()  # W48b: measurement only (None unset); before this process's CUDA context

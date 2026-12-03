@@ -54,7 +54,14 @@ STRUCTURES = {
 
 # Post-S13 Q1b: the downloaded text encoder's packed assets (1-D U8 tensors) and Gemma configuration.
 PACKED_ASSET = {"tokenizer_json": ("U8", [10])}
-GEMMA_META = {"gemma_config": "{}", "config": "{}"}
+# Its configuration and processor name the official text encoder's classes (models/text_encoder_code.py).
+GEMMA_META = {"gemma_config": json.dumps({"model_type": "gemma4_unified", "text_config": {"model_type": "gemma4_unified_text"}}),
+              "processor_config.json": json.dumps({"processor_class": "Gemma4UnifiedProcessor",
+                                                   **{k: {f"{k}_type": v} for k, v in (
+                                                       ("feature_extractor", "Gemma4UnifiedAudioFeatureExtractor"),
+                                                       ("image_processor", "Gemma4UnifiedImageProcessor"),
+                                                       ("video_processor", "Gemma4UnifiedVideoProcessor"))}}),
+              "config": "{}"}  # fmt: skip
 
 
 def write_safetensors(path: Path, tensors: dict, fill: int = 0, metadata: dict | None = None) -> Path:

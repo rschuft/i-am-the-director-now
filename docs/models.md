@@ -257,6 +257,12 @@ At startup each non-empty slot is checked without loading any weights:
   file meant for another slot (for example the audio VAE in `video_vae\`), a
   GGUF, a format not in the table, a truncated or still-downloading file or a
   sub-folder is rejected (with several candidates, the next one is tried).
+  A `text_encoder\` file with its own Gemma configuration supplies weights, never the classes they are built
+  with: it must name exactly the downloaded text encoder's (the model type `gemma4_unified` with its
+  `gemma4_unified_text`, `gemma4_unified_vision` and `gemma4_unified_audio` parts, the processor `Gemma4UnifiedProcessor` and its
+  `Gemma4UnifiedImageProcessor`, `Gemma4UnifiedAudioFeatureExtractor` and `Gemma4UnifiedVideoProcessor`), and no
+  code of its own (`auto_map`). Any other is refused with the reason, and the video worker checks the same again
+  before it loads the text encoder.
 - **Director**: both files must be complete GGUF; `model.gguf` must have the
   default's architecture (`gemma4`: layers, widths, attention heads), tokenizer,
   vocabulary size and a chat template; `mmproj.gguf` must be the same kind of

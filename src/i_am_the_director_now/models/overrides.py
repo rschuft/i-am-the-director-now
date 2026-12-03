@@ -47,7 +47,8 @@ otherwise it is refused with a reason, and a slot with nothing usable keeps the 
   plain/scaled FP8, ComfyUI INT8), which the pipeline reads directly through a decode stage
   (``inference.weight_decode``); the other LTX slots take the default's own dtypes only. A
   wrong-role file (an audio VAE in ``video_vae\\``), a GGUF (deferred), a format outside the table
-  and a truncated/partial file are refused; the slot report names the detected format.
+  and a truncated/partial file are refused; the slot report names the detected format. A text encoder with its own
+  Gemma configuration must name exactly the official file's classes (:mod:`.text_encoder_code`).
 * Director slot: both files must be complete GGUF; ``model.gguf`` must have the default's
   architecture and structure (``gemma4``: block count, embedding width, attention heads,
   per-layer input width, shared KV layers), the same tokenizer model and vocabulary size and a
@@ -108,6 +109,7 @@ from i_am_the_director_now.models.formats import (
 )
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
+from i_am_the_director_now.models import text_encoder_code
 from i_am_the_director_now.models.lora import (
     LORA_DIR_ENV,
     LORA_SLOT,
@@ -596,6 +598,11 @@ def validate_ltx_file(
         raise SlotRejected(
             f"{path.name} ({fmt.descriptor}) does not match the {slot.replace('_', ' ')} of the locked recipe: {diff}"
         )
+    if slot == "text_encoder" and not borrow:
+        # The classes it is built with come from names in the file (models/text_encoder_code.py): only the official ones.
+        words = text_encoder_code.refusal(path, header)
+        if words is not None:
+            raise SlotRejected(f"{path.name}: {words}")
     if fmt.kept and slot != "transformer":
         raise SlotRejected(
             f"{path.name} is {plain_words(fmt.descriptor)}; NVFP4 layers are read in the transformer slot only"
