@@ -73,6 +73,7 @@ def storage_context(rt: Any, exports: Any) -> Any:
     return storage.Context(
         jobs=jobs, actors={a["actor_id"]: a["name"] for a in actors},
         bound=frozenset(a["lora_id"] for a in actors if a["lora_id"]),
+        bound_pictures=frozenset(a["image_lora_id"] for a in actors if a.get("image_lora_id")),  # W87 (#27)
         training_running="running" if training is not None and training.running else None,
         preview_job_running=runner is not None and runner.running,
         clear_previews=None if runner is None else runner.forget_cleared,
@@ -110,7 +111,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt.wait_reclaimed()  # W46b: what the reclaimer already chose to remove is gone before the tree is measured
         places, ctx = storage_parts(rt)
         started = time.perf_counter()
-        categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database)
+        categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database,
+                                     bound_pictures=ctx.bound_pictures)  # fmt: skip
         return _json({"categories": categories, "tabs": storage.tabs(categories), "disk": rt.disk_space(),
                       "measured_ms": round((time.perf_counter() - started) * 1000, 1)})  # fmt: skip
 

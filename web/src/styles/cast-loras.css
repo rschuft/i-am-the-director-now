@@ -50,7 +50,8 @@
 
 .cast-orphan {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap; /* a narrow window: the buttons go below the text, never past the edge */
+  gap: 8px 12px;
   align-items: center;
 }
 
@@ -58,6 +59,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  flex: 1;
+  flex: 1 1 220px;
+  min-width: 0;
 }
 

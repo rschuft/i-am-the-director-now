@@ -49,6 +49,8 @@ from i_am_the_director_now.cast.lora_references import (
     ORIGIN_CHOSEN,
     ORIGIN_TRAINING,
     PHOTO_FILE,
+    PICTURE_KIND,
+    VIDEO_KIND,
     best_photo,
     name_from_id,
 )
@@ -138,6 +140,7 @@ class CastLibrary:
             "no face detector in this runtime"  # fmt: skip
         self.captioner = captioner
         self.lora_refs: Any = None  # the LoRAs' sidecars and reference images (cast.lora_references.LoraStore)
+        self.picture_refs: Any = None  # W87 (#27): the picture LoRAs' trained folder (a LoraStore of it), or None
         self.removal_scheduled: Any = None  # () -> actor ids whose LoRAs are removed at the next start
         self._queue: queue.Queue[Any] = queue.Queue()
         self._status: dict[str, str] = {}
@@ -409,34 +412,60 @@ class CastLibrary:
 
     def orphan_loras(self) -> list[dict[str, Any]]:
         """The trained LoRAs on disk no actor is bound to (``LoraStore.scan``), except those of an actor deleted on
-        purpose (their removal is scheduled for the next start): each with its id, the name and trigger it records,
-        whether it has a reference image (and its URL), and the existing actor it belongs to, if any (then it is bound
-        in that actor's LoRA list rather than restored)."""
+        purpose (their removal is scheduled for the next start): each with its id, its ``kind`` (W87, #27: ``video``,
+        or ``picture`` for a LoRA of :attr:`picture_refs` no actor's ``image_lora_id`` names), the name and trigger it
+        records, whether it has a reference image (and its URL; a picture LoRA has none), the existing actor it belongs
+        to, if any (then it is bound in that actor's LoRA list rather than restored), and ``restores_with``: the one LoRA
+        of the other kind without an actor that was trained for the same actor, which Restore actor brings back with it
+        (None: none, or more than one)."""
         if self.lora_refs is None:
             return []
         scheduled = set(self.removal_scheduled() if callable(self.removal_scheduled) else ())
         actors = {a["actor_id"]: a for a in self.rows.actors()}
-        bound = {a["lora_id"] for a in actors.values() if a["lora_id"]}
         out = []
-        for entry in self.lora_refs.scan():
-            if entry["lora_id"] in bound or (entry["actor_id"] and entry["actor_id"] in scheduled):
+        stores = ((VIDEO_KIND, self.lora_refs, "lora_id"), (PICTURE_KIND, self.picture_refs, "image_lora_id"))
+        for kind, store, key in stores:
+            if store is None:
                 continue
-            owner = actors.get(entry["actor_id"]) if entry["actor_id"] else None
-            out.append({**entry, "reference": self._reference_json(entry["lora_id"]),
-                        "owner": None if owner is None else {"actor_id": owner["actor_id"], "name": owner["name"]},
-                        "restore_name": entry["name"] or name_from_id(entry["lora_id"])})  # fmt: skip
+            bound = {a.get(key) for a in actors.values() if a.get(key)}
+            for entry in store.scan():
+                if entry["lora_id"] in bound or (entry["actor_id"] and entry["actor_id"] in scheduled):
+                    continue
+                owner = actors.get(entry["actor_id"]) if entry["actor_id"] else None
+                reference = self._reference_json(entry["lora_id"]) if kind == VIDEO_KIND else None
+                out.append({**entry, "kind": kind, "reference": reference,
+                            "owner": None if owner is None else {"actor_id": owner["actor_id"], "name": owner["name"]},
+                            "restore_name": entry["name"] or name_from_id(entry["lora_id"])})  # fmt: skip
+        for entry in out:
+            others = [e for e in out if e["kind"] != entry["kind"] and entry["actor_id"] and e["owner"] is None
+                      and e["actor_id"] == entry["actor_id"]] if entry["owner"] is None else []  # fmt: skip
+            entry["restores_with"] = others[0]["lora_id"] if len(others) == 1 else None
         return out
 
     def restore_lora_actor(self, lora_id: str, loaded: Sequence[str] = ()) -> dict[str, Any]:
         """"Restore actor" (raises KeyError / :class:`CastRejected`): a new actor from a LoRA without one - its recorded
         name (a free one: a number is added when taken) and trigger (when usable and free; else one is generated), its
-        reference image as the actor's photo with the recorded face box, and the LoRA bound."""
-        entry = next((e for e in self.orphan_loras() if e["lora_id"] == lora_id), None)
+        reference image as the actor's photo with the recorded face box, and the LoRA bound. W87 (#27): a picture LoRA
+        is bound as the actor's picture LoRA, and the LoRA it ``restores_with`` (the other kind, trained for the same
+        actor) is bound with it, so the actor comes back once with both; the name, the trigger and the reference image
+        are then the video LoRA's. A LoRA whose actor is in the cast is not restored (a video LoRA is bound in their
+        LoRA list; a picture LoRA comes only from a training)."""
+        orphans = self.orphan_loras()
+        entry = next((e for e in orphans if e["lora_id"] == lora_id), None)
         if entry is None:
             raise NotFound("no such LoRA without an actor")
         if entry["owner"] is not None:
-            raise CastRejected(f"this LoRA belongs to {entry['owner']['name']}: bind it in their LoRA list")
-        name = entry["restore_name"]
+            owner = entry["owner"]["name"]
+            if entry["kind"] == PICTURE_KIND:
+                raise CastRejected(f"this picture LoRA belongs to {owner}: an actor's picture LoRA comes only from "
+                                   "their training")  # fmt: skip
+            raise CastRejected(f"this LoRA belongs to {owner}: bind it in their LoRA list")
+        partner = next((e for e in orphans if e["lora_id"] == entry["restores_with"]), None)
+        chosen = [entry] if partner is None else [entry, partner]
+        video = next((e for e in chosen if e["kind"] == VIDEO_KIND), None)
+        picture = next((e for e in chosen if e["kind"] == PICTURE_KIND), None)
+        main = video or entry
+        name = main["restore_name"]
         with self._lock:
             taken = {a["name"].casefold() for a in self.rows.actors()}
             candidate, n = name, 1
@@ -444,14 +473,17 @@ class CastLibrary:
                 n += 1
                 candidate = f"{name} {n}"
             actor_id = self.create_actor(candidate)["actor_id"]
-            if entry["trigger"]:
+            if main["trigger"]:
                 try:
-                    token = triggers.checked(entry["trigger"], self.rows.triggers(exclude=[actor_id]))
+                    token = triggers.checked(main["trigger"], self.rows.triggers(exclude=[actor_id]))
                     self.rows.update_actor(actor_id, {"trigger": token, "trigger_origin": "edited"})
                 except triggers.TriggerRejected:
                     pass  # the generated trigger stays (the LoRA's own trigger is what the prompts use)
-            self.bind_trained_lora(actor_id, lora_id)
-        ref = self.lora_reference(lora_id)
+            if video is not None:
+                self.bind_trained_lora(actor_id, video["lora_id"])
+            if picture is not None:
+                self.bind_picture_lora(actor_id, picture["lora_id"])
+        ref = None if video is None else self.lora_reference(video["lora_id"])
         if ref is not None:
             photo = self.add_photo(actor_id, ref["photo_path"])
             try:

@@ -475,7 +475,8 @@ def test_a_clean_up_says_only_words_for_the_user(tmp_path, monkeypatch, caplog) 
     storage_refusal = SubmissionRejected("A LoRA is training now.")
     monkeypatch.setitem(storage.PLANNERS, storage.PREVIEWS_CACHES, plan)
     nowhere = tmp_path / "app"
-    places = SimpleNamespace(media=nowhere, training=nowhere, trained=nowhere, cast=nowhere, logs=nowhere, data=nowhere)
+    places = storage.Places(media=nowhere, cast=nowhere, training=nowhere, trained=nowhere, logs=nowhere, data=nowhere,
+                            trained_pictures=nowhere)  # fmt: skip
     report = storage.run(storage.PREVIEWS_CACHES, places, SimpleNamespace())
     assert report["failed"] == ["one", "two", "three"] and report["notes"] == ["A LoRA is training now."]
     assert hidden(json.dumps(report)) and logged(caplog) and str(tmp_path / "outside") in caplog.text
