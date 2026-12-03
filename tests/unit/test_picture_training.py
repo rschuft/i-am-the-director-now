@@ -312,6 +312,37 @@ def test_training_again_retires_each_part_s_own_earlier_lora(rig) -> None:
     assert (actor["lora_id"], actor["image_lora_id"]) == (video2["lora_id"], picture2["lora_id"])
 
 
+
+def test_a_picture_lora_whose_earlier_one_cannot_be_retired_is_withdrawn(rig, monkeypatch) -> None:
+    """#82: retiring the earlier picture LoRA failing (its folder held) withdraws the new one and fails the part with
+    the export's plain words, as the video export does (#80): the actor keeps the picture LoRA they had, in place."""
+    aid, _video1, picture1 = _trained_both(rig)
+    pictures = rig.settings.trained_picture_lora_dir
+    real = export.retire_earlier
+    held: list[str] = []
+
+    def retire(loras_dir, actor_id, keep=None, **kw):  # noqa: ANN001, ANN003, ANN202
+        if Path(loras_dir) == pictures:
+            held.append(str(keep))
+            raise PermissionError(13, "made up: the folder is in use")
+        return real(loras_dir, actor_id, keep, **kw)
+
+    monkeypatch.setattr(export, "retire_earlier", retire)
+    rig.runner.start(aid)
+    rig.wait()
+    video2, picture2 = rig.rows()[2:]
+    assert (video2["state"], picture2["state"]) == ("done", "failed"), picture2["message"]
+    saving = jobs.PICTURE_LABELS["exporting"].lower()
+    assert picture2["message"] == f"Training failed while {saving}: {jobs.PICTURE_SAVING_FAILED}. The video LoRA is kept."
+    assert picture2["lora_id"] is None and len(held) == 1  # the new one, withdrawn ...
+    assert sorted(p.name for p in pictures.iterdir() if p.is_dir() and not p.name.startswith(".")) == [
+        picture1["lora_id"], "retired"]  # fmt: skip
+    assert not (pictures / "retired" / picture1["lora_id"]).exists()  # ... the earlier one in place ...
+    assert not (rig.settings.training_dir / export.RESULTS / held[0]).exists()  # ... and no result of the new one
+    actor = rig.actor_row(aid)
+    assert (actor["lora_id"], actor["image_lora_id"]) == (video2["lora_id"], picture1["lora_id"])
+    assert rig.runner.view()["last_picture"][aid]["state"] == "failed"
+
 def _hold_picture(rig) -> tuple[threading.Event, threading.Event]:
     gate, at = threading.Event(), threading.Event()
 
