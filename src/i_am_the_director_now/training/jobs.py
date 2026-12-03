@@ -334,6 +334,7 @@ def default_transformer_shape(path: Path) -> tuple[int, int]:
     return detect.transformer_dir_shape(Path(path))
 
 
+PICTURE_SAVING_FAILED = "the picture LoRA could not be saved; check that the disk has free space, then train it again"
 LTX_CHANGED = "the video model's files are from an earlier version; press Train again to download the new ones"
 
 
@@ -1292,7 +1293,12 @@ class TrainingRunner:
         except BaseException:  # cancelled or cut off before it was bound: the actor keeps the picture LoRA they had
             export.withdraw(Path(self.settings.trained_picture_lora_dir), Path(self.settings.training_dir), lora_id)
             raise
-        export.retire_earlier(Path(self.settings.trained_picture_lora_dir), live.actor_id, keep=lora_id)
+        try:
+            export.retire_earlier(Path(self.settings.trained_picture_lora_dir), live.actor_id, keep=lora_id)
+        except OSError as exc:  # #82, as the video export (#80): the new picture LoRA is withdrawn, nothing bound
+            export.withdraw(Path(self.settings.trained_picture_lora_dir), Path(self.settings.training_dir), lora_id)
+            page_errors.log_failure(_log, f"training job {live.job_id}: the earlier picture LoRA was not retired", exc)
+            raise TrainingFailed(PICTURE_SAVING_FAILED) from None
         self.cast.bind_picture_lora(live.actor_id, lora_id)
         live.lora_id = lora_id
         self._persist(live, force=True)
@@ -1382,8 +1388,7 @@ class TrainingRunner:
             export.install(loras_dir, live.actor_id, lora_id, Path(done["checkpoint"]), metadata, retire=False)
         except (OSError, export.ExportError) as exc:
             page_errors.log_failure(_log, f"training job {live.job_id}: the picture LoRA was not saved", exc)
-            raise TrainingFailed("the picture LoRA could not be saved; check that the disk has free space, then train "
-                                 "it again") from None  # fmt: skip
+            raise TrainingFailed(PICTURE_SAVING_FAILED) from None
         try:
             entry = self.picture.check(self.settings, loras_dir, live.actor_id, live.name, lora_id)
         except Exception as exc:
