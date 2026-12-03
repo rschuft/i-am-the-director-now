@@ -344,3 +344,47 @@ def test_a_change_of_a_place_tells_every_page(prig) -> None:  # noqa: ANN001
     assert rt.pictures_seq >= seq + 3
     events = [e for e in rt.events_after(mark) if e.kind == "pictures.changed"]
     assert len(events) >= 3 and {e.data["scope"] for e in events} == {f"scene:{rt.snapshot().epoch}"}
+
+
+# --- ADR 0033 and W87: a picture LoRA that changed is not a clear ---------------------------------------------------
+
+
+def test_a_picture_made_before_its_actors_picture_lora_changed_stays_workable_without_a_note(prig) -> None:  # noqa: ANN001
+    """As for changed model picks (ADR 0033), an actor's picture LoRA changing after a picture was made with it (another
+    one bound, as a retraining binds it; its picture strength changed; none any more) is not a clear: the picture stays
+    workable, its place and its beat show no note, and nothing is made again by itself. It holds by construction (the
+    lineage reads the picture's own file and its source only); this test keeps it so."""
+    from types import SimpleNamespace
+
+    from i_am_the_director_now.imagegen import actor_loras
+    from i_am_the_director_now.models import picks as model_picks
+
+    from .test_picture_loras import ACTOR, seed_panel_cast, seed_rows
+
+    rt = prig.runtime
+    rows = seed_rows()
+    cast = seed_panel_cast()
+    cast.rows = SimpleNamespace(actors=lambda: rows)
+    rt.cast = cast
+    rt.set_storyboard_start(size=SIZE, image=prig.real)
+    a = rt.add_beat("new", text="she waves", size=SIZE)["beats"][0]["id"]
+    _made(rt, "new", a, cast=[ACTOR])  # a storyboard beat's end picture
+    _edit(rt, "start", "she stands up", opening=True, image=prig.real, cast=[ACTOR])  # the opening's end picture
+    assert [job.cast for job, _ in prig.stills.jobs[-2:]] == [
+        (actor_loras.CastMember(ACTOR, "Ada Example", "ada-pic-1"),)] * 2  # both made with Ada's picture LoRA
+    board, place = rt.storyboard_view("new", size=SIZE), rt.end_picture_view("new", size=SIZE)
+    beat = _beat(board, 0)
+    assert (beat["undone"], beat["stale"], beat["note"]) == (None, None, None)
+    assert place["result"] is not None and place["undone"] == {"keyframe": None, "result": None, "request": None}
+    made = len(prig.stills.jobs)
+
+    def strength(value: str) -> None:
+        rt.store.save_preferences({model_picks.PREFERENCE_KEY: {model_picks.picture_strength_key(ACTOR): value}})
+
+    for change in (lambda: rows[0].update(image_lora_id="ada-pic-2"),  # retrained: another picture LoRA bound
+                   lambda: strength("0.4"),  # its picture strength changed
+                   lambda: rows[0].update(image_lora_id=None)):  # none any more
+        change()
+        assert rt.storyboard_view("new", size=SIZE) == board
+        assert rt.end_picture_view("new", size=SIZE) == place
+    assert len(prig.stills.jobs) == made  # nothing was made again

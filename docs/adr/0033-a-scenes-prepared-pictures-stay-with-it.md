@@ -57,7 +57,10 @@ Chosen: (a).
   sending it (the place empties: the direction's record holds the picture, and an unused result beside it goes with
   the send, ruling C6); starting the scene it was prepared for. **Not a clear:** leaving a scene, a new scene start,
   closing a panel or the page, a restart, a crash, Stop, a failed or stopped picture, changed model picks. A scene
-  change lets no draft go; previews go as before.
+  change lets no draft go; previews go as before. Amended by ADR 0034 (W87, 2026-12-03): a changed picture LoRA (an
+  actor's picture LoRA retrained, another one bound, its strength changed, none any more) is not a clear either, as
+  for changed model picks: a picture made before it changed stays workable, with no note, and nothing is made again
+  by itself (Remake makes it with the LoRAs of now).
 * **An edit already running when its scene is left** (ruling C2): it finishes and its picture is kept in its place
   (the left scene's end-picture place, or its beat), shown when the user comes back. An edit still waiting for the GPU
   lane is dropped, as before. ADR 0024's discard of such a picture is amended.
@@ -118,7 +121,8 @@ the user's "Ends on", nothing starts by itself, C1 and its request byte for byte
 `tests/unit/test_start_again_storyboard.py::test_an_undone_end_picture_is_left_out_not_held_back`,
 `tests/unit/test_start_images.py::test_a_generate_picture_for_a_storyboard_beat_joins_that_beats_pictures_when_it_is_made`,
 `tests/contract/test_browser_undone_pictures.py` (the card's and the bar's Remake, the confirmation, an edit's result
-in view, a second tab live, an ended job's first view), `web/src/storyboardRules.test.ts`, `web/src/keyframeRules.test.ts`.
+in view, a second tab live, an ended job's first view), `web/src/storyboardRules.test.ts`, `web/src/keyframeRules.test.ts`;
+W87: `tests/unit/test_undone_pictures.py::test_a_picture_made_before_its_actors_picture_lora_changed_stays_workable_without_a_note`.
 
 ## More Information
 

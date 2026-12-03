@@ -32,6 +32,13 @@ from the running worker's, the GPU lane reports "switching model", releases the 
 starts one on the new bundle before the render. The switch runs between transactions and is not a crash restart. A
 direction renders with the reference set the scene had when it was typed.
 
+Amended by ADR 0034 (W87, 2026-12-03): an actor's picture LoRA (FLUX.2 [klein]) follows the same rule for pictures. It
+is fused only into the pictures that actor is in: Generate, its actors; a keyframe edit in a scene (an end picture, a
+storyboard picture, Remake) and the image model's early load for it, the cast of the scene's reference set now (not
+the set a direction was typed with: a picture is made before its direction is sent); a picture for the next new scene
+(its opening's edits, its storyboard's pictures, their early load), the actors chosen in the seed panel, sent with the
+request; Fit, none. A changed set loads the image model again once; each picture's record names the LoRAs it used.
+
 ### Consequences
 
 * Good: adding or removing an actor takes effect from the next direction, and the record of each revision names the
@@ -42,7 +49,8 @@ direction renders with the reference set the scene had when it was typed.
 
 ### Confirmation
 
-`tests/unit/test_cast_loras.py`, `tests/unit/test_lora_binding.py`.
+`tests/unit/test_cast_loras.py`, `tests/unit/test_lora_binding.py`; for pictures (ADR 0034)
+`tests/unit/test_picture_loras.py`.
 
 ## More Information
 

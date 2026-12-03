@@ -208,13 +208,20 @@ people who agreed, or fictional characters.
 - **Train LoRAs** (at least 8 captioned photos; 15 or more with varied angles are better) trains two LoRAs of the
   actor on this PC, one after the other: the **video LoRA** (for scenes), then the **picture LoRA** (for *Generate* and
   end pictures). Rendering pauses meanwhile, and the Cast shows which LoRA is training, its progress, about how long is
-  left and what trains next. Training needs 28 GB of free video memory, and enough memory that Windows can still give
-  (RAM plus the page file). The first training asks to download what it needs (see
+  left and what trains next. The video LoRA needs 28 GB of free video memory and 9 GB of free RAM, the picture LoRA
+  18 GB of free video memory and 17 GB of free RAM, and both enough memory that Windows can still give (RAM plus the
+  page file). The first training asks to download what it needs (see
   [the downloads table](#models-the-app-downloads-when-something-needs-them)); without enough free space there is no
   *Download*: free some in *Settings* > *Storage* first. Afterwards the Cast shows one line per LoRA, and *What the
-  training learned* shows two pictures made with the same words and seed, without and with the picture LoRA. When the
-  video LoRA fails or is cancelled, the picture LoRA does not train. When the picture LoRA fails or is cancelled, the
-  new video LoRA is kept and the actor keeps the picture LoRA they had.
+  training learned* shows two pictures made with the same words (one training photo's description) and seed, without
+  and with the picture LoRA; the picture with it always uses the LoRA at full strength (1.00), whatever the actor's
+  *Picture LoRA* strength is. When the video LoRA fails or is cancelled, the picture LoRA does not train. When the
+  picture LoRA fails or is cancelled, the new video LoRA is kept and the actor keeps the picture LoRA they had.
+- **What a picture LoRA can and cannot do** (measured on this app's own test person): a LoRA learns what the training
+  photos have in common, so when every photo shows the same clothes or the same kind of room, pictures with the LoRA
+  tend to bring it back; varied photos (clothes, places, light, angles) help. Now and then the person's face also
+  appears on a second person in the same picture (in one of six test scenes). Pictures with two or more actors who each
+  have a picture LoRA have not been tested.
 - **Train the picture LoRA** (for an actor who has a video LoRA) trains only the picture LoRA: the retry after a picture
   LoRA that failed, or a picture LoRA for an actor trained before the app made them. It needs 18 GB of free video
   memory.
