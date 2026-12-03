@@ -513,11 +513,16 @@ SCENE_FRAME = {
     MODE_CONTINUATION: "the last frame of the scene so far: the exact first frame of this shot",
 }
 PREVIOUS_HEADER = "Scene description before this shot:"
-NO_PREVIOUS = ("Scene description before this shot: none yet. Start from the attached image: exactly the people it "
-               "clearly shows (or nobody), the place and the light.")
+# (#106) The attached frame is the shot's FIRST frame: told only to start from the people it shows, the director
+# counted a person the prompt had taken out of the frame (People: 1 after 6 of 6 exits from a picture alone). Both
+# texts say the image gives the looks and the prompt's end gives who is still there; they decide nothing themselves.
+NO_PREVIOUS = ("Scene description before this shot: none yet. The attached image is the shot's first frame, before the "
+               "prompt's action: take each person's look, the place and the light from it, and who is still in the "
+               "scene at the end from the prompt.")
 SCENE_REPLY_NOTE = ("This task writes no shot: no Changes line and no Prompt. Reply in the scene description task's form "
                     "only: \"People:\" and the number of people on one line, then one sentence for each person on its "
-                    "own line, then \"Place:\" and the place and the light.")
+                    "own line, then \"Place:\" and the place and the light. \"People:\" counts the people still in view "
+                    "at the end of the prompt, not the people in the image.")
 SCENE_USER_LABEL = "Prompt of this shot (what the video model renders from the attached image)"
 
 

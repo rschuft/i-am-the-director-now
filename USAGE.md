@@ -97,7 +97,10 @@ the things it does with your words, and what that means for how you write them.
 - **People come in or leave only when you say so.** Say what a newcomer looks like if it matters; otherwise the director
   gives each newcomer an ordinary look that differs from everyone else's. Asking someone to leave does not always take
   them out of the frame; the director plans the exit more often when your words say they go out of the frame ("she
-  gets up and walks out of the frame") than for a bare "she leaves".
+  gets up and walks out of the frame") than for a bare "she leaves". Once the director plans an exit, the scene
+  description it keeps for the next directions usually leaves that person out. The video model does not always carry
+  the exit out (the person left the frame in 12 of 18 measured exit renders); when the last frame still shows them,
+  the next direction goes by that frame.
 - **Ask for a new look or new light in words**, such as "he puts on a red scarf" or "the light slowly dims". The
   director shows the change happening and keeps the scene description up to date for the next directions. The
   opening action is the exception: it cannot change the place or the light, so start from an image that shows them.

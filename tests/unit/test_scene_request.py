@@ -130,6 +130,32 @@ def test_a_scene_without_a_description_yet_asks_for_it_even_when_nothing_changes
         description(), "observed", 1, ())  # fmt: skip
 
 
+EXIT_PROMPT = (
+    "A woman with long dark hair in a light grey hooded parka sits at a round wooden table in a dim cafe. She stands "
+    "up and walks out of the frame to the right. The camera holds still and the framing stays as in the first frame. "
+    "A chair scrapes on the wooden floor."
+)
+
+
+@pytest.mark.parametrize("appearance", [description(), None], ids=["with a description", "from a picture alone"])
+def test_the_scene_request_says_the_frame_is_the_shots_start_and_the_count_is_its_end(prompts, png,
+                                                                                       appearance) -> None:  # noqa: F811
+    """#106: the attached frame is the shot's FIRST frame. Told only to start from the people it shows, the director
+    still counted a person the prompt had taken out of the frame (People: 1 after 6 of 6 exits from a picture alone),
+    and the next direction was told to keep that person in frame. The request now says what the frame is and what the
+    count is; the count stays the director's own, stored as its reply typed it."""
+    transport = FakeTransport(_prompt_only(EXIT_PROMPT, "people"), scenes=[description(())])
+    result = _direct(transport, prompts, png, "she leaves", context=_context(appearance))
+    text = transport.calls[-1][0]["messages"][1]["content"][1]["text"]
+    assert is_scene_request(transport.calls[-1][0])
+    assert '"People:" counts the people still in view at the end of the prompt, not the people in the image.' in text
+    if appearance is None:
+        assert "The attached image is the shot's first frame, before the prompt's action" in text
+        assert "who is still in the scene at the end from the prompt" in text
+    assert text.endswith(f"{SCENE_USER_LABEL}: {EXIT_PROMPT}")
+    assert (result.appearance, result.appearance_people, result.changes) == (description(()), 0, ("people",))
+
+
 def test_a_light_change_is_requested_by_the_second_reply(prompts, png) -> None:  # noqa: F811
     dim = "A dim cafe with a round wooden table in blue evening light."
     transport = FakeTransport(_prompt_only(PROMPT, "light"), scenes=[description(place=dim)])
