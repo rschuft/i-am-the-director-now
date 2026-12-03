@@ -154,8 +154,9 @@ def read_safetensors_header(path: Path) -> SafetensorsHeader:
 # --- GGUF ------------------------------------------------------------------------------------
 
 # ggml tensor type -> (name, block size in elements, bytes per block) (ggml.c type_traits). NVFP4 (40: 64 values, 4
-# E4M3 scale bytes + 32 bytes of 4-bit codes) and Q1_0 (41: 128 values, an f16 scale + 16 bytes of bits) are from
-# ggml-common.h at the pinned llama.cpp commit (components.lock.toml); known by name so that they are refused by name.
+# E4M3 scale bytes + 32 bytes of 4-bit codes), Q1_0 (41: 128 values, an f16 scale + 16 bytes of bits) and Q2_0 (42: 64
+# values, an f16 scale + 16 bytes of 2-bit codes) are from ggml-common.h at the pinned llama.cpp commit
+# (components.lock.toml); known by name so that they are refused by name.
 GGML_TYPES: dict[int, tuple[str, int, int]] = {
     0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20),
     6: ("Q5_0", 32, 22), 7: ("Q5_1", 32, 24), 8: ("Q8_0", 32, 34), 9: ("Q8_1", 32, 36),
@@ -165,7 +166,7 @@ GGML_TYPES: dict[int, tuple[str, int, int]] = {
     22: ("IQ2_S", 256, 82), 23: ("IQ4_XS", 256, 136), 24: ("I8", 1, 1), 25: ("I16", 1, 2),
     26: ("I32", 1, 4), 27: ("I64", 1, 8), 28: ("F64", 1, 8), 29: ("IQ1_M", 256, 56),
     30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66), 39: ("MXFP4", 32, 17),
-    40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18),
+    40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18), 42: ("Q2_0", 64, 18),
 }  # fmt: skip
 GGUF_DEFAULT_ALIGNMENT = 32  # ggml's, when the file has no general.alignment
 
