@@ -574,7 +574,8 @@ form in the policy's "Reply form" section: `Changes:` and `Prompt:`); the second
 scene as it stands at its end (the policy's `## Scene description task`: `People:`, one sentence
 per person, `Place:`). Its task text adds that the image is the shot's first frame and that
 `People:` counts who is still in view at the end of the prompt, so that a person the prompt takes
-out of the frame is not counted. When nothing changes, the description is kept exactly and no
+out of the frame is not counted, and that each person still in view is written with their look
+once the action is over (a look the words change), not as the prompt's first sentence shows them. When nothing changes, the description is kept exactly and no
 second request is sent. The app sends the prompt to the video model as written and keeps the description for the
 next direction. An edit of the policy must keep those labels and the `## Scene description task`
 section, and a new edit without them is refused. A copy edited for an earlier form (one request)

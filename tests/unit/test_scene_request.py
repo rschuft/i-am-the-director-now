@@ -204,6 +204,32 @@ def test_a_light_change_is_requested_by_the_second_reply(prompts, png) -> None: 
     assert (result.appearance, result.appearance_origin) == (description(place=dim), "requested")
 
 
+LOOK_PROMPT = (
+    "A woman with long dark hair in a light grey hooded parka sits at a round wooden table in a dim cafe. She takes a "
+    "yellow knitted scarf from the chair and winds it around her neck. The camera holds still and the framing stays "
+    "as in the first frame. Wool rustles softly."
+)
+
+
+def test_the_scene_request_says_each_person_still_in_view_is_written_with_their_look_at_the_end(prompts,
+                                                                                               png) -> None:  # noqa: F811
+    """#109: a look named in the words reached the prompt and its Changes line (look, 30 of 30), but the scene
+    description request copied the person's sentence from before the shot or from the prompt's first sentence (which
+    shows the start of the shot): the change reached the stored description in 2 of 20 held-out looks. Its task text
+    now says that only the people still in view get a sentence, each with their look once the action is over."""
+    worn = "A woman with long dark hair wears a light grey hooded parka and a yellow knitted scarf."
+    transport = FakeTransport(_prompt_only(LOOK_PROMPT, "look"), scenes=[description((worn,))])
+    result = _direct(transport, prompts, png, "she puts on a yellow scarf")
+    text = _user_text(transport.calls[-1])
+    assert is_scene_request(transport.calls[-1][0]) and SCENE_REPLY_NOTE in text
+    assert ("Only the people still in view get a sentence, each with their look once the prompt's action is over: "
+            "what the action changes in their clothing, hair or appearance is written as it then is, without the "
+            "action, and not as the prompt's first sentence shows them at the start.") in text
+    assert '"People:" counts the people still in view at the end of the prompt' in text  # #106's sentence stays
+    assert (result.changes, result.appearance, result.appearance_origin) == (("look",), description((worn,)),
+                                                                             "requested")  # fmt: skip
+
+
 # --- failures: one retry each, then the plain fallback ----------------------------------------------------------------
 
 
