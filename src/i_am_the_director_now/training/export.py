@@ -40,7 +40,7 @@ import shutil
 import struct
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -325,15 +325,24 @@ def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadat
     return final
 
 
-def retire_earlier(loras_dir: Path, actor_id: str, keep: str | None = None) -> list[str]:
-    """Move the actor's LoRAs in ``loras_dir`` (by their header or sidecar, whatever their names), but ``keep``, into
-    ``<trained>\\retired``; returns their names."""
+def retire_earlier(loras_dir: Path, actor_id: str, keep: str | None = None, *, had: str | None = None,
+                   taken: Iterable[str] = ()) -> list[str]:  # fmt: skip
+    """Move the actor's LoRAs in ``loras_dir`` (by their header or sidecar, whatever their names) and ``had``, the LoRA
+    the actor is bound to before the new one (#83: a restored actor's LoRA names the actor it was first trained for, so
+    its header does not find it), into ``<trained>\\retired``; returns their names. Never ``keep`` (the new one), nor a
+    LoRA another actor is bound to now (``taken``: their LoRA ids; it is that actor's). Only the trained folder is
+    looked in: the user's own files are never moved."""
     loras = Path(loras_dir)
     retired = loras / RETIRED
     retired.mkdir(parents=True, exist_ok=True)
+    skip = {str(x).lower() for x in (*taken, keep) if x}
+    folders = actor_loras(loras, actor_id)
+    mine = lora_folder(loras, had) if had else None
+    if mine is not None and (mine / f"{mine.name}{LORA_SUFFIX}").is_file() and mine not in folders:
+        folders.append(mine)
     moved = []
-    for older in actor_loras(loras, actor_id):
-        if keep is not None and older.name.lower() == keep.lower():
+    for older in folders:
+        if older.name.lower() in skip:
             continue
         target = retired / older.name
         shutil.rmtree(target, ignore_errors=True)

@@ -234,8 +234,9 @@ people who agreed, or fictional characters.
 - **Delete actor** asks first, then deletes the actor, their photos and the LoRAs trained for them: the video and the
   picture LoRA, and their earlier versions. *LoRAs without an actor* lists trained LoRAs whose actor is gone (a picture
   LoRA is marked *Picture LoRA*), with *Restore actor* and *Delete…*. *Restore actor* brings the actor back once with
-  both of their LoRAs when both are listed. A picture LoRA whose actor is still in the cast is not restored (only a
-  training gives an actor a picture LoRA); delete it when you no longer need it.
+  both of their LoRAs when both are listed; training a restored actor again retires the LoRAs they came back with, as
+  for any actor. A picture LoRA whose actor is still in the cast is not restored (only a training gives an actor a
+  picture LoRA); delete it when you no longer need it.
 - **Your own LoRAs**: you can put LoRAs into the model folders yourself (see [docs/models.md](docs/models.md)). A LoRA
   without a role (a style LoRA, say) is used by every render while its switch is on. If scenes go wrong after you add
   one, switch it off.

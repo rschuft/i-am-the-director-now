@@ -343,6 +343,78 @@ def test_a_picture_lora_whose_earlier_one_cannot_be_retired_is_withdrawn(rig, mo
     assert (actor["lora_id"], actor["image_lora_id"]) == (video2["lora_id"], picture1["lora_id"])
     assert rig.runner.view()["last_picture"][aid]["state"] == "failed"
 
+def _add_photos(rig, aid: str, photos: int = 9) -> None:
+    """Photos for an existing actor, as ``JobRig.actor`` gives a new one."""
+    for i in range(photos):
+        path = rig.settings.state_root / f"more{i}.png"
+        Image.new("RGB", (1200, 900), (i * 20 % 255, 120, 90)).save(path)
+        photo = rig.cast.add_photo(aid, path)
+        rig.cast.update_photo(photo["photo_id"], caption=f"a woman with dark hair, picture {i}")
+
+
+def _with_lora_stores(rig) -> None:
+    """The Cast's LoRA stores, as the app's start wires them: "LoRAs without an actor" and Restore actor read them."""
+    from i_am_the_director_now.cast import lora_references as lr
+
+    rig.cast.lora_refs = lr.LoraStore(rig.settings.trained_lora_dir, rig.settings.training_dir)
+    rig.cast.picture_refs = lr.LoraStore(rig.settings.trained_picture_lora_dir, rig.settings.training_dir)
+
+
+def test_retraining_a_restored_actor_retires_the_loras_they_were_restored_with(rig) -> None:
+    """#83: a restored actor's LoRAs name the actor they were first trained for, so their headers do not find them:
+    training again retires the LoRAs the actor was bound to too, video and picture, and none is listed again under
+    "LoRAs without an actor"."""
+    _with_lora_stores(rig)
+    first, video1, picture1 = _trained_both(rig)
+    rig.cast.delete_actor(first)  # the actor's records are gone (a cleared cast); their LoRAs stay
+    assert sorted((o["lora_id"], o["kind"]) for o in rig.cast.orphan_loras()) == sorted(
+        [(video1["lora_id"], "video"), (picture1["lora_id"], "picture")])  # fmt: skip
+    restored = rig.cast.restore_lora_actor(video1["lora_id"])["actor_id"]
+    actor = rig.actor_row(restored)
+    assert (actor["lora_id"], actor["image_lora_id"]) == (video1["lora_id"], picture1["lora_id"])
+    assert rig.cast.orphan_loras() == []
+    videos, pictures = rig.settings.trained_lora_dir, rig.settings.trained_picture_lora_dir
+    assert export.lora_actor_id(videos / video1["lora_id"]) == first != restored  # the header names the first actor
+    assert export.lora_actor_id(pictures / picture1["lora_id"]) == first
+    _add_photos(rig, restored)
+    rig.runner.start(restored)
+    rig.wait()
+    video2, picture2 = rig.rows()[2:]
+    assert (video2["state"], picture2["state"]) == ("done", "done"), (video2["message"], picture2["message"])
+    actor = rig.actor_row(restored)
+    assert (actor["lora_id"], actor["image_lora_id"]) == (video2["lora_id"], picture2["lora_id"])
+    for root, earlier in ((videos, video1["lora_id"]), (pictures, picture1["lora_id"])):
+        assert (root / "retired" / earlier).is_dir() and not (root / earlier).exists()
+    assert rig.cast.orphan_loras() == []  # not listed again
+
+
+def test_training_again_never_retires_a_lora_another_actor_is_bound_to(rig) -> None:
+    """#83: an earlier LoRA of the actor (by its header) that another actor is bound to by the time the new one is
+    saved stays in place: it is that actor's."""
+    _with_lora_stores(rig)
+    ada, video1, picture1 = _trained_both(rig)
+    bo = rig.actor(name="Bo")
+
+    def at_spawn(child, kind) -> None:  # while Ada trains again, Bo is given her earlier LoRAs
+        if kind == "video" and child.command == "train":
+            rig.cast.bind_trained_lora(bo, video1["lora_id"])
+        if kind == "picture":
+            rig.cast.bind_picture_lora(bo, picture1["lora_id"])
+
+    rig.before_spawn = at_spawn
+    rig.runner.start(ada)
+    rig.wait()
+    video2, picture2 = rig.rows()[2:]
+    assert (video2["state"], picture2["state"]) == ("done", "done"), (video2["message"], picture2["message"])
+    assert (rig.settings.trained_lora_dir / video1["lora_id"]).is_dir()
+    assert (rig.settings.trained_picture_lora_dir / picture1["lora_id"]).is_dir()
+    assert not (rig.settings.trained_lora_dir / "retired" / video1["lora_id"]).exists()
+    assert not (rig.settings.trained_picture_lora_dir / "retired" / picture1["lora_id"]).exists()
+    assert (rig.actor_row(bo)["lora_id"], rig.actor_row(bo)["image_lora_id"]) == (video1["lora_id"], picture1["lora_id"])
+    actor = rig.actor_row(ada)
+    assert (actor["lora_id"], actor["image_lora_id"]) == (video2["lora_id"], picture2["lora_id"])
+
+
 def _hold_picture(rig) -> tuple[threading.Event, threading.Event]:
     gate, at = threading.Event(), threading.Event()
 

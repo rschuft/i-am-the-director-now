@@ -1293,8 +1293,10 @@ class TrainingRunner:
         except BaseException:  # cancelled or cut off before it was bound: the actor keeps the picture LoRA they had
             export.withdraw(Path(self.settings.trained_picture_lora_dir), Path(self.settings.training_dir), lora_id)
             raise
+        had, taken = self._bindings(live.actor_id, "image_lora_id")
         try:
-            export.retire_earlier(Path(self.settings.trained_picture_lora_dir), live.actor_id, keep=lora_id)
+            export.retire_earlier(Path(self.settings.trained_picture_lora_dir), live.actor_id, keep=lora_id, had=had,
+                                  taken=taken)  # fmt: skip
         except OSError as exc:  # #82, as the video export (#80): the new picture LoRA is withdrawn, nothing bound
             export.withdraw(Path(self.settings.trained_picture_lora_dir), Path(self.settings.training_dir), lora_id)
             page_errors.log_failure(_log, f"training job {live.job_id}: the earlier picture LoRA was not retired", exc)
@@ -1722,8 +1724,9 @@ class TrainingRunner:
         if found.kind != IDENTITY or found.trigger != live.trigger:
             export.withdraw(loras_dir, training_dir, lora_id)
             raise TrainingFailed(f"the saved LoRA was detected as {found.kind} with trigger {found.trigger!r}")
+        had, taken = self._bindings(live.actor_id, "lora_id")
         try:
-            export.retire_earlier(loras_dir, live.actor_id, keep=lora_id)
+            export.retire_earlier(loras_dir, live.actor_id, keep=lora_id, had=had, taken=taken)
         except OSError as exc:  # as when the install itself retired them: the new LoRA is withdrawn, nothing bound
             export.withdraw(loras_dir, training_dir, lora_id)
             page_errors.log_failure(_log, f"training job {live.job_id}: the earlier LoRA was not retired", exc)
@@ -1733,6 +1736,13 @@ class TrainingRunner:
         except (OSError, export.ExportError, ValueError) as exc:  # the LoRA is good; only its result view is missing
             _log.warning("training job %s: the training result was not saved: %s", live.job_id, str(exc)[:300])
         return lora_id
+
+    def _bindings(self, actor_id: str, key: str) -> tuple[str | None, set[str]]:
+        """#83: the LoRA the actor is bound to now (``key``: ``lora_id``, or ``image_lora_id`` for the picture LoRA),
+        which a new one replaces, and the LoRAs the cast's other actors are bound to now (never retired)."""
+        actors = list(self.cast.rows.actors())
+        had = next((a.get(key) for a in actors if a["actor_id"] == actor_id), None) or None
+        return had, {str(a[key]) for a in actors if a.get(key) and a["actor_id"] != actor_id}
 
     def _save_result(self, live: _Live, lora_id: str, steps: int) -> None:
         """The loss curve and the result samples into ``training\\results\\<lora id>``."""

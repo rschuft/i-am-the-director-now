@@ -680,7 +680,7 @@ def test_a_retrained_lora_whose_earlier_one_cannot_be_retired_is_withdrawn(job_r
     rig = job_rig
     aid, folder, before = _trained_once(rig)
 
-    def held(loras_dir, actor_id, keep=None):
+    def held(loras_dir, actor_id, keep=None, **kw):
         raise PermissionError(13, "made up: the folder is in use")
 
     monkeypatch.setattr(export, "retire_earlier", held)
