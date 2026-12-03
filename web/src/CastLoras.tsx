@@ -93,7 +93,8 @@ function OrphanLoraItem({ l, busy, run, onRestored }: { l: OrphanLora; busy: boo
         <span className="cast-lora-ref-image cast-orphan-empty" aria-hidden="true" />
       )}
       <span className="cast-orphan-text">
-        <strong>{l.name ?? l.restore_name}</strong> <span className="field-note">LoRA {l.lora_id}</span>
+        <strong>{l.name ?? l.restore_name}</strong>{" "}
+        <span className="field-note">{l.kind === "picture" ? "Picture LoRA" : "LoRA"} {l.lora_id}</span>
         <span className="field-note" data-testid="orphan-lora-note">
           {orphanLoraText(l)}
         </span>
@@ -128,7 +129,7 @@ function OrphanLoraItem({ l, busy, run, onRestored }: { l: OrphanLora; busy: boo
               disabled={busy}
               onClick={async () => {
                 const next = await run(() => restoreLoraActor(l.lora_id));
-                const made = next?.actors?.find((a) => a.lora_id === l.lora_id);
+                const made = next?.actors?.find((a) => a.lora_id === l.lora_id || a.image_lora_id === l.lora_id);
                 if (made) onRestored(made.actor_id);
               }}
             >

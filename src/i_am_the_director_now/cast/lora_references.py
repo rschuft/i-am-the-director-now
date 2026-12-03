@@ -28,7 +28,9 @@ actor's current name and trigger where it lacks them.
 
 **Detection** (:meth:`LoraStore.scan`): every folder of the trained-LoRA storage (not ``retired``, not ``.staging``)
 holding its ``<id>.safetensors``: its header metadata and its sidecar (a missing or unreadable sidecar: listed by its id
-alone). The Cast lists those no actor is bound to under "LoRAs without an actor" with "Restore actor".
+alone). The Cast lists those no actor is bound to under "LoRAs without an actor" with "Restore actor". W87 (#27): a
+second store reads the picture LoRAs' trained folder (``Settings.trained_picture_lora_dir``) the same way; a picture
+LoRA has no sidecar or reference image (its header names its actor, their name and trigger).
 
 The reference image is never part of a training set by itself (when it was chosen from the actor's photos, that photo
 is the training photo). Nothing here logs a name or a path of the cast.
@@ -56,6 +58,7 @@ SIDECAR, PHOTO_FILE, CROP_FILE = "actor.json", "reference.png", "reference-crop.
 SCHEMA = "iatdn-lora-actor.v1"
 OTHER_DIR = "lora-references"  # under <training>: the reference of a LoRA the app did not train
 RETIRED, STAGING = "retired", ".staging"
+VIDEO_KIND, PICTURE_KIND = "video", "picture"  # W87: which model a trained LoRA is for (models.downloads' parts)
 ORIGIN_TRAINING, ORIGIN_CHOSEN = "training", "chosen"
 SIDECAR_OK, SIDECAR_MISSING, SIDECAR_UNREADABLE = "ok", "missing", "unreadable"
 _ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)

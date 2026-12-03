@@ -3,9 +3,10 @@
 **Tabs** (post-S13 W26, the Owner: "Storage might need sub tabs."): one per kind of file (:data:`TABS`), each with its
 categories, its size and its clean-ups: Actors & LoRAs, Scenes & history, Logs, Caches & leftovers. The models folder's
 overrides (``.local\\models\\overrides\\...``: the user's own model files and LoRAs) are never measured, offered or
-touched by any clean-up (the Owner: "Override directory contents don't need to be cleaned up in settings."); the one
-folder under it the app writes itself is the trained-LoRA folder (``overrides\\video\\<model>\\trained\\``,
-:attr:`Places.trained`), and only the LoRAs the app trained there are deleted.
+touched by any clean-up (the Owner: "Override directory contents don't need to be cleaned up in settings."); the
+folders under it the app writes itself are the trained-LoRA folders (``overrides\\video\\<model>\\trained\\``,
+:attr:`Places.trained`; W87, #27: the picture LoRAs' ``overrides\\image\\<model>\\trained\\``,
+:attr:`Places.trained_pictures`), and only the LoRAs the app trained there are deleted.
 
 Sizes are measured on demand (when the Storage tab asks), never in the scene's hot path: one walk of each folder
 (``os.scandir``, links and junctions are never followed). Every category says what it is for in plain words.
@@ -30,13 +31,14 @@ Sizes are measured on demand (when the Storage tab asks), never in the scene's h
 * ``actor-records`` (W28): the actors' records in the database (names, photo details; W28b: their
   trainings and caption drafts), their share of the file; counted in actors. Removed, and the space given back, by :data:`DELETE_ACTORS`.
 * ``training-leftovers``: training job folders (the photos copied for the training, the prepared images, the trainer's
-  recipe and progress); counted in jobs. Cleanup :data:`TRAINING_LEFTOVERS`.
-* ``retired-loras``: earlier LoRA versions a newer training of the same actor replaced; counted in versions. Cleanup
-  :data:`RETIRED_LORAS`.
-* ``trained-loras``: the LoRAs actors have now (with their reference images); counted in LoRAs. Removed with their
-  actor.
-* ``orphan-loras``: the trained LoRAs no actor has (the Cast's "LoRAs without an actor"); counted in LoRAs. Removed by
-  :data:`DELETE_ACTORS` (or the Cast's Delete beside Restore).
+  recipe and progress; a picture LoRA's job: its cut and prepared pictures and its with/without pair); counted in
+  jobs. Cleanup :data:`TRAINING_LEFTOVERS`.
+* ``retired-loras``: earlier LoRA versions, video and picture, a newer training of the same actor replaced; counted in
+  versions. Cleanup :data:`RETIRED_LORAS`.
+* ``trained-loras``: the LoRAs actors have now, video and picture (with the video LoRAs' reference images); counted in
+  LoRAs. Removed with their actor.
+* ``orphan-loras``: the trained LoRAs, video and picture, no actor has (the Cast's "LoRAs without an actor"); counted
+  in LoRAs. Removed by :data:`DELETE_ACTORS` (or the Cast's Delete beside Restore).
 * ``training-results``: each LoRA's samples and loss curve, shown in the Cast; counted in LoRAs. A retired version's
   goes with it.
 * ``lora-references``: the reference images saved for LoRAs the app did not train; counted in LoRAs.
@@ -59,7 +61,8 @@ app's training did not make (no training job of this install in its header) are 
 exists keeps its prepared images, which the Cast shows as the images that LoRA was trained on.
 
 **Deleting** (W26; the same plan, confirm, run and report). :data:`DELETE_ACTORS` deletes every actor through the
-Cast's own Delete actor (``cast/deletes.py``: their photos and the LoRAs the app trained for them; a LoRA in use is
+Cast's own Delete actor (``cast/deletes.py``: their photos and the LoRAs the app trained for them, video and picture,
+current and retired; a LoRA in use is
 hidden at once and deleted when it is let go, never offered for Restore), then every LoRA without an actor, then
 (W28b) what is left of actors no longer in the cast in the database: their finished trainings' rows and the caption
 drafts of crops no photo has (``CastRows.forget_removed_actors``; the delete is refused while a LoRA trains); video
@@ -87,6 +90,7 @@ from typing import Any
 
 from i_am_the_director_now import childproc, page_errors
 
+from i_am_the_director_now.cast.lora_references import PICTURE_KIND
 from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR as PREVIEWS_DIR
 from i_am_the_director_now.media.export import EXPORT_DIR
 from i_am_the_director_now.media.keyframes import KEYFRAMES_DIR
@@ -137,6 +141,7 @@ class Places:
     trained: Path  # the training base model's trained\ folder (models.layout.trained_dir)
     logs: Path
     data: Path
+    trained_pictures: Path | None = None  # W87 (#27): the picture LoRAs' (models.layout.image_trained_dir); None: none
 
     @property
     def exports(self) -> Path:
@@ -183,10 +188,23 @@ class Places:
     def retired(self) -> Path:
         return self.trained / export.RETIRED
 
+    @property
+    def retired_pictures(self) -> Path | None:
+        return None if self.trained_pictures is None else self.trained_pictures / export.RETIRED
+
+    def trained_folders(self) -> tuple[Path, ...]:
+        """The trained-LoRA folders: the video LoRAs', then the picture LoRAs' (W87, #27)."""
+        return (self.trained,) if self.trained_pictures is None else (self.trained, self.trained_pictures)
+
+    def retired_folders(self) -> list[Path]:
+        """Every retired LoRA version's folder, the video ones first."""
+        return [d for root in self.trained_folders() for d in _dirs(root / export.RETIRED)]
+
     @classmethod
     def of(cls, settings: Any, media_root: Path) -> Places:
         return cls(Path(media_root), Path(settings.cast_dir), Path(settings.training_dir),
-                   Path(settings.trained_lora_dir), Path(settings.logs_dir), Path(settings.data_dir))  # fmt: skip
+                   Path(settings.trained_lora_dir), Path(settings.logs_dir), Path(settings.data_dir),
+                   Path(settings.trained_picture_lora_dir))  # fmt: skip
 
 
 # --- sizes ----------------------------------------------------------------------------------------------------
@@ -260,10 +278,18 @@ def _sum(*sizes: tuple[int, int]) -> tuple[int, int]:
     return sum(s[0] for s in sizes), sum(s[1] for s in sizes)
 
 
+def _current(trained: Path) -> list[Path]:
+    """The LoRA folders of a trained folder now (not ``retired`` or ``.staging``, nor one whose deletion is pending)."""
+    deleting = layout.pending_deletes(trained)  # W23: deleted on request, waiting for its files to be let go
+    return [d for d in _dirs(trained, skip=(export.RETIRED, export.TRAINED_STAGING)) if d.name.lower() not in deleting]
+
+
 def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
-            database: Mapping[str, int] | None = None) -> list[dict[str, Any]]:  # fmt: skip
+            database: Mapping[str, int] | None = None,
+            bound_pictures: Iterable[str] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """Every category with its size (bytes, files), its count in its own unit, its cleanup action (or None) and its
-    tab, in tab order. ``bound``: the LoRA ids actors have now (None: every trained LoRA counts as an actor's).
+    tab, in tab order. ``bound``: the video LoRA ids actors have now (None: every trained LoRA counts as an actor's);
+    ``bound_pictures``: their picture LoRA ids (W87, #27; None: every picture LoRA counts as an actor's).
     ``database``: the database's ``SqliteSceneStore.usage`` (None: its records count as nothing)."""
     p = places
     db = database or {}
@@ -273,12 +299,16 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
     if free:
         records_note += (f" About {_bytes_text(free)} of it is space the database does not use now (what deleted "
                          "records left, and its log): Delete history gives it back.")  # fmt: skip
-    deleting = layout.pending_deletes(p.trained)  # W23: deleted on request, waiting for its files to be let go
-    trained = [d for d in _dirs(p.trained, skip=(export.RETIRED, export.TRAINED_STAGING))
-               if d.name.lower() not in deleting]  # fmt: skip
-    taken = None if bound is None else set(bound)
-    orphans = [d for d in trained if taken is not None and d.name not in taken]
-    trained = [d for d in trained if d not in orphans]
+    trained: list[Path] = []
+    orphans: list[Path] = []
+    for root, ids in ((p.trained, bound), (p.trained_pictures, bound_pictures)):
+        if root is None:
+            continue
+        taken = None if ids is None else set(ids)
+        current = _current(root)
+        orphans += [d for d in current if taken is not None and d.name not in taken]
+        trained += [d for d in current if taken is None or d.name in taken]
+    retired = p.retired_folders()
     remux = walk(p.remux)
     found = [
         _category("scenes", "Scenes", "The scenes' videos, images and end pictures.",
@@ -308,15 +338,16 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
         _category("actor-records", "Actor records", "The actors' names, photo details, trainings "
                   "and caption drafts, kept in the app's database.", (int(db.get("cast_bytes", 0)), 0), int(db.get("actors", 0)), "actors",
                   DELETE_ACTORS, note="Delete all actors removes them and gives their space back."),
-        _category("trained-loras", "Actors' LoRAs", "The LoRA each actor uses now, with its reference image.",
+        _category("trained-loras", "Actors' LoRAs", "The LoRAs each actor uses now (for videos and for pictures), "
+                  "with the video LoRA's reference image.",
                   _sum(*(walk(d) for d in trained)), len(trained), "LoRAs", DELETE_ACTORS,
                   note="Deleting an actor removes theirs."),
         _category("orphan-loras", "LoRAs without an actor", "LoRAs the app trained that no actor has now (the Cast "
                   "lists them to restore or delete).", _sum(*(walk(d) for d in orphans)), len(orphans), "LoRAs",
                   DELETE_ACTORS),
         _category(RETIRED_LORAS, "Retired LoRA versions",
-                  "Earlier LoRAs of an actor that a newer training replaced. Scenes use only the newest.",
-                  walk(p.retired), len(_dirs(p.retired)), "versions", RETIRED_LORAS),
+                  "Earlier LoRAs of an actor that a newer training replaced. Only the newest of each kind is used.",
+                  _sum(*(walk(d) for d in retired)), len(retired), "versions", RETIRED_LORAS),
         _category("training-results", "Training results", "Each LoRA's sample pictures and loss curve (shown in "
                   "the Cast).", walk(p.results), len(_dirs(p.results)), "LoRAs",
                   note="A LoRA's results go with it."),
@@ -326,8 +357,9 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
         _category("logs", "Logs", "What the app and its helpers wrote while they ran.", walk(p.logs),
                   walk(p.logs)[1], "files", DELETE_LOGS),
         _category(TRAINING_LEFTOVERS, "Training leftovers",
-                  "What each LoRA training worked on: the photos copied for it, the prepared images and the "
-                  "trainer's recipe and progress.", walk(p.jobs), len(_dirs(p.jobs)), "trainings", TRAINING_LEFTOVERS),
+                  "What each LoRA training worked on: the photos copied for it, the prepared images (a picture "
+                  "LoRA's pictures and its with/without pair) and the trainer's recipe and progress.", walk(p.jobs),
+                  len(_dirs(p.jobs)), "trainings", TRAINING_LEFTOVERS),
         _category("previews", "Starting-image previews", "Pictures made by Fit or Generate that no scene started "
                   "from.", walk(p.previews), len(_dirs(p.previews)), "previews", PREVIEWS_CACHES),
         _category("caches", "Caches", "Stream files being written.", remux, remux[1], "files"),
@@ -431,6 +463,7 @@ class Context:
     delete_uploads: Callable[[], Mapping[str, int]] | None = None
     database: Mapping[str, int] | None = None
     compact_database: Callable[[], Mapping[str, Any] | None] | None = None
+    bound_pictures: frozenset[str] = frozenset()  # W87 (#27): the picture LoRA ids an actor is bound to
 
 
 def _size(paths: Iterable[Path]) -> int:
@@ -447,6 +480,8 @@ def _training_leftovers(p: Places, ctx: Context) -> Plan:
     if ctx.training_running is not None:
         plan.blocked = "A LoRA is training now: remove the leftovers when it is done."
         return plan
+    # The video LoRAs only: the Cast shows the prepared images a video LoRA was trained on. A picture LoRA's job keeps
+    # nothing the Cast shows (its pair is copied into its result), so its whole folder goes (W87, #27).
     existing = {d.name for d in _dirs(p.trained, skip=(export.RETIRED, export.TRAINED_STAGING))}
     existing |= {d.name for d in _dirs(p.retired)}
     for folder in _dirs(p.jobs):
@@ -485,19 +520,20 @@ def _retired_loras(p: Places, ctx: Context) -> Plan:
     if ctx.training_running is not None:
         plan.blocked = "A LoRA is training now (it may retire one): remove retired versions when it is done."
         return plan
-    for folder in _dirs(p.retired):
+    for folder in p.retired_folders():
         lora_id = folder.name
         meta = export.header_metadata(folder / f"{lora_id}{export.LORA_SUFFIX}")
         job = meta.get("iatdn.job_id")
         who = ctx.actors.get(meta.get("iatdn.actor_id", ""), meta.get("iatdn.actor_name") or "a deleted actor")
-        if lora_id in ctx.bound:
+        if lora_id in ctx.bound or lora_id in ctx.bound_pictures:
             plan.kept.append((f"LoRA {lora_id}", "an actor is bound to it"))
             continue
         if not job or job not in ctx.jobs:
             plan.kept.append((f"LoRA {lora_id}", NOT_OURS))
             continue
         parts = [folder] + ([p.results / lora_id] if (p.results / lora_id).is_dir() else [])
-        plan.items.append(Item(f"{who}'s earlier LoRA {lora_id}", tuple(parts), _size(parts)))
+        kind = "picture LoRA" if folder.parent == p.retired_pictures else "LoRA"
+        plan.items.append(Item(f"{who}'s earlier {kind} {lora_id}", tuple(parts), _size(parts)))
     return plan
 
 
@@ -602,33 +638,42 @@ def _delete_actors(p: Places, ctx: Context) -> Plan:
     for actor in actors:  # in the order they are deleted: each actor's folders as the Cast's Delete actor finds them
         actor_id = str(actor["actor_id"])
         remaining = [a for a in remaining if a["actor_id"] != actor_id]
-        folders = [f for f in export.actor_deletion_folders(p.trained, remaining, actor_id, actor.get("lora_id"))
-                   if f not in seen]  # fmt: skip
+        pictures = None if p.trained_pictures is None else (p.trained_pictures, actor.get("image_lora_id") or None)
+        folders = [f for f in export.actor_deletion_folders(p.trained, remaining, actor_id, actor.get("lora_id"),
+                                                            pictures=pictures) if f not in seen]  # fmt: skip
         seen.update(folders)
         jobs = [p.jobs / job for job, row in ctx.jobs.items() if row.get("actor_id") == actor_id and _job_name(job)]
         sizes = {f.name: walk(f)[0] + walk(p.results / f.name)[0] for f in folders}
         total = walk(p.cast / actor_id)[0] + sum(sizes.values()) + _size(jobs)
         what = [_plural(int(ctx.photos.get(actor_id, 0)), "photo")]
         current = [f.name for f in folders if f.parent == p.trained]
+        drawn = [f.name for f in folders if p.trained_pictures is not None and f.parent == p.trained_pictures]
         if current:
             what.append(f"LoRA {', '.join(current)}")
-        if len(folders) > len(current):
-            what.append(_plural(len(folders) - len(current), "earlier LoRA version"))
+        if drawn:
+            what.append(f"picture LoRA {', '.join(drawn)}")
+        if len(folders) > len(current) + len(drawn):
+            what.append(_plural(len(folders) - len(current) - len(drawn), "earlier LoRA version"))
         plan.items.append(Item(f"{actor.get('name') or actor_id}: {', '.join(what)}",
                                (p.cast / actor_id, *folders, *jobs), total,
                                partial(_actor_outcome, ctx.delete_actor, actor_id, sizes, total)))  # fmt: skip
     for entry in ctx.orphans:
         lora_id = str(entry["lora_id"])
         owner = entry.get("actor_id")
-        folders = [p.trained / lora_id, *(export.actor_loras(p.retired, str(owner)) if owner else [])]
+        picture = entry.get("kind") == PICTURE_KIND  # W87 (#27): in the picture LoRAs' trained folder
+        root = p.trained_pictures if picture else p.trained
+        if root is None:
+            continue
+        folders = [root / lora_id, *(export.actor_loras(root / export.RETIRED, str(owner)) if owner else [])]
         folders = [f for f in folders if f not in seen]
-        if p.trained / lora_id not in folders:
+        if root / lora_id not in folders:
             continue  # it goes with its actor
         seen.update(folders)
         sizes = {f.name: walk(f)[0] + walk(p.results / f.name)[0] for f in folders}
         total = sum(sizes.values())
         name = f" ({entry['name']})" if entry.get("name") else ""
-        plan.items.append(Item(f"LoRA {lora_id}{name}, without an actor", tuple(folders), total,
+        kind = "Picture LoRA" if picture else "LoRA"
+        plan.items.append(Item(f"{kind} {lora_id}{name}, without an actor", tuple(folders), total,
                                partial(_orphan_outcome, ctx.delete_orphan, lora_id, sizes, total)))  # fmt: skip
     if plan.items:  # W28b: with their trainings' rows and caption drafts, so nothing personal of theirs stays
         compact = ctx.compact_database if ctx.database is not None else None
@@ -768,7 +813,7 @@ def _remove(path: Path, places: Places) -> None:
     a link); raises ``OSError`` when something of it stays."""
     from i_am_the_director_now.media.trees import remove_tree
 
-    roots = (places.media, places.training, places.trained, places.cast, places.logs, places.data)
+    roots = (places.media, places.training, *places.trained_folders(), places.cast, places.logs, places.data)
     root = next((r for r in roots if Path(path).is_relative_to(r) and Path(path) != Path(r)), None)
     if root is None:
         raise OSError(f"{path} is not inside a folder the app writes")

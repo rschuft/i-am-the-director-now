@@ -429,13 +429,28 @@ export function deleteLoraText(loraId: string): string {
   return `Delete LoRA ${loraId}? Its files are deleted from this PC. This cannot be undone.`;
 }
 
-/** A LoRA without an actor: what restoring it gives, or whose it is. */
-export function orphanLoraText(l: { name: string | null; restore_name: string; reference: unknown; sidecar: string; owner: { name: string } | null }): string {
+/** A LoRA without an actor: what restoring it gives, or whose it is. A picture LoRA (for the image model) is restored
+ * with the actor's video LoRA trained for the same actor when that one has no actor either (`restores_with`), and the
+ * other way round, so the actor comes back once with both. */
+export function orphanLoraText(l: {
+  name: string | null;
+  restore_name: string;
+  reference: unknown;
+  sidecar: string;
+  owner: { name: string } | null;
+  kind?: "video" | "picture";
+  restores_with?: string | null;
+}): string {
+  const picture = l.kind === "picture";
+  if (l.owner && picture) return `Belongs to ${l.owner.name}. A picture LoRA is given only by training: delete this one when you no longer need it.`;
   if (l.owner) return `Belongs to ${l.owner.name}: choose it in ${l.owner.name}'s LoRA list.`;
   const who = l.name ? `the actor ${l.name}` : `an actor named ${l.restore_name}`;
-  const photo = l.reference ? "with its reference image as the photo" : "without a photo (add a reference image after)";
   const note = l.sidecar === "unreadable" ? " Its description file could not be read." : "";
-  return `Restore actor recreates ${who}, ${photo}, the LoRA bound.${note}`;
+  if (picture && l.restores_with) return `Restore actor recreates ${who} with their LoRA ${l.restores_with}, this picture LoRA bound too.`;
+  if (picture) return `Restore actor recreates ${who}, without a photo (add photos after), the picture LoRA bound.`;
+  const photo = l.reference ? "with its reference image as the photo" : "without a photo (add a reference image after)";
+  const also = l.restores_with ? `, and their picture LoRA ${l.restores_with}` : "";
+  return `Restore actor recreates ${who}, ${photo}, the LoRA bound${also}.${note}`;
 }
 
 /** The training set's count line ("9 photos ready · 8 needed"). */

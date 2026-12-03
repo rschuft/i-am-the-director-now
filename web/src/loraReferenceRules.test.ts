@@ -74,6 +74,23 @@ describe("the reference image and LoRAs without an actor", () => {
     expect(orphanLoraText({ ...base, owner: { name: "Wren" } })).toBe("Belongs to Wren: choose it in Wren's LoRA list.");
   });
 
+  it("says what Restore actor gives for a picture LoRA, and which LoRA comes back with it", () => {
+    const base = { name: "Wren", restore_name: "Wren", reference: null, sidecar: "missing", owner: null };
+    const video = { ...base, reference: {}, sidecar: "ok", kind: "video" as const };
+    expect(orphanLoraText({ ...video, restores_with: "wren-0002" })).toBe(
+      "Restore actor recreates the actor Wren, with its reference image as the photo, the LoRA bound, and their picture LoRA wren-0002.",
+    );
+    expect(orphanLoraText({ ...video, restores_with: null })).toBe("Restore actor recreates the actor Wren, with its reference image as the photo, the LoRA bound.");
+    const picture = { ...base, kind: "picture" as const };
+    expect(orphanLoraText({ ...picture, restores_with: null })).toBe(
+      "Restore actor recreates the actor Wren, without a photo (add photos after), the picture LoRA bound.",
+    );
+    expect(orphanLoraText({ ...picture, restores_with: "wren-0001" })).toBe("Restore actor recreates the actor Wren with their LoRA wren-0001, this picture LoRA bound too.");
+    expect(orphanLoraText({ ...picture, owner: { name: "Wren" } })).toBe(
+      "Belongs to Wren. A picture LoRA is given only by training: delete this one when you no longer need it.",
+    );
+  });
+
   it("counts the training set's photos", () => {
     expect(trainingSetText({ ready: 0, needed: 8, good: 15 })).toBe("0 photos ready · 8 needed · 15+ recommended");
     expect(trainingSetText({ ready: 16, needed: 8, good: 15 })).toBe("16 photos ready · 8 needed");

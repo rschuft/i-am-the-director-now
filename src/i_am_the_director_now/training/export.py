@@ -16,9 +16,10 @@
   ``iatdn.dataset`` (counts and the set's hash), ``iatdn.created`` and ``iatdn.base_video_model`` and
   ``iatdn.family`` (the video model and family it was trained on: the app offers it only for a model of that family).
   The LoRA detection (``models/lora.py``) reads the kind, base model and trigger from exactly these keys.
-* **Atomic.** The folder is written under ``trained\\.staging`` and renamed into place (same volume); a previous LoRA
-  of the same actor is moved to ``trained\\retired`` in the same step, so the discovery sees one LoRA per actor and
-  never a half-written file.
+* **Atomic.** The folder is written under ``trained\\.staging`` and renamed into place (same volume), so the discovery
+  never sees a half-written file. A training installs it with ``retire=False`` and moves the actor's earlier LoRAs to
+  ``trained\\retired`` (:func:`retire_earlier`) only once the new one passed its checks (#80), so the discovery sees one
+  LoRA per actor and a refused LoRA leaves the actor's working one bound and in place.
 * **Removal** (post-S13 W23). Deleting an actor deletes its trained LoRAs at once (:func:`delete_loras`): recorded,
   hidden from every listing, removed; one whose files a render or the GPU worker still holds is removed when they are
   let go (at the latest at the next start). Before W23 the deletion was only scheduled for the next start
@@ -164,29 +165,43 @@ def actor_loras(loras: Path, actor_id: str) -> list[Path]:
 
 
 def actor_deletion_folders(loras_dir: Path, others: Sequence[Mapping[str, Any]], actor_id: str,
-                           lora_id: str | None = None) -> list[Path]:  # fmt: skip
+                           lora_id: str | None = None, *,
+                           pictures: tuple[Path, str | None] | None = None) -> list[Path]:  # fmt: skip
     """The trained LoRA folders deleting the actor ``actor_id`` deletes (``lora_id``: the LoRA they had; ``others``:
-    the cast's other actors, rows with ``actor_id`` and ``lora_id``), in order, each once.
+    the cast's other actors, rows with ``actor_id``, ``lora_id`` and ``image_lora_id``), in order, each once.
 
     Theirs (post-S13 W23): the current and retired LoRAs trained for them (their header or sidecar names them) and the
     trained LoRA they had (a restored actor's LoRA names the actor it was trained for), with that LoRA's own actor's
     retired versions when that actor is gone too. A LoRA another actor of the cast has now is never deleted (it is that
-    actor's). Only the trained folder is looked in: the user's own files are never touched."""
-    loras_dir = Path(loras_dir)
+    actor's). Only the trained folder is looked in: the user's own files are never touched.
+
+    ``pictures`` (W87, #27): the picture LoRAs' trained folder and the picture LoRA they had (``image_lora_id``): their
+    picture LoRAs go the same way, after the video ones. The actors a LoRA they had was trained for are theirs in both
+    folders (a restored actor stands for the actor whose records were cleared)."""
+    kinds = [(Path(loras_dir), "lora_id", lora_id)]
+    if pictures is not None:
+        kinds.append((Path(pictures[0]), "image_lora_id", pictures[1]))
     existing = {str(a["actor_id"]) for a in others} - {actor_id}
-    taken = {str(a["lora_id"]).lower() for a in others if a.get("lora_id") and a["actor_id"] != actor_id}
     owners = {actor_id}
-    folders: list[Path] = []
-    had = lora_folder(loras_dir, lora_id) if lora_id else None
-    if had is not None and (had / f"{had.name}{LORA_SUFFIX}").is_file():
-        folders.append(had)
-        owner = lora_actor_id(had)
+    had: list[Path | None] = []
+    for root, _key, had_id in kinds:
+        folder = lora_folder(root, had_id) if had_id else None
+        if folder is None or not (folder / f"{folder.name}{LORA_SUFFIX}").is_file():
+            had.append(None)
+            continue
+        had.append(folder)
+        owner = lora_actor_id(folder)
         if owner and owner not in existing:
             owners.add(owner)
-    for owner in sorted(owners):
-        folders += actor_loras(loras_dir, owner) + actor_loras(loras_dir / RETIRED, owner)
-    return [f for i, f in enumerate(folders) if f not in folders[:i]
-            and not (f.parent == loras_dir and f.name.lower() in taken)]  # fmt: skip
+    out: list[Path] = []
+    for (root, key, _had_id), mine in zip(kinds, had, strict=True):
+        taken = {str(a[key]).lower() for a in others if a.get(key) and a["actor_id"] != actor_id}
+        folders = [] if mine is None else [mine]
+        for owner in sorted(owners):
+            folders += actor_loras(root, owner) + actor_loras(root / RETIRED, owner)
+        out += [f for i, f in enumerate(folders) if f not in folders[:i]
+                and not (f.parent == root and f.name.lower() in taken)]  # fmt: skip
+    return out
 
 
 def next_version(loras_dir: Path, actor_id: str) -> int:
@@ -282,7 +297,8 @@ def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadat
             retire: bool = True) -> Path:  # fmt: skip
     """Write ``<trained>\\<lora id>\\<lora id>.safetensors`` atomically; retire the actor's earlier LoRAs into
     ``<trained>\\retired`` (``loras_dir``: the trained folder of the model it was trained on), unless not ``retire``
-    (W87: the picture LoRA retires them only once it passed its checks, :func:`retire_earlier`).
+    (a training's export passes ``retire=False`` and retires them only once the new LoRA passed its checks,
+    :func:`retire_earlier`).
 
     Returns the new folder.
     """

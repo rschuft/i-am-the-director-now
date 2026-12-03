@@ -60,6 +60,8 @@ export interface LoraReference {
 /** A trained LoRA on this PC no actor is bound to ("Restore actor"). */
 export interface OrphanLora {
   lora_id: string;
+  kind: "video" | "picture"; // W87: a picture LoRA is the image model's (bound as the actor's picture LoRA)
+  restores_with: string | null; // the actor's LoRA of the other kind that Restore actor brings back with it
   actor_id: string | null;
   name: string | null;
   trigger: string | null;

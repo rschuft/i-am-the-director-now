@@ -642,6 +642,54 @@ def test_a_lora_the_detection_refuses_is_withdrawn(job_rig) -> None:
     assert _loras(rig.settings.trained_lora_dir) == []
 
 
+def _trained_once(rig) -> tuple[str, Path, dict[str, bytes]]:
+    aid = rig.actor()
+    rig.runner.start(aid)
+    assert rig.wait()["lora_id"] == "ada-0001"
+    folder = rig.settings.trained_lora_dir / "ada-0001"
+    return aid, folder, {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def _keeps_the_earlier_lora(rig, aid: str, folder: Path, before: dict[str, bytes]) -> None:
+    assert rig.cast.actor_view(aid)["lora_id"] == "ada-0001"  # still bound
+    assert _loras(rig.settings.trained_lora_dir) == ["ada-0001"]  # in place, the refused one withdrawn
+    assert not (rig.settings.trained_lora_dir / export.RETIRED / "ada-0001").exists()
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+@pytest.mark.parametrize("refusal", ["rejected", "wrong trigger"])
+def test_a_retrained_lora_the_detection_refuses_leaves_the_earlier_one_bound_and_in_place(job_rig, refusal) -> None:
+    """#80: the earlier LoRA is retired only once the new one passed the detection."""
+    rig = job_rig
+    aid, folder, before = _trained_once(rig)
+
+    def refuse(settings, found):
+        if refusal == "rejected":
+            raise loras.LoraRejected("a made-up refusal")
+        return SimpleNamespace(kind="identity", trigger="someoneelse")
+
+    rig.runner._detect = refuse
+    rig.runner.start(aid)
+    job = rig.wait()
+    assert job["state"] == "failed" and job["lora_id"] is None, job
+    _keeps_the_earlier_lora(rig, aid, folder, before)
+
+
+def test_a_retrained_lora_whose_earlier_one_cannot_be_retired_is_withdrawn(job_rig, monkeypatch) -> None:
+    """#80: retiring the earlier LoRA failing (its folder held) withdraws the new one, as when the install retired."""
+    rig = job_rig
+    aid, folder, before = _trained_once(rig)
+
+    def held(loras_dir, actor_id, keep=None):
+        raise PermissionError(13, "made up: the folder is in use")
+
+    monkeypatch.setattr(export, "retire_earlier", held)
+    rig.runner.start(aid)
+    job = rig.wait()
+    assert job["state"] == "failed" and "could not be saved" in job["message"], job
+    _keeps_the_earlier_lora(rig, aid, folder, before)
+
+
 def test_a_job_interrupted_by_the_app_stopping_is_marked_at_the_next_start(tmp_path) -> None:
     rig = JobRig(tmp_path)
     try:

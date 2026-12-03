@@ -80,6 +80,7 @@ from i_am_the_director_now.childproc import (
     describe_exit_code,
 )
 from i_am_the_director_now import page_errors
+from i_am_the_director_now.cast.lora_references import PICTURE_KIND
 from i_am_the_director_now.domain.coordinator import AppStopping
 from i_am_the_director_now.domain.types import NotFound
 from i_am_the_director_now.domain.user_error import UserError, words_or_raise
@@ -468,11 +469,13 @@ class TrainingRunner:
         with self._lock:
             return None if self._live is None else self._live.actor_id
 
-    def actor_deleted(self, actor_id: str, lora_id: str | None = None) -> tuple[list[str], list[str]]:
-        """An actor was deleted (``lora_id``: the LoRA they had): their trained LoRAs are deleted now
-        (``export.delete_loras``: one whose files are in use is hidden and deleted when they are let go); its jobs'
-        folders (the copied crops and the prepared images) are removed now (none of its jobs runs). Returns
-        ``(removed, pending)`` LoRA folder names.
+    def actor_deleted(self, actor_id: str, lora_id: str | None = None,
+                      image_lora_id: str | None = None) -> tuple[list[str], list[str]]:  # fmt: skip
+        """An actor was deleted (``lora_id``: the video LoRA they had, ``image_lora_id``: their picture LoRA): their
+        trained LoRAs, video and picture (W87, #27), are deleted now (``export.delete_loras``: one whose files are in use
+        is hidden and deleted when they are let go); its jobs' folders (the copied crops and the prepared images, the
+        picture part's cut pictures and pair) are removed now (none of its jobs runs). Returns ``(removed, pending)``
+        LoRA folder names.
 
         Theirs (post-S13 W23): the current and retired LoRAs trained for them (their header or sidecar names them) and
         the trained LoRA they had (a restored actor's LoRA names the actor it was trained for), with that LoRA's own
@@ -480,12 +483,14 @@ class TrainingRunner:
         deleted (it is that actor's)."""
         training_dir = Path(self.settings.training_dir)
         loras_dir = Path(self.settings.trained_lora_dir)  # in the video model it was trained on
+        pictures_dir = Path(self.settings.trained_picture_lora_dir)  # in the image model it was trained for
         try:
             actors = list(self.cast.rows.actors())
         except Exception:  # noqa: BLE001 - a cast that cannot be read: nothing another actor has is known, keep all
             return [], []
-        chosen = export.actor_deletion_folders(loras_dir, actors, actor_id, lora_id)  # W26: shared with Storage
-        gone = export.delete_loras(loras_dir, training_dir, chosen) if chosen else ([], [])
+        chosen = export.actor_deletion_folders(loras_dir, actors, actor_id, lora_id,
+                                               pictures=(pictures_dir, image_lora_id))  # W26: shared with Storage
+        gone = _deleted_in(training_dir, chosen, loras_dir, pictures_dir) if chosen else ([], [])
         with self._lock:
             running = None if self._live is None else self._live.job_id
         for job in self.rows.jobs(actor_id, limit=10_000):
@@ -500,7 +505,8 @@ class TrainingRunner:
         entry = next((e for e in self.cast.orphan_loras() if e["lora_id"] == lora_id), None)
         if entry is None:
             raise NotFound("no such LoRA without an actor")
-        loras_dir = Path(self.settings.trained_lora_dir)
+        picture = entry.get("kind") == PICTURE_KIND  # W87 (#27): a picture LoRA, in the image model's trained folder
+        loras_dir = Path(self.settings.trained_picture_lora_dir if picture else self.settings.trained_lora_dir)
         folders = [loras_dir / entry["lora_id"]]
         owner = entry.get("actor_id")
         if owner and entry.get("owner") is None:  # its actor is gone: its older versions go with it
@@ -508,9 +514,13 @@ class TrainingRunner:
         return export.delete_loras(loras_dir, Path(self.settings.training_dir), folders)
 
     def finish_deletes(self) -> tuple[list[str], list[str]]:
-        """Delete the trained LoRAs whose files were in use when their deletion was asked for, as far as they are let go
-        now (the runtime's minute timer; every start does it too). Returns ``(removed, pending)``."""
-        return export.finish_deletes(Path(self.settings.trained_lora_dir), Path(self.settings.training_dir))
+        """Delete the trained LoRAs, video and picture, whose files were in use when their deletion was asked for, as
+        far as they are let go now (the runtime's minute timer; every start does it too). Returns
+        ``(removed, pending)``."""
+        training_dir = Path(self.settings.training_dir)
+        removed, pending = export.finish_deletes(Path(self.settings.trained_lora_dir), training_dir)
+        more, waiting = export.finish_deletes(Path(self.settings.trained_picture_lora_dir), training_dir)
+        return removed + more, pending + waiting
 
     # -- the photos' backgrounds ---------------------------------------------------------------
 
@@ -1692,12 +1702,12 @@ class TrainingRunner:
                                        trainer=TRAINER, dataset=summary, base_model=recipe.BASE_MODEL_LABEL,
                                        base_video_model=layout.TRAINING_BASE, family=layout.LTX_FAMILY,
                                        actor_name=live.name)  # fmt: skip
-        try:
-            folder = export.install(loras_dir, live.actor_id, lora_id, weights, metadata)
+        saving_failed = "the LoRA could not be saved; check that the disk has free space, then train again"
+        try:  # #80: the actor's earlier LoRA stays bound and in place until the new one passed its checks
+            folder = export.install(loras_dir, live.actor_id, lora_id, weights, metadata, retire=False)
         except (OSError, export.ExportError) as exc:
             page_errors.log_failure(_log, f"training job {live.job_id}: the LoRA was not saved", exc)
-            raise TrainingFailed("the LoRA could not be saved; check that the disk has free space, then train again"
-                                 ) from None  # fmt: skip
+            raise TrainingFailed(saving_failed) from None
         try:
             found = self._detect(self.settings, folder)
         except (LoraRejected, OSError) as exc:
@@ -1707,6 +1717,12 @@ class TrainingRunner:
         if found.kind != IDENTITY or found.trigger != live.trigger:
             export.withdraw(loras_dir, training_dir, lora_id)
             raise TrainingFailed(f"the saved LoRA was detected as {found.kind} with trigger {found.trigger!r}")
+        try:
+            export.retire_earlier(loras_dir, live.actor_id, keep=lora_id)
+        except OSError as exc:  # as when the install itself retired them: the new LoRA is withdrawn, nothing bound
+            export.withdraw(loras_dir, training_dir, lora_id)
+            page_errors.log_failure(_log, f"training job {live.job_id}: the earlier LoRA was not retired", exc)
+            raise TrainingFailed(saving_failed) from None
         try:
             self._save_result(live, lora_id, int(done.get("step") or self.steps))
         except (OSError, export.ExportError, ValueError) as exc:  # the LoRA is good; only its result view is missing
@@ -1784,6 +1800,20 @@ DESCRIBING_LABEL = "Describing what is trained"  # the captions of the prepared 
 JOB_ID = re.compile(r"^train_[0-9a-f]{16}$")
 RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
 _RESULT_DIGESTS = cache_policy.FileDigests()  # the samples' content tags for their URLs
+
+
+def _deleted_in(training_dir: Path, folders: list[Path], *roots: Path) -> tuple[list[str], list[str]]:
+    """Delete trained LoRA folders of several trained folders (``roots``: the video and the picture LoRAs'), each
+    through its own folder's record (``export.delete_loras``). Returns ``(removed, pending)``."""
+    removed: list[str] = []
+    pending: list[str] = []
+    for root in roots:
+        mine = [f for f in folders if Path(f).is_relative_to(root)]
+        if mine:
+            gone, waiting = export.delete_loras(root, training_dir, mine)
+            removed += gone
+            pending += waiting
+    return removed, pending
 
 
 def samples_added_s(live: _Live) -> float | None:

@@ -42,6 +42,7 @@ def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None)
     cast = CastLibrary(settings.cast_dir, store, detector_factory=detector, captioner=captioner)
     # The LoRAs' sidecars and reference images (the trained-LoRA storage), and the actors deleted on purpose.
     cast.lora_refs = LoraStore(settings.trained_lora_dir, settings.training_dir)
+    cast.picture_refs = LoraStore(settings.trained_picture_lora_dir, settings.training_dir)  # W87 (#27)
     cast.removal_scheduled = lambda: export.scheduled(settings.training_dir)
     return cast
 
@@ -191,6 +192,7 @@ def start_scene_runtime(
     from i_am_the_director_now.training import export as trained_loras
 
     removed = trained_loras.purge_scheduled(settings.training_dir, settings.trained_lora_dir)  # L1b/L7: deleted actors' LoRAs, first
+    removed += trained_loras.finish_deletes(settings.trained_picture_lora_dir, settings.training_dir)[0]  # W87 (#27)
     if removed:
         _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
     from i_am_the_director_now.application.models_in_use import ModelsContext
