@@ -238,12 +238,13 @@ def test_a_failed_opening_description_leaves_the_description_to_the_direction_re
 
 
 def test_a_continuation_without_a_description_asks_the_scene_request_to_write_it(prompts, png) -> None:
-    transport = FakeTransport(reply())
+    transport = FakeTransport(DESCRIBED, reply())
     result = Director(transport, prompts, BUNDLE).resolve_direction(
         AnchorRef("a", png, 1), "set the table", SceneContext(), prompts.current().sha256)
-    assert len(transport.calls) == 2 and result.appearance == description()  # W24: the prompt, then the scene
-    assert "Scene description: none yet" in transport.calls[0][0]["messages"][0]["content"]
-    assert "before this shot: none yet" in transport.calls[1][0]["messages"][1]["content"][1]["text"]
+    # #111: the frame's description, then (W24) the prompt, then the scene, which changes the frame's description.
+    assert len(transport.calls) == 3 and result.appearance == description()
+    assert "Scene description: none yet" in transport.calls[1][0]["messages"][0]["content"]
+    assert "before this shot:\nPeople: 1\nA woman" in transport.calls[2][0]["messages"][1]["content"][1]["text"]
 
 
 def test_timeout_override_is_passed_through(prompts, png) -> None:

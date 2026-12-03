@@ -566,8 +566,9 @@ edits apply to whichever director model runs. The *Director* switch decides per 
 whether any director runs at all; with it off, no director prompt is used.
 
 Every scene keeps a description of its people, their look, the place and the light: the
-director observes it first in the scene's opening image and gets it as context with every
-direction. Each direction is two requests. The first writes the whole video prompt (the reply
+director observes it first in the scene's first image (an opening's upload, or the picture a
+scene starts from alone, at its first direction), and the directions after that get it as
+context. Each direction is two requests. The first writes the whole video prompt (the reply
 form in the policy's "Reply form" section: `Changes:` and `Prompt:`); the second, sent only when
 `Changes:` names something or the scene has no description yet, gets that prompt and writes the
 scene as it stands at its end (the policy's `## Scene description task`: `People:`, one sentence
