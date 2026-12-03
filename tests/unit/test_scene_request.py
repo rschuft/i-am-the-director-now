@@ -19,6 +19,7 @@ import pytest
 from i_am_the_director_now.steering.director import (
     DESCRIBE_SCENE_TEXT,
     DIRECTION_MAX_TOKENS,
+    EMPTY_SCENE_NOTE,
     ENHANCEMENT_FAILED,
     NO_DESCRIPTION,
     NO_PREVIOUS,
@@ -38,7 +39,7 @@ from i_am_the_director_now.steering.director import (
 )
 from i_am_the_director_now.steering.llama_server import ChatReply, LlamaRequestTimeout, LlamaServerError
 from i_am_the_director_now.steering.prompts import DIRECTOR_SYSTEM, PromptCatalog
-from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.scene_context import SceneBeat, SceneContext
 
 from .director_replies import CAFE, PROMPT, WOMAN, description, reply
 from .test_director import BUNDLE, FakeTransport, is_scene_request, png, prompts  # noqa: F401  (the fixtures)
@@ -316,3 +317,33 @@ def test_a_saved_edit_written_for_one_request_is_kept_and_not_used(tmp_path, ord
     assert view["text"] == view["default_text"] and SCENE_TASK_HEADING in view["required"]
     assert hashlib.sha256(edit.read_bytes()).hexdigest() == saved  # never rewritten or removed
     assert loader.restore().is_default and not edit.exists()  # the user's click removes it
+
+
+# --- the prompt request of a scene nobody is in (#110) -----------------------------------------------------------------
+
+EMPTY_ROOM = "People: 0\nPlace: A small kitchen with a white table under a window in grey morning light."
+
+
+@pytest.mark.parametrize(("appearance", "people", "told"), [
+    (EMPTY_ROOM, 0, True),
+    (description(), 1, False),
+], ids=["nobody in the scene", "a person in the scene"])
+def test_the_prompt_request_of_a_scene_nobody_is_in_says_so(prompts, png, appearance, people, told) -> None:  # noqa: F811
+    """#110: after everyone had left (People: 0), a direction that asks for no action got a prompt with a new person in
+    15 of 48 held-out samples, mostly the last direction played again. The prompt request of such a scene now says
+    that nobody is in it, that a person the recent directions name has left, and that nobody comes in unless the
+    user's words bring someone in. Only then: the same note for every scene shifted the exit prompts of scenes with
+    people, so their prompt request is as before."""
+    beats = (SceneBeat(3, "She leaves the scene.", "committed"),)
+    context = SceneContext(epoch=1, context_revision=5, anchor_revision=4, appearance=appearance,
+                           appearance_origin="requested", appearance_revision=3, appearance_people=people,
+                           recent_beats=beats)  # fmt: skip
+    transport = FakeTransport(_prompt_only(PROMPT), scenes=[])
+    result = _direct(transport, prompts, png, "a quiet moment passes", context=context)
+    task = transport.calls[0][0]["messages"][0]["content"]
+    assert (EMPTY_SCENE_NOTE in task) is told and ("Nobody is in the scene now" in task) is told
+    assert EMPTY_SCENE_NOTE == ("Nobody is in the scene now (the scene description has People: 0): the shot shows the "
+                                "place alone, and a person the recent directions name has left. Nobody comes in unless "
+                                "the user's words bring someone in.")
+    assert NO_DESCRIPTION not in task and len(transport.calls) == 1  # nothing changes: one request, as before
+    assert (result.appearance, result.appearance_origin, result.appearance_people) == (appearance, "kept", people)
