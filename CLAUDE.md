@@ -329,10 +329,11 @@ line when it stops being true, and keep each memory file short enough to read in
   `refactor:` or `chore:` for the rest; `!` after the type, or a `BREAKING CHANGE:` footer, for a change that breaks
   an existing install.
 - `scripts/check_outgoing.py` reads every line of `git diff origin/main..HEAD`, context and deleted lines included.
-  It fails on user-folder paths, on the Hub token prefix (except in two reviewed identifiers in
-  `imagegen/detect.py`) and on an empty diff. So name new identifiers without that prefix, don't edit within three
-  lines of the Hub environment names (in `inference/client.py`, `models/downloader.py` and the doctor), and run the
-  check before the final commit.
+  It fails on user-folder paths, on the Hub token prefix (except in three reviewed names, each exactly as written: the
+  two identifiers in `imagegen/detect.py`, and ltx-core's packed-asset prefix, its value and its upper-case constant,
+  in `models/text_encoder_code.py` and its tests) and on an empty diff. So name new identifiers without that prefix,
+  don't edit within three lines of the Hub environment names (in `inference/client.py`, `models/downloader.py` and
+  the doctor), and run the check before the final commit.
 - On any hit, stop and report it; never change the check to get past it. Only the supervisor may push past a hit,
   and only when it is on a deleted line: added and context lines must stay clean.
 - After adding packages to the venv, re-run the training import probe: the trainer's venv borrows the app's

@@ -21,7 +21,8 @@ BACKSLASHES = "".join(("c:", chr(92), "users"))
 SLASHES = "".join(("c:", "/", "users"))
 DATA = "".join(("app", "data"))
 TOKEN = PREFIX + "Ab1" * 7  # 21 letters and digits
-REVIEWED = (PREFIX + "record", PREFIX.upper() + "CACHE")
+REVIEWED = (PREFIX + "record", PREFIX.upper() + "CACHE", PREFIX.upper() + "ASSET_TENSOR_PREFIX")
+ASSET = PREFIX + "asset__"  # ltx-core's packed asset prefix, followed by a file name where it is used
 PATTERNS = {"backslashes": BACKSLASHES, "slashes": SLASHES, "data folder": DATA, "prefix": PREFIX + "x",
             "token": TOKEN}  # fmt: skip
 
@@ -81,13 +82,29 @@ def test_a_token_is_named_as_one_and_shorter_or_split_text_only_as_the_prefix(tm
 
 
 @pytest.mark.parametrize("name", REVIEWED)
-def test_only_the_two_reviewed_names_are_allowed_and_only_as_they_are_written(tmp_path, name) -> None:
+def test_only_the_reviewed_names_are_allowed_and_only_as_they_are_written(tmp_path, name) -> None:
     code, said = _check(str(_diff(tmp_path / "plain", f"value = {name}(x) + {name}", "added")))
-    assert code == 0 and "1 line(s)" in said
+    assert code == 0 and "1 line(s) with only the three reviewed names" in said
     for case, text in (("beside another", f"{name} = {PREFIX}other"), ("longer", f"{name}s"),
                        ("other case", name.swapcase()), ("inside another", f"my_{name}"),
                        ("beside a token", f"{name} {TOKEN}")):  # fmt: skip
         assert _check(str(_diff(tmp_path / case, text, "added")))[0] == 1, case
+
+
+def test_the_asset_prefix_is_allowed_before_a_file_name_and_nothing_else_beside_it(tmp_path) -> None:
+    for case, text in (("value", f'PREFIX = "{ASSET}"'), ("file", f"its ``{ASSET}processor_config.json`` tensor"),
+                       ("both names", f"{ASSET}x == {REVIEWED[2]}")):  # fmt: skip
+        code, said = _check(str(_diff(tmp_path / case, text, "added")))
+        assert code == 0 and "1 line(s)" in said, case
+    for case, text in (("other case", ASSET.upper()), ("inside another", f"my_{ASSET}"),
+                       ("one underscore", PREFIX + "asset_x"), ("beside the prefix", f"{ASSET} {PREFIX}x"),
+                       ("after it", f"{ASSET}{PREFIX}x"), ("beside a token", f"{ASSET}x {TOKEN}"),
+                       ("a token after it", f"{ASSET}{TOKEN}"),
+                       ("beside the constant", f"{REVIEWED[2]} = {PREFIX}other")):  # fmt: skip
+        code, said = _check(str(_diff(tmp_path / f"bad {case}", text, "added")))
+        assert code == 1 and "FOUND" in said, case
+    code, said = _check(str(_diff(tmp_path / "token", f"{ASSET}x {TOKEN}", "added")))
+    assert "shaped like a Hugging Face token" in said and TOKEN.lower() not in said.lower()
 
 
 def test_a_file_name_in_the_diff_is_checked_and_hidden(tmp_path) -> None:

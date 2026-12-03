@@ -8,8 +8,10 @@ own headers. These are findings:
 * a Windows user's folder (written with either kind of slash) or the Windows folder for application data, in upper or
   lower case;
 * anything shaped like a Hugging Face token;
-* that token's prefix in any other place, in upper or lower case, except in the two reviewed names that
-  ``imagegen/detect.py`` uses.
+* that token's prefix in any other place, in upper or lower case, except in the three reviewed names, each only as
+  written: the two that ``imagegen/detect.py`` uses, and ltx-core's prefix of the byte tensors packed into a text
+  encoder (its value, the prefix followed by ``asset__``, and its upper-case constant ending in ``ASSET_TENSOR_PREFIX``),
+  which ``models/text_encoder_code.py`` and its tests use.
 
 It exits 0 when there is nothing to report, and 1 for a finding, an empty diff or anything that goes wrong (it fails
 closed). For each finding it prints the line's number in the diff, what kind of line it is and its file, never its
@@ -31,7 +33,8 @@ SHOWN = 40  # findings printed at most
 PREFIX = "h" + "f" + "_"
 FOLDERS = {"c:" + "\\" + "users": "a Windows user's folder", "c:" + "/" + "users": "a Windows user's folder",
            "app" + "data": "the application data folder"}  # fmt: skip
-REVIEWED = re.compile(r"\b(" + PREFIX + "record|" + PREFIX.upper() + r"CACHE)\b")
+REVIEWED = re.compile(r"\b(" + PREFIX + "record|" + PREFIX.upper() + "CACHE|" + PREFIX.upper()
+                      + r"ASSET_TENSOR_PREFIX)\b|\b" + PREFIX + "asset__")  # fmt: skip
 TOKEN = re.compile(PREFIX + "[A-Za-z0-9]{20,}")
 WORDS = re.compile("|".join(re.escape(word) for word in (*FOLDERS, PREFIX)), re.IGNORECASE)
 
@@ -89,7 +92,7 @@ def main(argv: list[str]) -> int:
         print(f"CHECK FAILED: {len(found)} finding(s) in git diff origin/main..HEAD; nothing may be pushed")
         return 1
     reviewed = sum(1 for line in lines if PREFIX in line.lower())
-    print(f"CHECK OK: {len(lines)} diff lines; {reviewed} line(s) with only the two reviewed names")
+    print(f"CHECK OK: {len(lines)} diff lines; {reviewed} line(s) with only the three reviewed names")
     return 0
 
 
