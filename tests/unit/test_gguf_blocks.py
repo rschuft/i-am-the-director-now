@@ -27,17 +27,20 @@ def _string(text: str) -> bytes:
 
 
 def gguf_file(path: Path, tensors: list[tuple[str, tuple[int, ...], int, int]], *, data: int | None = None,
-              kv: dict[str, str] | None = None) -> Path:  # fmt: skip
-    """A GGUF v3 file: ``tensors`` are (name, dims, ggml type, offset) exactly as given; string key/values ``kv``; a
-    data section of ``data`` bytes (default: up to the furthest tensor's end), filled with a byte pattern."""
+              kv: dict[str, str] | None = None, alignment: int | None = None) -> Path:  # fmt: skip
+    """A GGUF v3 file: ``tensors`` are (name, dims, ggml type, offset) exactly as given; string key/values ``kv``;
+    ``general.alignment`` (a u32) when ``alignment`` is given (else ggml's default, 32); a data section of ``data``
+    bytes (default: up to the furthest tensor's end), filled with a byte pattern."""
     kv = kv or {}
-    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv))
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv) + (alignment is not None))
     for key, value in kv.items():
         out += _string(key) + struct.pack("<I", 8) + _string(value)
+    if alignment is not None:
+        out += _string("general.alignment") + struct.pack("<II", 4, alignment)
     for name, dims, ggml_type, offset in tensors:
         out += _string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
         out += struct.pack("<IQ", ggml_type, offset)
-    out += b"\0" * (-len(out) % 32)
+    out += b"\0" * (-len(out) % (alignment or 32))
     if data is None:
         data = max((t.offset + t.nbytes for t in (GgufTensor(*spec) for spec in tensors)), default=0)
     path.write_bytes(out + bytes(i * 7 % 251 for i in range(data)))
@@ -86,9 +89,27 @@ def test_any_other_type_is_refused_by_name_with_a_plain_reason(name) -> None:
 
 
 def test_a_type_number_the_app_does_not_know_is_refused_when_the_header_is_read(tmp_path) -> None:
-    path = gguf_file(tmp_path / "m.gguf", [("w", (64, 2), 40, 0)], data=64)
-    with pytest.raises(FormatError, match="has ggml type 40, unknown"):
+    path = gguf_file(tmp_path / "m.gguf", [("w", (64, 2), 43, 0)], data=64)
+    with pytest.raises(FormatError, match="has ggml type 43, unknown"):
         read_gguf_header(path)
+
+
+# ggml-common.h at the pinned llama.cpp commit: block_nvfp4 is 4 E4M3 scale bytes + 32 bytes for 64 values; block_q1_0
+# an f16 scale + 16 bytes of bits for 128 values.
+@pytest.mark.parametrize(("number", "name", "values", "size"), [(40, "NVFP4", 64, 36), (41, "Q1_0", 128, 18)])
+def test_the_newer_ggml_types_are_known_by_name_with_ggml_s_block_sizes_and_refused_by_name(
+    tmp_path, number, name, values, size
+) -> None:
+    assert GGML_TYPES[number] == (name, values, size)
+    path = gguf_file(tmp_path / "m.gguf", [("blk.0.attn_q.weight", (values * 2, 3), number, 0)], data=6 * size)
+    header = read_gguf_header(path)
+    (tensor,) = header.tensors
+    assert tensor.nbytes == 6 * size and header.file_bytes == header.data_offset + 6 * size
+    assert header.type_counts == {name: 1}
+    with pytest.raises(UnsupportedFormat) as refused:
+        gb.check_decodable(tensor)
+    assert words_or_none(refused.value).startswith(f"blk.0.attn_q.weight is stored as {name}, a GGUF type this app "
+                                                   "cannot decode; it decodes F32, F16, BF16")  # fmt: skip
 
 
 # --- the header's bounds: one refusal each ------------------------------------------------------------------------
@@ -98,14 +119,37 @@ Q4_0, Q4_K, F32 = TYPE_NUMBER["Q4_0"], TYPE_NUMBER["Q4_K"], TYPE_NUMBER["F32"]
 
 def test_tensors_side_by_side_are_read(tmp_path) -> None:
     # two Q4_0 rows of 64 values: 2 blocks of 18 bytes each = 36 bytes per tensor, the second right after the first
-    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, 36), ("c", (4,), F32, 72)])
+    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, 36), ("c", (4,), F32, 72)],
+                     alignment=4)  # fmt: skip
     header = read_gguf_header(path)
     assert [(t.name, t.offset, t.nbytes) for t in header.tensors] == [("a", 0, 36), ("b", 36, 36), ("c", 72, 16)]
 
 
 def test_tensor_data_past_the_end_of_the_file_is_refused(tmp_path) -> None:
-    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, 36)], data=71)
+    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, 36)], data=71, alignment=4)
     with pytest.raises(FormatError, match="truncated or partial: the file has .* bytes, its tensors need"):
+        read_gguf_header(path)
+
+
+def test_tensors_at_the_default_alignment_of_32_are_read(tmp_path) -> None:
+    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, 64)])
+    assert [t.offset for t in read_gguf_header(path).tensors] == [0, 64]
+
+
+@pytest.mark.parametrize(("offset", "alignment"), [(36, None), (16, None), (36, 8), (66, 64)])
+def test_a_tensor_whose_data_offset_is_not_a_multiple_of_the_alignment_is_refused(tmp_path, offset, alignment) -> None:
+    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, offset)], data=offset + 36,
+                     alignment=alignment)  # fmt: skip
+    with pytest.raises(FormatError) as refused:
+        read_gguf_header(path)
+    assert words_or_none(refused.value) == (f"tensor 'b': its data offset {offset} is not a multiple of the alignment "
+                                            f"{alignment or 32}")  # fmt: skip
+
+
+@pytest.mark.parametrize("alignment", [0, 3, 48])
+def test_an_alignment_that_is_not_a_power_of_two_is_refused(tmp_path, alignment) -> None:
+    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0)], alignment=alignment)
+    with pytest.raises(FormatError, match=f"invalid general.alignment {alignment} \\(ggml requires a power of two\\)"):
         read_gguf_header(path)
 
 
@@ -117,7 +161,7 @@ def test_an_offset_beyond_the_file_is_refused(tmp_path) -> None:
 
 @pytest.mark.parametrize("second", [0, 18, 35], ids=["same-start", "inside", "last-byte"])
 def test_tensors_that_share_a_byte_are_refused(tmp_path, second) -> None:
-    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, second)], data=128)
+    path = gguf_file(tmp_path / "m.gguf", [("a", (64,), Q4_0, 0), ("b", (64,), Q4_0, second)], data=128, alignment=1)
     with pytest.raises(FormatError, match="overlaps tensor"):
         read_gguf_header(path)
 

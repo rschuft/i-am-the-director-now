@@ -10,9 +10,9 @@
 
 Nothing here loads weights: a reader parses the header and checks that the file is long enough
 for every tensor the header describes (a truncated or partial download fails here); a GGUF tensor's row is a whole
-number of its type's blocks, its data lies inside the file, and no two tensors share a name or a byte. Large GGUF
-arrays (the tokenizer vocabulary, merges) are skipped and kept only as their element type and
-length.
+number of its type's blocks, its data starts at a multiple of ``general.alignment`` and lies inside the file, and no two
+tensors share a name or a byte. Large GGUF arrays (the tokenizer vocabulary, merges) are skipped and kept only as their
+element type and length.
 """
 
 from __future__ import annotations
@@ -153,7 +153,9 @@ def read_safetensors_header(path: Path) -> SafetensorsHeader:
 
 # --- GGUF ------------------------------------------------------------------------------------
 
-# ggml tensor type -> (name, block size in elements, bytes per block) (ggml.c type_traits).
+# ggml tensor type -> (name, block size in elements, bytes per block) (ggml.c type_traits). NVFP4 (40: 64 values, 4
+# E4M3 scale bytes + 32 bytes of 4-bit codes) and Q1_0 (41: 128 values, an f16 scale + 16 bytes of bits) are from
+# ggml-common.h at the pinned llama.cpp commit (components.lock.toml); known by name so that they are refused by name.
 GGML_TYPES: dict[int, tuple[str, int, int]] = {
     0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20),
     6: ("Q5_0", 32, 22), 7: ("Q5_1", 32, 24), 8: ("Q8_0", 32, 34), 9: ("Q8_1", 32, 36),
@@ -163,7 +165,9 @@ GGML_TYPES: dict[int, tuple[str, int, int]] = {
     22: ("IQ2_S", 256, 82), 23: ("IQ4_XS", 256, 136), 24: ("I8", 1, 1), 25: ("I16", 1, 2),
     26: ("I32", 1, 4), 27: ("I64", 1, 8), 28: ("F64", 1, 8), 29: ("IQ1_M", 256, 56),
     30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66), 39: ("MXFP4", 32, 17),
+    40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18),
 }  # fmt: skip
+GGUF_DEFAULT_ALIGNMENT = 32  # ggml's, when the file has no general.alignment
 
 # GGUF key/value types.
 _SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
@@ -282,9 +286,15 @@ def read_gguf_header(path: Path) -> GgufHeader:
                 raise FormatError(f"tensor {name!r}: row of {dims[0]} is not a whole number of blocks")
             tensors.append(GgufTensor(name, dims, ggml_type, offset))
         header_end = handle.tell()
-    alignment = kv.get("general.alignment", 32)
-    if not isinstance(alignment, int) or alignment <= 0:
-        raise FormatError(f"invalid general.alignment {alignment!r}")
+    alignment = kv.get("general.alignment", GGUF_DEFAULT_ALIGNMENT)
+    if not isinstance(alignment, int) or alignment <= 0 or alignment & (alignment - 1):
+        raise FormatError(f"invalid general.alignment {alignment!r} (ggml requires a power of two)")
+    # ggml places each tensor's data at a multiple of the alignment from the data's start, and refuses any other.
+    for t in tensors:
+        if t.offset % alignment:
+            raise FormatError(
+                f"tensor {t.name!r}: its data offset {t.offset} is not a multiple of the alignment {alignment}"
+            )
     data_offset = (header_end + alignment - 1) // alignment * alignment
     extent = data_offset + max((t.offset + t.nbytes for t in tensors), default=0)
     if size < extent:
