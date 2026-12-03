@@ -156,8 +156,8 @@ def main() -> int:
         mark("close")
         runtime.close()
         sampler.stop()
-        if settings.gpu_worker_log_file.is_file():
-            shutil.copyfile(settings.gpu_worker_log_file, out / "gpu-worker.log")
+        if settings.gpu_worker_log.is_file():
+            shutil.copyfile(settings.gpu_worker_log, out / "gpu-worker.log")
         result["code"] = code
         (out / "run.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
     print(f"GGUF RUN EXIT {code}", flush=True)
