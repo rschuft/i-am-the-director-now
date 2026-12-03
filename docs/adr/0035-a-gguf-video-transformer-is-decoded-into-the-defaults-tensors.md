@@ -57,7 +57,7 @@ change and the app offers no GGUF download.
   makes someone re-review the shim.
 * **Shown in plain words.** Settings > Models names a GGUF's types ("GGUF (Q4_K and F32), expanded at load"; in the
   Model file dropdown "GGUF Q2_K to Q8_0") and says its configuration and version are the default's
-  (`overrides.py` `METADATA_NOTE`). Its bundle id carries its format and the decoder version, as for any decoded file.
+  (`overrides.py` `METADATA_NOTE`, shown by `application/models_in_use.py`). Its bundle id carries its format and the decoder version, as for any decoded file.
 
 ### Consequences
 
@@ -72,7 +72,7 @@ change and the app offers no GGUF download.
 
 `tests/contract/test_gguf_transformer_loader.py` (through the real pinned loader: equal to the default checkpoint
 holding the decoded values, through the FP8 cast and the RAM-streamed build; the borrowed configuration; the guard),
-`tests/unit/test_gguf_overlay.py` (selection, picks, refusals, the words), `tests/unit/test_gguf_decode.py`,
+`tests/unit/test_gguf_overlay.py` (selection, picks, refusals, the words), `tests/unit/test_models_in_use_api.py::test_a_gguf_transformer_shows_its_types_and_whose_configuration_it_uses`, `tests/contract/test_browser_models_gguf.py`, `tests/unit/test_gguf_decode.py`,
 `tests/unit/test_gguf_blocks.py`, and one real opening and continuation on the GPU with a community GGUF.
 
 ## More Information

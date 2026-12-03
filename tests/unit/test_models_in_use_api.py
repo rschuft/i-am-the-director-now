@@ -125,6 +125,26 @@ def test_a_weights_only_text_encoder_shows_whose_configuration_it_uses(tmp_path:
     assert _component(view, "video", "transformer")["notes"] == []
 
 
+
+def test_a_gguf_transformer_shows_its_types_and_whose_configuration_it_uses(tmp_path: Path) -> None:
+    """ADR 0035: a GGUF placed in the transformer slot is in use, named in plain words, with the default's configuration
+    and version; its option in the Model file dropdown names its block types."""
+    from .test_gguf_overlay import gguf
+
+    rig = ModelsRig(tmp_path)
+    gguf(rig.site.slot("transformer") / "small.gguf")
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        view = c.get("/api/settings/models").json()["models"]
+    t = _component(view, "video", "transformer")
+    assert t["path"] == r".local\models\overrides\transformer\small.gguf" and t["source"] == "override"
+    assert t["notes"][:2] == ["weights: override (GGUF); configuration and version: default",
+                              "small.gguf: GGUF (Q4_K and F32), expanded at load"]  # fmt: skip
+    model_file = next(g for g in view["groups"] if g["id"] == "video")["video"]["model_file"]
+    assert model_file["in_effect"] == "small.gguf"
+    option = next(o for o in model_file["options"] if o["name"] == "small.gguf")
+    assert option["label"].startswith("small.gguf · your file · GGUF Q4_K · "), option
+
 def test_a_video_pick_is_pending_until_the_next_scene_then_the_scene_renders_on_it(mrig: ModelsRig) -> None:
     with TestClient(mrig.app(web_dist=mrig.settings.repo_root / "no-dist"), base_url=BASE) as c:
         assert c.get("/").status_code == 200
