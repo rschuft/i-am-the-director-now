@@ -30,8 +30,8 @@ from i_am_the_director_now.training import jobs as training_jobs
 WORDS = "Made-up words for the user."
 TECHNICAL = r"MadeUpInternalError: cannot open D:\made-up\private\model.bin"
 # What only a model's own process imports (it needs torch), and what starts the app or a command.
-OWN_PROCESS = ("inference.lora_fuse", "inference.ltx_adapter", "inference.nvfp4", "inference.redo_splice",
-               "inference.weight_decode", "vendored.birefnet")  # fmt: skip
+OWN_PROCESS = ("inference.gguf_decode", "inference.lora_fuse", "inference.ltx_adapter", "inference.nvfp4",
+               "inference.redo_splice", "inference.weight_decode", "vendored.birefnet")  # fmt: skip
 OFFER = {"text": WORDS, "enough_space": True, "space_text": "It needs 9 GB.", "access": {"text": "Sign in first."}}
 SHORT = {**OFFER, "enough_space": False}
 TOO_LONG = environment.CHECK_TOO_LONG.format(minutes=round(environment.CHECK_TIMEOUT_S / 60))

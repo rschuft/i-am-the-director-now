@@ -9,7 +9,8 @@
   tensor data at ``general.alignment``.
 
 Nothing here loads weights: a reader parses the header and checks that the file is long enough
-for every tensor the header describes (a truncated or partial download fails here). Large GGUF
+for every tensor the header describes (a truncated or partial download fails here); a GGUF tensor's row is a whole
+number of its type's blocks, its data lies inside the file, and no two tensors share a name or a byte. Large GGUF
 arrays (the tokenizer vocabulary, merges) are skipped and kept only as their element type and
 length.
 """
@@ -288,6 +289,17 @@ def read_gguf_header(path: Path) -> GgufHeader:
     extent = data_offset + max((t.offset + t.nbytes for t in tensors), default=0)
     if size < extent:
         raise FormatError(f"truncated or partial: the file has {size} bytes, its tensors need {extent}")
+    # Each tensor's data is its own (as ggml's loader requires): a decoder reads it by offset, never twice.
+    names: set[str] = set()
+    end, previous = 0, ""
+    for t in sorted(tensors, key=lambda t: (t.offset, t.nbytes)):
+        if t.name in names:
+            raise FormatError(f"tensor {t.name!r} is listed twice")
+        names.add(t.name)
+        if t.offset < end:
+            raise FormatError(f"tensor {t.name!r} overlaps tensor {previous!r} in the data")
+        if t.nbytes:
+            end, previous = t.offset + t.nbytes, t.name
     counts: dict[str, int] = {}
     for t in tensors:
         name = GGML_TYPES[t.ggml_type][0]

@@ -203,6 +203,13 @@ equal to the Hub's LFS record and the config to its Git blob, confirmed against 
 (FLUX.2 [klein] 4B, Apache-2.0) through its *Generate* (post-S13 W48b; they replaced two CC0 photographs of real
 people). Model, prompts, seed and derivation are in `tests/fixtures/images/PROVENANCE.md`.
 
+`tests/fixtures/gguf/` holds GGUF golden vectors: random blocks of each GGUF type the app decodes and the values
+the `gguf` Python package 0.19.0 (MIT, from llama.cpp's `gguf-py`; https://github.com/ggml-org/llama.cpp) gives
+for them, written by `tests/make_gguf_golden.py` (its header: the wheel's SHA-256 and how to re-run it in a throwaway
+venv). The package is not a dependency of the app and is never installed in its `.venv`. `models/gguf_blocks.py` and
+`inference/gguf_decode.py` restate ggml's block layouts and follow the `gguf` package's order of float operations
+(both MIT), written for torch.
+
 ## Code of conduct
 
 `CODE_OF_CONDUCT.md` is the [Contributor Covenant](https://www.contributor-covenant.org), version 2.0, created by Coraline
