@@ -7,7 +7,9 @@ each product and sum is one FP32 operation, as in the reference (never a fused m
 
 :func:`decode_tensor` reads one tensor's data in chunks of whole blocks (``gguf_blocks.chunks``) into the finished
 tensor, so no more than one chunk of the file is held at a time. It reads the tensor infos and the data's start only;
-key/value metadata never builds or chooses anything.
+key/value metadata never builds or chooses anything. :func:`decode_bytes` decodes, chunk by chunk too, a tensor's bytes
+that the pinned ltx-core loader has already read: a GGUF video transformer's decode stage (``inference.weight_decode``,
+``models.gguf_checkpoint``).
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import BinaryIO
 
 import torch
 
-from i_am_the_director_now.models.formats import FormatError, GgufHeader, GgufTensor
+from i_am_the_director_now.models.formats import GGML_TYPES, FormatError, GgufHeader, GgufTensor
 from i_am_the_director_now.models.gguf_blocks import DEFAULT_CHUNK_ELEMENTS, check_decodable, chunks, decoded_shape
 
 
@@ -168,6 +170,28 @@ def dequantize(type_name: str, raw: torch.Tensor) -> torch.Tensor:
     if raw.numel() % size:
         raise ValueError(f"{raw.numel()} bytes are not whole {type_name} blocks of {size}")
     return decode(raw.reshape(-1, size)).reshape(-1)
+
+
+def decode_bytes(
+    type_name: str,
+    raw: torch.Tensor,
+    shape: tuple[int, ...],
+    dtype: torch.dtype,
+    *,
+    max_elements: int = DEFAULT_CHUNK_ELEMENTS,
+) -> torch.Tensor:
+    """One tensor's bytes as the loader read them (flat uint8, ``type_name`` blocks) -> the decoded tensor of ``shape``
+    (outermost first) and ``dtype``, on the bytes' device, decoded in chunks of whole blocks (each chunk in FP32, then
+    stored as ``dtype``): no more than one chunk's FP32 values are held beside the result."""
+    number = next(n for n, (name, _, _) in GGML_TYPES.items() if name == type_name)
+    tensor = GgufTensor("", tuple(reversed(shape)), number, 0)
+    if raw.dtype != torch.uint8 or raw.dim() != 1 or raw.numel() != tensor.nbytes:
+        raise ValueError(f"{type_name} {list(shape)} takes {tensor.nbytes} bytes, not {raw.dtype} {list(raw.shape)}")
+    out = torch.empty(math.prod(shape), dtype=dtype, device=raw.device)
+    for chunk in chunks(tensor, max_elements):
+        values = dequantize(type_name, raw[chunk.byte_start : chunk.byte_start + chunk.byte_count])
+        out[chunk.element_start : chunk.element_start + chunk.element_count] = values
+    return out.reshape(shape)
 
 
 def decode_tensor(

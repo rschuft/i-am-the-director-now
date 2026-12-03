@@ -205,11 +205,16 @@ def read_video_manifest(path: Path) -> dict[str, Any]:
 
 
 def video_family_of(path: Path) -> str | None:
-    """A video transformer's family from its header's tensor names (:data:`VIDEO_FAMILIES`), or None."""
+    """A video transformer's family from its header's tensor names (:data:`VIDEO_FAMILIES`), or None. A GGUF's names
+    are its tensor infos' (ADR 0035; its key/value metadata is not read)."""
     try:
-        if sniff(path) != "safetensors":
+        kind = sniff(path)
+        if kind == "gguf":
+            names = [t.name for t in read_gguf_header(path).tensors]
+        elif kind == "safetensors":
+            names = list(read_safetensors_header(path).tensors)
+        else:
             return None
-        names = list(read_safetensors_header(path).tensors)
     except (FormatError, OSError):
         return None
     for family, markers in VIDEO_FAMILIES.items():

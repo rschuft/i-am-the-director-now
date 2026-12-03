@@ -60,7 +60,11 @@ A layer it names that also stores a ``comfy_quant`` blob must say the same there
 writer's ``orig_dtype`` / ``per_row``, which no ComfyUI loader reads), so either reading gives the same plan; a layer it
 names without a blob (Lightricks' NVFP4 file has none, S14) is read from the header's config alone, as ComfyUI reads
 it. Anything else (another ``comfy_quant`` format, a header config that disagrees with its blob, per-row FP8 scales,
-integer tensors without a layer config, GGUF) is refused with the format named.
+integer tensors without a layer config) is refused with the format named.
+
+A GGUF transformer (``models.gguf_checkpoint``, ADR 0035) is planned with the same :class:`TensorDecode` table: each
+block-type tensor is a ``GGUF`` decode of its bytes (``gguf_type`` names the block type, ``inference.gguf_decode``), a
+float tensor of another dtype a ``CAST``; its format is ``container="gguf"`` and never native.
 
 Decoding happens where a value operation of the loader can find the companions of a weight by
 name: ``X.weight`` with ``X.weight_scale`` / ``X.comfy_quant`` / ``X.input_scale`` /
@@ -78,11 +82,13 @@ from pathlib import Path
 
 from i_am_the_director_now.domain.user_error import UserError, words_or_raise
 from i_am_the_director_now.models import comfy_int8
-from i_am_the_director_now.models.formats import SafeTensor, SafetensorsHeader, read_safetensors_header
+from i_am_the_director_now.models.formats import GGML_TYPES, SafeTensor, SafetensorsHeader, read_safetensors_header
 
 DECODER_VERSION = "1"
 NATIVE = "native"
 CAST, SCALED, INT8, W4A8, NVFP4 = "cast", "scaled", "int8", "w4a8", "nvfp4"
+GGUF = "gguf"  # a GGUF block type decoded to the default's dtype (models.gguf_checkpoint, inference.gguf_decode)
+SAFETENSORS_CONTAINER, GGUF_CONTAINER = "safetensors", "gguf"
 FORMAT_NVFP4 = "nvfp4"  # the ComfyUI layer config's format name
 NVFP4_BLOCK = 16  # values per E4M3 block scale
 FLOAT_DTYPES = ("BF16", "F16", "F32", "F64")
@@ -112,7 +118,7 @@ class TensorDecode:
     """How one default tensor is produced from stored tensors of the same file."""
 
     name: str  # the default tensor's name; also the stored primary tensor
-    kind: str  # CAST | SCALED | INT8 | W4A8 | NVFP4 (kept 4-bit, expanded at use)
+    kind: str  # CAST | SCALED | INT8 | W4A8 | NVFP4 (kept 4-bit, expanded at use) | GGUF
     stored_dtype: str
     dtype: str  # the default's dtype
     shape: tuple[int, ...]  # the decoded (default) shape
@@ -121,6 +127,7 @@ class TensorDecode:
     channel_scale: str | None = None  # W4A8: s_channel
     codebook: str | None = None  # W4A8: the codebook, if stored
     scale_2: str | None = None  # NVFP4: the per-tensor decode scale (``scale`` is the block scales)
+    gguf_type: str | None = None  # GGUF: the block type its bytes hold (``Q4_K``)
 
     @property
     def kept(self) -> bool:
@@ -132,6 +139,8 @@ class TensorDecode:
         base = (self.name, self.kind, self.stored_dtype, self.dtype, list(self.shape), self.scale or "", spec)
         if self.kind == W4A8:
             return (*base, self.channel_scale or "", self.codebook or "")
+        if self.kind == GGUF:
+            return (*base, self.gguf_type or "")
         return (*base, self.scale_2 or "") if self.kind == NVFP4 else base
 
 
@@ -143,10 +152,18 @@ class WeightFormat:
     decodes: Mapping[str, TensorDecode] = field(default_factory=dict)
     auxiliary: frozenset[str] = frozenset()  # scales, configs, activation scales, markers
     stored: Mapping[str, tuple[str, tuple[int, ...]]] = field(default_factory=dict)
+    # The file's kind: safetensors, or a GGUF served to the loader as the default's tensors (models.gguf_checkpoint).
+    container: str = SAFETENSORS_CONTAINER
 
     @property
     def native(self) -> bool:
-        return not self.decodes and not self.auxiliary
+        """Whether the loader reads the file exactly as stored (a GGUF never is: its header is served as the
+        default's)."""
+        return self.container == SAFETENSORS_CONTAINER and not self.decodes and not self.auxiliary
+
+    @property
+    def gguf(self) -> bool:
+        return self.container == GGUF_CONTAINER
 
     def structure(self) -> dict[str, tuple[str, tuple[int, ...]]]:
         """Name -> (dtype, shape) this file loads as, after decoding (compare with the default)."""
@@ -498,9 +515,27 @@ _PLAIN_PARTS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _gguf_types(descriptor: str) -> list[str] | None:
+    """The block types a ``gguf <types>`` descriptor names (``None``: not a GGUF's)."""
+    if not descriptor.startswith(GGUF_CONTAINER + " "):
+        return None
+    return [t for t in descriptor.removeprefix(GGUF_CONTAINER + " ").split("/") if t]
+
+
+def _bits(type_name: str) -> float:
+    """Bits per value of a GGUF block type (``Q4_K``: 4.5)."""
+    _, values, size = next(v for v in GGML_TYPES.values() if v[0] == type_name)
+    return size * 8 / values
+
+
 def plain_words(descriptor: str) -> str:
     """A format descriptor in plain words (``comfy nvfp4 + comfy int8_tensorwise convrot g256`` -> "NVFP4 4-bit
-    (ComfyUI nvfp4), kept 4-bit in memory + INT8 (ComfyUI int8_tensorwise), expanded at load")."""
+    (ComfyUI nvfp4), kept 4-bit in memory + INT8 (ComfyUI int8_tensorwise), expanded at load"; ``gguf Q4_K/BF16/F32``
+    -> "GGUF (Q4_K, BF16 and F32), expanded at load": its types as the descriptor lists them, the fewest bits first)."""
+    types = _gguf_types(descriptor)
+    if types is not None:
+        listed = ", ".join(types[:-1]) + f" and {types[-1]}" if len(types) > 1 else "".join(types)
+        return f"GGUF ({listed}), expanded at load"
     if descriptor.startswith(NATIVE + " ") or descriptor == NATIVE:
         stored = descriptor.removeprefix(NATIVE).strip()
         return f"read as stored ({stored})" if stored else "read as stored"
@@ -527,7 +562,12 @@ _SHORT_PARTS: tuple[tuple[str, str], ...] = (
 def short_words(descriptor: str) -> str:
     """A format descriptor in a few words for a picker option: the stored precision, the 4-bit kinds first named
     (``comfy asym_w4a8_int8 ... + comfy int8_tensorwise ...`` -> "INT8 with 4-bit codes"; ``native BF16/F32`` ->
-    "BF16")."""
+    "BF16"; ``gguf Q4_K/Q6_K/BF16/F32`` -> "GGUF Q4_K to Q6_K": its block types from the fewest bits per value to the
+    most, the float types only when it has no other)."""
+    types = _gguf_types(descriptor)
+    if types is not None:
+        blocks = sorted([t for t in types if t not in ("F32", "F16", "BF16")] or types, key=lambda t: (_bits(t), t))
+        return f"GGUF {blocks[0]}" if len(blocks) == 1 else f"GGUF {blocks[0]} to {blocks[-1]}"
     if descriptor.startswith(NATIVE + " ") or descriptor == NATIVE:
         stored = descriptor.removeprefix(NATIVE).strip().split("/")
         return "BF16" if "BF16" in stored else (stored[0] or "as stored")

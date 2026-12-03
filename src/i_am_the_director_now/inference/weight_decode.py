@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import os
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
@@ -35,18 +37,21 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from ltx_core.loader import checkpoint as _ltx_checkpoint
 from ltx_core.loader.sd_ops import KeyMatching, KeyReplacement, KeyValueOperation, SDOps
 from ltx_core.loader.simple_builder import SimpleBuilder
 from ltx_core.loader.streaming_builder import StreamingBuilder
 from ltx_pipelines.utils.blocks.diffusion_stage import DiffusionStage
 from ltx_pipelines.utils.blocks.prompt_encoder import PromptEncoder
 
-from i_am_the_director_now.inference import nvfp4
-from i_am_the_director_now.models import comfy_int8
+from i_am_the_director_now.inference import gguf_decode, nvfp4
+from i_am_the_director_now.models import comfy_int8, gguf_checkpoint
+from i_am_the_director_now.models.formats import read_gguf_header, read_safetensors_header
 from i_am_the_director_now.models.weight_formats import (
     AUXILIARY,
     CAST,
     DECODER_VERSION,
+    GGUF,
     INT8,
     LEGACY_MARKER,
     SCALED,
@@ -78,6 +83,8 @@ def decode_tensor(decode: TensorDecode, inputs: Mapping[str, torch.Tensor]) -> t
     stored = inputs[decode.name]
     if decode.kind == CAST:
         return stored.to(dtype)
+    if decode.kind == GGUF:  # its GGUF blocks, read as U8 bytes (the header served by _read_gguf_header)
+        return gguf_decode.decode_bytes(decode.gguf_type, stored, decode.shape, dtype)
     scale = inputs[decode.scale]
     if decode.kind == SCALED:
         return (stored.to(torch.float32) * scale.to(device=stored.device, dtype=torch.float32)).to(dtype)
@@ -131,6 +138,8 @@ def decode_stage(formats: Sequence[WeightFormat]) -> SDOps | None:
             raise ValueError(f"two decoded files of one builder both hold {sorted(overlap)[0]}")
         table.update(fmt.decodes)
         markers |= fmt.markers
+    if not table and not markers:  # a GGUF stored in the default's own dtypes: its header is served, nothing decoded
+        return None
     by_suffix: dict[str, dict[str, TensorDecode]] = {}
     for name, decode in table.items():
         by_suffix.setdefault(primary_suffix(name), {})[name] = decode
@@ -216,3 +225,65 @@ def install(pipeline: Any, formats_by_path: Mapping[Path, WeightFormat]) -> dict
 def _first_stage_name(builder: Any) -> str:
     base = builder.base if isinstance(builder, StreamingBuilder) else builder
     return base.sd_ops[0].name
+
+
+# --- a GGUF transformer served to the pinned checkpoint reader (models/gguf_checkpoint.py, ADR 0035) ----------------
+# ltx-core 1.6.2 ``loader/checkpoint.py`` ``_read_header(path)`` is its only header parser: ``CheckpointReader._header``
+# calls it by its module-global name for ``scan``, ``source_offsets``, ``read_checkpoint_metadata`` and ``read``, and every
+# later read is positional by path, offset, shape and dtype (``loader/raw.py``). The replacement below answers for the
+# registered GGUF files only (their tensors under the default's names, borrowed ``__metadata__``) and calls upstream's for
+# every other file, so a bundle without a GGUF reads exactly as before. Guarded by ltx-core's version and the bytes of
+# ``loader/checkpoint.py`` (``gguf_checkpoint.loader_refusal``; the overlay refuses a GGUF on the same guard).
+_UPSTREAM_READ_HEADER = _ltx_checkpoint._read_header
+_GGUF_SOURCES: dict[str, Path] = {}  # GGUF file -> the default file whose __metadata__ it borrows
+_GGUF_ENTRIES: dict[tuple[str, int, int], tuple[dict[str, dict], int]] = {}
+_GGUF_LOCK = threading.Lock()
+
+
+def _source_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def gguf_metadata_source(path: str | Path) -> Path | None:
+    """The default file a registered GGUF borrows its ``__metadata__`` from (``None``: not a registered GGUF)."""
+    return _GGUF_SOURCES.get(_source_key(path))
+
+
+def gguf_checkpoint_header(path: str | Path, default: str | Path) -> tuple[dict[str, dict], int]:
+    """What ``_read_header`` answers for the GGUF ``path``: entries by the default's names and the data's start."""
+    header = read_gguf_header(Path(path))
+    default_header = read_safetensors_header(Path(default))
+    names = gguf_checkpoint.default_names(header, default_header.tensors)
+    return gguf_checkpoint.checkpoint_entries(header, names, default_header.metadata)
+
+
+def _read_gguf_header(path: Path) -> tuple[dict[str, dict], int]:
+    """ltx-core's ``_read_header``, answered for a registered GGUF; upstream's own for every other file."""
+    key = _source_key(path)
+    default = _GGUF_SOURCES.get(key)
+    if default is None:
+        return _UPSTREAM_READ_HEADER(path)
+    stat = os.stat(path)
+    with _GGUF_LOCK:  # read once per file state (several readers open the transformer while it is built)
+        cached = _GGUF_ENTRIES.get((key, stat.st_size, stat.st_mtime_ns))
+        if cached is None:
+            cached = _GGUF_ENTRIES[(key, stat.st_size, stat.st_mtime_ns)] = gguf_checkpoint_header(path, default)
+    return cached
+
+
+def install_gguf_sources(sources: Mapping[Path, Path]) -> bool:
+    """Serve each GGUF of ``sources`` (GGUF file -> the default file it stands for) to ltx-core's checkpoint reader; with
+    none, nothing changes and False is returned. Fails loudly unless the reader is the pinned one."""
+    if not sources:
+        return False
+    refusal = gguf_checkpoint.loader_refusal()
+    if refusal is not None:
+        raise RuntimeError(f"{refusal}. Re-review inference/weight_decode.py _read_gguf_header.")
+    bound = _ltx_checkpoint._read_header
+    if bound is not _UPSTREAM_READ_HEADER and bound is not _read_gguf_header:
+        raise RuntimeError(f"ltx_core.loader.checkpoint._read_header is {bound!r}, not upstream's; re-review the shim")
+    with _GGUF_LOCK:
+        for gguf, default in sources.items():
+            _GGUF_SOURCES[_source_key(gguf)] = Path(default)
+    _ltx_checkpoint._read_header = _read_gguf_header  # type: ignore[assignment]
+    return True

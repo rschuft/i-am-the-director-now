@@ -108,6 +108,7 @@ import torch
 import ltx_core.loader.buffers as _ltx_buffers
 import ltx_core.loader.streaming_builder as _streaming_builder
 import ltx_core.text_encoders.gemma.gemma_assets as _gemma_assets
+import ltx_pipelines.utils.constants as _ltx_constants
 from ltx_core.conditioning import ConditioningItem, VideoConditionByLatentIndex
 from ltx_core.loader.placement import NO_RETENTION, Placement, RetentionPolicy
 from ltx_core.loader.registry import ModelRegistry
@@ -381,7 +382,11 @@ class PositionalSafeOpen:
     def __init__(self, filename: str | Path, framework: str = "pt", device: str = "cpu") -> None:
         if framework != "pt" or str(device) != "cpu":
             raise ValueError(f"PositionalSafeOpen serves framework='pt' on cpu only, not {framework!r}/{device!r}")
-        self._path = Path(filename)
+        # A GGUF transformer (ADR 0035) has no safetensors header: its metadata (the model's version, which
+        # ``detect_model_version`` reads) is the default file's, as its checkpoint reader serves it (weight_decode).
+        borrowed = weight_decode.gguf_metadata_source(filename)
+        self._metadata_only = borrowed is not None
+        self._path = Path(filename) if borrowed is None else borrowed
         size = self._path.stat().st_size
         with self._path.open("rb") as handle:
             prefix = handle.read(8)
@@ -408,13 +413,19 @@ class PositionalSafeOpen:
         return None if self._metadata is None else dict(self._metadata)
 
     def keys(self) -> list[str]:
+        self._tensors_readable()
         return sorted(self._entries)
 
     def shape(self, key: str) -> tuple[int, ...]:
         """The tensor's shape, from the header."""
         return tuple(int(d) for d in self._entry(key)["shape"])
 
+    def _tensors_readable(self) -> None:
+        if self._metadata_only:
+            raise ValueError(f"only the borrowed metadata of a GGUF is served here ({self._path} is not that file)")
+
     def _entry(self, key: str) -> dict:
+        self._tensors_readable()
         entry = self._entries.get(key)
         if entry is None:
             raise KeyError(f"safetensors file {self._path} has no tensor {key!r}")
@@ -1117,6 +1128,33 @@ def decoded_formats(bundle: Any) -> dict[str, Any]:
     return {f.role: f.weight_format for f in getattr(bundle, "identity", ()) if getattr(f, "decoded", False)}
 
 
+def gguf_metadata_sources(bundle: Any) -> dict[Path, Path]:
+    """GGUF file -> the default file whose metadata it borrows, for every GGUF of the bundle (none for the default)."""
+    return {Path(f.path): Path(f.metadata_from) for f in getattr(bundle, "identity", ())
+            if getattr(f, "metadata_from", None) is not None}  # fmt: skip
+
+
+def install_gguf_transformer(bundle: Any) -> dict[Path, Path]:
+    """Serve the bundle's GGUF transformer (if any) to ltx-core's checkpoint reader and its version probe (ADR 0035).
+
+    Both need their seam: the reader's guarded ``_read_header`` replacement (``weight_decode.install_gguf_sources``) and
+    the metadata shim (``detect_model_version`` reads the default's version through ``PositionalSafeOpen``). Without
+    either the worker refuses the bundle with the reason, before anything loads."""
+    ggufs = gguf_metadata_sources(bundle)
+    if not ggufs:
+        return ggufs
+    if _ltx_constants.safe_open is not PositionalSafeOpen:
+        raise StartupFailure("a GGUF transformer needs the metadata shim, which is not installed", code="BUNDLE_UNAVAILABLE")
+    try:
+        weight_decode.install_gguf_sources(ggufs)
+    except RuntimeError as exc:
+        raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from exc
+    for gguf, default in ggufs.items():
+        log.info("transformer %s: GGUF, read as the default's tensors (configuration and version from %s)", gguf.name,
+                 default.name)  # fmt: skip
+    return ggufs
+
+
 class LtxAdapter:
     fake = False
 
@@ -1205,6 +1243,9 @@ class LtxAdapter:
         for weights, assets in sources.items():
             log.info("text encoder %s: %s (Gemma configuration and tokenizer read from %s)", weights.name, ASSETS_NOTE,
                      assets.name)  # fmt: skip
+        # A GGUF transformer (ADR 0035) is served to the checkpoint reader as the default file's tensors, with the default
+        # file's configuration and version (the pipeline reads them as it is built, so this comes first).
+        install_gguf_transformer(bundle)
         registry = _retention_registry(files[TEXT_ENCODER], files[TRANSFORMER], lean=lean)
         loras = tuple(getattr(bundle, "loras", ()))
         # Overrides in another weight format (models/weight_formats.py) are read directly: a decode

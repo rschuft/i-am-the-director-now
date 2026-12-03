@@ -255,7 +255,7 @@ At startup each non-empty slot is checked without loading any weights:
   slots read the weight formats below directly (nothing is converted on disk);
   the VAE and upscaler slots take the downloaded component's own dtypes only. A
   file meant for another slot (for example the audio VAE in `video_vae\`), a
-  GGUF, a format not in the table, a truncated or still-downloading file or a
+  GGUF anywhere but `transformer\`, a format not in the table, a truncated or still-downloading file or a
   sub-folder is rejected (with several candidates, the next one is tried).
   A `text_encoder\` file with its own Gemma configuration supplies weights, never the classes they are built
   with: it must name exactly the downloaded text encoder's (the model type `gemma4_unified` with its
@@ -292,6 +292,7 @@ from the file header; the slot report names the format):
 | `comfy asym_w4a8_int8 g16 convrot g256` | ComfyUI 4-bit layers (`comfy_quant` + `weight_codebook` / `weight_s_rel` / `weight_s_channel`), e.g. the "mixed w4a8 + int8" community transformers |
 | `comfy nvfp4` / `comfy nvfp4 (header config)` | NVFP4 layers: `weight` (U8, two 4-bit values a byte), `weight_scale` (FP8 block scales, one per 16 values), `weight_scale_2` (one F32), optional `input_scale`; configured by `comfy_quant` blobs (ComfyUI files) or only in the header (Lightricks' official NVFP4 file). Transformer slot only |
 | `prequant nvfp4` | The same NVFP4 tensors without any layer config (ltx-core's prequantized layout). Transformer slot only |
+| `gguf Q2_K/Q4_K/.../BF16/F32` | A GGUF file: ggml blocks (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K) beside F32, F16 and BF16 tensors, named as the default's tensors with or without its `model.diffusion_model.` prefix (GGUF transformer, below). Transformer slot only |
 
 Settings → Models shows each candidate's format in plain words (for example "NVFP4 4-bit (ComfyUI nvfp4), kept 4-bit
 in memory"), or why it is refused.
@@ -309,6 +310,17 @@ keeps what it used before); alone in a slot it is used.
 sign-in and license as LTX-2.5); it goes to `.local\models\downloaded\video\ltx-2.5\transformer\` beside the BF16 file,
 and the Model file dropdown then offers it. It never becomes the default and nothing downloads it on its own.
 
+**A GGUF transformer** (ADR 0035) is a GGUF of LTX-2.5's distilled transformer that you place in
+`overrides\video\ltx-2.5\transformer\`. It is read from its header: every tensor name (with the default's
+`model.diffusion_model.` prefix added when the GGUF's names lack it; nothing else is renamed) and shape must match the
+downloaded transformer's exactly, with none missing or extra, and every type must be one the app decodes (a GGUF
+type it cannot decode, such as IQ2_XXS, is refused by name). It is decoded while the model loads into the downloaded
+transformer's names, shapes and dtypes, so the FP8 recipe, LoRAs, RAM and render speed are those of the official
+file; it saves disk, not memory. Its configuration and version are read from the downloaded transformer, never from
+the GGUF's own key/value metadata: Settings → Models says "weights: override (GGUF); configuration and version:
+default". A GGUF in any other slot is refused ("a GGUF is read in the transformer slot only"), as every GGUF is when
+the installed ltx-core is not the version the app's GGUF reader was written for. The app offers no GGUF download.
+
 Every format but NVFP4 is decoded tensor by tensor, while the model loads, into the
 downloaded component's dtypes; the render recipe (FP8 transformer, streamed text
 encoder) then runs unchanged. An INT8 text encoder is streamed from disk as INT8
@@ -316,7 +328,7 @@ and decoded on the GPU, so each new prompt reads about 14 GB instead of 25 GB. A
 file whose format is not in the table is rejected with the format named, for
 example `uses an unsupported weight format: ...: ComfyUI quantization format
 'mxfp8' is not supported`; other ComfyUI formats (MXFP8, W4A4, W3A8/W5A8/W6A8),
-per-row FP8 scales and GGUF weights are not read in this release. Layer configs that
+per-row FP8 scales and GGUF files in any slot but the transformer's are not read in this release. Layer configs that
 ComfyUI keeps in the file header (`_quantization_metadata`) are read as ComfyUI reads
 them: a layer that also stores its config must say the same in both places. A text encoder without its own
 Gemma configuration (no `gemma_config` in the file header, e.g. a ComfyUI-layout

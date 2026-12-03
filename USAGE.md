@@ -248,6 +248,13 @@ people who agreed, or fictional characters.
 - **Your own LoRAs**: you can put LoRAs into the model folders yourself (see [docs/models.md](docs/models.md)). A LoRA
   without a role (a style LoRA, say) is used by every render while its switch is on. If scenes go wrong after you add
   one, switch it off.
+- **A GGUF video model file**: a GGUF of LTX-2.5's distilled transformer (a smaller download of the same model, such as
+  a community Q4_K file) can be used as the video model file. Put it in `.local\models\overrides\video\ltx-2.5\transformer\`
+  (make the folders if they are not there), restart the app, and pick it under *Settings* > *Models* > *Video* >
+  **Model file**; it applies from the next scene. The app expands it while the video model loads, so it needs as
+  much memory as the official file and renders as fast; it saves disk space, not memory. A GGUF of another model,
+  one with other tensors, or one in another folder is listed with the reason it is not used, and the official file
+  stays in use. The app does not download GGUF files (see [docs/models.md](docs/models.md)).
 
 ## Scenes and History
 
