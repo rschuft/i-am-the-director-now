@@ -39,7 +39,7 @@ def _shifted(data: torch.Tensor, run: int, shifts: tuple[int, ...]) -> torch.Ten
     """``data`` ``[n, k * run]`` (int32) -> ``[n, k * len(shifts) * run]``: each run of ``run`` bytes once per shift,
     shifted right by it (the reference's ``reshape(n, -1, 1, run) >> shifts``)."""
     n = data.shape[0]
-    by = torch.tensor(shifts, dtype=torch.int32).reshape(1, 1, len(shifts), 1)
+    by = torch.tensor(shifts, dtype=torch.int32, device=data.device).reshape(1, 1, len(shifts), 1)
     return (data.reshape(n, -1, 1, run) >> by).reshape(n, -1)
 
 
@@ -50,7 +50,7 @@ def _nibbles(data: torch.Tensor, run: int) -> torch.Tensor:
 
 def _bits(qh: torch.Tensor, count: int) -> torch.Tensor:
     """``[n, 1]`` -> ``[n, count]``: bit ``j`` of each value."""
-    return (qh >> torch.arange(count, dtype=qh.dtype).reshape(1, count)) & 1
+    return (qh >> torch.arange(count, dtype=qh.dtype, device=qh.device).reshape(1, count)) & 1
 
 
 def _q8_0(b: torch.Tensor) -> torch.Tensor:

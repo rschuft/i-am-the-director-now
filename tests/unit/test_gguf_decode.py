@@ -13,7 +13,7 @@ import torch
 
 from i_am_the_director_now.inference import gguf_decode as gd
 from i_am_the_director_now.models import gguf_blocks as gb
-from i_am_the_director_now.models.formats import FormatError, GgufHeader, GgufTensor, read_gguf_header
+from i_am_the_director_now.models.formats import GGML_TYPES, FormatError, GgufHeader, GgufTensor, read_gguf_header
 from i_am_the_director_now.models.weight_formats import UnsupportedFormat
 from tests.unit.test_gguf_blocks import GOLDEN, TYPE_NUMBER, gguf_file
 
@@ -161,3 +161,13 @@ def test_bytes_read_by_the_loader_decode_like_the_file_in_any_chunk_size(name, m
 def test_bytes_of_another_length_than_the_shape_needs_are_refused() -> None:
     with pytest.raises(ValueError, match=r"Q4_K \[4, 256\] takes 576 bytes, not torch.uint8 \[575\]"):
         gd.decode_bytes("Q4_K", torch.zeros(575, dtype=torch.uint8), (4, 256), torch.float32)
+
+
+@pytest.mark.parametrize("name", [n for n in gb.DECODABLE if n not in ("F32", "F16", "BF16")])
+def test_bytes_on_another_device_decode_on_that_device(name) -> None:
+    """The loader moves a GGUF tensor's bytes to the card before the decode stage (the embeddings processor is built
+    there): every constant the decoder makes is made on the bytes' device. The meta device shows it without a card."""
+    _, per, size = next(v for v in GGML_TYPES.values() if v[0] == name)
+    raw = torch.zeros(4 * 256 // per * size, dtype=torch.uint8, device="meta")
+    decoded = gd.decode_bytes(name, raw, (4, 256), torch.bfloat16, max_elements=256)
+    assert decoded.device.type == "meta" and decoded.shape == (4, 256) and decoded.dtype == torch.bfloat16
