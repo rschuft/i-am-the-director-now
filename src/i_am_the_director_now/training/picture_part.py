@@ -14,9 +14,9 @@ picture (the background step at the picture's size, the same colours in the same
 the person cut out on plain grey (the step's grey composite); *Face and hair only* the same with everything outside the
 head region grey (:func:`grey_outside`, the head region of ``backgrounds.head_region`` at the picture's size).
 
-**The pair** (:func:`pair_job`): the same prompt (:data:`PAIR_PROMPT`, the trigger in a fixed neutral sentence) and seed,
-made by the app's own image model (the installed FLUX.2 [klein] 4B, ``imagegen/driver.py render``) without and with the
-new LoRA: the with/without pair of "What the training learned".
+**The pair** (:func:`pair_job`): the same prompt (:func:`pair_prompt`: the trigger and one training picture's caption,
+as the LoRA trained on them) and seed, made by the app's own image model (the installed FLUX.2 [klein] 4B,
+``imagegen/driver.py render``) without and with the new LoRA: the with/without pair of "What the training learned".
 """
 
 from __future__ import annotations
@@ -32,6 +32,9 @@ from i_am_the_director_now.training import backgrounds, picture_recipe
 
 PICTURES_DIR = "pictures"  # the job's cut pictures (<photo id>.png)
 PAIR_DIR = "pair"  # the with/without pair's jobs, events and pictures
+# The pair's prompt when no training picture has a caption. With captions it is not used: the LoRA ties what they
+# describe (hair, age, build) to their words rather than to the trigger alone, so with this sentence the pair showed
+# someone else with and without the LoRA (#29, the fixture person).
 PAIR_PROMPT = ("{trigger}, a person, head and shoulders, looks into the camera with a slight smile. Soft window light, "
                "a plain wall behind.")  # fmt: skip
 PAIR_SEED = 42
@@ -177,16 +180,28 @@ def set_summary(pictures: Sequence[Picture], used: str, left: Sequence[Mapping[s
             "left_out": [dict(x) for x in left]}  # fmt: skip
 
 
-def pair_prompt(trigger: str) -> str:
-    return PAIR_PROMPT.format(trigger=trigger.strip())
+def pair_caption(pictures: Sequence[Picture]) -> str:
+    """The training caption the pair describes its person with: the first picture's of the pair's own shape
+    (:data:`PAIR_SIZE`, portrait) that has one, else the first picture's that has one; "" when none has."""
+    same = [p for p in pictures if (p.width, p.height) == PAIR_SIZE]
+    return next((p.caption for p in [*same, *(p for p in pictures if p not in same)] if p.caption.strip()), "")
 
 
-def pair_job(model: Mapping[str, Any], loras: Sequence[Mapping[str, Any]], *, trigger: str, output: Path,
+def pair_prompt(trigger: str, caption: str) -> str:
+    """The pair's prompt: the trigger and ``caption`` as the pictures file gives them to the trainer
+    (``picture_recipe.pictures_rows``); :data:`PAIR_PROMPT` without a caption."""
+    if not caption.strip():
+        return PAIR_PROMPT.format(trigger=trigger.strip())
+    return f"{trigger.strip()} {' '.join(caption.split())}"
+
+
+def pair_job(model: Mapping[str, Any], loras: Sequence[Mapping[str, Any]], *, prompt: str, output: Path,
              sampling: Mapping[str, Any]) -> dict[str, Any]:  # fmt: skip
     """One picture of the pair for ``imagegen/driver.py render``: the installed model (``model``: its ``to_json``),
-    ``loras`` (none, or the new LoRA's entry), the pair's prompt, seed and size, the model's own sampling."""
+    ``loras`` (none, or the new LoRA's entry), the pair's prompt (:func:`pair_prompt`), seed and size, the model's own
+    sampling."""
     width, height = PAIR_SIZE
-    view = {"kind": "pair", "seed": PAIR_SEED, "prompt": pair_prompt(trigger), "width": width, "height": height,
+    view = {"kind": "pair", "seed": PAIR_SEED, "prompt": prompt, "width": width, "height": height,
             "steps": sampling["steps"], "guidance": sampling["guidance"], "images": [], "output": str(output)}  # fmt: skip
     return {"family": model["family"], "model": dict(model), "loras": [dict(x) for x in loras], "views": [view],
             "scheduler_from": sampling["scheduler_from"]}  # fmt: skip
