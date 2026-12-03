@@ -11,8 +11,10 @@ one of a fictional actor; no GPU.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -130,6 +132,7 @@ def picture_settings(tmp_path: Path):  # noqa: ANN201
     """Generate's settings in small, with the place of the actors' picture LoRAs."""
     base = _settings(tmp_path)
     base.trained_picture_lora_dir = tmp_path / "trained-pictures"
+    base.cache_dir = tmp_path / "cache"  # the model files' hash cache (model-hashes.json)
     return base
 
 
@@ -151,12 +154,15 @@ def test_generate_fuses_the_actors_picture_loras_after_the_plain_ones_with_their
         ("ada-pic-1", "identity", 1.0, "generate"), ("bo-pic-1", "identity", 1.0, "generate")]  # by LoRA id
     ada = job["loras"][1]
     assert ada["path"] == "<tmp>\\trained-pictures\\ada-pic-1\\ada-pic-1.safetensors"
-    assert (ada["alpha"], ada["sha256"], ada["revision"]) == (None, None, None) and job["loras_skipped"] == []
+    ada_file = settings.trained_picture_lora_dir / "ada-pic-1" / "ada-pic-1.safetensors"
+    assert (ada["alpha"], ada["revision"]) == (None, None) and job["loras_skipped"] == []
+    assert ada["sha256"] == hashlib.sha256(ada_file.read_bytes()).hexdigest()  # #74: the exact file
     prompt = job["views"][0]["prompt"]
     assert prompt.startswith("Two friends share a picnic. Exactly one person in this picture is Bo (box man), the person "
                              "shown in image 1. Exactly one person in this picture is Ada (adx woman), the person shown "
                              "in image 2.")  # fmt: skip
     assert [x["id"] for x in record["loras"]] == ["t2gloss", "ada-pic-1", "bo-pic-1"]
+    assert [x["sha256"] for x in record["loras"]] == [x["sha256"] for x in job["loras"]]  # the record names it too
     assert [(x["lora"], x["mentions"]) for x in record["triggers"]["inserted"]] == [("ada-pic-1", 1), ("bo-pic-1", 1)]
     assert record["text"] == "Two friends share a picnic."  # the user's words as typed
     # Everything else of the job file is today's: only the entries and the prompt differ from the golden file.
@@ -222,6 +228,77 @@ def test_the_overrides_switch_leaves_the_picture_loras_unread(tmp_path, monkeypa
     assert job["loras_skipped"] == [{"id": "ada-pic-1", "reason": "the actors' picture LoRAs are ignored "
                                                                   "(IATDN_DISABLE_OVERRIDES)"}]  # fmt: skip
 
+
+
+# --- #74: each picture LoRA's SHA-256, cached as the video LoRAs' are -----------------------------------------------
+
+
+def _counting_hasher(monkeypatch) -> list:  # noqa: ANN001
+    """The hash cache's hasher (``models.overrides.sha256_file``), counting the files it really reads."""
+    from i_am_the_director_now.models import overrides
+
+    hashed: list = []
+    real = overrides.sha256_file
+
+    def counting(path):  # noqa: ANN001, ANN202
+        hashed.append(Path(path).name)
+        return real(path)
+
+    monkeypatch.setattr(overrides, "sha256_file", counting)
+    return hashed
+
+
+def test_a_picture_loras_sha256_is_cached_by_path_size_and_time_in_the_model_hash_cache(tmp_path, monkeypatch) -> None:
+    from i_am_the_director_now.models.resolver import hash_cache_file
+
+    hashed = _counting_hasher(monkeypatch)
+    settings = picture_settings(tmp_path)
+    file = picture_lora(settings.trained_picture_lora_dir, "ada-pic-1", ACTOR)
+    raw, _ = generate_job_file(tmp_path / "a", settings=settings, bound={ACTOR: "ada-pic-1"})
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    assert json.loads(raw)["loras"][-1]["sha256"] == digest and hashed == ["ada-pic-1.safetensors"]
+    cache = json.loads(hash_cache_file(settings).read_text(encoding="utf-8"))  # the video LoRAs' cache file
+    assert cache["schema"] == "i-am-the-director-now.model-hashes.v1"
+    assert [(v["bytes"], v["sha256"]) for k, v in cache["files"].items() if k.endswith("ada-pic-1.safetensors")] == [
+        (file.stat().st_size, digest)]  # fmt: skip
+    raw, _ = generate_job_file(tmp_path / "b", settings=settings, bound={ACTOR: "ada-pic-1"})
+    assert json.loads(raw)["loras"][-1]["sha256"] == digest and hashed == ["ada-pic-1.safetensors"]  # not read again
+    picture_lora(settings.trained_picture_lora_dir, "ada-pic-2", ACTOR, trigger="adx woman")  # another file ...
+    os.replace(settings.trained_picture_lora_dir / "ada-pic-2" / "ada-pic-2.safetensors", file)  # ... in its place
+    st = file.stat()
+    os.utime(file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))  # a later time, whatever the clock's tick
+    raw, _ = generate_job_file(tmp_path / "c", settings=settings, bound={ACTOR: "ada-pic-1"})
+    assert json.loads(raw)["loras"][-1]["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest() != digest
+    assert hashed == ["ada-pic-1.safetensors"] * 2
+
+
+def test_a_keyframe_edit_records_its_picture_loras_sha256(tmp_path, monkeypatch) -> None:
+    from i_am_the_director_now.imagegen import actor_loras
+
+    hashed = _counting_hasher(monkeypatch)
+    rig = edit_rig(tmp_path, [actor_loras.CastMember(ACTOR, "Ada", "ada-pic-1")])
+    file = picture_lora(rig.maker.settings.trained_picture_lora_dir, "ada-pic-1", ACTOR)
+    rig.results.put(_ok(13.3))
+    outcome = rig.maker.make(rig.job(1), keep_resident=True)
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    assert rig.children[0].jobs[0]["loras"][-1]["sha256"] == digest and outcome.loras[-1]["sha256"] == digest
+    assert hashed == ["ada-pic-1.safetensors"]
+
+
+def test_a_picture_lora_whose_file_cannot_be_hashed_is_skipped_with_the_reason(tmp_path, monkeypatch) -> None:
+    from i_am_the_director_now.models import overrides
+    from i_am_the_director_now.models.formats import UNREADABLE
+
+    def held(path):  # noqa: ANN001, ANN202
+        raise PermissionError(13, "made up: the file is in use")
+
+    monkeypatch.setattr(overrides, "sha256_file", held)
+    settings = picture_settings(tmp_path)
+    picture_lora(settings.trained_picture_lora_dir, "ada-pic-1", ACTOR)
+    raw, _ = generate_job_file(tmp_path, settings=settings, bound={ACTOR: "ada-pic-1"})
+    job = json.loads(raw)
+    assert [x["id"] for x in job["loras"]] == ["t2gloss"]
+    assert job["loras_skipped"] == [{"id": "ada-pic-1", "reason": UNREADABLE}]
 
 # --- what is read, and what is refused ------------------------------------------------------------------------------
 
@@ -405,7 +482,7 @@ def test_an_actor_is_given_a_picture_lora_one_actor_at_a_time(tmp_path) -> None:
         store.close()
 
 
-def test_settings_lists_each_actors_picture_lora_with_its_strength_and_the_api_sets_it(tmp_path) -> None:
+def test_settings_lists_each_actors_picture_lora_with_its_strength_and_the_api_sets_it(tmp_path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from i_am_the_director_now.imagegen import actor_loras
@@ -413,6 +490,7 @@ def test_settings_lists_each_actors_picture_lora_with_its_strength_and_the_api_s
 
     from .test_models_in_use_api import BASE, ModelsRig, _component
 
+    hashed = _counting_hasher(monkeypatch)
     rig = ModelsRig(tmp_path)
     trained = rig.site.settings.trained_picture_lora_dir
     picture_lora(trained, "ada-pic-1", ACTOR, trigger="adx woman")
@@ -431,6 +509,7 @@ def test_settings_lists_each_actors_picture_lora_with_its_strength_and_the_api_s
             "Picture LoRA ada-pic-1 (Ada's), trigger 'adx woman'", "in use", "actor picture", "trained")
         assert ada["path"].endswith("\\overrides\\image\\flux2-klein-4b\\trained\\ada-pic-1\\ada-pic-1.safetensors")
         assert ada["used_by"] == ["Generate with Ada", "keyframe edits in scenes Ada is in"]
+        assert not [h for h in hashed if "-pic-" in h]  # #74: Settings reads the headers only, never hashes
         control = ada["strength_control"]
         assert (control["key"], control["value"], control["source"]) == (picks.picture_strength_key(ACTOR), 1.0, "default")
         bo = _component(view, "image", "lora:picture:bo-pic-1")

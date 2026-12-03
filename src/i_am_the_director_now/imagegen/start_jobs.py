@@ -897,8 +897,9 @@ class StartImageRunner:
     # -- Generate: the actors' pictures ------------------------------------------------------------------
 
     def _with_picture_loras(self, chosen: detect.Chosen, actor_ids: Sequence[str]) -> detect.Chosen:
-        """W87: ``chosen`` with the picture LoRAs of the job's actors (``actor_loras.with_cast``); unchanged, and
-        nothing read, when none of them has one. ``actors.picture_loras``: actor id -> picture LoRA id (or None)."""
+        """W87: ``chosen`` with the picture LoRAs of the job's actors (``actor_loras.with_cast``, each with its SHA-256:
+        #74); unchanged, and nothing read, when none of them has one. ``actors.picture_loras``: actor id -> picture LoRA
+        id (or None)."""
         bound = getattr(self.actors, "picture_loras", None)
         if not actor_ids or bound is None:
             return chosen
@@ -909,7 +910,8 @@ class StartImageRunner:
 
         cast = [actor_loras.CastMember(a, self.actors.actor_name(a), loras.get(a)) for a in actor_ids]
         return actor_loras.with_cast(chosen, Path(self.settings.trained_picture_lora_dir), cast,
-                                     jobs.image_picks(self._stored()), disabled_slots())  # fmt: skip
+                                     jobs.image_picks(self._stored()), disabled_slots(),
+                                     actor_loras.hash_cache(self.settings))  # fmt: skip
 
     def _sources_plan(self, live: _Live) -> dict[str, Any]:
         mode = cutouts.normalized_mode(self._stored().get(cutouts.PREFERENCE_KEY))

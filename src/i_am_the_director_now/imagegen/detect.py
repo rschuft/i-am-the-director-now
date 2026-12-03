@@ -202,7 +202,9 @@ class ImageLora:
     family: str
     role: str  # OTHER_ROLE | OUTPAINT (an image-model.toml may name another, which no use applies)
     path: str
-    sha256: str | None  # recorded by the Hugging Face download (its LFS ETag), not re-hashed
+    # Recorded by the Hugging Face download (its LFS ETag), not re-hashed; an actor's picture LoRA's is its file's,
+    # from the model files' hash cache when a job uses it (``actor_loras.with_cast``, #74).
+    sha256: str | None
     revision: str | None
     bytes: int
     rank: int
