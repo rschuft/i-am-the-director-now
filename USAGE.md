@@ -255,6 +255,13 @@ people who agreed, or fictional characters.
   much memory as the official file and renders as fast; it saves disk space, not memory. A GGUF of another model,
   one with other tensors, or one in another folder is listed with the reason it is not used, and the official file
   stays in use. The app does not download GGUF files (see [docs/models.md](docs/models.md)).
+- **A GGUF image model file**: a GGUF of FLUX.2 [klein]'s transformer (such as a community Q8_0 file) can take the
+  place of the image model's transformer. Put it alone in `.local\models\overrides\image\flux2-klein-4b\` (make the
+  folders if they are not there; your klein LoRAs may stay beside it in `lora\`) and restart the app; the next picture
+  uses it. The rest of the image model (text encoder, VAE and so on) stays the installed one (without it the GGUF is
+  listed with that reason). *Settings* > *Models* > *Image* shows the file as the model's transformer. It needs as much memory as
+  the official files and makes pictures as fast; a GGUF of another model or one with other tensors is listed with the
+  reason it is not used, and the installed model stays in use.
 
 ## Scenes and History
 

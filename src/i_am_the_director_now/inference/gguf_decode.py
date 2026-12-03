@@ -9,7 +9,8 @@ each product and sum is one FP32 operation, as in the reference (never a fused m
 tensor, so no more than one chunk of the file is held at a time. It reads the tensor infos and the data's start only;
 key/value metadata never builds or chooses anything. :func:`decode_bytes` decodes, chunk by chunk too, a tensor's bytes
 that the pinned ltx-core loader has already read: a GGUF video transformer's decode stage (``inference.weight_decode``,
-``models.gguf_checkpoint``).
+``models.gguf_checkpoint``). :func:`decode_pieces` reads one tensor made of tensors or row runs of the file, onto any
+device: a GGUF image transformer's load (``imagegen.driver``, ``imagegen.gguf_transformer``).
 """
 
 from __future__ import annotations
@@ -207,17 +208,45 @@ def decode_tensor(
     Each chunk is decoded in FP32 and then stored as ``dtype`` (a cast of the finished values). Raises
     ``UnsupportedFormat`` for a block type the app does not decode, before reading any data.
     """
-    name = check_decodable(tensor)
-    out = torch.empty(math.prod(tensor.dims), dtype=dtype)
-    start = header.data_offset + tensor.offset
+    return decode_pieces(handle, header, (tensor,), decoded_shape(tensor), dtype=dtype, max_elements=max_elements)
+
+
+def decode_pieces(
+    handle: BinaryIO,
+    header: GgufHeader,
+    pieces: tuple[GgufTensor, ...],
+    shape: tuple[int, ...],
+    *,
+    dtype: torch.dtype,
+    device: torch.device | str = "cpu",
+    max_elements: int = DEFAULT_CHUNK_ELEMENTS,
+) -> torch.Tensor:
+    """One tensor of ``shape`` (outermost first) and ``dtype`` on ``device``, made of ``pieces`` one after the other
+    along its outermost dim: tensors of the GGUF file open as ``handle``, or runs of their rows
+    (``gguf_blocks.row_slice``; a GGUF image transformer's fused projections cut as diffusers cuts them,
+    ``imagegen.gguf_transformer``).
+
+    Read in chunks of whole blocks: each chunk's bytes go to ``device`` and are decoded there in FP32, then stored as
+    ``dtype``, so the host holds one chunk of the file at a time and ``device`` one chunk's FP32 values beside the
+    result. Raises ``UnsupportedFormat`` for a block type the app does not decode, before reading any data, and
+    ``ValueError`` when the pieces do not make ``shape``."""
+    names = [check_decodable(piece) for piece in pieces]
+    if sum(math.prod(piece.dims) for piece in pieces) != math.prod(shape):
+        raise ValueError(f"{[p.name for p in pieces]} hold {sum(math.prod(p.dims) for p in pieces)} values, not {list(shape)}")
+    out = torch.empty(math.prod(shape), dtype=dtype, device=device)
     buffer = bytearray()
-    for chunk in chunks(tensor, max_elements):
-        if len(buffer) < chunk.byte_count:
-            buffer = bytearray(chunk.byte_count)
-        handle.seek(start + chunk.byte_start)
-        view = memoryview(buffer)[: chunk.byte_count]
-        if handle.readinto(view) != chunk.byte_count:
-            raise FormatError(f"truncated: the data of tensor {tensor.name!r} ends early")
-        raw = torch.frombuffer(buffer, dtype=torch.uint8, count=chunk.byte_count)
-        out[chunk.element_start : chunk.element_start + chunk.element_count] = dequantize(name, raw)
-    return out.reshape(decoded_shape(tensor))
+    at = 0
+    for name, piece in zip(names, pieces, strict=True):
+        start = header.data_offset + piece.offset
+        for chunk in chunks(piece, max_elements):
+            if len(buffer) < chunk.byte_count:
+                buffer = bytearray(chunk.byte_count)
+            handle.seek(start + chunk.byte_start)
+            view = memoryview(buffer)[: chunk.byte_count]
+            if handle.readinto(view) != chunk.byte_count:
+                raise FormatError(f"truncated: the data of tensor {piece.name!r} ends early")
+            raw = torch.frombuffer(buffer, dtype=torch.uint8, count=chunk.byte_count).to(out.device)
+            first = at + chunk.element_start
+            out[first : first + chunk.element_count] = dequantize(name, raw)
+        at += math.prod(piece.dims)
+    return out.reshape(shape)

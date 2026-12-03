@@ -29,6 +29,7 @@ contained in its own folder under its kind (`video`, `language`, `image`):
             video-model.toml           optional: base = "ltx-2.5" (missing parts come from it), family = "ltx"
         language\<model>\              your director model (GGUF) and projector (mmproj), any file names
         image\<model>\                 your image-edit model, or your parts of the system's model of that name
+            <any name>.gguf            or a GGUF of its transformer, alone (see "A GGUF image transformer")
             lora\<lora name>\          your LoRAs for that model
 ```
 
@@ -292,7 +293,7 @@ from the file header; the slot report names the format):
 | `comfy asym_w4a8_int8 g16 convrot g256` | ComfyUI 4-bit layers (`comfy_quant` + `weight_codebook` / `weight_s_rel` / `weight_s_channel`), e.g. the "mixed w4a8 + int8" community transformers |
 | `comfy nvfp4` / `comfy nvfp4 (header config)` | NVFP4 layers: `weight` (U8, two 4-bit values a byte), `weight_scale` (FP8 block scales, one per 16 values), `weight_scale_2` (one F32), optional `input_scale`; configured by `comfy_quant` blobs (ComfyUI files) or only in the header (Lightricks' official NVFP4 file). Transformer slot only |
 | `prequant nvfp4` | The same NVFP4 tensors without any layer config (ltx-core's prequantized layout). Transformer slot only |
-| `gguf Q2_K/Q4_K/.../BF16/F32` | A GGUF file: ggml blocks (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K) beside F32, F16 and BF16 tensors, named as the default's tensors with or without its `model.diffusion_model.` prefix (GGUF transformer, below). Transformer slot only |
+| `gguf Q2_K/Q4_K/.../BF16/F32` | A GGUF file: ggml blocks (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K) beside F32, F16 and BF16 tensors, named as the default's tensors with or without its `model.diffusion_model.` prefix (GGUF transformer, below). Transformer slot only; the image model's transformer too ("A GGUF image transformer") |
 
 Settings → Models shows each candidate's format in plain words (for example "NVFP4 4-bit (ComfyUI nvfp4), kept 4-bit
 in memory"), or why it is refused.
@@ -321,6 +322,21 @@ the GGUF's own key/value metadata: Settings → Models says "weights: override (
 default". A GGUF in any other slot is refused ("a GGUF is read in the transformer slot only"), as every GGUF is when
 the installed ltx-core is not the version the app's GGUF reader was written for. The app offers no GGUF download.
 
+**A GGUF image transformer** (ADR 0035) is a GGUF of FLUX.2 [klein]'s transformer (for example the community Q8_0 file
+of unsloth/FLUX.2-klein-4B-GGUF, in the original FLUX.2 tensor names) that you place alone in a model folder of the image
+overlay: `overrides\image\flux2-klein-4b\` (the klein model's own folder, where its LoRAs are; the GGUF replaces its
+transformer) or a folder of another name (`overrides\image\<name>\`, a second image model to pick). Beside it only
+`lora\`, `trained\`, a README, a `.cache` folder and `image-model.toml` may be there. Its configuration, text encoder,
+VAE, tokenizer and scheduler are the installed klein model's (`downloaded\image\flux2-klein-4b\`, or the model a
+manifest's `components` names). Its tensors are named and cut as diffusers converts a FLUX.2 single file (the fused
+qkv in three, the final modulation's halves swapped) and must then be the installed transformer's exactly, with none
+missing, extra or of another shape; a type the app cannot decode (such as Q2_0 or IQ2_XXS) is refused by name, and a GGUF
+anywhere else (a part folder such as `transformer\`, a `lora\` folder, beside other model files) is refused with where
+it goes. It is decoded to BF16 while the model loads, onto the card when klein loads whole and into RAM when it is
+offloaded, so memory, speed and the LoRAs (plain, outpaint, the actors' picture LoRAs) are as with the official files;
+it saves disk, not memory. Settings → Models → Image shows the file as the model's transformer, its types, and that
+the other parts are the installed model's. Its key/value metadata is never read. The app offers no GGUF download.
+
 Every format but NVFP4 is decoded tensor by tensor, while the model loads, into the
 downloaded component's dtypes; the render recipe (FP8 transformer, streamed text
 encoder) then runs unchanged. An INT8 text encoder is streamed from disk as INT8
@@ -328,7 +344,7 @@ and decoded on the GPU, so each new prompt reads about 14 GB instead of 25 GB. A
 file whose format is not in the table is rejected with the format named, for
 example `uses an unsupported weight format: ...: ComfyUI quantization format
 'mxfp8' is not supported`; other ComfyUI formats (MXFP8, W4A4, W3A8/W5A8/W6A8),
-per-row FP8 scales and GGUF files in any slot but the transformer's are not read in this release. Layer configs that
+per-row FP8 scales and GGUF files in any slot but a transformer's are not read in this release. Layer configs that
 ComfyUI keeps in the file header (`_quantization_metadata`) are read as ComfyUI reads
 them: a layer that also stores its config must say the same in both places. A text encoder without its own
 Gemma configuration (no `gemma_config` in the file header, e.g. a ComfyUI-layout

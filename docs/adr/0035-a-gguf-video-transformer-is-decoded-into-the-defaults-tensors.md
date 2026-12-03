@@ -59,6 +59,35 @@ change and the app offers no GGUF download.
   Model file dropdown "GGUF Q2_K to Q8_0") and says its configuration and version are the default's
   (`overrides.py` `METADATA_NOTE`, shown by `application/models_in_use.py`). Its bundle id carries its format and the decoder version, as for any decoded file.
 
+### The image model's transformer (#96)
+
+Chosen, by the project owner on 2026-12-03 (on #3): the same for FLUX.2 [klein], the image model. A GGUF of its
+transformer (for example unsloth/FLUX.2-klein-4B-GGUF: the original FLUX.2 tensor names, Q8_0 to Q2_K blocks beside BF16
+and F32) placed alone in a model folder of the image overlay (`overrides\image\<name>\`) pairs with the installed klein
+model: the transformer's configuration, the text encoder, VAE, tokenizer and scheduler are the official files'. It is
+decoded to BF16 while it loads, so memory, speed and the LoRAs' fusing are as with the official folder.
+
+* **Recognised by its header, mapped as diffusers maps a FLUX.2 single file.** `imagegen/detect.py` `detect_gguf` reads
+  the header and plans it with `imagegen/gguf_transformer.py` `plan`, which mirrors diffusers 0.43.0's
+  `convert_flux2_transformer_checkpoint_to_diffusers` on the tensors' byte runs: the same renames, a fused qkv cut in
+  three as `torch.chunk` cuts it, the final modulation's two halves swapped, `scale` read as `weight`; a file already in
+  the model's names is read as it is (diffusers converts only when the names differ). The result must be the installed
+  transformer's tensors exactly (names and shapes, `transformer_structure`), else the file is refused with the
+  difference; a name diffusers could not convert, a type the app cannot decode, a file that is cut short, a GGUF beside
+  other files, in a part folder or a LoRA folder are refused with the reason. A GGUF in the klein model's own overlay
+  folder (`overrides\image\flux2-klein-4b\`, where its LoRAs are) replaces that model's transformer; one in another
+  folder pairs with the installed klein model. Key/value metadata is never read.
+* **Loaded by the driver, not by diffusers' GGUF path** (which keeps the blocks quantized while the model runs):
+  `imagegen/driver.py` `klein_gguf_transformer` builds the transformer from the installed configuration, decodes each
+  target from its byte runs (`inference/gguf_decode.py` `decode_pieces`, chunk by chunk) onto the device the model loads
+  on (the card when it loads whole, host RAM when it is offloaded) and sets it, so `fuse_loras` writes into BF16 weights
+  as before. A job's layout stays `single-file`; the driver tells a GGUF from a safetensors single file by its header.
+  An image job without a GGUF is byte for byte as before.
+* **Shown in plain words.** Settings > Models > Image names the file as the image model's transformer, its types and
+  where the other parts come from (`application/models_in_use.py` `single_file_notes`).
+* **Measured** (#96, klein alone on a 32 GiB card, a Q8_0 file): the same load time, render time, card peak and child
+  commit as the official folder; host RAM fell up to 0.9 GiB more over the load, within `host_memory.IMAGE_LOAD_GIB`.
+
 ### Consequences
 
 * Good: a smaller download of the same transformer is usable as it is, through the unchanged recipe.
@@ -66,14 +95,19 @@ change and the app offers no GGUF download.
 * Bad: the RAM and card memory are those of the default (the blocks are expanded at load), so a GGUF saves disk and
   download, not memory.
 * Bad: the app owns a replacement of one upstream function; the guard makes a re-pin visible, not free.
-* Neutral: image-model GGUF and text-encoder GGUF are not read (another decision).
+* Neutral: a text-encoder GGUF is not read, in either model (another decision); a GGUF is read in the transformer
+  slots only.
 
 ### Confirmation
 
 `tests/contract/test_gguf_transformer_loader.py` (through the real pinned loader: equal to the default checkpoint
 holding the decoded values, through the FP8 cast and the RAM-streamed build; the borrowed configuration; the guard),
 `tests/unit/test_gguf_overlay.py` (selection, picks, refusals, the words), `tests/unit/test_models_in_use_api.py::test_a_gguf_transformer_shows_its_types_and_whose_configuration_it_uses`, `tests/contract/test_browser_models_gguf.py`, `tests/unit/test_gguf_decode.py`,
-`tests/unit/test_gguf_blocks.py`, and one real opening and continuation on the GPU with a community GGUF.
+`tests/unit/test_gguf_blocks.py`, and one real opening and continuation on the GPU with a community GGUF. For the image
+model: `tests/contract/test_gguf_image_transformer.py` (the plan equal to diffusers' own conversion, the driver's load
+equal to the official folder's holding the same values, the LoRA fused into it as into the official one),
+`tests/unit/test_gguf_image.py` (pairing, refusals, the words), `tests/contract/test_browser_models_gguf_image.py`, and
+one real Generate and keyframe edit (`tests/windows_gpu/image_gguf_smoke.py`) against the official transformer.
 
 ## More Information
 
@@ -81,4 +115,5 @@ holding the decoded values, through the FP8 cast and the RAM-streamed build; the
   (NVFP4 kept 4-bit, the option not chosen here).
 * Code: `models/gguf_checkpoint.py`, `models/overrides.py` `validate_gguf_file`, `models/containment.py`
   `video_family_of`, `models/weight_formats.py`, `inference/weight_decode.py`, `inference/gguf_decode.py`,
-  `inference/ltx_adapter.py` `gguf_metadata_sources`.
+  `inference/ltx_adapter.py` `gguf_metadata_sources`; for the image model `imagegen/gguf_transformer.py`,
+  `imagegen/detect.py` `detect_gguf`, `imagegen/driver.py` `klein_gguf_transformer`.

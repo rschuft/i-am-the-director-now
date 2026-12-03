@@ -144,6 +144,10 @@ DIRECTOR = Need(ram_gib=3.6, commit_gib=2.8)
 # set peak 1.6-2.1 GiB), and klein alone fell 1.27-1.75 GiB against the mapped loader's 7.12-8.30 (W1-K, the same
 # PNG bytes). 3.0 = the largest in-situ fall (2.20) + 0.7 GiB, rounded up to 0.1: a load needs 9.0 GiB available
 # instead of 15.0, and the 6 GiB floor still holds through it. (``imagegen/still.py`` ``KLEIN_HOST_LOAD_GIB``.)
+# A GGUF transformer (ADR 0035, its blocks decoded chunk by chunk onto the card; #96, klein alone, sampled every 50 ms):
+# available RAM fell 1.50 and 2.15 GiB over the load (an edit, Generate; child working set peak 1.68 GiB) against 1.27
+# with the official folder in the same runs: within 3.0 (2.15 + 0.7 = 2.85). Not measured beside the resident worker.
+# A safetensors single file (``from_single_file``) has no measurement.
 IMAGE_LOAD_GIB = 3.0
 # IMAGE_OFFLOAD (host RAM, an offloaded load, W51/W54): the fall in available RAM over the load and the edit, W51
 # 16.97-17.12 GiB (klein's weights held in RAM; W54 layer by layer 16.95-16.98), plus the 0.7 GiB margin, rounded up to
