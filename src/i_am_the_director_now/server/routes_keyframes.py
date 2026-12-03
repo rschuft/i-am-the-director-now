@@ -19,7 +19,8 @@ that job when it is made.
                                          published segment), ``opening`` with the scene-to-be's
                                          ``image`` + ``frame`` or ``start_image``, ``download``: an image-model edit
                                          (202, a job to poll; a new seed each time). W16: without the image model it
-                                         asks to download it first.
+                                         asks to download it first. #28 ``cast`` (with ``opening``): the seed panel's
+                                         actors (a JSON list of actor ids), whose picture LoRAs the edit fuses.
 ``POST /api/keyframes/preview``          multipart ``text``, ``direct``, ``opening`` (+ the scene-to-be's picture): an
                                          unheld render of the action, never published (202, a job to poll); W42
                                          ``from_keyframe`` (+ ``from_label``): from that keyframe draft instead, as an
@@ -27,7 +28,8 @@ that job when it is made.
                                          rendered yet).
 ``GET  /api/keyframes/jobs/{id}``        an edit's or a preview's state and result.
 ``POST /api/keyframes/previews/discard`` ``{"id"}``.
-``PUT  /api/keyframes/prepare``          ``{"opening"}``: an edit was opened: the image model may load early.
+``PUT  /api/keyframes/prepare``          ``{"opening", "cast"?}``: an edit was opened: the image model may load early
+                                         (#28 ``cast``, with ``opening``: with the seed panel's actors' picture LoRAs).
 ``GET  /api/keyframes/{id}/keyframe.png``, ``/api/keyframes/job/{job_id}/keyframe.png``,
 ``GET  /api/keyframes/previews/{id}/preview.mp4``: the files (``no-cache``; an ETag).
 
@@ -58,6 +60,7 @@ from i_am_the_director_now.server.forms import (
     KEYFRAME_RE,
     REFERENCE_BODY_LIMIT,
     START_JOB_RE,
+    _cast_part,
     _flag,
     _frame_part,
     _text_field,
@@ -163,10 +166,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     # -- (a) edit and the preview ------------------------------------------------------------------------
 
-    async def scene_to_be(request: Request, route: str, fields: tuple[str, ...]) -> dict[str, Any]:
+    async def scene_to_be(request: Request, route: str, fields: tuple[str, ...], *,
+                          with_cast: bool = False) -> dict[str, Any]:  # fmt: skip
+        """The form's own ``fields`` and the scene-to-be's picture; ``with_cast`` (#28, an edit): its ``cast`` part, the
+        seed panel's actors (a JSON list of actor ids, with ``opening`` only; absent: None)."""
         parts = dict(await read_multipart(request, files={"image": 1},
                                           fields=(*fields, "opening", "frame", "start_image", "start_picture",
-                                                  "download"),
+                                                  "download", *(("cast",) if with_cast else ())),
                                           route=route, limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         out: dict[str, Any] = {"opening": bool(_flag(parts, "opening")), "download": _flag(parts, "download"),
                                "image": parts.get("image") or None, "frame": _frame_part(parts.get("frame")),
@@ -183,6 +189,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
             out["start_picture"] = draft
         if not out["opening"] and (out["image"] or out["start_image"] or out["start_picture"] or out["frame"]):
             raise HTTPException(422, "a starting picture goes with 'opening' only")
+        out["cast"] = _cast_part(parts["cast"]) if "cast" in parts else None
+        if out["cast"] is not None and not out["opening"]:
+            raise HTTPException(422, "'cast' goes with 'opening' only (the next new scene's actors)")
         for name in fields:
             out[name] = _text_field(parts[name], name) if name in parts else None
         return out
@@ -202,7 +211,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
     async def edit(request: Request) -> JSONResponse:
         rt = runtime()
         form = await scene_to_be(request, "POST /api/keyframes/edit",
-                                 ("base", "description", "keyframe", "segment", "segment_frame", "beat"))  # fmt: skip
+                                 ("base", "description", "keyframe", "segment", "segment_frame", "beat"),
+                                 with_cast=True)  # fmt: skip
         beat = (form["beat"] or "").strip() or None
         if beat is not None and not _BEAT_RE.match(beat):
             raise HTTPException(422, "'beat' must be a storyboard beat's id")
@@ -225,7 +235,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return rt.start_keyframe_edit(base, form["description"] or "", keyframe=keyframe, opening=form["opening"],
                                           size=opening_size(form["opening"]), image=incoming,
                                           start_image=form["start_image"], frame=form["frame"], beat=beat,
-                                          start_picture=form["start_picture"], **located)  # fmt: skip
+                                          start_picture=form["start_picture"], cast=form["cast"],
+                                          **located)  # fmt: skip
 
         def run() -> tuple[int, dict[str, Any]]:
             # W16: the edit asks for the image model first when it is not installed (No: no edit is made).
@@ -279,7 +290,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.put("/api/keyframes/prepare")
     def prepare(body: KeyframePrepareBody) -> JSONResponse:
         rt = runtime()
-        status, out = refused(lambda: {"gpu": rt.prepare_keyframe_edit(opening_size(body.opening))})
+        if body.cast is not None and not body.opening:
+            raise HTTPException(422, "'cast' goes with 'opening' only (the next new scene's actors)")
+        status, out = refused(lambda: {"gpu": rt.prepare_keyframe_edit(opening_size(body.opening), body.cast)})
         return _json(out, status)
 
     # -- letting go of a preview ------------------------------------------------------------------------

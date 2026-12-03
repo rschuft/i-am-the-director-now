@@ -13,7 +13,9 @@ Settings reads the header only): the tensors (a klein LoRA the app fuses,
 
 **Who is fused** (the design's ruling): Generate the job's actors; a keyframe edit in a scene (end picture, beat
 picture, Remake) the cast of the scene's reference set now (ADR 0018's rule for the video LoRAs); the early load the
-same set as the edit; Fit none; the next new scene's pictures none yet. Each LoRA at its actor's picture strength
+same set as the edit; Fit none; #28: a picture for the next new scene (its opening's edits, its storyboard's pictures,
+their early load) the actors chosen in the seed panel, sent with the request (``runtime_models.seed_picture_cast``).
+Each LoRA at its actor's picture strength
 (``models/picks.py`` ``actor-picture-strength:<actor id>``, default 1.0; 0 fuses nothing), in LoRA-id order, at most
 :data:`MAX_ACTORS`, after the user's plain klein LoRAs (``recipe.job_loras``). ``IATDN_DISABLE_OVERRIDES`` with
 ``trained`` leaves them unread. Each LoRA's trigger is put in the finished prompt (:func:`with_triggers`,

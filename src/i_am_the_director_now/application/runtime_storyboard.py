@@ -26,7 +26,7 @@ import dataclasses
 import secrets
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -89,6 +89,8 @@ class _BeatPicture:
     error: str | None = None
     error_code: str | None = None  # W48b2: the edit's own (``still.CARD_TOO_SMALL``: the card is too small for it)
     job_id: str | None = None
+    # #28: the next new scene's (``new``): the actors chosen in the seed panel (ids), whose picture LoRAs its edit fuses
+    cast: tuple[str, ...] = ()
 
     @property
     def claim(self) -> str:
@@ -1076,15 +1078,21 @@ class StoryboardMixin:
     # -- W44: a beat's end picture ----------------------------------------------------------------------------------
 
     def make_beat_picture(self, scope: str, beat_id: str, *, end: str | None = None, direct: bool = False,
-                          again: bool = False, size: tuple[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
+                          again: bool = False, size: tuple[int, int] | None = None,
+                          cast: Sequence[str] | None = None) -> dict[str, Any]:  # fmt: skip
         """Make the beat's end picture (the user confirmed its words, asked to try again, or edited "Ends on"): the
         director describes the moment the beat ends on from the picture the beat starts from and its words (``end``
         given: that description; ``again``: Try again, the beat's "Ends on" as it is when it was written for these
         words; ``direct``, the director off: the words themselves), then the image model edits that
         picture into it through the keyframe edit path. Runs in the background: the view's ``picture`` follows it, and
-        the picture joins the beat's history when it is made. Returns the view."""
+        the picture joins the beat's history when it is made. Returns the view. #28: ``cast``, the next new scene's
+        storyboard's only (``new``), the actors chosen in the seed panel (ids): its edit fuses their picture LoRAs (none
+        sent: none, as before)."""
         self._check_open()
         self._check_gpu(GpuWork.END_PICTURE)  # W45 (F1): not while another job holds the GPU
+        if cast is not None and scope != sb.NEW:
+            raise SubmissionRejected("a cast goes only with a picture for the next new scene")
+        seed_cast = self.checked_seed_cast(cast) or ()
         note = self._pictures_note()
         if note is not None:
             raise SubmissionRejected(note)
@@ -1118,7 +1126,7 @@ class StoryboardMixin:
             written = saved is not None and saved.get("words") == (b.get("text") or "")
             keep = end is None and written and (again or saved.get("origin") == sb.END_USER)
             task = _BeatPicture(secrets.token_hex(6), scope, key, beat_id, words, saved["text"] if keep else end,
-                                bool(direct), size)  # fmt: skip
+                                bool(direct), size, cast=seed_cast)  # fmt: skip
             # W46a: GPU work of the GPU owner's from now until it is made or fails (or a newer request replaces it): its
             # director step and its edit, which has a claim of its own until its last use of the GPU. Asked again and
             # claimed in one step, before anything changes.
@@ -1220,9 +1228,11 @@ class StoryboardMixin:
             task.loading = stills is not None and not or_cannot(stills.resident, True)
             task.slow = stills is not None and or_cannot(stills.loads_in_parts, False)
             self._picture_changed()
-            job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=task.scope == sb.NEW,
+            new = task.scope == sb.NEW
+            job = self.start_keyframe_edit(base, end, keyframe=keyframe, opening=new,
                                            size=task.size, scene_epoch=self._board_epoch(task),
-                                           beat=task.beat, beat_request=True)  # fmt: skip
+                                           beat=task.beat, beat_request=True,
+                                           cast=task.cast if new and task.cast else None)  # fmt: skip
             task.job_id = job["id"]
             done = self._wait_edit(job["id"])
             if done["state"] != "done" or not done.get("result"):

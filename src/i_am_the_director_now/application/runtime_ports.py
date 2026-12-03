@@ -154,7 +154,9 @@ class StillsPort(Protocol):
 
     def make(self, job: Any, *, keep_resident: bool, exclusive: bool = False) -> Any: ...
 
-    def preload(self, width: int, height: int, work_dir: Path) -> Any: ...
+    def preload(self, width: int, height: int, work_dir: Path, *, cast: Sequence[Any] | None = None) -> Any:
+        """Load the model early; ``cast`` (#28): whose picture LoRAs it fuses (None: the scene's cast now)."""
+        ...
 
     def resident(self) -> bool: ...
 
@@ -466,7 +468,7 @@ class MediaCannot:
 class StillsCannot:
     """:class:`StillsPort`'s optional members, all "cannot"."""
 
-    def preload(self, width: int, height: int, work_dir: Path) -> Any:
+    def preload(self, width: int, height: int, work_dir: Path, *, cast: Sequence[Any] | None = None) -> Any:
         raise Unsupported("this image model is not loaded ahead")
 
     def resident(self) -> bool:

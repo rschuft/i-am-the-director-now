@@ -94,13 +94,14 @@ ROLE_NAMES = {"identity": "actor identity", "other": "other", "outpaint": "outpa
 PICTURE_ROLE = "actor picture"
 PICTURES_TITLE = "Actors' picture LoRAs"
 PICTURES_NONE = "No actor has a picture LoRA yet."
-PICTURES_NOTE = ("An actor's picture LoRA is fused only into the pictures that actor is in: Generate with the actor, and "
-                 "keyframe edits in a scene whose cast has them (a changed cast loads the image model again once). Its "
-                 "trigger is put where the prompt names the actor.")  # fmt: skip
+PICTURES_NOTE = ("An actor's picture LoRA is fused only into the pictures that actor is in: Generate with the actor, "
+                 "keyframe edits in a scene whose cast has them, and pictures for a new scene they are chosen for in its "
+                 "panel (a changed cast loads the image model again once). Its trigger is put where the prompt names the "
+                 "actor.")  # fmt: skip
 PICTURE_ZERO = "not used: its strength is 0"
 # #75: each use a picture LoRA is checked for (its row's ``used_by`` and its notes), with the model that use loads.
 PICTURE_USES = {"generate": "Generate", "stills": "keyframe edits"}
-PICTURE_USED_BY = {"generate": "Generate with {name}", "stills": "keyframe edits in scenes {name} is in"}
+PICTURE_USED_BY = {"generate": "Generate with {name}", "stills": "keyframe edits for scenes with {name}"}
 
 
 def transformer_file(bundle: Any) -> tuple[str, str | None]:

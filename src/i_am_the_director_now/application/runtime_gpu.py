@@ -37,7 +37,7 @@ import itertools
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -193,7 +193,8 @@ class GpuOwner:
         self._scene_starts = itertools.count(1)  # their claims' keys
         # Early work: ``(width, height, why)`` to load the image model for while the GPU is idle (a keyframe edit was
         # opened); done once, on the lane, when nothing blocks it (:meth:`blockers`), replaced by a newer intent.
-        self._prepare_klein: tuple[int, int, str] | None = None
+        # The early klein load asked for: size, why, and (#28) the cast whose picture LoRAs it fuses (None: the scene's)
+        self._prepare_klein: tuple[int, int, str, tuple[Any, ...] | None] | None = None
         self._prepare_queued = False
         self._activity: str | None = None  # GPU_LOADING_IMAGE / GPU_RESTARTING while the lane does it
         self._indicator: str | None = None  # the last indicator the page was told about
@@ -753,12 +754,13 @@ class GpuOwner:
 
     # -- early work ---------------------------------------------------------------------------------------
 
-    def intend_klein(self, width: int, height: int, why: str) -> None:
-        """Record early work (a newer intent replaces an older one) and start it when nothing blocks it."""
+    def intend_klein(self, width: int, height: int, why: str, cast: tuple[Any, ...] | None = None) -> None:
+        """Record early work (a newer intent replaces an older one) and start it when nothing blocks it. ``cast`` (#28):
+        the actors whose picture LoRAs the load fuses (``actor_loras.CastMember``s; None: the scene's cast now)."""
         with self._lock:
             if self.closing:
                 return
-            self._prepare_klein = (width, height, why)
+            self._prepare_klein = (width, height, why, cast)
         self.maybe_prepare()
 
     def drop_early_work(self) -> None:
@@ -809,11 +811,11 @@ class GpuOwner:
             self._prepare_queued = False
         if self.blockers() is None:
             with self._lock:
-                width, height, reason = self._prepare_klein  # type: ignore[misc]
+                width, height, reason, cast = self._prepare_klein  # type: ignore[misc]
                 self._prepare_klein = None
-            self._prepare_still(width, height, reason)
+            self._prepare_still(width, height, reason, cast)
 
-    def _prepare_still(self, width: int, height: int, reason: str) -> None:
+    def _prepare_still(self, width: int, height: int, reason: str, cast: tuple[Any, ...] | None = None) -> None:
         from i_am_the_director_now.imagegen.still import StillUnavailable
 
         stills = self._host.stills
@@ -830,7 +832,9 @@ class GpuOwner:
             # W41: the load's work folder lives under keyframes\work, registered in flight: the collector never
             # removes it mid-load (before, it sat where a prune took it for a dead job's).
             self._jobs_gone(NO_IMAGE)
-            made = stills.preload(width, height, self._work_dir(job_id))
+            work = self._work_dir(job_id)
+            # #28: the next new scene's early load fuses the seed panel's cast (None: the scene's, the maker asks)
+            made = stills.preload(width, height, work) if cast is None else stills.preload(width, height, work, cast=cast)
             row.update(residency=made.residency, load_s=made.load_s, figures=made.figures,
                        ms=round((self._clock() - started) * 1000.0, 1))  # fmt: skip
         except StillUnavailable as exc:
@@ -963,15 +967,20 @@ class GpuMixin:
 
     # -- early GPU work ------------------------------------------------------------------------------
 
-    def prepare_keyframe_edit(self, size: tuple[int, int] | None = None) -> dict[str, Any]:
+    def prepare_keyframe_edit(self, size: tuple[int, int] | None = None,
+                              cast: Sequence[str] | None = None) -> dict[str, Any]:  # fmt: skip
         """W41: the page opened a keyframe's edit: klein loads early while the GPU is idle (beside a ready worker, or
-        alone), so the first edit finds it resident. Returns :meth:`gpu_view`."""
+        alone), so the first edit finds it resident. #28: ``cast``, for the next new scene (its size given), the actors
+        chosen in the seed panel (ids): the load fuses their picture LoRAs, as that scene's edits do (none sent: the
+        scene's cast, as before). Returns :meth:`gpu_view`."""
         self._check_open()
         snap = self.snapshot()
         if size is None:
             size = (snap.profile.width, snap.profile.height)
         width, height = recipe.check_size(*size)
-        self._gpu.intend_klein(width, height, "a keyframe edit was opened")
+        checked = self.checked_seed_cast(cast)
+        members = None if checked is None else self.seed_picture_cast(checked)
+        self._gpu.intend_klein(width, height, "a keyframe edit was opened", members)
         return self.gpu_view()
 
     def _prepare_blockers(self) -> str | None:

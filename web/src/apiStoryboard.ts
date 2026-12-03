@@ -131,9 +131,10 @@ export function patchBeat(scope: StoryboardScope, id: string, change: { text?: s
   return post(`/api/storyboard/beats/${encodeURIComponent(id)}`, { scope, ...change }, "PATCH");
 }
 
-/** W44: make the beat's end picture (``end``: the user's own "Ends on"; none: the director writes it from the words). */
-export function makePicture(scope: StoryboardScope, id: string, direct: boolean, end: string | null = null, download: boolean | null = null, again = false): Promise<StoryboardView> {
-  return post(`/api/storyboard/beats/${encodeURIComponent(id)}/picture`, { scope, direct, ...(end !== null ? { end } : {}), ...(again ? { again } : {}), ...(download !== null ? { download } : {}) });
+/** W44: make the beat's end picture (``end``: the user's own "Ends on"; none: the director writes it from the words).
+ * ``cast`` (#28, the next new scene's storyboard): the seed panel's actors, whose picture LoRAs the picture uses. */
+export function makePicture(scope: StoryboardScope, id: string, direct: boolean, end: string | null = null, download: boolean | null = null, again = false, cast: string[] | null = null): Promise<StoryboardView> {
+  return post(`/api/storyboard/beats/${encodeURIComponent(id)}/picture`, { scope, direct, ...(end !== null ? { end } : {}), ...(again ? { again } : {}), ...(download !== null ? { download } : {}), ...(scope === "new" && cast && cast.length > 0 ? { cast } : {}) });
 }
 
 /** W44: Undo of the last Delete. */

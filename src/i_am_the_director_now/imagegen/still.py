@@ -69,8 +69,9 @@ preload stops it and loads it again with the new set (:meth:`KleinStills._run`),
 LoRAs differ from the ones it fused, so a stale fusion is never used. The steps are klein's own 4
 (``recipe.sampling``). Each still records its LoRAs and the ones skipped, why. W87: after them, the picture LoRAs of
 the cast of the scene's reference set now (``actor_loras``; the runtime's ``picture_cast``, asked outside this maker's
-locks), for an edit in a scene and the early load alike, never for an edit of the next new scene (``StillJob.cast``
-``()``); their triggers go in the edit's prompt, and a changed cast is a changed set (loaded again once).
+locks), for an edit in a scene and the early load alike; #28: for an edit of the next new scene (and its early load)
+those of the actors chosen in the seed panel (``StillJob.cast``; none chosen: ``()``, none); their triggers go in the
+edit's prompt, and a changed cast is a changed set (loaded again once).
 """
 
 from __future__ import annotations
@@ -471,7 +472,7 @@ class StillJob:
     work_dir: Path  # where the job file, events and the raw output go (emptied by the caller)
     template: str = KEYFRAME_PROMPT  # the edit prompt (W41: the keyframe edit's)
     # W87: the actors whose picture LoRAs the edit fuses (``actor_loras.CastMember``s); None: the maker's ``cast``
-    # (the scene's reference-set cast now); (): none (an edit for the next new scene).
+    # (the scene's reference-set cast now); #28: an edit for the next new scene, the seed panel's cast (none: ()).
     cast: Sequence[Any] | None = None
 
 
@@ -715,13 +716,14 @@ class KleinStills:
                 raise StillFailed("the image model reported a still but wrote none")
             return outcome
 
-    def preload(self, width: int, height: int, work_dir: Path) -> StillOutcome:
+    def preload(self, width: int, height: int, work_dir: Path, *, cast: Sequence[Any] | None = None) -> StillOutcome:
         """Load klein now without an edit (a scene's Hold switch turned on while the GPU is idle), with
         the same memory checks (beside the worker: only whole) and residency rule as a still for a scene of ``width`` x
         ``height``; it stays resident only when that rule allows. Already resident: nothing to do. Raises :class:`StillUnavailable` /
-        :class:`StillFailed`."""
+        :class:`StillFailed`. ``cast`` (#28): whose picture LoRAs it fuses, as :attr:`StillJob.cast` (None: the scene's
+        cast now; the next new scene's early load: the seed panel's)."""
 
-        chosen, note = self.selection()
+        chosen, note = self.selection(cast)
         if chosen is None:
             raise StillUnavailable(NO_IMAGE_MODEL, note)
         model = chosen.model

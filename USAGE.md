@@ -229,8 +229,9 @@ people who agreed, or fictional characters.
   number from -10 to 10, saved on Enter or when you leave the field; *Reset* goes back to the LoRA's own value or 1.00).
   It applies from the next segment and stays when the LoRA is retrained. An actor with a picture LoRA (for the image
   model) has a second field under it, **Picture LoRA**: the same kind of number, 1.00 by default, 0 to leave it out. It
-  applies from the next picture, in Generate with that actor and in end-picture edits in a scene the actor is in, and
-  also stays when the LoRA is retrained.
+  applies from the next picture, in Generate with that actor, in end-picture edits in a scene the actor is in, and in
+  the pictures for a new scene made while the actor is chosen in its panel (its end picture and its storyboard's
+  pictures); it also stays when the LoRA is retrained.
 - **Delete actor** asks first, then deletes the actor, their photos and the LoRAs trained for them: the video and the
   picture LoRA, and their earlier versions. *LoRAs without an actor* lists trained LoRAs whose actor is gone (a picture
   LoRA is marked *Picture LoRA*), with *Restore actor* and *Delete…*. *Restore actor* brings the actor back once with

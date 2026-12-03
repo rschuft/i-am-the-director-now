@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import i_am_the_director_now.domain.lora_bindings as bindings
@@ -13,8 +13,10 @@ from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.application.runtime_bundles import GpuSelection, picks_subset
 from i_am_the_director_now.application.runtime_ports import or_cannot
 from i_am_the_director_now.application.runtime_support import _startup_log
-from i_am_the_director_now.domain.types import ActorLorasObserved, GpuBundleRequested
+from i_am_the_director_now.domain.types import ActorLorasObserved, GpuBundleRequested, NotFound
 from i_am_the_director_now.domain.user_error import words_or_raise
+
+NO_SUCH_ACTOR = "no such actor in the cast"  # #28: as Generate says it (``POST /api/seed/start-image``)
 
 
 class ModelsMixin:
@@ -117,6 +119,43 @@ class ModelsMixin:
         try:
             return tuple(members(rows(), labels, labels))
         except Exception as exc:  # noqa: BLE001 - the edit goes on without the actors' picture LoRAs
+            _startup_log.warning("the actors' picture LoRAs could not be read: %s", exc)
+            return ()
+
+    def checked_seed_cast(self, actor_ids: Sequence[str] | None) -> tuple[str, ...] | None:
+        """#28: the cast chosen in the seed panel that a picture for the next new scene is made with (actor ids, as
+        sent; None: none sent), checked when it is asked for: an actor that is not in the cast is refused (NotFound).
+        When the cast cannot be read the picture goes on (:meth:`seed_picture_cast` reads it again when it is made)."""
+        if actor_ids is None:
+            return None
+        ids = tuple(str(a) for a in actor_ids)
+        rows = self._actor_rows()
+        if not ids or rows is None:
+            if ids:
+                raise NotFound(NO_SUCH_ACTOR)
+            return ids
+        try:
+            known = {str(r["actor_id"]) for r in rows()}
+        except Exception as exc:  # noqa: BLE001 - the picture goes on; its LoRAs are read again when it is made
+            _startup_log.warning("the cast could not be read to check a picture's actors: %s", exc)
+            return ids
+        if any(a not in known for a in ids):
+            raise NotFound(NO_SUCH_ACTOR)
+        return ids
+
+    def seed_picture_cast(self, actor_ids: Sequence[str]) -> tuple[Any, ...]:
+        """#28: the seed panel's cast for a picture of the next new scene (its opening's edits, its storyboard's
+        pictures, their early load), whose picture LoRAs it fuses: each actor named by their name, as Generate names
+        them (``actor_loras.CastMember``), read when the picture is made; an actor gone since is left out. None without
+        actors or a cast, or when the cast cannot be read."""
+        from i_am_the_director_now.imagegen.actor_loras import members
+
+        rows = self._actor_rows()
+        if rows is None or not actor_ids:
+            return ()
+        try:
+            return tuple(members(rows(), None, actor_ids))
+        except Exception as exc:  # noqa: BLE001 - the picture goes on without the actors' picture LoRAs
             _startup_log.warning("the actors' picture LoRAs could not be read: %s", exc)
             return ()
 

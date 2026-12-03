@@ -680,7 +680,7 @@ def test_closing_frees_the_lane_and_what_waits_there_loads_nothing(make_site, ki
         rt._gpu._claims[f"keyframe:{job.id}"] = GpuWork.END_PICTURE  # noqa: SLF001
         for item in (runtime_keyframes._KeyframeGpu(job.id), _RestartGpu(), _PrepareGpu()):  # noqa: SLF001
             rt._gpu.put(item)  # noqa: SLF001
-        rt._gpu._prepare_klein = (768, 448, "behind the job")  # noqa: SLF001
+        rt._gpu._prepare_klein = (768, 448, "behind the job", None)  # noqa: SLF001
     lane = rt._gpu_lane  # noqa: SLF001
     closing = threading.Thread(target=rt.close, daemon=True)
     closing.start()

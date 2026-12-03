@@ -189,7 +189,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
     void run(() => putStoryboardStart(seedPicture));
   }, [scope, view, seedReady, seedPicture]); // eslint-disable-line react-hooks/exhaustive-deps
   const picture = async (beatId: string, end: string | null = null, again = false): Promise<StoryboardView | null> => {
-    const next = await gate((download) => makePicture(scope, beatId, !directorOn, end, download, again));
+    const next = await gate((download) => makePicture(scope, beatId, !directorOn, end, download, again, seedPicture?.cast ?? null));
     if (next === null) return null;
     if (isWaiting(next)) {
       setError(DOWNLOADING);
@@ -254,6 +254,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
         directorOn={directorOn}
         keyframes={keyframes}
         segments={segments}
+        seedCast={seedPicture?.cast ?? null}
         progress={progress}
         snapshot={snapshot}
         redoing={redoing === beat.id}
@@ -543,6 +544,7 @@ interface BeatCardProps {
   directorOn: boolean;
   keyframes: KeyframesView | null | undefined;
   segments: FrameSourceLike[];
+  seedCast: string[] | null; // #28: the next new scene's storyboard: the actors chosen in the seed panel
   progress: VideoProgress | null;
   snapshot: StateSnapshot | null;
   redoing: boolean;
@@ -559,7 +561,7 @@ const AFTER_PICTURE = [testId("beat-retry"), testId("beat-make"), testId("beat-r
 const EARLIER = testId("beat-history-earlier");
 const LATER = testId("beat-history-later");
 
-function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, progress, snapshot, redoing, restored, failures, onRedo, onInsert, onVideoFrom, onPlaced }: BeatCardProps) {
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, seedCast, progress, snapshot, redoing, restored, failures, onRedo, onInsert, onVideoFrom, onPlaced }: BeatCardProps) {
   const can = beatActions(view.beats, i, scope, full);
   const slot = beat.state === "done" ? beatSlot(beat, snapshot?.takes) : null;
   const redoReason = slot ? redoBlocked(snapshot, slot) : null;
@@ -854,6 +856,7 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
           directorOn={directorOn}
           keyframes={keyframes}
           segments={segments}
+          seedCast={seedCast}
           onInsert={() => {
             setMore(false);
             onInsert();
@@ -926,6 +929,7 @@ function BeatMore({
   directorOn,
   keyframes,
   segments,
+  seedCast,
   onInsert,
   onVideoFrom,
   onPlaced,
@@ -941,6 +945,7 @@ function BeatMore({
   directorOn: boolean;
   keyframes: KeyframesView | null | undefined;
   segments: FrameSourceLike[];
+  seedCast: string[] | null;
   onInsert: () => void;
   onVideoFrom: () => void;
   onPlaced: () => void;
@@ -952,7 +957,7 @@ function BeatMore({
   const from = (button: HTMLElement): From => ({ at, button });
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const opening: SceneToBe | null = scope === "new" ? { file: null, frame: null, startImage: null } : null;
+  const opening: SceneToBe | null = scope === "new" ? { file: null, frame: null, startImage: null, cast: seedCast ?? [] } : null;
   const suggest = async () => {
     setSuggesting(true);
     setError(null);
