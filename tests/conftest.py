@@ -9,6 +9,9 @@ command by ``tests/checkout_venv.py`` (see ``tests/checkout.py``).
 (each holds about 3 GB of commit: one per CPU once exhausted this PC's commit charge). Tests marked ``serial`` (timing
 measured in a headless browser, or a whole-machine check such as the FFmpeg process census) are left out of a
 parallel run and named in its summary; ``pytest -m serial`` runs them alone afterwards.
+
+A run that selected a real-model test (``windows_gpu`` or ``director_live``, wherever it lives) puts the path guard on
+and checks the clone's links before its first test (``tests/windows_gpu/run_guard.py``).
 """
 
 from __future__ import annotations
@@ -22,6 +25,11 @@ import pytest
 _spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__file__).with_name("checkout.py"))
 checkout = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checkout)
+_spec = importlib.util.spec_from_file_location("iatdn_tests_run_guard",
+                                               Path(__file__).parent / "windows_gpu" / "run_guard.py")
+_run_guard = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_run_guard)
+pytest_runtestloop = _run_guard.pytest_runtestloop  # the path guard for the real-model tests
 
 SERIAL_LEFT_OUT = pytest.StashKey[int]()
 # ``-n auto`` takes at most this many workers. Each worker holds about 3 GB of commit (the app's imports, a headless

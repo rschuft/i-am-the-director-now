@@ -34,7 +34,11 @@ from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import STATE_ROOT_ENV
 from i_am_the_director_now.steering.director import start_director_service
 
-pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows build")]
+pytestmark = [
+    pytest.mark.director_live,
+    pytest.mark.links("tools"),  # the director runs from .local\tools\llama (the path guard checks it)
+    pytest.mark.skipif(sys.platform != "win32", reason="Windows build"),
+]
 
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"

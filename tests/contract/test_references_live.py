@@ -36,7 +36,11 @@ from i_am_the_director_now.steering.director import (
 )
 from i_am_the_director_now.steering.scene_context import MAX_DESCRIPTION_CHARS, SceneContext
 
-pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows build")]
+pytestmark = [
+    pytest.mark.director_live,
+    pytest.mark.links("tools"),  # the director runs from .local\tools\llama (the path guard checks it)
+    pytest.mark.skipif(sys.platform != "win32", reason="Windows build"),
+]
 
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"

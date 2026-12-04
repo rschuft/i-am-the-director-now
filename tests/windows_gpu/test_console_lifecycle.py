@@ -487,7 +487,7 @@ def test_ctrl_c_stops_the_app_and_director_and_no_gpu_worker_starts_at_launch(tm
         console.dispose()
 
 
-@pytest.mark.director_live  # guarded as the windows_gpu tests are (conftest.py)
+@pytest.mark.director_live  # under the path guard, as every real-model test (run_guard.py)
 @pytest.mark.links("tools")  # its app starts the director
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_closing_the_console_kills_the_app_tree(tmp_path) -> None:
