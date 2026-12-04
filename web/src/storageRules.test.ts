@@ -9,6 +9,7 @@ import {
   deletes,
   keptLines,
   nextStorageTab,
+  openingStorageTab,
   planSpaceLine,
   rememberedStorageTab,
   rememberStorageTab,
@@ -37,6 +38,13 @@ describe("Settings > Storage (W7)", () => {
     expect(activeStorageTab(ids, "logs")).toBe("logs");
     expect(activeStorageTab(ids, "gone")).toBe("actors");
     expect(activeStorageTab([], null)).toBeNull();
+    // #44: while the drive is short, Storage opens where scenes are deleted; else on the remembered tab
+    const short = { low: true, room_tab: "history" };
+    expect(openingStorageTab("logs", short)).toBe("history");
+    expect(openingStorageTab(null, short)).toBe("history");
+    expect(openingStorageTab("logs", { ...short, low: false })).toBe("logs");
+    expect(openingStorageTab(null, { ...short, low: false })).toBeNull();
+    expect(openingStorageTab("logs", null)).toBe("logs"); // the free space could not be read
     expect(nextStorageTab(ids, "caches", "ArrowRight")).toBe("actors");
     expect(nextStorageTab(ids, "actors", "ArrowLeft")).toBe("caches");
     expect(nextStorageTab(ids, "history", "End")).toBe("caches");

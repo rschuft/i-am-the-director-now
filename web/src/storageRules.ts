@@ -4,7 +4,7 @@
 // tabs: Actors & LoRAs, Scenes & history, Logs, Caches & leftovers), each with its size, what it holds and its
 // clean-ups; the last one is remembered in this browser and "#settings/storage/<tab>" links open one.
 
-import type { StorageCategory, StoragePlan, StorageReport, StorageTab } from "./api";
+import type { StorageCategory, StorageDisk, StoragePlan, StorageReport, StorageTab } from "./api";
 import { bytesText } from "./timelineRules";
 
 export const MEASURING_TEXT = "Measuring the folders… (a large scene library takes a few seconds)";
@@ -34,10 +34,17 @@ export function tabCategories(categories: StorageCategory[], tab: string): Stora
   return categories.filter((c) => c.tab === tab);
 }
 
-/** The sub-tab shown: the wanted one (a link's, a click's, the remembered one) when there is one, else the first. */
+/** The sub-tab shown: the wanted one (a link's, a click's, the opening one) when there is one, else the first. */
 export function activeStorageTab(ids: string[], wanted: string | null | undefined): string | null {
   if (wanted && ids.includes(wanted)) return wanted;
   return ids[0] ?? null;
+}
+
+/** #44: the sub-tab Storage opens on when the user has not chosen one in this window (a link or a click): while the
+ * drive is short of free space (the line says to delete scenes), the one where scenes are deleted; else the one this
+ * viewer last chose. Only the user's choice is remembered, never this offer. */
+export function openingStorageTab(remembered: string | null, disk: Pick<StorageDisk, "low" | "room_tab"> | null): string | null {
+  return disk?.low && disk.room_tab ? disk.room_tab : remembered;
 }
 
 /** The sub-tab an arrow key (or Home / End) moves to, wrapping round; null for any other key. */

@@ -4,7 +4,8 @@ real :class:`SceneRuntime` and the synthetic clips and fake services of ``test_b
 space is faked through the runtime's own seam (``SceneRuntime.disk_free``), never by filling a disk.
 
 The task: "My drive is nearly full: what can I still do, and how do I make room?" At 1280 and at 390 px: Settings >
-Storage says the drive's free space and where new segments stop; with the drive short, it says so in red, and a
+Storage says the drive's free space and where new segments stop; with the drive short, it says so in red and opens
+where scenes are deleted (#44: Scenes & history, an offer the dialog does not remember), and a
 direction is refused at the direction bar in plain words that name the free space and Settings > Storage (the words
 stay in the box, nothing is queued); once there is room again, the same words go. Each check of what the user sees
 after an action follows that action with no scroll, click or fill in between. ``IATDN_SHOTS_DIR=<folder>`` saves the
@@ -69,6 +70,7 @@ def test_storage_says_the_free_space_and_a_short_drive_refuses_a_direction_in_pl
                                   "delete scenes to make room.")  # fmt: skip
         expect(line).to_have_attribute("data-low", "false")
         expect(line).to_be_in_viewport(ratio=0.99)
+        expect(page.get_by_test_id("storage-panel")).to_have_attribute("data-tab", "actors")  # the first, as before
         _shot(page, width, "storage-room")
         page.keyboard.press("Escape")
         expect(page.get_by_test_id("settings")).to_have_count(0)
@@ -79,6 +81,10 @@ def test_storage_says_the_free_space_and_a_short_drive_refuses_a_direction_in_pl
                                   "make room.")  # fmt: skip
         expect(line).to_have_attribute("data-low", "true")
         expect(line).to_be_in_viewport(ratio=0.99)
+        # #44: the line says to delete scenes, and the dialog opens where they are deleted.
+        expect(page.get_by_test_id("storage-panel")).to_have_attribute("data-tab", "history")
+        expect(page.get_by_test_id("storage-tab-history")).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_test_id("storage-clean-delete-history")).to_be_visible()
         _shot(page, width, "storage-short")
         page.keyboard.press("Escape")
         expect(page.get_by_test_id("settings")).to_have_count(0)
@@ -102,5 +108,11 @@ def test_storage_says_the_free_space_and_a_short_drive_refuses_a_direction_in_pl
         expect(box).to_have_value("", timeout=UI_MS)
         made = timeline._published(app, 2, 3)
         assert len(made) == 3
+        # #44: the short drive's tab was the app's offer, not the user's choice: with room again the dialog opens on
+        # the first tab as before (nothing was remembered).
+        _storage(page)
+        expect(line).to_have_attribute("data-low", "false")
+        expect(page.get_by_test_id("storage-panel")).to_have_attribute("data-tab", "actors")
+        page.keyboard.press("Escape")
         player._quiet_log(page)
         page.close()
