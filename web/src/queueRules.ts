@@ -17,6 +17,11 @@ const REASON_TEXT: Record<string, string> = {
   other_scene: "you went on with another scene",
 };
 
+/** Why the queue let a direction go, in words ("Stop", "a new scene started"). */
+export function clearedReason(reason: string): string {
+  return REASON_TEXT[reason] ?? reason;
+}
+
 /** Something waits in line (or a failed direction holds the queue). */
 export function queueHasWork(view: QueueView | null | undefined): boolean {
   return !!view && (view.waiting.length > 0 || view.held !== null);

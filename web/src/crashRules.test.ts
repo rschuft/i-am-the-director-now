@@ -65,6 +65,20 @@ describe("crash wording", () => {
     );
     expect(interruptedNote(rec(5, "failed"))).toBeNull();
   });
+
+  it("says once what became of a cut-off direction that did not run again (#42)", () => {
+    // Stop (or a new scene, a delete) took back the re-run that waited: it will not run again.
+    expect(interruptedNote(rec(5, "failed", { queue: { interrupted: "restart", cleared: "stop" } }))).toBe(
+      "The app stopped while this was being made; it was cleared from the queue (Stop) and not made again.",
+    );
+    expect(interruptedNote(rec(5, "failed", { queue: { interrupted: "restart", cleared: "new_scene" } }))).toBe(
+      "The app stopped while this was being made; it was cleared from the queue (a new scene started) and not made again.",
+    );
+    // Retried before it ran again by itself: the queue's note names the retry, this one only the cut.
+    expect(interruptedNote(rec(5, "failed", { queue: { interrupted: "restart", retried_by: 9 } }))).toBe(
+      "The app stopped while this was being made.",
+    );
+  });
 });
 
 describe("a render that ran out of the card's memory", () => {
