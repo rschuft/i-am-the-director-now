@@ -25,6 +25,7 @@ from PIL import Image
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import (
+    DESCRIBE_SCENE_TEXT,
     DESCRIBE_TEXT,
     AnchorRef,
     DescriptionKey,
@@ -71,8 +72,12 @@ class Recorder:
         self.payloads.append(payload)
         return self.inner.chat(payload, timeout_s)
 
-    def descriptions(self) -> list[dict]:
-        return [p for p in self.payloads if p["messages"][1]["content"][1]["text"].startswith("Task:")]
+    def descriptions(self, tasks=None) -> list[dict]:
+        """The description requests (the appearance request's text, then "Task: <one of tasks>", after the image):
+        by default each Cast picture's and the opening upload's."""
+        tasks = set(tasks or (DESCRIBE_SCENE_TEXT, *DESCRIBE_TEXT.values()))
+        return [p for p in self.payloads
+                if p["messages"][1]["content"][1]["text"].rpartition("\n\nTask: ")[2] in tasks]  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -123,12 +128,14 @@ def test_reference_descriptions_are_produced_cached_and_labelled(service, scratc
             if result.appearance_references == references_sha256(references):
                 break
         assert result.appearance_references == references_sha256(references), attempts
-        calls = recorder.descriptions()
+        calls = recorder.descriptions(DESCRIBE_TEXT.values())  # the Cast pictures'
         # One request per reference image (a failed one is asked again), each with exactly one image.
         assert 3 <= len(calls) <= 3 * ATTEMPTS
         for payload in calls:
             assert sum(1 for part in payload["messages"][1]["content"] if part["type"] == "image_url") == 1
-        assert {p["messages"][1]["content"][1]["text"] for p in calls} <= {f"Task: {t}" for t in DESCRIBE_TEXT.values()}
+        task = director._request()[0]
+        assert {p["messages"][1]["content"][1]["text"] for p in calls} <= {f"{task}\n\nTask: {t}"
+                                                                    for t in DESCRIBE_TEXT.values()}  # fmt: skip
         texts = {r.label: cache.get(DescriptionKey(r.sha256, r.role, director._request()[1], director.bundle_id))
                  for r in references}  # fmt: skip
         assert all(texts.values()), texts  # cached (in SQLite) by SHA-256, role, request and director
@@ -153,7 +160,7 @@ def test_reference_descriptions_are_produced_cached_and_labelled(service, scratc
                              appearance=service.director._appearance)  # fmt: skip
         restarted.resolve_opening(opening, "they wave", sha, references=references, descriptions=StoreCache(store))
         # No Cast description request after the first (the opening's upload is described again, as every opening).
-        assert [p for p in recorder.descriptions()[before:] if "Task: Write the People line" not in str(p)] == []
+        assert len(recorder.descriptions(DESCRIBE_TEXT.values())) == len(calls)
         evidence = {"director": service.director.bundle_id, "attempts": attempts, "descriptions": texts,
                     "appearance": appearance, "opening_prompt": result.prompt, "enhanced": result.enhanced,
                     "kept_prompt": kept.prompt, "describe_calls": len(calls)}  # fmt: skip
