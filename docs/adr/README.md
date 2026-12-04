@@ -44,6 +44,7 @@ maps the repository and lists each rule with the record that explains it.
 | 0033 | [A scene's prepared pictures stay with it until the user removes them](0033-a-scenes-prepared-pictures-stay-with-it.md) (amended by W87: a changed picture LoRA is not a clear) | 2026-12-02, 2026-12-03 |
 | 0034 | [An actor's Train makes a video LoRA, then a picture LoRA](0034-an-actors-train-makes-a-video-lora-then-a-picture-lora.md) | 2026-12-03 |
 | 0035 | [A GGUF video transformer is decoded while it loads into the default file's tensors](0035-a-gguf-video-transformer-is-decoded-into-the-defaults-tensors.md) | 2026-12-03 |
+| 0037 | [Performance work, quality and speed, is planned after 1.0.0 in its own milestone](0037-performance-work-is-planned-after-1-0-0.md) | 2026-12-04 |
 
 ## Format
 

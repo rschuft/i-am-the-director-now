@@ -30,7 +30,9 @@ alternatives.
 - When an exact integration is blocked, inspect the pinned upstream implementation, make the smallest necessary
   compatibility adaptation, and continue on the product path.
 - The official Windows FP8 path is the default. NVFP4 transformer files are an option the user picks, kept 4-bit;
-  never block a release on them. Further end-to-end performance tuning is not planned.
+  never block a release on them. Until 1.0.0, no further end-to-end performance tuning; performance work, quality
+  and speed, is planned after 1.0.0 in the Performance milestone
+  ([ADR 0037](docs/adr/0037-performance-work-is-planned-after-1-0-0.md)).
 - The project owner is the only user until the first release. Until then, build no upgrade, migration or retirement
   paths for other installs.
 - Do not re-pin major dependencies ad hoc. Exact versions and hashes come from actually downloaded bytes, recorded
