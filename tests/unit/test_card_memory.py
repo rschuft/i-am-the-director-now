@@ -672,6 +672,20 @@ def test_klein_stays_beside_a_warm_worker_when_the_measured_render_fits() -> Non
     assert row["klein"] == "kept" and klein.resident() and klein.released == []
 
 
+@pytest.mark.parametrize("serving, free, kept", [("b@1", 17.45, False), ("b@1", 17.5, True),
+                                                 (None, 20.05, False), (None, 20.1, True)])  # fmt: skip
+def test_a_large_render_keeps_klein_only_with_its_measured_room(serving, free, kept) -> None:
+    """#127: a 1536x896 render of 20 s rose 15.92 GiB above an idle worker that had rendered (the largest of #36's
+    three cases), so 16.0 + 1.5 beside a worker that serves the bundle, and 2.6 more when the turn starts one. The
+    15.3 it replaces kept klein at 16.8 free."""
+    host = Host(None, serving=serving)
+    host.stills = klein = Klein(31.84)
+    host.device_free_gib = lambda: free
+    row = _owner(host).make_room("b@1", 1536, 896, "the next segment")
+    assert row["need_gib"] == (17.5 if serving else 20.1)
+    assert row["klein"] == ("kept" if kept else "released") and klein.resident() is kept
+
+
 def test_a_klein_whose_process_has_not_exited_is_not_usable_and_is_not_joined_by_another(tmp_path) -> None:
     """(Before, it counted as resident, so a later edit could have been sent to it: see test_stuck_processes.)"""
     rig = KleinRig(tmp_path)
