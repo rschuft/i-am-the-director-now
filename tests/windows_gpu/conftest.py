@@ -1,6 +1,7 @@
-"""Every ``windows_gpu`` test runs as the GPU smokes do: under the path guard, after the link check.
+"""Every ``windows_gpu`` test, and every ``director_live`` test in this folder, runs as the GPU smokes do: under the
+path guard, after the link check.
 
-Before the first test of a run that selected any ``windows_gpu`` test, this installs ``guard.py`` in the test process
+Before the first test of a run that selected any such test, this installs ``guard.py`` in the test process
 and in every Python child it starts (``guard.install``), then checks the clone's links to the main checkout
 (``smoke_links.check``), as each smoke does at its start. The ``.local`` folders a test needs linked besides the
 downloaded models are named in its ``links`` marker (``pytest.mark.links("tools")`` for a test that starts the
@@ -19,6 +20,13 @@ import pytest
 HERE = Path(__file__).parent
 
 
+def _guarded(item: pytest.Item) -> bool:
+    """A real-model test of this folder (a live-director test here starts the whole app), or any ``windows_gpu`` one."""
+    if item.get_closest_marker("windows_gpu") is not None:
+        return True
+    return item.get_closest_marker("director_live") is not None and HERE in Path(item.path).parents
+
+
 def _needs(items: list[pytest.Item]) -> tuple[str, ...]:
     return tuple(sorted({folder.lower() for item in items for marker in item.iter_markers("links")
                          for folder in marker.args}))  # fmt: skip
@@ -28,7 +36,7 @@ def _needs(items: list[pytest.Item]) -> tuple[str, ...]:
 def pytest_runtestloop(session: pytest.Session) -> None:
     if session.config.option.collectonly:
         return
-    gpu = [item for item in session.items if item.get_closest_marker("windows_gpu") is not None]
+    gpu = [item for item in session.items if _guarded(item)]
     if not gpu:
         return
     if str(HERE) not in sys.path:
