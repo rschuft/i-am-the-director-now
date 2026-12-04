@@ -403,8 +403,7 @@ function EditPanel({
     if (done.state === "failed") attempt.current?.fail(done.error);
     else if (done.result) {
       setShown(done.result as KeyframeView); // the server keeps it in the place (a failed Redo leaves the earlier one)
-      reveal.current = true; // brought into view (again once it has loaded)
-      window.requestAnimationFrame(() => reveal.current && bringIntoView());
+      revealMade(done.id);
       onPlaced?.();
     }
   });
@@ -414,6 +413,15 @@ function EditPanel({
   const figure = useRef<HTMLElement>(null);
   const reveal = useRef(false);
   const bringIntoView = () => figure.current?.scrollIntoView({ block: "nearest" });
+  // #88: once per job, when its picture first shows: through its place (often before the job's poll says done; the
+  // panel offers Redo and Use from then on, so nothing moves the page later) or with the job's end.
+  const revealed = useRef<string | null>(null);
+  const revealMade = (jobId: string) => {
+    if (revealed.current === jobId) return;
+    revealed.current = jobId;
+    reveal.current = true; // brought into view (again once it has loaded)
+    window.requestAnimationFrame(() => reveal.current && bringIntoView());
+  };
   // The slot's Remake: followed from its first view, as an edit of this panel's own (a failure is said here).
   useEffect(() => {
     if (!remade) return;
@@ -432,6 +440,10 @@ function EditPanel({
       .catch(() => undefined); // an earlier launch's job: nothing runs
   }, [asked?.job, setJob]); // eslint-disable-line react-hooks/exhaustive-deps
   const running = editRunning(job, shown); // #88: its picture shown, it is made (its line and the result never both)
+  const madeHere = job !== null && !jobFinished(job.state) && !running; // its picture came through its place
+  useEffect(() => {
+    if (madeHere && job) revealMade(job.id);
+  }, [madeHere, job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Without its model, an edit only asks to download it: the app does that during a pause too.
   const waits = view?.edit.available !== false ? paused : null;
   const use = useUse(failures, onUse);
