@@ -21,7 +21,10 @@ BACKSLASHES = "".join(("c:", chr(92), "users"))
 SLASHES = "".join(("c:", "/", "users"))
 DATA = "".join(("app", "data"))
 TOKEN = PREFIX + "Ab1" * 7  # 21 letters and digits
-REVIEWED = (PREFIX + "record", PREFIX.upper() + "CACHE", PREFIX.upper() + "ASSET_TENSOR_PREFIX")
+REVIEWED = (PREFIX + "record", PREFIX.upper() + "CACHE", PREFIX.upper() + "ASSET_TENSOR_PREFIX",
+            PREFIX.upper() + "LOGIN", PREFIX + "logged_in", "_" + PREFIX + "logged_in", PREFIX.upper() + "HOME",
+            PREFIX.upper() + "HUB_CACHE", PREFIX.upper() + "XET_CACHE", PREFIX.upper() + "XET_CHUNK_CACHE_SIZE_BYTES",
+            PREFIX.upper() + "HUB_DISABLE_TELEMETRY")  # fmt: skip
 ASSET = PREFIX + "asset__"  # ltx-core's packed asset prefix, followed by a file name where it is used
 PATTERNS = {"backslashes": BACKSLASHES, "slashes": SLASHES, "data folder": DATA, "prefix": PREFIX + "x",
             "token": TOKEN}  # fmt: skip
@@ -84,11 +87,27 @@ def test_a_token_is_named_as_one_and_shorter_or_split_text_only_as_the_prefix(tm
 @pytest.mark.parametrize("name", REVIEWED)
 def test_only_the_reviewed_names_are_allowed_and_only_as_they_are_written(tmp_path, name) -> None:
     code, said = _check(str(_diff(tmp_path / "plain", f"value = {name}(x) + {name}", "added")))
-    assert code == 0 and "1 line(s) with only the three reviewed names" in said
+    assert code == 0 and "1 line(s) with only reviewed names" in said
     for case, text in (("beside another", f"{name} = {PREFIX}other"), ("longer", f"{name}s"),
                        ("other case", name.swapcase()), ("inside another", f"my_{name}"),
-                       ("beside a token", f"{name} {TOKEN}")):  # fmt: skip
-        assert _check(str(_diff(tmp_path / case, text, "added")))[0] == 1, case
+                       ("beside a token", f"{name} {TOKEN}"), ("a token joined on", f"{name}{TOKEN[len(PREFIX):]}"),
+                       ("upper case", name.upper() + "x"), ("lower case", name.lower() + "x")):  # fmt: skip
+        code, said = _check(str(_diff(tmp_path / case, text, "added")))
+        assert code == 1 and "FOUND" in said, case
+
+
+def test_the_reviewed_names_as_the_code_writes_them_pass(tmp_path) -> None:
+    """#141: the lines beside which ordinary code could not change, each as the code has it (made-up values)."""
+    login, logged, hub = PREFIX.upper() + "LOGIN", PREFIX + "logged_in", PREFIX.upper() + "HUB_"
+    lines = (f'{login} = r".venv\\Scripts\\hf.exe auth login"', f"    _{logged}: bool | None = None",
+             f"        if self._{logged} is None:", f"    if ctx.{logged}():", f"f\"then run {{{login}}}\"",
+             f'    env["{hub}DISABLE_TELEMETRY"] = "1"', f'    os.environ["{hub}CACHE"] = str(root / "hub")',
+             f'    os.environ["{PREFIX.upper()}XET_CHUNK_CACHE_SIZE_BYTES"] = "0"',
+             f"never changes ``{PREFIX.upper()}HOME`` (the token location)")  # fmt: skip
+    code, said = _check(str(_diff(tmp_path / "code", "\n".join(lines), "added")))
+    assert code == 0 and f"{len(lines)} line(s) with only reviewed names" in said, said
+    code, said = _check(str(_diff(tmp_path / "token", f'{login} = "{TOKEN}"  # {logged}', "added")))
+    assert code == 1 and "shaped like a Hugging Face token" in said and TOKEN.lower() not in said.lower()
 
 
 def test_the_asset_prefix_is_allowed_before_a_file_name_and_nothing_else_beside_it(tmp_path) -> None:
