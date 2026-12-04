@@ -202,31 +202,44 @@ Every picture and video was the same bit for bit as the earlier code's with the 
 three times (`10554d56...`, `dff2a6bc...`). The references recorded in ADRs 0026 to 0029 could not be rebuilt, their
 inputs being unavailable.
 
-**On a larger card klein stays loaded between pictures, but not always through a segment.** Right before a render
-`make_room` keeps it only when the free memory covers the render and the headroom: 11.3 + 1.5 = **12.8 GiB** for as many
-pixels as 768x448 or fewer, and 15.3 + 1.5 = **16.8 GiB** for more, each with 2.6 more when no worker serves the render's
-bundle (**15.4** and **19.4**). Otherwise it is released first, and the next picture loads it again. The uncapped run
-above did that: klein loaded beside the worker for the edit, 12.08 GiB was free then and 12.8 was needed, so it was
-released before the next segment.
+**On a larger card klein stays loaded between pictures, and through a segment when the render fits beside it.** Right
+before a render `make_room` keeps it only when the free memory covers the render and the headroom: 8.2 + 1.5 = **9.7
+GiB** for as many pixels as 768x448 or fewer, and 15.3 + 1.5 = **16.8 GiB** for more, each with 2.6 more when no worker
+serves the render's bundle (**12.3** and **19.4**). Otherwise it is released first, and the next picture loads it again.
+In the uncapped run above klein loaded beside the worker for the edit, and 12.08 GiB was free then. The figure was 11.3
+at the time, so 12.8 was needed and klein was released before the next segment; with 8.2 it stays (*derived, not run
+again*).
 
-*Derived, not run:* the reading before this decision (total minus used) showed 0.41 GiB more, 12.49, also under 12.8, so
-that run's decision does not change. The two readings decide differently when the correct one shows at least 12.39 and
-less than 12.80 GiB: the earlier one would have kept klein, the correct one releases it. In that run other programs
-used 31.84 - 30.19 - 0.41 (the reserve) = 1.25 GiB (nvidia-smi's `memory.used`), the worker took 30.19 - 27.66 = 2.53 and
-idle klein 27.66 - 12.08 = 15.58 (14.96 reserved and the 0.62 context). So free = 31.84 - 0.41 - 2.53 - 15.58 = 13.32 less
-what other programs use, and the two differ when those use **about 0.5 to 0.9 GiB**. This takes the same worker, klein
-and reserve as in that run, and rounded figures.
+*Derived, not run:* the reading before this decision (total minus used) shows 0.41 GiB more than the correct one, so the
+two decide differently when the correct one shows at least 9.29 and less than 9.70 GiB: the earlier one would keep
+klein, the correct one releases it. In that run other programs used 31.84 - 30.19 - 0.41 (the reserve) = 1.25 GiB
+(nvidia-smi's `memory.used`), the worker took 30.19 - 27.66 = 2.53 and idle klein 27.66 - 12.08 = 15.58 (14.96
+reserved and the 0.62 context). So free = 31.84 - 0.41 - 2.53 - 15.58 = 13.32 less what other programs use, and the two
+differ when those use **about 3.6 to 4.0 GiB**. This takes the same worker, klein and reserve as in that run, and
+rounded figures.
 
-**11.3 is a possible overestimate that was not measured again.** It is a first render's peak beside klein (27.98 GiB)
-less the card's use with klein idle before it (16.68; the hold smoke H1). For it: idle klein took 15.58 GiB in the run
-above, which would leave 1.10 of the 16.68 for everything else, less than an idle worker (2.53) and the desktop; 11.3
-may then include memory of the worker that the free reading leaves out already (about 2.5 GiB at most, when that
-starting figure held none of it). Against it: the figure's own comment says that it was measured beside an idle worker,
-and earlier notes put that worker at about 1.8 GiB, or 0.45 right after a cold start. The two sets of figures come from
-different builds, the records disagree, and H1's samples are not in them. What the video model took alone here, 8.62 GiB
-(its first render) and 9.16 (a warm worker), was measured without klein in a later build, so it does not replace 11.3.
-Both figures stay as they are. 15.3 was never measured beside klein, nor were larger sizes, long segments and other
-LoRAs (longer and larger renders without klein: below).
+**The render's figure, 8.2 GiB (re-measured on 2026-12-04, replacing 11.3).** 11.3 was the hold smoke H1's first render
+peak beside klein (27.98 GiB) less the card's use with klein idle before it (16.68). Its samples were not kept, and the
+records disagreed on whether that starting figure held the idle worker. The same device-wide measurement was made again
+on the RTX 5090, uncapped, with other programs using about 1.3 GiB, on renders made for the predicted-length measurement
+anyway. The card's use was read every 250 ms (nvidia-smi, H1's way) and every 20 ms (NVML); both gave the same rises.
+There were 34 GPU turns at 768x448: 12 at the predicted length (64-104 frames, the director on) and 22 at 20 s (480
+frames, the same prompts sent direct), all openings from a picture, official files, no LoRA, no keyframe guide, neither
+klein nor the test cap. Each turn's peak came in the prompt's encoding (in the length prediction, or at the start of a
+render when predicting is off), the same at 3 s and at 20 s; the denoising and the decoding stayed below it. Above the
+card's use right before the turn:
+
+| The worker at the turn's start | `make_room` counts | Measured, GiB |
+|---|---|---|
+| idle, it has rendered | the figure | at most 6.63 (median 6.01, 31 turns) |
+| none: the turn starts it | the figure + 2.6 | 8.62 (3 turns) |
+| serving the bundle, not rendered yet (its 0.44-0.45 GiB context only) | the figure | 8.17-8.18 (the same 3 turns, from the context) |
+
+8.2 covers all three; the 1.5 GiB headroom is unchanged. klein beside the worker was not run: nothing in the worker
+sizes its work by what is free on the card (upstream's free-memory-sized decode tiling is for a diffusion VAE, and the
+installed VAE is the convolutional one; torch's own free reading leaves other processes out here anyway), so klein does
+not change what the worker takes. Not measured: LoRAs, keyframe guides and smaller sizes. 15.3 was never measured
+beside klein, nor were larger sizes or other LoRAs (longer and larger renders without klein: below).
 
 **The video renders' memory.** They have no 1.5 GiB headroom, so their check is that the new code leaves at most
 0.1 GiB less free than the old (f5e695f) at each phase's peak. The first comparison missed at every cap, by
@@ -287,7 +300,8 @@ small cards.
 
 `tests/unit/test_card_memory.py` (the reading, the several-GPU match, the boundaries just below, at and above each
 limit, the context counted once, the allocator limits, the swaps in both directions, no pointless stop, late or missing
-memory, the unreadable card, the preload, the training and background checks; its first four cases failed on f5e695f);
+memory, the unreadable card, the preload, the training and background checks; its first four cases failed on f5e695f,
+and its case of klein kept beside a warm worker at the measured 12.08 GiB free failed on c13b136, with 11.3);
 `tests/unit/test_stuck_processes.py` (a process that cannot be ended, before every load; its first ten cases failed on
 the first version of this decision); `tests/unit/test_stuck_training.py` (a training's process, however its step ends,
 before every load) and `tests/unit/test_gpu_hold.py` (the two races, for a training, Generate and Fit): the 25 cases

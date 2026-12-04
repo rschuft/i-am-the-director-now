@@ -651,14 +651,25 @@ def test_video_work_does_not_start_while_klein_s_process_is_still_there() -> Non
         _owner(host).clear_stills("the video model is switching")
 
 
-@pytest.mark.parametrize("free, kept", [(15.39, False), (15.4, True), (15.41, True), (None, False)])
+@pytest.mark.parametrize("free, kept", [(12.29, False), (12.3, True), (12.31, True), (None, False)])
 def test_on_a_larger_card_the_room_check_is_as_before(free, kept) -> None:
     host = Host(None, serving=None)
     host.stills = klein = Klein(31.84)
     host.device_free_gib = lambda: free
-    row = _owner(host).make_room("b@1", 768, 448, "this render")  # 11.3 + 2.6 (the worker it starts) + 1.5
-    assert row["need_gib"] == 15.4 and row["klein"] == ("kept" if kept else "released") and klein.resident() is kept
+    row = _owner(host).make_room("b@1", 768, 448, "this render")  # 8.2 + 2.6 (the worker it starts) + 1.5
+    assert row["need_gib"] == 12.3 and row["klein"] == ("kept" if kept else "released") and klein.resident() is kept
     assert set(row) == {"what", "free_gib", "need_gib", "worker_running", "klein"}
+
+
+def test_klein_stays_beside_a_warm_worker_when_the_measured_render_fits() -> None:
+    """ADR 0031's uncapped run on the RTX 5090: klein whole beside the idle worker that serves the bundle, 12.08 GiB
+    free. A 768x448 render there took at most 6.63 GiB above the idle worker (#36), so klein stays (8.2 + 1.5 = 9.7)."""
+    host = Host(None, serving="b@1")
+    host.stills = klein = Klein(31.84)
+    host.device_free_gib = lambda: 12.08
+    row = _owner(host).make_room("b@1", 768, 448, "the next segment")
+    assert row["need_gib"] == 9.7 and row["worker_running"] is True
+    assert row["klein"] == "kept" and klein.resident() and klein.released == []
 
 
 def test_a_klein_whose_process_has_not_exited_is_not_usable_and_is_not_joined_by_another(tmp_path) -> None:
