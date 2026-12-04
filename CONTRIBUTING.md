@@ -43,8 +43,8 @@ that you don't spend time on something we can't accept. These choices shape the 
 - An issue that is "blocked by" an open issue is not ready yet. An issue with no open blocker and no "in progress"
   label is free to pick up: say so in the issue first, so that two people don't do the same work. For an issue with
   sub-issues, pick one of its sub-issues, never the issue itself.
-- A quality gap that was measured but not fixed for now is closed as "not planned" with the label `wontfix`, and its
-  figures are in the docs. These are reviewed after 1.0.0.
+- A quality gap that was measured, but that the first attempts didn't move, is closed with the label `known limit`,
+  with its figures in the issue and the docs, and looked at again after 1.0.0.
 - Security problems never go in an issue: follow the [security policy](SECURITY.md).
 
 ## Set up
