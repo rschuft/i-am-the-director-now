@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { ModelBundleLine, ModelComponent, ModelGroup, StrengthControl } from "./api";
+import type { ModelBundleLine, ModelComponent, ModelGroup, StrengthControl, VideoChoices } from "./api";
 import { ModelGroupView } from "./ModelsInUse";
 import { groupNeedsAttention } from "./modelGroups";
 
@@ -216,9 +216,86 @@ describe("the actors' picture LoRAs (W87)", () => {
     expect(groupNeedsAttention(image([klein, ada, bo], ""))).toBe(false);
   });
 
+  it("says what a strength change does once in the Image tab, not again in each actor's row (#76)", () => {
+    const style = component("lora-on:flux2-klein-4b:style", {
+      label: "Other LoRA style",
+      role: "other",
+      strength: 1,
+      strength_control: { ...strength, key: "lora-strength:flux2-klein-4b:style" },
+    });
+    for (const parts of [[klein, style, ada, bo], [klein, ada]]) {
+      const html = renderToStaticMarkup(
+        <ModelGroupView group={image(parts, "An actor's picture LoRA is fused only into the pictures that actor is in.")} saving={false} onPick={() => undefined} onStrength={() => undefined} />,
+      );
+      expect(html.match(/A change applies from the next image job/g)).toHaveLength(1);
+      expect(html).toContain('data-testid="models-group-image-strength-note">A change applies from the next image job');
+      expect(html).not.toContain('data-testid="model-lora:picture:ada-pic-1-strength-note"');
+      expect(html).toContain('data-testid="model-lora:picture:ada-pic-1-strength-source">default</span>'); // its source stays
+      // once, after every strength field of the panel (the actors' picture LoRAs too)
+      expect(html.indexOf('data-testid="models-group-image-strength-note"')).toBeGreaterThan(
+        html.indexOf('data-testid="model-lora:picture:ada-pic-1-strength-number"'),
+      );
+    }
+  });
+
   it("says when no actor has one yet", () => {
     const html = panel(image([klein], "No actor has a picture LoRA yet."));
     expect(html).toContain('data-testid="models-group-image-actor-pictures-note">No actor has a picture LoRA yet.</p>');
     expect(html).not.toContain("<ul class=\"models-loras\"></ul>");
+  });
+});
+
+describe("the Video tab's actor LoRAs (#76)", () => {
+  const reload: StrengthControl = {
+    key: "actor-strength:actor_0000000000000001",
+    value: 1,
+    app: null,
+    file: null,
+    default: 1,
+    source: "default",
+    source_label: "default",
+    min: -10,
+    max: 10,
+    decimals: 3,
+    applies_to: "the next segment",
+    note: "Changing it reloads the video model at the next segment, so that segment starts later. A render already running keeps its strength.",
+  };
+  const actor = (id: string) =>
+    component(`lora:${id}`, { label: `Actor LoRA ${id}`, source: "override", role: "actor identity", strength: 1, strength_control: { ...reload, key: `lora-strength:ltx-2.5:${id}` } });
+  const choices = (loras: VideoChoices["loras"]): VideoChoices => ({
+    model_picker: null,
+    model_file: null,
+    text_encoder: null,
+    download: null,
+    recommendation: null,
+    file_notes: [],
+    file_notes_label: "Notes in this file",
+    file_notes_whose: "",
+    loras_heading: "LoRAs with this model file",
+    loras,
+    strength_note: "Changing a strength reloads the video model at the next segment, so that segment starts later; a render already running keeps its strength.",
+    memory: null,
+    applies: "Model files and LoRA switches apply from the next scene; strengths from the next segment.",
+    saved: "Saved · used from the next scene",
+  });
+  const plain = {
+    name: "driftwood",
+    whose: "your file",
+    on: true,
+    switch: { key: "lora-with:ltx-2.5:red.safetensors:driftwood", on: true },
+    strength_control: { ...reload, key: "lora-strength:ltx-2.5:driftwood" },
+  };
+
+  it("says what a strength change does once, not again in each actor's row", () => {
+    for (const loras of [[], [plain]]) {
+      const group = video([inUse, actor("look"), actor("plain")], { video: choices(loras) });
+      const html = renderToStaticMarkup(<ModelGroupView group={group} saving={false} onPick={() => undefined} onStrength={() => undefined} />);
+      expect(html.match(/reloads the video model at the next segment/g)).toHaveLength(1);
+      expect(html).not.toContain('data-testid="model-lora:look-strength-note"');
+      expect(html).toContain('data-testid="model-lora:look-strength-source">default</span>'); // its source stays
+      // with no LoRA of the model file, under the actor LoRAs; else under that list, above them
+      expect(html.includes('data-testid="models-video-actor-loras-note"')).toBe(loras.length === 0);
+      expect(html.includes('data-testid="video-loras-note"')).toBe(loras.length > 0);
+    }
   });
 });

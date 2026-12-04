@@ -146,8 +146,12 @@ def test_settings_models_offers_a_strength_field_for_every_lora(edge, clips, tmp
         number = plain.get_by_test_id("model-lora:plain-strength-number")
         expect(number).to_have_value("1.00")  # a LoRA with no value of its own
         expect(plain.get_by_test_id("model-lora:plain-strength-source")).to_have_text("default")
-        expect(plain.get_by_test_id("model-lora:plain-strength-note")).to_contain_text(
-            "Changing it reloads the video model at the next segment, so that segment starts later.")
+        # #76: what a change does is said once for the actor LoRAs, not again in each row.
+        expect(plain.get_by_test_id("model-lora:plain-strength-note")).to_have_count(0)
+        expect(section.get_by_test_id("models-video-actor-loras-note")).to_have_text(
+            "Changing a strength reloads the video model at the next segment, so that segment starts later; a render "
+            "already running keeps its strength.")  # fmt: skip
+        expect(section.get_by_text("reloads the video model at the next segment")).to_have_count(1)
         expect(section.locator("input[type=range]")).to_have_count(0)  # W12b: no slider
         expect(plain.locator("input")).to_have_count(1)
         expect(plain.get_by_test_id("model-lora:plain-strength-reset")).to_have_count(0)
