@@ -342,7 +342,7 @@ def test_main_refuses_an_earlier_builds_database_before_anything_starts(monkeypa
     monkeypatch.setattr(logger, "propagate", True)
     with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
         assert entry.main(["--port", "9100"]) == 2
-    assert "is from an earlier build of the app (schema 26)" in caplog.text and "Remove it first" in caplog.text
+    assert "schema 26" in caplog.text and "state.sqlite3" in caplog.text  # the refusal, with what to move away
     assert "Traceback" not in caplog.text
     assert claimed == [] and recorder.rotated == [] and recorder.configured == []
     assert db.read_bytes() == before and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]

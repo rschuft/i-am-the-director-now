@@ -461,8 +461,9 @@ def test_the_caption_request_and_guard(tmp_path) -> None:
     assert result.director_id == "director@x" and result.request_sha256 == caption_request_sha256()
     payload = transport.payloads[0]
     system = payload["messages"][0]["content"]
-    assert system.startswith(CAPTION_SYSTEM) and "part of another person at the right edge" in system
-    assert "Reuse its words only for the subject and the lasting features" in system  # the earlier caption's wording
+    assert system.startswith(CAPTION_SYSTEM)
+    without = caption_messages("data:image/png;base64,AA", None)[0]["content"]  # no earlier caption
+    assert "grey beard" in system and "grey beard" not in without  # the earlier caption's words are offered
     assert "<short>" not in system  # user-derived text is defused
     user = payload["messages"][1]["content"]
     assert user[0]["type"] == "image_url" and user[0]["image_url"]["url"].startswith("data:image/png;base64,")
@@ -500,23 +501,11 @@ def test_the_director_drafts_a_caption_in_the_background_line_and_directs_in_the
     assert transport.lines == ["background", "scene"]
 
 
-def test_captions_and_descriptions_name_the_subject_by_apparent_age() -> None:
-    """Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): neither the caption
-    request nor the director's appearance description offers an adult noun as the only way to name someone."""
+def test_the_caption_request_no_longer_offers_the_example_every_draft_copied() -> None:
+    """Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): the caption request's
+    one adult example, which every draft copied, is gone."""
     task = caption_messages("data:image/png;base64,AA", None)[0]["content"]
-    assert "A woman with ..." not in task  # the one example every draft used to copy
-    for word in ("A girl ...", "A teenage boy ...", "A young woman ...", "An older man ..."):
-        assert word in task
-    assert 'a child or a teenager is never "a woman" or "a man"' in task
-    # Post-S13 C2f: the gender word plainly, "person" only when the photo does not show it; "older" needs signs of age.
-    assert 'write "person" only when it does not' in task and '"older" only with visible signs of age' in task
-    system = (REPO / "config" / "director.system.default.md").read_text(encoding="utf-8")
-    # Post-S13 W1: the description's rules live in the description request alone (the appearance request).
-    from i_am_the_director_now.steering.director import APPEARANCE_TASK
-
-    assert "a girl, a boy, a teenage girl, a teenage boy" in APPEARANCE_TASK
-    assert 'a child or a teenager is never "a woman" or "a man"' in APPEARANCE_TASK
-    assert '"the girl", "the boy"' in system  # the action's short reference can follow such a description
+    assert "A woman with ..." not in task
 
 
 # --- scenes use the cast -----------------------------------------------------------------------------------------

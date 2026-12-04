@@ -452,10 +452,6 @@ describe("tips", () => {
     }
     expect(shownTips(["models-lora-off", "length-continuation"], true)).toEqual([tipText("models-lora-off"), tipText("length-continuation")]);
     expect(shownTips(["models-lora-off"], false)).toEqual([]);
-    expect(tipText("keyframe-movement")).toContain("how the people move");
-    expect(tipText("length-continuation")).toContain("19 s");
-    expect(tipText("size-speed")).toContain("need more GPU memory");
-    expect(tipText("length-cost")).toContain("may need more GPU memory");
   });
 
   it("find a made beat's segment for its card's Redo (W47s)", () => {

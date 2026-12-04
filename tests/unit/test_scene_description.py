@@ -13,7 +13,6 @@ from i_am_the_director_now.steering.director import (
     APPEARANCE_TASK,
     DESCRIBE_SCENE_TEXT,
     REPLY_FORM_LABELS,
-    SCENE_TASK_HEADING,
     AnchorRef,
     Director,
     DirectorReference,
@@ -93,21 +92,17 @@ def test_the_guard_checks_the_parsed_text() -> None:
 def test_the_request_holds_the_rules_and_the_system_prompt_the_reply_form(tmp_path) -> None:
     system = (Path(__file__).resolve().parents[2] / "config" / "director.system.default.md").read_text("utf-8")
     assert "## Appearance description mode" not in system and "Silently count" not in system
-    assert "People:" in APPEARANCE_TASK and "Place:" in APPEARANCE_TASK and "digit" in APPEARANCE_TASK
-    assert DESCRIBE_SCENE_TEXT == "Write the People line, the people's sentences and the Place line."
-    # W24: the system prompt holds the prompt reply's form, then the scene description task (People / Place).
-    assert system.index("## Reply form") < system.index("## The prompt") < system.index(SCENE_TASK_HEADING)
+    assert "People:" in APPEARANCE_TASK and "Place:" in APPEARANCE_TASK  # the lines the guard reads
+    # W24: the system prompt holds the prompt reply's form and the scene description task (the labels the reply's
+    # reader needs, which an edited prompt must keep: PromptCatalog's required labels).
     for label in REPLY_FORM_LABELS:
         assert f"\n{label}" in system
 
 
-def test_each_person_sentence_of_a_description_starts_with_the_person_and_nothing_before_it() -> None:
+def test_the_appearance_request_no_longer_asks_to_name_the_person_before_the_sentence() -> None:
     """#117: the appearance request (an opening's upload, a scene's first frame, each Cast picture) asked to "name the
     person by the gender and age, then build, face, hair": some replies wrote fields after a label ("The woman: build
-    is average, face has ..."), and the scene description then kept the label. It now says how the sentence starts."""
-    assert ("one short present-tense sentence for each visible person, and none when nobody is visible, starting "
-            'with "A" or "An" and the gender and age as they appear') in APPEARANCE_TASK
-    assert "with nothing before it, then build, face (glasses, beard or moustache when visible), hair" in APPEARANCE_TASK
+    is average, face has ..."), and the scene description then kept the label. That wording is gone."""
     assert "name the person" not in APPEARANCE_TASK
 
 

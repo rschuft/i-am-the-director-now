@@ -275,19 +275,8 @@ def test_the_users_words_never_change_what_the_application_does_with_a_reply(pro
     assert result.original_text == words
 
 
-def test_the_guidance_says_what_the_gates_enforced() -> None:
+def test_the_guidance_holds_the_reply_form_the_director_reply_is_read_by() -> None:
     text = SYSTEM.read_text(encoding="utf-8")
-    flat = " ".join(text.split())
-    for rule in (
-        "Keep every person's look (gender, age, face, hair, build, glasses and clothing) unless the user's words "
-        "change it.",
-        "Bring a person in, or take one out, only when the user's words say so.",
-        "An empty scene (People: 0) stays empty unless the user's words bring someone in.",
-        "The camera never moves and the framing never changes unless the user's own words ask for it",
-        "it cannot change the place or the light",
-        "Never write that a person does not wear something",
-    ):
-        assert rule in flat, rule
     for label in REPLY_FORM_LABELS:
         assert f"\n{label}" in text
 

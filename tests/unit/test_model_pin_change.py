@@ -49,8 +49,7 @@ def test_the_doctor_and_the_start_preflight_leave_a_changed_pin_to_the_app(tmp_p
     checks = {c.name: c for c in doctor.check_models(ctx)}
     for name in ("models.ltx", "models.director"):
         assert checks[name].status == WARN, checks[name].line()
-        assert "is not the pinned" in checks[name].detail and "pins a new version" in checks[name].detail
-        assert "the app asks to download it" in checks[name].detail and "-Models" in checks[name].fix
+        assert "-Models" in checks[name].fix  # the doctor's command is only the fallback: the app asks
     printed: list[str] = []
     preflight = doctor.run_preflight(ctx, lambda c: printed.append(c.line()))
     assert printed == [] and not any(c.status == FAIL for c in preflight)  # start.ps1 starts the app

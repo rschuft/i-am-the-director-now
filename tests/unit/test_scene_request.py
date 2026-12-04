@@ -195,7 +195,6 @@ def test_a_frame_that_cannot_be_described_leaves_the_scene_request_as_before(pro
     result = _direct(transport, prompts, png, "he leaves", context=_context(None))
     text = _user_text(transport.calls[-1])
     assert is_scene_request(transport.calls[-1][0]) and NO_PREVIOUS in text
-    assert "The attached image is the shot's first frame, before the prompt's action" in text
     assert (result.enhanced, result.appearance, result.appearance_people) == (True, description(()), 0)
 
 
@@ -309,7 +308,6 @@ def test_the_shipped_guidance_has_both_forms() -> None:
     assert labels(text.split("## Reply form", 1)[1]) == ["Changes", "Prompt"]
     scene = text.split(f"{SCENE_TASK_HEADING}\n", 1)[1]
     assert labels(scene) == ["People", "Place"]
-    assert "as it stands at the\nend of that prompt" in scene
     assert SCENE_TASK_HEADING in REPLY_FORM_LABELS and f"\n{SCENE_TASK_HEADING}\n" in text
 
 

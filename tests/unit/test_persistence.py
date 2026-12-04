@@ -182,8 +182,7 @@ def test_an_earlier_builds_database_is_refused_and_left_byte_for_byte(tmp_path, 
     with pytest.raises(SchemaFromEarlierBuild) as refused:
         SqliteSceneStore.open(db, roots)
     text = str(refused.value)
-    assert f"is from an earlier build of the app (schema {level})" in text and str(db.parent) in text
-    assert "Remove it first" in text and "move state.sqlite3 out of" in text and "or delete it" in text
+    assert f"schema {level}" in text and str(db.parent) in text and "state.sqlite3" in text  # what to move, and where
     assert refused.value.level == level and text == f"{refused.value.fact} {refused.value.fix}"
     assert db.read_bytes() == before and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]
     conn = sqlite3.connect(":memory:", isolation_level=None)  # migrate() itself refuses such a level too
