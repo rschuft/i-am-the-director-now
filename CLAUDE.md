@@ -201,7 +201,10 @@ line when it stops being true, and keep each memory file short enough to read in
 - Image edits can change clothing on their own (the image model's known behaviour). Keep that out of evidence:
   cut contact sheets to the upper body, and never test clothing changes.
 - Same seed, prompt and inputs give bit-identical decoded video across processes; compare streams with
-  `ffmpeg -map 0:v:0 -c copy -f md5 -` (the near-silent audio differs slightly run to run).
+  `ffmpeg -map 0:v:0 -c copy -f md5 -` (the near-silent audio differs slightly run to run). The inputs include the
+  scene's reference frame: a direction whose director `Changes` name a look renders without that guide (it would undo
+  the change), so the same prompt sent with the director off is another request. Compare
+  `provenance.conditioning` in each bundle's `action.part.json` before calling two renders the same request.
 - A Windows commit-charge trap: safetensors `safe_open` and torch `UntypedStorage.from_file(shared=False)` charge the
   whole file to commit; past the limit slicing the storage is an access violation, not an exception. Check commit,
   not only available RAM.
