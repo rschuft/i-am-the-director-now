@@ -8,10 +8,14 @@ own headers. These are findings:
 * a Windows user's folder (written with either kind of slash) or the Windows folder for application data, in upper or
   lower case;
 * anything shaped like a Hugging Face token;
-* that token's prefix in any other place, in upper or lower case, except in the three reviewed names, each only as
-  written: the two that ``imagegen/detect.py`` uses, and ltx-core's prefix of the byte tensors packed into a text
-  encoder (its value, the prefix followed by ``asset__``, and its upper-case constant ending in ``ASSET_TENSOR_PREFIX``),
-  which ``models/text_encoder_code.py`` and its tests use.
+* that token's prefix in any other place, in upper or lower case, except in the reviewed names (:data:`NAMES`), each
+  only as written, in its own case and as a whole word: the two that ``imagegen/detect.py`` uses; ltx-core's prefix of
+  the byte tensors packed into a text encoder (its value, the prefix followed by ``asset__``, and its upper-case
+  constant ending in ``ASSET_TENSOR_PREFIX``), which ``models/text_encoder_code.py`` and its tests use; the doctor's
+  constant for the sign-in command (ending in ``LOGIN``) and its sign-in check (the method and its cached value, ending
+  in ``logged_in``); and the Hub's environment variables that ``models/downloader.py`` and the doctor set or name
+  (ending in ``HOME``, ``HUB_CACHE``, ``XET_CACHE``, ``XET_CHUNK_CACHE_SIZE_BYTES`` and ``HUB_DISABLE_TELEMETRY``).
+  None of them is a secret; a token beside one of them, or joined onto one, is still a finding.
 
 It exits 0 when there is nothing to report, and 1 for a finding, an empty diff or anything that goes wrong (it fails
 closed). For each finding it prints the line's number in the diff, what kind of line it is and its file, never its
@@ -33,8 +37,14 @@ SHOWN = 40  # findings printed at most
 PREFIX = "h" + "f" + "_"
 FOLDERS = {"c:" + "\\" + "users": "a Windows user's folder", "c:" + "/" + "users": "a Windows user's folder",
            "app" + "data": "the application data folder"}  # fmt: skip
-REVIEWED = re.compile(r"\b(" + PREFIX + "record|" + PREFIX.upper() + "CACHE|" + PREFIX.upper()
-                      + r"ASSET_TENSOR_PREFIX)\b|\b" + PREFIX + "asset__")  # fmt: skip
+NAMES = (
+    PREFIX + "record", PREFIX.upper() + "CACHE",  # imagegen/detect.py
+    PREFIX.upper() + "ASSET_TENSOR_PREFIX",  # ltx-core's constant (models/text_encoder_code.py)
+    PREFIX.upper() + "LOGIN", PREFIX + "logged_in", "_" + PREFIX + "logged_in",  # doctor.py
+    PREFIX.upper() + "HOME", PREFIX.upper() + "HUB_CACHE", PREFIX.upper() + "XET_CACHE",  # models/downloader.py
+    PREFIX.upper() + "XET_CHUNK_CACHE_SIZE_BYTES", PREFIX.upper() + "HUB_DISABLE_TELEMETRY",  # and the doctor
+)
+REVIEWED = re.compile(r"\b(" + "|".join(re.escape(name) for name in NAMES) + r")\b|\b" + PREFIX + "asset__")
 TOKEN = re.compile(PREFIX + "[A-Za-z0-9]{20,}")
 WORDS = re.compile("|".join(re.escape(word) for word in (*FOLDERS, PREFIX)), re.IGNORECASE)
 
@@ -92,7 +102,7 @@ def main(argv: list[str]) -> int:
         print(f"CHECK FAILED: {len(found)} finding(s) in git diff origin/main..HEAD; nothing may be pushed")
         return 1
     reviewed = sum(1 for line in lines if PREFIX in line.lower())
-    print(f"CHECK OK: {len(lines)} diff lines; {reviewed} line(s) with only the three reviewed names")
+    print(f"CHECK OK: {len(lines)} diff lines; {reviewed} line(s) with only reviewed names")
     return 0
 
 

@@ -336,11 +336,15 @@ line when it stops being true, and keep each memory file short enough to read in
   `refactor:` or `chore:` for the rest; `!` after the type, or a `BREAKING CHANGE:` footer, for a change that breaks
   an existing install.
 - `scripts/check_outgoing.py` reads every line of `git diff origin/main..HEAD`, context and deleted lines included.
-  It fails on user-folder paths, on the Hub token prefix (except in three reviewed names, each exactly as written: the
-  two identifiers in `imagegen/detect.py`, and ltx-core's packed-asset prefix, its value and its upper-case constant,
-  in `models/text_encoder_code.py` and its tests) and on an empty diff. So name new identifiers without that prefix,
-  don't edit within three lines of the Hub environment names (in `inference/client.py`, `models/downloader.py` and
-  the doctor), and run the check before the final commit.
+  It fails on user-folder paths, on anything shaped like a Hub token, on the Hub token prefix outside the reviewed
+  names (`NAMES` in the script, each only as written, in its own case and as a whole word: the two identifiers in
+  `imagegen/detect.py`; ltx-core's packed-asset prefix, its value and its upper-case constant, in
+  `models/text_encoder_code.py` and its tests; the doctor's sign-in command constant and sign-in check; and the Hub
+  environment variables that `models/downloader.py` and the doctor set or name) and on an empty diff. So name new
+  identifiers without that prefix, don't edit within three lines of the prefixed names that are not reviewed (the
+  variable-name prefix `inference/client.py` `worker_environment` drops; in `models/downloader.py`, the Hub CLI's
+  path variable in `access_message` and the Hub's download function), and run the check before the final commit. A
+  new reviewed name is an exact identifier that is not a secret, and needs the project owner's yes.
 - On any hit, stop and report it; never change the check to get past it. Only the supervisor may push past a hit,
   and only when it is on a deleted line: added and context lines must stay clean.
 - After adding packages to the venv, re-run the training import probe: the trainer's venv borrows the app's
