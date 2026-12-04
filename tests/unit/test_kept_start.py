@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -18,6 +19,8 @@ from i_am_the_director_now.inference import protocol
 
 from .test_api import BASE
 from .test_start_images import StartRig, _photo, _png, _wait, mp
+
+TIMEOUT = 30.0  # a hang bound, not an expected duration
 
 
 def _client(rig: StartRig) -> TestClient:
@@ -63,6 +66,50 @@ def test_the_panels_picture_is_kept_across_a_restart_and_start_scene_uses_it(tmp
         session = rig.runtime.store.session(response.json()["epoch"])
         assert session.framing["mode"] == "generate" and session.framing["text"] == "A red barn in snow."
         assert c.get("/api/storyboard", params={"scope": "new"}).json()["start"] is None  # used: it left the row
+
+
+def test_another_page_never_sees_the_started_scene_beside_the_used_starting_picture(tmp_path: Path) -> None:
+    """#47: the kept starting picture leaves the next new scene's row, and every page is told (``pictures.changed``,
+    ``pictures_seq``), before any page can see the scene it started. A reader waits for the events as another tab's
+    feed does; the start is held right after its critical section until the reader has read the row, so the reader
+    reads it at the first moment the scene start can be seen."""
+    rig = StartRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        photo = _png(_photo(tmp_path / "tall.png", (720, 1280)))
+        assert c.post("/api/seed/start-image", files=mp(photo, mode="fit", attempt="0")).status_code == 202
+        kept = _kept(c)
+        rt = rig.runtime
+        before = max(e.seq for e in rt.events_after(0))
+        seq_before = rt.pictures_seq
+        seen: dict = {}
+        read = threading.Event()
+
+        def another_page() -> None:
+            after = before
+            while (events := rt.events_after(after, timeout_s=TIMEOUT)):
+                after = events[-1].seq
+                if any(e.kind == "scene.epoch" for e in events):
+                    seen.update(kinds=[e.kind for e in events], start=rt.storyboard_view("new")["start"],
+                                pictures_seq=rt.pictures_seq)  # fmt: skip
+                    read.set()
+                    return
+
+        real = rt._stop_replaced_pictures  # noqa: SLF001 - the first step after the start's critical section
+
+        def held(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            assert read.wait(TIMEOUT), "the other page never saw the scene start"
+            return real(*args, **kwargs)
+
+        rt._stop_replaced_pictures = held  # noqa: SLF001
+        reader = threading.Thread(target=another_page, name="another-page", daemon=True)
+        reader.start()
+        response = c.post("/api/seed", files=mp(start_picture=kept["id"], seed_prompt="she waves"))
+        assert response.status_code == 202, response.text
+        reader.join(TIMEOUT)
+        assert seen["start"] is None, seen  # the used picture is gone from the row the page reads
+        assert seen["pictures_seq"] > seq_before and "pictures.changed" in seen["kinds"], seen  # and every page is told
+        rig.wait_published(response.json()["revision"])
 
 
 def test_remove_clears_the_kept_picture_and_start_scene_refuses_it_then(tmp_path: Path) -> None:
