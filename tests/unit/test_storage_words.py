@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-PHRASES = ("media cap", "size cap", "to save space", "2 GiB ceiling", "kept under 2 GiB",
+PHRASES = ("media cap", "media ceiling", "size cap", "to save space", "2 GiB ceiling", "kept under 2 GiB",
            "kept under a 2 GiB", "under pressure", "over_ceiling")  # fmt: skip
 
 
