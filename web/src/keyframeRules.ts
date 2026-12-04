@@ -97,6 +97,17 @@ export function jobFinished(state: string | null | undefined): boolean {
   return state === "done" || state === "failed";
 }
 
+/** #88: whether the edit panel's edit is still being made: its job has not ended and the picture it made is not shown
+ * (the picture reaches the panel through its place, often before the job's next poll says done: the panel then shows
+ * the picture with Redo and Use, never also the job's last line). A picture is the edit's when it has the edit's seed. */
+export function editRunning(
+  job: { state: string; seed: number | null } | null,
+  shown: { made: { seed?: number } } | null,
+): boolean {
+  if (job === null || jobFinished(job.state)) return false;
+  return !(job.seed !== null && shown !== null && shown.made.seed === job.seed);
+}
+
 export const JOB_WORDS: Record<string, string> = {
   waiting: "Waiting for the GPU…",
   directing: "The director is writing the prompt…",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { editBases, frameAt, frameChoices, historyKeyframeText, jobFinished, jobWords, keyframeCaption, placeUndone, SOURCES, timeOf } from "./keyframeRules";
+import { editBases, editRunning, frameAt, frameChoices, historyKeyframeText, jobFinished, jobWords, keyframeCaption, placeUndone, SOURCES, timeOf } from "./keyframeRules";
 
 describe("an undone end picture on the bar (W86, slice 3)", () => {
   const asked = { description: "she stands by the window" };
@@ -97,6 +97,17 @@ describe("the history's keyframe", () => {
   it("knows when a job has finished", () => {
     expect(jobFinished("done") && jobFinished("failed")).toBe(true);
     expect(jobFinished("rendering") || jobFinished(undefined)).toBe(false);
+  });
+
+  it("ends an edit for the panel once its own picture shows, whatever its last polled state (#88)", () => {
+    const waiting = { state: "waiting", seed: 7 };
+    expect(editRunning(waiting, null)).toBe(true); // nothing shown yet
+    expect(editRunning(waiting, { made: { seed: 3 } })).toBe(true); // an earlier picture: a Redo still runs
+    expect(editRunning(waiting, { made: { seed: 7 } })).toBe(false); // its own picture, through its place
+    expect(editRunning({ state: "editing", seed: 7 }, { made: { seed: 7 } })).toBe(false);
+    expect(editRunning({ state: "done", seed: 7 }, null)).toBe(false);
+    expect(editRunning({ state: "waiting", seed: null }, { made: {} })).toBe(true); // no seed: it names no picture
+    expect(editRunning(null, { made: { seed: 7 } })).toBe(false);
   });
 
   it("says a running job's step, and that an edit on a small card takes longer", () => {
