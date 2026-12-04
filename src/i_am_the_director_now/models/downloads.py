@@ -578,6 +578,9 @@ class ModelDownloads:
         self._settled = threading.Condition(self._lock)
         self._ending = 0  # downloads whose operation runs now (after their models verified)
         self._live: _Live | None = None
+        # The verified download whose operation is starting: the view still says it runs until the operation has
+        # started (or failed), so a page that follows what runs never looks in between and stops following.
+        self._handing: _Live | None = None
         self._thread: threading.Thread | None = None
         self._last: dict[str, Any] | None = None  # the last download's failure (or cancellation), for the page
         self._retry: _Request | None = None  # what Retry downloads again
@@ -880,6 +883,7 @@ class ModelDownloads:
             self._live = None  # before the operation runs: it may start a download or a training itself
             run = ready and not self._closed
             self._ending += 1 if run else 0
+            self._handing = live if run else None
             self._settled.notify_all()
         if not run:
             return
@@ -895,6 +899,7 @@ class ModelDownloads:
         finally:
             with self._lock:
                 self._ending -= 1
+                self._handing = None
                 self._settled.notify_all()
 
     def _follow(self, live: _Live, events: Path, offset: int) -> int:
@@ -934,10 +939,10 @@ class ModelDownloads:
     # -- the view ---------------------------------------------------------------------------------
 
     def view(self) -> dict[str, Any] | None:
-        """The running download (bytes, %, the model, the operation it is for) or the last one's failure; None when
-        there is neither."""
+        """The running download (bytes, %, the model, the operation it is for; still running while that operation
+        starts after it verified) or the last one's failure; None when there is neither."""
         with self._lock:
-            live, last = self._live, self._last
+            live, last = self._live or self._handing, self._last
             if live is None:
                 return None if last is None else {**last, "running": False,
                                                   "subject": operation(last["operation"]).subject}  # fmt: skip

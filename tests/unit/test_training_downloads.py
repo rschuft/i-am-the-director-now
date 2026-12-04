@@ -205,6 +205,31 @@ def test_yes_downloads_verifies_and_then_trains_as_train_would_have(rig, hub) ->
     assert hub.requests.count("api/models/org/dev/auth-check") == 1  # gated: the access check first
 
 
+def test_the_download_is_said_to_run_until_the_training_it_was_for_has_started(rig, hub) -> None:
+    """The Cast follows a training's download while it runs and the training while it runs, and stops following when
+    neither does: while the verified download hands over to its training, the download still says it runs."""
+    aid = rig.actor()
+    handing, go = threading.Event(), threading.Event()
+    downloaded = rig.runner._downloaded
+
+    def held(actor_id: str, picture_only: bool = False) -> None:  # the training starts late (#46)
+        handing.set()
+        assert go.wait(TIMEOUT)
+        downloaded(actor_id, picture_only)
+
+    rig.runner._downloaded = held
+    rig.runner.start(aid, download=True)
+    assert handing.wait(TIMEOUT)
+    assert not rig.runner.downloads.running  # the training it starts may start a download itself
+    view = rig.runner.view()
+    assert view["running"] is None and TrainingRows(rig.store).jobs() == []
+    assert view["download"]["running"] is True and view["download"]["actor_id"] == aid
+    assert view["download"]["done_bytes"] == view["download"]["total_bytes"]  # every model is verified
+    go.set()
+    assert rig.wait_job()["state"] == "done"
+    assert rig.runner.downloads.wait_idle(TIMEOUT) and rig.runner.downloads.view() is None
+
+
 def test_progress_names_the_model_and_counts_bytes(rig, hub) -> None:
     hub.hold_after = 1024 * 1024
     aid = rig.actor()
