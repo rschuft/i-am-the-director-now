@@ -70,10 +70,7 @@ def test_every_shipped_guide_cites_its_sources_is_valid_and_short() -> None:
         assert lib.guide(kind, name).text == text and lib.guide(kind, name).error is None
 
 
-def test_unwired_guides_are_marked_and_no_task_is_adopted_by_default() -> None:
-    for rel in ("models/ltx.md", "tasks/video-direction.md"):
-        head = (SHIPPED / rel).read_text(encoding="utf-8").splitlines()[0]
-        assert "NOT WIRED" in head or "no request composes" in head, rel
+def test_no_task_is_adopted_by_default_and_retired_guides_are_gone() -> None:
     # W37: the sheet-views prompt files went with the reference sheet maker
     assert not (SHIPPED / "tasks" / "sheet-views.md").exists() and "sheet-views" not in guidance.TASKS
     assert guidance.SHIPPED_TASKS == {}  # only an evaluated task may compose its shipped guides

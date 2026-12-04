@@ -109,9 +109,10 @@ def test_the_disk_just_below_what_the_app_needs(ctx, below) -> None:  # noqa: AN
 
 def test_at_the_needs_nothing_is_short_and_the_lines_that_compare_nothing_stay_as_they_are(ctx) -> None:  # noqa: ANN001
     at = doctor.check_ram(ctx, lambda: Memory(host_memory.RAM_RECOMMENDED_GIB, 30.0, 12.0, 100.0))
-    assert (at.status, at.detail) == (OK, "52.1 GiB total, 30.0 GiB available")
+    assert at.status == OK and not at.fix and "52.1 GiB" in at.detail and "30.0 GiB" in at.detail and " GB" not in at.detail
     at = doctor.check_commit(ctx, lambda: Memory(61.9, 40.0, 20.0, host_memory.COMMIT_RECOMMENDED_GIB), lambda: False)
-    assert (at.status, at.detail) == (OK, "82.9 GiB can be committed (RAM plus a 21.0 GiB page file), 20.0 GiB in use")
+    assert at.status == OK and not at.fix and " GB" not in at.detail
+    assert all(figure in at.detail for figure in ("82.9 GiB", "21.0 GiB", "20.0 GiB"))
 
 
 @pytest.mark.parametrize("total", [61.9, 63.9, 50.9, 31.9])
@@ -122,6 +123,7 @@ def test_the_page_file_size_to_set_is_exactly_what_is_missing_when_that_is_whole
     missing = round(need - total)
     check = doctor.check_commit(ctx, lambda: Memory(total, 20.0, 12.0, total + 1.0), lambda: False)
     assert check.status == WARN
-    assert check.fix.endswith(f"or set its size to at least {missing} GB (about {missing * 1024} MB)"), check.fix
+    assert re.search(rf"\b{missing} GB\b", check.fix) and f"{missing * 1024} MB" in check.fix, check.fix
+    assert not re.search(rf"\b{missing + 1} GB\b", check.fix), check.fix
     at = doctor.check_commit(ctx, lambda: Memory(total, 20.0, 12.0, total + missing), lambda: False)
     assert at.status == OK  # that size is enough

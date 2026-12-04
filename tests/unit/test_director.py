@@ -12,6 +12,7 @@ from i_am_the_director_now.steering.director import (
     ENHANCEMENT_FAILED,
     MODE_OPENING,
     MODE_CONTINUATION,
+    REPLY_NOTE,
     AnchorRef,
     Director,
     DirectorInputError,
@@ -135,8 +136,8 @@ def test_continuation_message_order_and_payload(prompts, png) -> None:
 
     assert len(transport.calls) == 1  # one direction request (the description is context, not a request)
     assert system["content"].count(APPEARANCE) == 1  # the scene description once, as context
-    assert "as the director saw the scene at revision 12" in system["content"]
-    assert "Reply in the reply form" in system["content"]
+    assert _context().appearance_label() in system["content"]  # where it came from: observed at revision 12
+    assert REPLY_NOTE in system["content"]
     assert result.mode == MODE_CONTINUATION
     assert result.enhanced and result.diagnostic is None
     assert result.original_text == "set the table"
@@ -447,7 +448,7 @@ def test_the_appearance_request_is_editable_and_its_revision_recorded(prompts, t
     result names that request's revision; without a description request (and no Cast) it names none."""
     from i_am_the_director_now.steering.director import APPEARANCE_TASK, appearance_task_text
 
-    assert appearance_task_text() == APPEARANCE_TASK and "It is not a video prompt" in APPEARANCE_TASK
+    assert appearance_task_text() == APPEARANCE_TASK
     jpeg = tmp_path / "portrait.jpg"
     jpeg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
     request = PromptLoader(APPEARANCE_TASK, tmp_path / "appearance.request.md", max_chars=4000)

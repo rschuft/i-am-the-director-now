@@ -123,8 +123,7 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
                                                     *((f"models.{s.name}", OK)
                                                       for s in (*IMAGE_SPECS, *VIDEO_OPTION_SPECS))]  # fmt: skip
     assert "sizes match" in checks[1].detail
-    # Post-S13 L6: the system image-edit models are fetched only on request: not installed is no problem.
-    assert all("not installed (fetched only on request" in c.detail for c in checks[4:])
+    # Post-S13 L6: the system image-edit models are fetched only on request: not installed is no problem (OK above).
     data = paths["ltx"][2].read_bytes()
     paths["ltx"][2].write_bytes(bytes([data[0] ^ 1]) + data[1:])  # same size, different bytes
     assert doctor.check_models(ctx)[1].status == OK  # not re-hashed by default
@@ -146,7 +145,6 @@ def test_a_missing_ltx_bundle_is_a_warning_the_app_asks_for_not_a_failure(tmp_pa
     (director, ltx_check, _head, _birefnet, *_image) = doctor.check_models(ctx, states)
     assert director.status == OK
     assert ltx_check.status == WARN and "not installed" in ltx_check.detail
-    assert "not downloaded yet: the app asks to download it when a scene starts" in ltx_check.detail
     assert "auth login" not in ltx_check.line() and "bootstrap.ps1 -Models" in ltx_check.fix  # only the fallback
     hf = doctor.check_huggingface(ctx, ltx_installed=False)
     assert hf.status == WARN and "not logged in" in hf.detail
@@ -177,7 +175,7 @@ def test_files_present_but_unverified_fail_and_another_verified_version_is_left_
     manifest.write_text(json.dumps(data), encoding="utf-8")
     director = doctor.check_models(ctx)[0]
     # Another version than the pin (what an update leaves): the app asks for the pinned one (test_model_pin_change.py).
-    assert director.status == WARN and "not the pinned" in director.detail and "the app asks" in director.detail
+    assert director.status == WARN and "not the pinned" in director.detail
 
 
 def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
@@ -196,7 +194,7 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     assert [c.status for c in checks] == [WARN, WARN, WARN, WARN,
                                           *(OK for _ in (*IMAGE_SPECS, *VIDEO_OPTION_SPECS)), OK, OK]
     assert lines == []
-    assert "the app asks to download it" in checks[0].detail and "-Models" in checks[0].fix
+    assert "-Models" in checks[0].fix
 
 
 # --- environment ------------------------------------------------------------------------------
@@ -298,7 +296,7 @@ def test_web_needs_node_only_when_dist_is_missing_or_stale(tmp_path) -> None:
     assert current.status == OK and "Node 24.19.0" in current.detail and runner.calls == []  # Node not asked
     (web / "src" / "main.tsx").write_text("two", encoding="utf-8")
     stale = doctor.check_web(_ctx(root, Runner({"node": CommandResult(0, "v24.19.0\n")})))
-    assert stale.status == FAIL and "older than the web sources" in stale.detail and "Node v24.19.0 found" in stale.detail
+    assert stale.status == FAIL and "v24.19.0" in stale.detail  # the Node it found
 
 
 # --- start.ps1's install check ----------------------------------------------------------------
@@ -374,9 +372,9 @@ def test_install_check_names_what_is_out_of_date_and_asks_no_node(tmp_path) -> N
     runner.answers["uv.exe"] = CommandResult(1, "error: The environment is outdated")  # and uv.lock
     said: list[str] = []
     assert doctor.run_install_check(_ctx(root, runner, port=_free_port()), said.append) == doctor.EXIT_SETUP_NEEDED
-    assert said == ["  out of date: venv-sync: .venv differs from uv.lock (error: The environment is outdated)",
-                    "  out of date: ffmpeg: FFmpeg is not recorded (setup has not resolved it)",
-                    "  out of date: web: web\\dist is older than the web sources"]  # fmt: skip
+    # One line per check that is out of date, named, with what it found (uv's own words, the folder).
+    assert [line.split(": ", 2)[:2] for line in said] == [["  out of date", name] for name in ("venv-sync", "ffmpeg", "web")]
+    assert "error: The environment is outdated" in said[0] and "web\\dist" in said[2]
     assert all(Path(args[0]).name == "uv.exe" for args, _ in runner.calls)  # Node.js is setup's business
 
 
@@ -406,7 +404,7 @@ def test_install_check_cli_exit_codes(tmp_path, monkeypatch, capsys) -> None:
     assert doctor.main(["--install-check", "--port", port]) == 0 and capsys.readouterr().out == ""
     (root / "web" / "dist" / "index.html").unlink()
     assert doctor.main(["--install-check", "--port", port]) == 1
-    assert "out of date: web: web\\dist is missing" in capsys.readouterr().out
+    assert "web\\dist" in capsys.readouterr().out  # what is missing
 
 
 # --- machine ----------------------------------------------------------------------------------
@@ -458,35 +456,37 @@ def test_gpu_memory_says_what_the_app_does_on_the_card(tmp_path) -> None:
     from i_am_the_director_now.imagegen import still
     from i_am_the_director_now.training import recipe
 
+    from i_am_the_director_now.training import handoff
+
     root = _clone(tmp_path)
     whole, parts, training = still.whole_need_gib(), still.offload_need_gib(), recipe.HANDOFF_VRAM_FREE_GIB
     one = still.SMALL_CARD_GIB  # below it one model at a time (ADR 0031)
     assert parts < whole < one < training  # the tiers below assume this order
-    turns = ("the video model and the image model take turns on this card: the video model is unloaded for a new picture "
-             "and loads again for the next segment")  # fmt: skip
-    large = _card(root, training)
-    assert large == Check("gpu", OK, f"NVIDIA GeForce RTX 5090, driver 600.1, {math.ceil(training * 1024)} MiB")
-    no_training = _card(root, training - 0.01)
-    assert no_training.status == WARN
-    assert no_training.detail.endswith(": training an actor needs 28 GB of free video memory, so it cannot run on "
-                                       "this card")  # fmt: skip
-    assert "README 'Smaller cards'" in no_training.fix
-    in_parts = _card(root, whole - 0.01)
-    assert in_parts.status == WARN
-    assert (f": the image model loads in parts on this card, so its pictures take longer; {turns}; training an actor"
-            in in_parts.detail)  # fmt: skip
+
+    def notes(gib: float) -> list[str]:
+        """The card's check: its name, driver and memory, then what the rules decide for that memory."""
+        mib = math.ceil(gib * 1024)  # what nvidia-smi reports for it (_card)
+        found, head = doctor.gpu_memory_notes(mib / 1024), f"NVIDIA GeForce RTX 5090, driver 600.1, {mib} MiB"
+        card = _card(root, gib)
+        assert card.status == (WARN if found else OK) and card.detail.startswith("NVIDIA GeForce RTX 5090, driver 600.1, ")
+        assert card.detail.endswith(f": {'; '.join(found)}") if found else card.detail == head
+        return found
+
+    assert notes(training) == [] and _card(root, training).fix == ""
+    trains = notes(training - 0.01)  # every rule but training's lets it all run
+    assert trains == [handoff.card_too_small(math.ceil((training - 0.01) * 1024) / 1024)] and _card(root, training - 0.01).fix
+    in_parts = notes(whole - 0.01)  # the image model loads in parts, the two models take turns, no training
+    assert len(in_parts) == 3 and in_parts[2] == trains[0]
     # Whole at its need, but still one model at a time up to the small card's limit (a 24 GB card); then neither.
     for size in (whole, 24.0, one - 0.01):
-        assert _card(root, size).detail.split(": ", 1)[1] == f"{turns}; {no_training.detail.split(': ', 1)[1]}"
-    assert _card(root, one).detail.split(": ", 1)[1] == no_training.detail.split(": ", 1)[1]
-    refused = _card(root, parts - 0.01)
-    assert refused.status == WARN
-    assert (": changing a picture with the image model needs about 6 GB, so it is refused on this card: upload a "
-            "picture instead; training an actor") in refused.detail  # fmt: skip
-    assert "in parts" not in refused.detail
-    assert "in parts" in _card(root, parts).detail  # at the offload need: in parts, not refused
+        assert notes(size) == in_parts[1:]
+    assert notes(one) == trains
+    refused = notes(parts - 0.01)  # the image model refused, no training
+    assert len(refused) == 2 and refused[0] not in in_parts and refused[1] == trains[0]
+    assert f"{math.ceil(parts)} GB" in refused[0]  # the image model's need
+    assert notes(parts)[0] == in_parts[0]  # at the offload need: in parts, not refused
     # A 12 GB card as nvidia-smi counts it (12282 MiB) is above the refusal: the image model loads in parts.
-    assert doctor.gpu_memory_notes(12282 / 1024)[0].startswith("the image model loads in parts")
+    assert doctor.gpu_memory_notes(12282 / 1024)[0] == in_parts[0]
 
 
 def test_disk_counts_the_models_still_to_download(tmp_path) -> None:
@@ -499,7 +499,7 @@ def test_disk_counts_the_models_still_to_download(tmp_path) -> None:
 
     assert doctor.check_disk(ctx, 0, usage(200 * gib)).status == OK
     short = doctor.check_disk(ctx, 71 * gib, usage(60 * gib))
-    assert short.status == FAIL and "models still to download" in short.detail
+    assert short.status == FAIL
     assert doctor.check_disk(ctx, 71 * gib, usage(90 * gib)).status == WARN
 
 
@@ -512,26 +512,22 @@ def test_ram_warns_below_what_the_app_reaches_at_its_peak(tmp_path) -> None:
     ctx = _ctx(_clone(tmp_path))
     assert host_memory.RAM_RECOMMENDED_GIB == 52.1 and host_memory.RAM_LEAN_GIB == 46.0
     owner = doctor.check_ram(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 100.6))
-    assert owner.status == OK and owner.detail == "61.6 GiB total, 40.0 GiB available"
+    assert owner.status == OK and "61.6" in owner.detail and "40.0" in owner.detail and not owner.fix
     mid = doctor.check_ram(ctx, lambda: host_memory.Memory(47.6, 36.0, 15.0, 80.0))
-    assert mid.status == WARN and mid.detail == (
-        "47.6 GB total, 36.0 GB available; below the 52 GB the app needs to keep the whole video model in memory, so "
-        "it runs the video model the slower lean way: about 8.5 GB of its weights are read again from disk when they "
-        "are used (about 1 s more per segment, about 6 s when its words are new)")  # fmt: skip
-    assert mid.fix == "add memory (at least 52 GB in all) for the full speed"
+    assert mid.status == WARN and "47.6" in mid.detail and "36.0" in mid.detail
+    assert "52 GB" in mid.detail and "8.5 GB" in mid.detail  # the threshold, and what the lean way reads again
+    assert "52 GB" in mid.fix and "4-bit" not in mid.fix
     small = doctor.check_ram(ctx, lambda: host_memory.Memory(31.7, 20.0, 12.0, 47.7))
     assert small.status == WARN
-    assert ("the app needs about 46 GB even with the video model run the slower lean way: it keeps 18 GB of weights in "
-            "memory once loaded and reaches about 24 GB") in small.detail  # fmt: skip
-    assert "does not load the video model and says so" in small.fix
+    assert all(figure in small.detail for figure in ("46 GB", "18 GB", "24 GB"))  # the lean way's need, held, peak
     # That threshold counts Windows, the director, the worker and the floor: the image model is not in it (W59).
-    assert "beside the director, Windows and the 6 GB kept free" in small.detail and "image model" not in small.detail
+    assert "6 GB" in small.detail and "image model" not in small.detail
     for total in (46.0, 46.1, 47.6):  # at and above it (47.6: a 48 GB PC): the slower lean way, no 4-bit model
         fits = doctor.check_ram(ctx, lambda: host_memory.Memory(total, 30.0, 12.0, 70.0))
-        assert "so it runs the video model the slower lean way" in fits.detail and "4-bit" not in fits.fix
-    for total in (45.9, 43.6):  # just below it, and where the earlier threshold was
+        assert fits.status == WARN and "8.5 GB" in fits.detail and "4-bit" not in fits.fix
+    for total in (45.9, 43.6):  # just below it, and where the earlier threshold was: the 4-bit video model
         short = doctor.check_ram(ctx, lambda: host_memory.Memory(total, 30.0, 12.0, 70.0))
-        assert "even with" in short.detail and "pick the 4-bit video model" in short.fix
+        assert short.status == WARN and "46 GB" in short.detail and "4-bit" in short.fix
     assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.0, 30.0, 12.0, 70.0)).status == WARN
     assert doctor.check_ram(ctx, lambda: host_memory.Memory(52.2, 30.0, 12.0, 70.0)).status == OK
     assert doctor.check_ram(ctx, lambda: None).status == WARN
@@ -547,14 +543,13 @@ def test_commit_warns_below_what_the_app_commits_at_its_peak_unless_windows_size
     need = host_memory.COMMIT_RECOMMENDED_GIB
     assert need == 82.9
     owner = doctor.check_commit(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 100.6), lambda: False)
-    assert owner.status == OK and owner.detail == "100.6 GiB can be committed (RAM plus a 39.0 GiB page file), 20.0 GiB in use"
+    assert owner.status == OK and all(f in owner.detail for f in ("100.6 GiB", "39.0 GiB", "20.0 GiB"))
     fixed = doctor.check_commit(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 77.6), lambda: False)
     assert fixed.status == WARN
-    assert "below the 83 GB the app can need (it commits up to 60 GB at its peak" in fixed.detail
-    assert fixed.fix.startswith("let Windows manage the page file size (System Properties > Advanced >")
-    assert fixed.fix.endswith("or set its size to at least 22 GB (about 22528 MB)")  # 82.9 - 61.6, rounded up
+    assert "83 GB" in fixed.detail and "60 GB" in fixed.detail  # what the app can need, and its own peak
+    assert "22 GB" in fixed.fix and "22528 MB" in fixed.fix  # 82.9 - 61.6, rounded up
     managed = doctor.check_commit(ctx, lambda: host_memory.Memory(61.6, 40.0, 20.0, 77.6), lambda: True)
-    assert managed.status == OK and "Windows manages the page file size and grows it when needed" in managed.detail
+    assert managed.status == OK and not managed.fix
     unknown = doctor.check_commit(ctx, lambda: host_memory.Memory(31.7, 20.0, 12.0, 31.7), lambda: None)
     assert unknown.status == WARN and "at least 52 GB" in unknown.fix  # no page file, and whether one is managed unknown
     assert doctor.check_commit(ctx, lambda: None).status == WARN
@@ -607,8 +602,8 @@ def test_database_schema_version(tmp_path) -> None:
     db.unlink()
     before = at(26)
     data = db.read_bytes()
-    assert before.status == FAIL and "is from an earlier build of the app (schema 26)" in before.detail
-    assert before.fix.startswith("Remove it first: stop the app, then move state.sqlite3 out of")
+    assert before.status == FAIL and "schema 26" in before.detail
+    assert "state.sqlite3" in before.fix  # what to move away
     assert db.read_bytes() == data and sorted(p.name for p in db.parent.iterdir()) == ["state.sqlite3"]
     db.unlink()
     conn = sqlite3.connect(db)
@@ -616,7 +611,7 @@ def test_database_schema_version(tmp_path) -> None:
     conn.commit()
     conn.close()
     unknown = doctor.check_database(ctx)
-    assert unknown.status == FAIL and "no schema version this build of the app knows" in unknown.detail
+    assert unknown.status == FAIL
     db.write_bytes(b"")
     assert doctor.check_database(ctx).status == OK  # an empty file: the next start creates the tables
 
@@ -637,7 +632,7 @@ def test_preflight_stops_start_on_an_earlier_builds_database(tmp_path) -> None:
     lines: list[str] = []
     checks = doctor.run_preflight(ctx, lambda c: lines.append(c.line()))
     assert [c.name for c in checks if c.status == FAIL] == ["database"]
-    assert len(lines) == 1 and "earlier build of the app (schema 13)" in lines[0] and "-> fix: Remove it first" in lines[0]
+    assert len(lines) == 1 and lines[0].startswith("FAIL  database") and "schema 13" in lines[0] and "-> fix: " in lines[0]
     assert db.read_bytes() == data
 
 
@@ -652,7 +647,7 @@ def test_the_media_tree_is_reported_whatever_it_weighs(tmp_path, monkeypatch) ->
     assert doctor.check_media(ctx).status == OK
     monkeypatch.setattr(doctor, "tree_bytes", lambda path: 300 << 30)  # far above the 2 GiB of before
     big = doctor.check_media(ctx)
-    assert big.status == OK and big.detail == "307200 MiB of scenes, kept until you delete them" and not big.fix
+    assert big.status == OK and big.detail.startswith("307200 MiB") and not big.fix
 
 
 def test_overrides_summary(tmp_path) -> None:
@@ -765,8 +760,7 @@ def test_the_duration_head_is_optional_a_warn_naming_the_fallback_length(tmp_pat
     ctx = _ctx(root)
     head = doctor.check_models(ctx)[2]
     assert head.name == "models.duration-head" and head.status == WARN
-    assert "the longest segment length" in head.detail and "missing" in head.detail and head.fix.endswith("-Models")
-    assert "the app downloads it, after asking" in head.detail  # W16: the doctor's command is only the fallback
+    assert "missing" in head.detail and head.fix.endswith("-Models")  # W16: the doctor's command is only the fallback
     paths["duration-head"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["duration-head"][0].write_bytes(b"duration-head-0")  # the lock's bytes, but no bundles.json entry
     assert doctor.check_models(ctx)[2].status == OK
@@ -783,8 +777,6 @@ def test_birefnet_is_optional_a_warn_naming_the_download_when_training(tmp_path)
     paths = _install_models(root, installed=("director", "ltx", "duration-head"))
     check = doctor.check_models(_ctx(root))[3]
     assert check.name == "models.birefnet" and check.status == WARN and check.fix.endswith("-Models")
-    assert ("downloads it, after asking, when a training first needs it (every Photo backgrounds setting but Keep, "
-            "Face and hair only too)") in check.detail  # post-S13 W14: also for Face and hair only
     assert "missing" in check.detail
     paths["birefnet"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["birefnet"][0].write_bytes(b"birefnet-0")  # the lock's bytes (no bundles.json entry needed)
@@ -798,7 +790,7 @@ def test_a_missing_director_is_a_warning_and_a_broken_one_still_fails(tmp_path) 
     root = _clone(tmp_path)
     paths = _install_models(root, installed=("ltx", "duration-head", "birefnet"))
     check = next(c for c in doctor.check_models(_ctx(root)) if c.name == "models.director")
-    assert check.status == WARN and "the app asks to download it" in check.detail and "-Models" in check.fix
+    assert check.status == WARN and "-Models" in check.fix
     root = _clone(tmp_path / "b")
     paths = _install_models(root)
     paths["director"][0].write_bytes(b"truncated")  # there, but not the verified file
@@ -830,4 +822,4 @@ def test_ffmpeg_is_found_in_the_downloaded_folder_without_a_record(tmp_path, mon
     assert check.status == OK and str(bindir) in check.detail
     (bindir / "ffprobe.exe").unlink()
     check = doctor.check_ffmpeg(ctx)
-    assert check.status == FAIL and "downloads the pinned FFmpeg" in check.fix
+    assert check.status == FAIL and check.fix

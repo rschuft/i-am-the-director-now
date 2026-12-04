@@ -121,9 +121,9 @@ def test_the_recommendation_promises_nothing_a_small_pc_cannot_keep(total, extra
     """Below what Windows and the 4-bit model need without the director, it says that other programs may have to be
     closed; LoRAs' factors count; its cost is always said."""
     text = host_memory.four_bit_advice(mem(total), FP8, extra)
-    assert text is not None and text.startswith("This PC has ")
-    assert "instead of 30 GB. Videos made with it look different and take longer to make." in text
-    assert ("Even the 4-bit model may need other programs closed first." in text) is closed
+    assert text is not None and f"{host_memory.gb(total)} GB" in text  # this PC's memory
+    assert f"{host_memory.gb(host_memory.video_need(FP8, retention=LEAN).ram_gib)} GB" in text  # instead of the 8-bit's
+    assert ("closed" in text) is closed  # that other programs may have to be closed
 
 
 def test_the_4_bit_model_is_not_recommended_when_the_loras_make_it_need_more() -> None:

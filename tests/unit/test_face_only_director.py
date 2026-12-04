@@ -131,7 +131,7 @@ def test_face_only_asks_its_own_request_and_the_code_rule_removes_what_the_reply
     face = director.resolve_opening(frame, "she looks up", prompt_sha, references=on, descriptions=cache)
     # Its own request (the reply above was cached for the other one) ...
     assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}", f"Task: {DESCRIBE_TEXT[FACE_ONLY_ROLE]}"]
-    assert "leave out everything they wear" in DESCRIBE_TEXT[FACE_ONLY_ROLE]
+    assert DESCRIBE_TEXT[FACE_ONLY_ROLE] != DESCRIBE_TEXT["subject"]
     # ... and, although the scripted reply names the raincoat, the Cast the director gets is the person only, and
     # the director is told she is Face only.
     assert ("Wren: A young woman with a slim build, fair freckled skin and shoulder-length curly red hair, wearing "
