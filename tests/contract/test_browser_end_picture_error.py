@@ -236,9 +236,10 @@ class Button:
     """One button of the panel: where it is, where its message comes, and how it is refused or its work fails."""
 
     def __init__(self, name: str, button, message, script, *, chooses_a_file: bool = False,  # noqa: ANN001
-                 spare: float = 0) -> None:  # fmt: skip
+                 spare: float = 0, pauses: bool = False) -> None:  # fmt: skip
         self.name, self.button, self.message, self.script = name, button, message, script
         self.chooses_a_file, self.spare = chooses_a_file, spare
+        self.pauses = pauses  # its work takes the whole GPU: rendering is paused while it runs
         # Refused at once, the button is never greyed out, so the focus is still on it (Remove's slot is, meanwhile).
         self.keeps_focus = "refused" in name or name.startswith("use")
 
@@ -249,6 +250,16 @@ class Button:
         with page.expect_file_chooser() as chooser:
             press(page, self.button)
         chooser.value.set_files(str(kmod.KEYFRAME_PICTURE))
+
+
+def under_way(page, button: Button) -> None:  # noqa: ANN001
+    """The button's work has started, as the page shows it: the button is greyed out, and a work that takes the whole GPU
+    has paused rendering. That pause comes a little later, from the job, and its line may scroll the page by itself to
+    uncover the controls it greys out (``PauseLine.tsx``); a user who scrolls away after that sees nothing else move."""
+    expect(button.button).to_be_disabled()
+    if button.pauses:
+        expect(page.get_by_test_id("renders-paused")).to_be_visible(timeout=UI_MS)
+    settle(page)
 
 
 def buttons(app: App, page, place: str, source: str) -> list[Button]:  # noqa: ANN001
@@ -264,7 +275,7 @@ def buttons(app: App, page, place: str, source: str) -> list[Button]:  # noqa: A
     if source == "generate":
         panel.get_by_test_id("start-text").fill("A quiet room at dusk.")
         make = panel.get_by_test_id("start-make")
-        return [Button("generate", make, panel.get_by_test_id("start-status"), fails(app), spare=PAUSE_LINE),
+        return [Button("generate", make, panel.get_by_test_id("start-status"), fails(app), spare=PAUSE_LINE, pauses=True),
                 Button("generate refused", make, panel.get_by_test_id("start-error"),
                        refuses(images, "start", start_jobs.StartRejected))]  # fmt: skip
     if source == "upload":
@@ -372,7 +383,7 @@ def test_a_user_who_scrolled_away_stays_there(edge, clips, tmp_path, place, size
                 app.gate.clear()
                 put(page, button.button, "middle")
                 button.press(page)
-                expect(button.button).to_be_disabled()
+                under_way(page, button)
                 at = button.button.evaluate("""(button, way) => {
                   const height = document.documentElement.clientHeight, box = button.getBoundingClientRect();
                   window.scrollBy({ top: way < 0 ? box.top - height - 150 : box.bottom + 150, behavior: 'instant' });
