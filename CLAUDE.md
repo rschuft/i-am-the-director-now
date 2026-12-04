@@ -171,9 +171,9 @@ line when it stops being true, and keep each memory file short enough to read in
   `.local/models` itself or any folder that holds a `trained` folder (LoRAs trained from the user's cast), and never
   copy `model-hashes.json` (the app checks that every path it lists exists, private ones too). Use
   `IATDN_DISABLE_OVERRIDES=1` unless the run is about an override.
-- The smokes and every `windows_gpu` pytest test (`tests/windows_gpu/conftest.py`) install `guard.py` and run
-  `smoke_links.check` before they start: a smoke needs `tools`, a test the folders its `links` marker names, and any
-  other unsafe or unneeded link (`upstream`) is refused. The guard refuses private paths in its process and in every
+- The smokes and every `windows_gpu` pytest test, and every `director_live` test in `tests/windows_gpu`
+  (`tests/windows_gpu/conftest.py`), install `guard.py` and run `smoke_links.check` before they start: a smoke needs
+  `tools`, a test the folders its `links` marker names, and any other unsafe or unneeded link (`upstream`) is refused. The guard refuses private paths in its process and in every
   Python child it starts (the clone's `.venv` from `tests/checkout_venv.py` loads it there; another `.venv` stops the
   run); a native child (llama-server, FFmpeg) is only refused a private path in its command line or working folder.
   A driver that uses neither has no such checks: set its links up the same way.
