@@ -170,8 +170,9 @@ Problems while using the app are in [USAGE.md](USAGE.md#troubleshooting).
 - A join is continuous but not always invisible: fine detail can change slightly across it.
 - A segment's length is predicted from its action; slow or travelling actions can be cut short.
 - Redoing an earlier segment can show a small step where the kept last second begins.
-- Each new prompt reads the text encoder (22.2 GiB) again from disk or the file cache: 14.7-17.4 s of each render on
-  the tested PC.
+- Each new prompt reads the text encoder (22.2 GiB) again from disk or the file cache: 17.9-21.0 s of each render on
+  the tested PC with the director on (median 20.0 s; 15 renders after the first, timed in the video worker's log from
+  loading the text encoder to the prompt's encoding done).
 - The small director can misdescribe what it sees or miss part of a direction; its scene description carries on until a
   direction changes it.
 - Asking someone to leave does not always take them out of the frame.
