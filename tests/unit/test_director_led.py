@@ -152,6 +152,17 @@ def test_the_system_prompts_next_section_title_after_the_prompt_is_no_part_of_it
         assert parsed.prompt == PROMPT and "task" not in parsed.prompt.lower()
 
 
+def test_a_description_written_in_quotes_on_the_prompts_line_is_no_part_of_it() -> None:
+    """A live opening once wrote the description inline after the prompt, in quotes; no label reaches LTX, and a
+    quoted line of speech in the prompt stays in it."""
+    for tail in (' "People: 0" "Place: A plain room."', ' \u201cPeople: 2\u201d \u201cPlace: A cafe.\u201d',
+                 ' "**People:** one"'):
+        parsed = parse_prompt_reply(f"Changes: none\nPrompt: {PROMPT}{tail}")
+        assert parsed.prompt == PROMPT and "people" not in parsed.prompt.lower()
+    spoken = f'{PROMPT} She says "People: they never change."'
+    assert parse_prompt_reply(f"Changes: none\nPrompt: {spoken}").prompt == spoken
+
+
 @pytest.mark.parametrize(("content", "reason"), [
     (PROMPT, "reply_form: no Prompt line"),  # an action alone: the form before W22
     (f"People: 1\n{WOMAN}\nPlace: {CAFE}\nPrompt: {PROMPT}", "reply_form: no Changes line"),

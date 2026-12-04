@@ -997,6 +997,10 @@ _PEOPLE_AFTER_PROMPT_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:updated\s+)?"
                                      r"(?:scene(?:\s+description)?[ \t*_]{0,4}:?[ \t*_]*\n"
                                      r"[ \t*_#>-]{0,6})?people[ \t*_]{0,4}:[ \t*_]{0,4}(?:\d{1,2}|"
                                      + "|".join(_COUNT_WORDS) + r")\b", re.IGNORECASE | re.MULTILINE)  # fmt: skip
+# The description written on the prompt's own line, in quotes ('brightens. "People: 0" "Place: ..."', seen once in
+# a live contract run of an opening): it ends the prompt as the People line does, so no label reaches LTX.
+_QUOTED_PEOPLE_AFTER_PROMPT_RE = re.compile(r"[\"\u201c][ \t*_]{0,4}people[ \t*_]{0,4}:[ \t*_]{0,4}(?:\d{1,2}|"
+                                            + "|".join(_COUNT_WORDS) + r")\b", re.IGNORECASE)  # fmt: skip
 _SCENE_HEADING_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:updated\s+)?scene(?:\s+description)?[ \t*_]{0,4}:?[ \t*_]*\n",
                                re.IGNORECASE)  # fmt: skip
 
@@ -1071,6 +1075,9 @@ def parse_prompt_reply(content: str, finish_reason: str | None = None) -> Direct
     changes = parse_changes(changes_line.group("what"))
     after = _PEOPLE_AFTER_PROMPT_RE.search(text, label.end())
     end = after.start() if after is not None else len(text)
+    quoted = _QUOTED_PEOPLE_AFTER_PROMPT_RE.search(text, label.end())
+    if quoted is not None:
+        end = min(end, quoted.start())
     section = _SECTION_AFTER_PROMPT_RE.search(text, label.end())
     if section is not None:
         end = min(end, section.start())
