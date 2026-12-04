@@ -306,11 +306,12 @@ line when it stops being true, and keep each memory file short enough to read in
 - Work reaches `main` through pull requests. Each queue step is an issue in the current milestone ("1.0.0 RC 1",
   then "1.0.0"), and each slice of it a sub-issue in the same milestone. The label "in progress" goes only on the sub-issue (or an issue without
   sub-issues) being worked on now, never on a step's issue that has sub-issues: the step's progress shows in its
-  sub-issue count. The label leaves by itself when an issue closes (`.github/workflows/issue-labels.yml`). The
-  slice's branch is made from
-  its sub-issue (`gh issue develop <sub-issue> --name <branch> --base main`), so branch, sub-issue and pull request
-  are linked and the merge closes the sub-issue. Never make a branch from a step's issue that has slices to go:
-  merging any pull request from it closes that issue. The supervisor closes the step's issue with its last sub-issue.
+  sub-issue count. The label leaves by itself when an issue closes (`.github/workflows/issue-labels.yml`). A
+  branch made with `gh issue develop <issue> --name <branch> --base main` is linked to that issue, and merging any pull
+  request from it closes that issue as completed. So link a slice's branch only to the one issue its pull request is
+  sure to close, or leave the branch unlinked; the pull request's "Closes #n" and "Refs #n" lines decide the rest. An
+  issue that may end as a measured limit is never the linked one. Never make a branch from a step's issue that has
+  slices to go. The supervisor closes the step's issue with its last sub-issue.
 - The queue is read from GitHub with `gh` (milestones, sub-issues, "blocked by" links), never from agent memory or a
   local file. A slice's sub-issue exists before its work starts; a problem found on the way becomes an issue or a
   sub-issue, in plain words. A private detail (a user's files or content) or a security problem not yet fixed never
