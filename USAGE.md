@@ -109,7 +109,9 @@ the things it does with your words, and what that means for how you write them.
   cardigan"): the removal is then taken in more often (5 of 20). The opening action is the exception: it
   cannot change the place or the light, so start from an image that shows them.
 - **The camera stays still unless you ask.** Use *Camera…* or your own words ("the camera slowly pushes in") for a
-  move or a new framing. *Handheld* is not confirmed: its shake did not show in its check.
+  move or a new framing. *Handheld* does not make the camera shake: none of 16 measured shots with its words shook
+  (8 through the director, which kept the words in 4 of them, and 8 with the words sent as typed; two pictures, two
+  directions, two seeds).
 - **Show feelings as something visible.** Write the expression, posture or gesture you want to see: the director keeps
   them as you write them. A feeling given as a word stays in the prompt as that word, usually with a gesture the
   director picks, so "she frowns and crosses her arms" says more than "she is annoyed".

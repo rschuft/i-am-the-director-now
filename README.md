@@ -175,8 +175,11 @@ Problems while using the app are in [USAGE.md](USAGE.md#troubleshooting).
 - The small director can misdescribe what it sees or miss part of a direction; its scene description carries on until a
   direction changes it.
 - Asking someone to leave does not always take them out of the frame.
-- The director's second request (the scene description) adds a few seconds to a direction that changes the scene.
-- *Camera…* → *Handheld* is not confirmed: its shake did not show in its check.
+- A direction that changes the scene (a newcomer, a new look or light) waits for the director's second request, the
+  scene description: 2.8-3.9 s more on the tested PC (median 3.5 s, about half of the director's time for such a
+  direction; 30 measured directions, the CPU director on its own). A direction that changes nothing took the director
+  1.9-3.6 s in all (10 measured).
+- *Camera…* → *Handheld* does not make the camera shake: none of 16 measured shots with its words shook.
 - On a smaller card or PC the app is slower ([Smaller cards](#smaller-cards), [Smaller PCs](#smaller-pcs)).
 
 ## More
