@@ -103,10 +103,10 @@ the things it does with your words, and what that means for how you write them.
   the next direction goes by that frame.
 - **Ask for a new look or new light in words**, such as "he puts on a red scarf" or "the light slowly dims". The
   director shows the change happening. The scene description it keeps for the next directions usually takes in a
-  new light, a new hairstyle or something put on (23 of 25 measured), but rarely something taken off: a coat or
-  glasses taken off usually stay in it (a removal alone was taken in 1 of 40 times), and the next direction may bring
-  them back. To change a removed item for good, ask for the new look as well ("she takes off her coat and puts on a
-  green cardigan"): the removal is then taken in more often (6 of 20). The opening action is the exception: it
+  new light, a new hairstyle or something put on (43 of 50 measured), but rarely something taken off: a coat or
+  glasses taken off stay in it (a removal alone: 0 of 40 measured), and the next direction may bring them back. To
+  change a removed item for good, ask for the new look as well ("she takes off her coat and puts on a green
+  cardigan"): the removal is then taken in more often (5 of 20). The opening action is the exception: it
   cannot change the place or the light, so start from an image that shows them.
 - **The camera stays still unless you ask.** Use *Camera…* or your own words ("the camera slowly pushes in") for a
   move or a new framing. *Handheld* is not confirmed: its shake did not show in its check.

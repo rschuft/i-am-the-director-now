@@ -101,6 +101,16 @@ def test_the_request_holds_the_rules_and_the_system_prompt_the_reply_form(tmp_pa
         assert f"\n{label}" in system
 
 
+def test_each_person_sentence_of_a_description_starts_with_the_person_and_nothing_before_it() -> None:
+    """#117: the appearance request (an opening's upload, a scene's first frame, each Cast picture) asked to "name the
+    person by the gender and age, then build, face, hair": some replies wrote fields after a label ("The woman: build
+    is average, face has ..."), and the scene description then kept the label. It now says how the sentence starts."""
+    assert ("one short present-tense sentence for each visible person, and none when nobody is visible, starting "
+            'with "A" or "An" and the gender and age as they appear') in APPEARANCE_TASK
+    assert "with nothing before it, then build, face (glasses, beard or moustache when visible), hair" in APPEARANCE_TASK
+    assert "name the person" not in APPEARANCE_TASK
+
+
 # --- the count through the director --------------------------------------------------------------------------------
 
 
