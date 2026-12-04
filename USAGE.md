@@ -124,9 +124,15 @@ the things it does with your words, and what that means for how you write them.
   director picks, so "she frowns and crosses her arms" says more than "she is annoyed".
 - **Expect quiet, natural sound.** The director adds no speech or music of its own and usually writes one subtle sound
   from the action or the place. Speech or music you ask for stays in the prompt.
-- **Give slow or travelling actions room.** Each segment lasts as long as its action, up to the *Longest segment*
-  (*Settings* > *General*). Slow or travelling actions can be cut short: raise the longest segment, or turn off
-  *Predict length from the prompt*.
+- **Give slow, multi-step or leaving actions room.** The app predicts each segment's length from its prompt, up to the
+  *Longest segment* (*Settings* > *General*), and the prediction is often too short for such actions: of 12 measured
+  renders of slow, multi-step, travelling and leaving actions (two pictures, two seeds), 3 were cut short before the
+  action finished. Asking the director to say how long the action takes did not help: it rarely did, and it judged these
+  actions as short as the prediction (2-5 s). With *Predict length from the prompt* off, every segment is the *Longest
+  segment*: at 20 s 9 of the 12 finished (8 at the predicted length), but the video model paces an action to the length
+  it is given, so it stretches the action, waits before starting, or finishes early and adds actions nobody asked for (4
+  of 12, such as walking back in after leaving). So keep predicting on for short actions; for a long one, turn it off
+  and set the *Longest segment* to about how long the action takes, knowing that time left over gets filled.
 - **With an end picture, describe the movement that leads to it.** See [End pictures](#end-pictures).
 - **With the director off, your words are the whole prompt.** Write what the director would: who is in the shot and how
   they look, the place and the light, the action in order, the camera, and a sound.
@@ -300,8 +306,9 @@ people who agreed, or fictional characters.
 ## Settings
 
 - **General**: the *Render size* for the next new scene (768×448 by default; larger is sharper and slower), the
-  *Longest segment* (2-20 s, 20 s by default) and *Predict length from the prompt* (on by default: each segment is as
-  long as its action; off: every segment is the longest), *Split directions into parts* (off by default), and **Show
+  *Longest segment* (2-20 s, 20 s by default) and *Predict length from the prompt* (on by default: each segment's
+  length is predicted from its prompt, see [Writing directions that work](#writing-directions-that-work);
+  off: every segment is the longest), *Split directions into parts* (off by default), and **Show
   tips** (on by default), the short hints under the controls. It also shows whether this PC is signed in to Hugging
   Face, with *Sign in* and *Sign out*.
 - **Models**: the **Video** tab shows the **Model file** (*Automatic* first), a **Text encoder** choice when there is
