@@ -17,7 +17,7 @@ Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 | Tell us how the app runs on your PC and graphics card | [Hardware report](https://github.com/rschuft/i-am-the-director-now/issues/new?template=hardware_report.yml) |
 | Report something that makes the app hard to use with a disability | [Accessibility](ACCESSIBILITY.md#report-a-problem) |
 | Report a security problem | The [security policy](SECURITY.md). Never use a public issue. |
-| See what is being worked on | The [1.0.0 milestone](https://github.com/rschuft/i-am-the-director-now/milestone/1) |
+| See what is being worked on | The [1.0.0 RC 1 milestone](https://github.com/rschuft/i-am-the-director-now/milestone/1), then the [1.0.0 milestone](https://github.com/rschuft/i-am-the-director-now/milestone/3) |
 
 ## What fits this project
 
@@ -35,8 +35,11 @@ that you don't spend time on something we can't accept. These choices shape the 
 
 ## How work is tracked
 
-- The planned work is in two milestones: [1.0.0](https://github.com/rschuft/i-am-the-director-now/milestone/1), the
-  first release, and [Accessibility](https://github.com/rschuft/i-am-the-director-now/milestone/2).
+- The planned work is in three milestones: [1.0.0 RC 1](https://github.com/rschuft/i-am-the-director-now/milestone/1), a
+  release candidate (v1.0.0-rc.1, a GitHub prerelease) that the project owner starts using the app on;
+  [1.0.0](https://github.com/rschuft/i-am-the-director-now/milestone/3), the first release, whose release hardening keeps
+  installs working through updates from the release candidate on; and
+  [Accessibility](https://github.com/rschuft/i-am-the-director-now/milestone/2).
 - Each piece of work is an issue, and the slices it is done in are its sub-issues. Its progress shows in the count of
   its closed sub-issues.
 - The label "in progress" is only on the sub-issue (or an issue without sub-issues) that someone is working on now.
