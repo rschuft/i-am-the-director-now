@@ -850,15 +850,6 @@ class StoryboardMixin:
         self._tell_pictures(sb.NEW)
         return view
 
-    def _forget_kept_start(self, draft: str) -> None:
-        with self._boards:
-            board = self._board(sb.NEW)
-            raw = board.get("start")
-            if isinstance(raw, Mapping) and raw.get("draft") == draft:
-                board["start"] = None
-                self._save_or_drop(sb.NEW, None, board)
-        self._tell_pictures(sb.NEW)
-
     def _save_or_drop(self, key: str, epoch: int | None, board: Mapping[str, Any]) -> None:
         """Save the row, or drop it when nothing is left in it."""
         if board.get("beats") or board.get("start") or board.get("deleted") or sb.place_drafts(board) or \
@@ -867,18 +858,29 @@ class StoryboardMixin:
         else:
             self.store.delete_storyboard(key)
 
-    def _next_scene_started(self, kept_start: str | None) -> None:
+    def _next_scene_started(self, kept_start: str | None) -> set[str]:
         """W86: a scene started from the starting-image panel, the one the next new scene's prepared pictures were for:
         the opening's end-picture place empties (the picture sent stays with the opening's record) and the kept
-        starting picture it started from (``kept_start``) leaves the row."""
-        from i_am_the_director_now.application.runtime_keyframes import Place
+        starting picture it started from (``kept_start``) leaves the row, in one save; every page is told.
 
+        #47: called in the scene start's critical section (the storyboards' lock, then the runtime lock), so no page
+        sees the started scene while the row still holds what it used. Returns the drafts the place held that no row
+        holds now, for the caller to let go after the lock (:meth:`_let_go`)."""
         try:
-            self._empty_place(Place(sb.NEW, None), None)
-            if kept_start is not None:
-                self._forget_kept_start(kept_start)
+            with self._boards:
+                board = self._board(sb.NEW)
+                gone = sb.place_drafts(board)
+                sb.set_place(board, {})
+                raw = board.get("start")
+                if kept_start is not None and isinstance(raw, Mapping) and raw.get("draft") == kept_start:
+                    board["start"] = None
+                self._save_or_drop(sb.NEW, None, board)
+                held_now = sb.drafts_of(board)
         except Exception as exc:  # noqa: BLE001 - the pictures stay; the user removes them
             _log.warning("the next new scene's pictures were not cleared: %s: %s", type(exc).__name__, exc)
+            return set()
+        self._tell_pictures(sb.NEW)
+        return {d for d in gone if d not in held_now}
 
     # -- rendering ---------------------------------------------------------------------------------------------------
 

@@ -166,7 +166,9 @@ class SeedMixin:
             if request is not None and not (isinstance(seed_prompt, str) and seed_prompt.strip()):
                 raise SubmissionRejected("an end keyframe needs an opening action: without one the image itself is "
                                          "the scene and nothing is rendered")  # fmt: skip
-            with self._selecting:  # the models planned here are the ones this step adopts (``ModelsMixin``)
+            # #47: the storyboards' lock first (a caller with a ``board`` holds it already): the next new scene's row
+            # changes inside the start's critical section, below.
+            with self._boards, self._selecting:  # the models planned here are the ones this step adopts (``ModelsMixin``)
                 planned = self._plan_model_picks()  # a video-model pick applies at the scene start
                 with self._lock:
                     now = self.snapshot()
@@ -194,6 +196,10 @@ class SeedMixin:
                     # W47s: the replaced scene's end pictures and previews are for it too: stopped in the same step as
                     # its render (W47), never waiting; work for the scene about to start runs to its end.
                     self._stop_replaced_keyframe_work(replaced)
+                    # W86 (#47): the scene the next new scene's pictures were prepared for started: its row empties,
+                    # and every page is told, before the runtime lock lets any page see the started scene (another tab
+                    # never shows the used starting picture beside it).
+                    let_go = self._next_scene_started(kept_start) if board is None and replaces is None else set()
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept (W45: the starting image's
             # upload too, also without references: before, it stayed until a later start's clean-up).
@@ -209,8 +215,7 @@ class SeedMixin:
             self._sent(sent)
         if board is not None:
             self._forget_deleted(board.deleted, board.board)
-        elif replaces is None:  # W86: the scene the next new scene's pictures were prepared for started
-            self._next_scene_started(kept_start)
+        self._let_go(let_go)  # the pictures the emptied place held (no storyboard holds them now)
         # klein (resident after a keyframe edit, maybe the new opening's) stays: the render's hand-over decides
         # whether it fits beside the video work (runtime_gpu.GpuOwner.make_room).
         return step.revision
