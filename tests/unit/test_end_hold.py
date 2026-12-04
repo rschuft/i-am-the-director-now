@@ -498,12 +498,12 @@ def test_a_held_opening_without_a_worker_releases_klein_when_the_render_has_no_r
     """No worker at launch (W18): the opening's keyframe edit loads klein (resident after it); at the hand-over the
     device has no room for the worker and its render beside klein, so klein is released, then the render starts the
     worker: strictly one after the other."""
-    log, recipe_rec, resident = _held_opening(tmp_path, (768, 448), klein_gib=16.0)
+    log, recipe_rec, resident = _held_opening(tmp_path, (768, 448), klein_gib=18.0)
     assert _until_render(log) == ["still", "klein-released", "render-worker-start", "render"]
     assert log[0] == ("still", None)  # no worker while klein made the still
     room = recipe_rec["gpu_room"]
     need = stills.LTX_RENDER_GIB_768 + stills.LTX_WORKER_GIB + stills.HEADROOM_GIB
-    assert room["klein"] == "released" and room["need_gib"] == round(need, 2) and room["free_gib"] == 14.14
+    assert room["klein"] == "released" and room["need_gib"] == round(need, 2) and room["free_gib"] == 12.14
     assert room["worker_running"] is False and recipe_rec["keyframe"]["guided"] is True and not resident
 
 

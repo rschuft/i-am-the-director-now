@@ -135,10 +135,13 @@ KLEIN_LOAD_PEAK_GIB = 21.0
 # the 0.7 GiB margin over the measured fall (KLEIN_HOST_LOAD_GIB) still holds with LoRAs. The device peak with the LoRA
 # stayed under KLEIN_LOAD_PEAK_GIB (18.98 GiB reserved).
 LORA_HOST_FACTOR = 2.0
-# An LTX render's need beside klein (the GPU lane's room check, runtime_gpu._make_room): the COLD first render of a
-# worker (its first after a start) peaks higher than a warm one, so the cold figure is used for every render. H1 smoke at
-# 768x448 with klein resident and idle (16.68 GiB on the device): the cold first render peaked at 27.98 GiB (+11.3), warm renders at 25.93 GiB (+9.25; AM M2's warm figure 9.4).
-LTX_RENDER_GIB_768 = 11.3
+# An LTX render's need beside klein (the GPU lane's room check, runtime_gpu._make_room), from the card's free memory
+# right before the GPU turn to the turn's peak (the length prediction, the render, the decode). #36 (ADR 0031), the
+# RTX 5090, 768x448, 2-20 s, official files, no LoRA, the device-wide use every 20 ms (NVML) and 250 ms (nvidia-smi),
+# 34 turns: the peak is the prompt's encoding, the same at every length. Beside an idle worker that has rendered, at
+# most 6.63 GiB; a worker's cold first turn, 8.62 above the card without it (the figure + LTX_WORKER_GIB covers it);
+# a worker serving the bundle that has not rendered yet (only its 0.44 GiB context), 8.18: so 8.2, for every render.
+LTX_RENDER_GIB_768 = 8.2
 LTX_RENDER_GIB_LARGE = 15.3  # sizes above 768x448, not measured beside klein: R1's 1536x896 reserved 12.4 + ~0.9
 #                               context + the cold margin measured at 768x448 (1.9)
 # The LTX worker's own device memory, counted when no worker runs yet (its CUDA context and idle allocations; the
