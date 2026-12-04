@@ -197,7 +197,7 @@ def test_settings_storage_says_the_drives_free_space_and_where_new_segments_stop
         disk = client.get("/api/settings/storage").json()["disk"]
         drive = _drive(api.media.published_root)
         assert disk == {"drive": drive, "free_bytes": 412_345_678_901, "margin_bytes": 2 * GIB + GIB // 4,
-                        "low": False,
+                        "low": False, "room_tab": "history",
                         "text": f"{drive} has 412.3 GB free. New segments stop when less than 2.4 GB is free: "
                                 "delete scenes to make room."}  # fmt: skip
         _free(api.runtime, LOW)

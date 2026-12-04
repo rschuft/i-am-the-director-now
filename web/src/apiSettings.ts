@@ -54,6 +54,7 @@ export interface StorageDisk {
   margin_bytes: number; // new segments need at least this much free
   low: boolean; // less than that is free now: new segments are refused
   text: string;
+  room_tab: string; // #44: the sub-tab where scenes are deleted to make room (opened while ``low``)
 }
 
 export function fetchStorage(): Promise<{

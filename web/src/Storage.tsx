@@ -3,7 +3,8 @@
 // Since the Owner's request of 2026-11-28 ("Storage might need sub tabs."): a sub-tab per kind of file (storageRules.ts),
 // each with its size, what it holds and its clean-ups, including Delete all actors, Delete history and Delete logs.
 // W85 (ADR 0011): the scenes are kept until the user deletes them; the line under the heading says the drive's free
-// space and where new segments stop (the server's words), red when they are refused now.
+// space and where new segments stop (the server's words), red when they are refused now; #44: Storage then opens on the
+// sub-tab where scenes are deleted (the server's ``room_tab``).
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -25,6 +26,7 @@ import {
   keptLines,
   MEASURING_TEXT,
   nextStorageTab,
+  openingStorageTab,
   planSpaceLine,
   rememberedStorageTab,
   rememberStorageTab,
@@ -54,7 +56,12 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
   const [disk, setDisk] = useState<StorageDisk | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState<string | null>(null);
-  const [wanted, setWanted] = useState<string | null>(() => linked ?? rememberedStorageTab(browserStorage()));
+  // The sub-tab the user chose in this window (a link's, a click's); until then the one it opened on, decided by the
+  // first measurement and kept while the window is open (#44: the scenes' while the drive is short, else the
+  // remembered one), so a clean-up that makes room does not move it.
+  const [wanted, setWanted] = useState<string | null>(linked);
+  const [opening, setOpening] = useState<string | null>(null);
+  const opened = useRef(false);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const measure = useCallback(() => {
     setCategories(null);
@@ -64,6 +71,10 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
         setTabs(view.tabs);
         setDisk(view.disk ?? null);
         setCategories(view.categories);
+        if (!opened.current) {
+          opened.current = true;
+          setOpening(openingStorageTab(rememberedStorageTab(browserStorage()), view.disk ?? null));
+        }
       })
       .catch((err: unknown) => setError(errorText(err)));
   }, []);
@@ -72,10 +83,10 @@ export function StoragePanel({ tab: linked = null, onCleaned }: StoragePanelProp
     if (linked) setWanted(linked); // a link followed while the window is open
   }, [linked]);
   const ids = tabs.map((t) => t.id);
-  const active = activeStorageTab(ids, wanted);
+  const active = activeStorageTab(ids, wanted ?? opening);
   useEffect(() => {
-    if (active) rememberStorageTab(browserStorage(), active);
-  }, [active]);
+    if (active && active === wanted) rememberStorageTab(browserStorage(), active); // the user's choice only
+  }, [active, wanted]);
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const next = nextStorageTab(ids, active, event.key);
     if (!next) return;
