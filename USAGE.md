@@ -108,7 +108,13 @@ the things it does with your words, and what that means for how you write them.
   glasses taken off stay in it (a removal alone: 0 of 40 measured), and the next direction may bring them back. To
   change a removed item for good, ask for the new look as well ("she takes off her coat and puts on a green
   cardigan"): the removal is then taken in more often (5 of 20). The opening action is the exception: it
-  cannot change the place or the light, so start from an image that shows them.
+  cannot change the place or the light, so start from an image that shows them. A direction that changes the scene
+  (a look, the light, who is in it or the place) renders without the scene's earlier frame as a guide, because that
+  frame would undo the change, so a face can drift in that segment; an actor from the [Cast](#the-cast-and-loras) with
+  a trained video LoRA is still rendered with that identity LoRA there and keeps their trained look. That segment's
+  last frame then guides the segments after it. Now and then the director takes a direction that changes no look as a
+  look change, mostly when the words have someone "look" somewhere on a close-up (5 of 170 measured), and that segment
+  also renders without the earlier frame as a guide.
 - **The camera stays still unless you ask.** Use *Camera…* or your own words ("the camera slowly pushes in") for a
   move or a new framing. *Handheld* does not make the camera shake: none of 16 measured shots with its words shook
   (8 through the director, which kept the words in 4 of them, and 8 with the words sent as typed; two pictures, two
