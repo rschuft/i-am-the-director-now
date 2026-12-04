@@ -217,8 +217,11 @@ def test_stop_takes_back_a_cut_off_direction_that_waits_alone(edge, clips, tmp_p
             page.get_by_test_id("history").locator("summary").first.click()
             item = page.get_by_test_id("history").locator(f".history-item[data-revision='{cut}']")
             expect(item).to_have_attribute("data-status", "failed", timeout=UI_MS)
-            expect(item.get_by_test_id("history-interrupted")).to_contain_text(
-                "The app stopped while this was being made")  # fmt: skip
+            # #42: what became of it, said once (Stop took back its re-run: it will not run again).
+            expect(item.get_by_test_id("history-interrupted")).to_have_text(
+                "The app stopped while this was being made; it was cleared from the queue (Stop) and not made again.")
+            expect(item.get_by_test_id("history-queue")).to_have_count(0)
+            expect(item).not_to_contain_text("will run again")
             item.scroll_into_view_if_needed()
             _settle(page)
             player._shot(page, f"w80-q42-rerun-alone-{width}-3-history")

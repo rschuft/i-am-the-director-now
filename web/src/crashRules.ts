@@ -7,6 +7,7 @@
 
 import type { GpuRecovery, KeyframeJob, RevisionView, StateSnapshot } from "./api";
 import { plainError, TRY_AGAIN, withoutTryAgain } from "./errorWords";
+import { clearedReason } from "./queueRules";
 
 export const RESTARTING_TEXT = "The video worker stopped unexpectedly. Restarting it…";
 export const RUNS_AGAIN_TEXT = "Your direction will run again.";
@@ -54,13 +55,18 @@ export function previewError(job: Pick<KeyframeJob, "error" | "out_of_memory">):
   return job.out_of_memory ? outOfMemoryHelp("segment") : job.error;
 }
 
-/** What the history says about a direction a crash or a stop cut off (null: it was not cut off). */
+/** What the history says about a direction a crash or a stop cut off, and what became of it (null: it was not cut off).
+ * #42: one fact, from its record: it ran again, it will run again, or it did not (cleared from the queue, so the
+ * history's queue note says nothing of it; retried by the user, which that note says). */
 export function interruptedNote(r: RevisionView): string | null {
-  const cause = r.queue?.interrupted;
-  if (!cause) return null;
+  const q = r.queue;
+  const cause = q?.interrupted;
+  if (!q || !cause) return null;
   const what = cause === "crash" ? "The video worker stopped unexpectedly while this was being made" : "The app stopped while this was being made";
-  const again = r.queue?.rerun_by ? `; it ran again as #${r.queue.rerun_by}.` : "; it will run again.";
-  return `${what}${again}`;
+  if (q.rerun_by) return `${what}; it ran again as #${q.rerun_by}.`;
+  if (q.cleared) return `${what}; it was cleared from the queue (${clearedReason(q.cleared)}) and not made again.`;
+  if (q.retried_by) return `${what}.`;
+  return `${what}; it will run again.`;
 }
 
 /** Whether the history offers Retry on this entry now (the server decides; this only shows the control). */

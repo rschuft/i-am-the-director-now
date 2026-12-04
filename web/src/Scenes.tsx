@@ -325,6 +325,7 @@ const CLEARED_TEXT: Record<string, string> = {
 export function queueNote(r: RevisionView): string | null {
   const q = r.queue;
   if (!q) return null;
+  if (q.cleared && q.interrupted) return null; // #42: a cut-off direction's note says it (crashRules.interruptedNote)
   if (q.cleared) return `Cleared from the queue (${CLEARED_TEXT[q.cleared] ?? q.cleared}) before it was made.`;
   if (q.retry_of) return `A retry of #${q.retry_of}.`;
   if (q.rerun_of) return `Made again by itself after #${q.rerun_of} was cut off.`;
