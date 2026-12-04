@@ -35,11 +35,14 @@ that you don't spend time on something we can't accept. These choices shape the 
 
 ## How work is tracked
 
-- The planned work is in three milestones: [1.0.0 RC 1](https://github.com/rschuft/i-am-the-director-now/milestone/1), a
+- The planned work is in four milestones: [1.0.0 RC 1](https://github.com/rschuft/i-am-the-director-now/milestone/1), a
   release candidate (v1.0.0-rc.1, a GitHub prerelease) that the project owner starts using the app on;
   [1.0.0](https://github.com/rschuft/i-am-the-director-now/milestone/3), the first release, whose release hardening keeps
-  installs working through updates from the release candidate on; and
-  [Accessibility](https://github.com/rschuft/i-am-the-director-now/milestone/2).
+  installs working through updates from the release candidate on;
+  [Accessibility](https://github.com/rschuft/i-am-the-director-now/milestone/2); and
+  [Performance](https://github.com/rschuft/i-am-the-director-now/milestone/4), the work after 1.0.0 on the quality of
+  the director's and the video model's results and on speed and resources
+  ([decision record](docs/adr/0037-performance-work-is-planned-after-1-0-0.md)).
 - Each piece of work is an issue, and the slices it is done in are its sub-issues. Its progress shows in the count of
   its closed sub-issues.
 - The label "in progress" is only on the sub-issue (or an issue without sub-issues) that someone is working on now.
@@ -47,7 +50,8 @@ that you don't spend time on something we can't accept. These choices shape the 
   label is free to pick up: say so in the issue first, so that two people don't do the same work. For an issue with
   sub-issues, pick one of its sub-issues, never the issue itself.
 - A quality gap that was measured, but that the first attempts didn't move, is closed as "not planned for now" with
-  the label `known limit`, with its figures in the issue and the docs, and it's looked at again after 1.0.0.
+  the label `known limit`, with its figures in the issue and the docs, and it's looked at again after 1.0.0, in the
+  Performance milestone's [review of the known limits](https://github.com/rschuft/i-am-the-director-now/issues/131).
 - Security problems never go in an issue: follow the [security policy](SECURITY.md).
 
 ## Set up
