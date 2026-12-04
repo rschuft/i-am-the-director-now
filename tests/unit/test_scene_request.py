@@ -22,6 +22,7 @@ from i_am_the_director_now.steering.director import (
     EMPTY_SCENE_NOTE,
     ENHANCEMENT_FAILED,
     NO_DESCRIPTION,
+    NO_CAST_SCENE_NOTE,
     NO_PREVIOUS,
     PREVIOUS_HEADER,
     REPLY_FORM_LABELS,
@@ -104,6 +105,7 @@ def test_a_direction_that_changes_the_scene_asks_for_the_description_in_a_second
     # The previous description, the Cast (Face only named, her picture's clothing never), then the prompt just written.
     assert f"{PREVIOUS_HEADER}\n{description()}" in text and "Wren: A young woman with curly red hair" in text
     assert "raincoat" not in text and "Face only: Wren." in text and SCENE_REPLY_NOTE in text
+    assert NO_CAST_SCENE_NOTE not in text  # #117: a scene with a Cast gets the Cast, not the note
     assert text.endswith(f"{SCENE_REPLY_NOTE}\n\n{SCENE_USER_LABEL}: {HELPERS_PROMPT}")
     # Not the user's words or the recent directions: the prompt is what the description follows.
     assert HELPERS not in text and "requested" not in text
@@ -229,6 +231,27 @@ def test_the_scene_request_says_each_person_still_in_view_is_written_with_their_
     assert '"People:" counts the people still in view at the end of the prompt' in text  # #106's sentence stays
     assert (result.changes, result.appearance, result.appearance_origin) == (("look",), description((worn,)),
                                                                              "requested")  # fmt: skip
+
+
+def test_the_scene_request_of_a_scene_without_a_cast_says_that_nobody_in_it_has_a_name(prompts,
+                                                                                     png) -> None:  # noqa: F811
+    """#117: without a Cast, a scene description reply put a label before a person's sentence ("The woman:") in 1
+    of 4 replies on the CPU director: the system prompt spells out the Cast's "name, a colon" form, and nothing told
+    the request that the scene has no Cast. Its task text now says so where the Cast would be; the prompt request
+    does not get it."""
+    transport = FakeTransport(_prompt_only(LOOK_PROMPT, "look"), scenes=[description()])
+    _direct(transport, prompts, png, "she puts on a yellow scarf")
+    scene = transport.calls[-1]
+    text = _user_text(scene)
+    assert is_scene_request(scene[0]) and f"{NO_CAST_SCENE_NOTE}\n\n{SCENE_REPLY_NOTE}" in text
+    assert NO_CAST_SCENE_NOTE == ("Cast: none. Nobody in this scene has a name, so no person's sentence has a name or "
+                                  "a label before it.")
+    first = transport.calls[0][0]
+    assert not is_scene_request(first)
+    assert all(NO_CAST_SCENE_NOTE not in (part["text"] if isinstance(part, dict) else part)
+               for message in first["messages"]
+               for part in (message["content"] if isinstance(message["content"], list) else [message["content"]])
+               if not isinstance(part, dict) or part.get("type") == "text")  # fmt: skip
 
 
 # --- failures: one retry each, then the plain fallback ----------------------------------------------------------------

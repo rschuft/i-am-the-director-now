@@ -363,10 +363,10 @@ APPEARANCE_TASK = (
     "Answer in this form:\n"
     "People: how many people are clearly visible, as a digit. Many images show nobody (a room, a street, a landscape, "
     "objects): then the line is \"People: 0\".\n"
-    "Then one short present-tense sentence for each visible person, and none when nobody is visible: name the person "
-    "by the gender and age as they appear (a woman, a man, a girl, a boy, a teenage girl, a teenage boy; a child or a "
-    "teenager is never \"a woman\" or \"a man\"), then build, face (glasses, beard or moustache when visible), hair "
-    "and each visible garment with its colour and type.\n"
+    "Then one short present-tense sentence for each visible person, and none when nobody is visible, starting with "
+    "\"A\" or \"An\" and the gender and age as they appear (a woman, a man, a girl, a boy, a teenage girl, a teenage "
+    "boy; a child or a teenager is never \"a woman\" or \"a man\"), with nothing before it, then build, face "
+    "(glasses, beard or moustache when visible), hair and each visible garment with its colour and type.\n"
     "Place: always, also when nobody is visible: one or two short sentences on what kind of place it is, its main "
     "objects, the background and the light.\n"
     "- Never name a person, garment, object or body part that the image does not show or that the frame cuts off or "
@@ -521,6 +521,11 @@ SCENE_FRAME = {
     MODE_CONTINUATION: "the last frame of the scene so far: the exact first frame of this shot",
 }
 PREVIOUS_HEADER = "Scene description before this shot:"
+# (#117) Without a Cast, a scene description reply put a label before a person's sentence ("The woman:") in 1 of 4
+# replies: the system prompt spells out the Cast's "name, a colon" form, and nothing told the request that this scene
+# has no Cast. Only for a scene without one: a scene with a Cast gets the Cast block, unchanged.
+NO_CAST_SCENE_NOTE = ("Cast: none. Nobody in this scene has a name, so no person's sentence has a name or a label "
+                      "before it.")
 # (#106) The attached frame is the shot's FIRST frame: told only to start from the people it shows, the director
 # counted a person the prompt had taken out of the frame (People: 1 after 6 of 6 exits from a picture alone). Both
 # texts say the image gives the looks and the prompt's end gives who is still there; they decide nothing themselves.
@@ -627,7 +632,7 @@ def scene_task_text(mode: str, previous: str | None, cast: CastContext | None = 
                        "below is this shot. Write the scene description as it stands at the end of that prompt.",
                        keyframe, SCENE_KEYFRAME_NOTE),
         f"{header}\n{neutralize_markup(previous)}" if previous else NO_PREVIOUS,
-        cast_block(cast),
+        cast_block(cast) or NO_CAST_SCENE_NOTE,
         SCENE_REPLY_NOTE,
     ]
     return "\n\n".join(part for part in parts if part)
