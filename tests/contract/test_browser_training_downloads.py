@@ -40,6 +40,7 @@ pytestmark = player.pytestmark
 edge = player.edge
 clips = player.clips
 expect = player.expect
+UI_MS = player.UI_MS  # the bound of a wait on work in the background (the photos' captions, the download child)
 download_fakes = _load("download_fakes", HERE.parent / "unit" / "download_fakes.py")
 
 
@@ -87,10 +88,10 @@ def test_a_training_asks_before_it_downloads_its_models(edge, clips, tmp_path, m
             expect(page.get_by_test_id("cast-actor")).to_have_count(1)
             page.get_by_test_id("cast-photo-files").set_input_files(
                 [str(p) for p in training_contract._photos(tmp_path, 10)])
-            expect(page.get_by_test_id("cast-photo")).to_have_count(10)
+            expect(page.get_by_test_id("cast-photo")).to_have_count(10, timeout=UI_MS)
             app.runtime.cast.wait_captions(player.TIMEOUT)
             train = page.get_by_test_id("actor-train")
-            expect(train).to_be_enabled()
+            expect(train).to_be_enabled(timeout=UI_MS)  # the page reads the cast again every 1.5 s while captions run
             confirm = page.get_by_test_id("actor-train-confirm")
             training = page.get_by_test_id("actor-training")
 
@@ -143,13 +144,14 @@ def test_a_training_asks_before_it_downloads_its_models(edge, clips, tmp_path, m
             train.click()
             page.get_by_test_id("actor-train-confirm-download").click()
             status = page.get_by_test_id("actor-train-download-status")
-            expect(status).to_contain_text("Downloading Dev transformer (1 of 2) · 1 MB of 3 MB · 32%")
+            # The download child reports what it has on disk about twice a second, once it has started.
+            expect(status).to_contain_text("Downloading Dev transformer (1 of 2) · 1 MB of 3 MB · 32%", timeout=UI_MS)
             expect(train).to_be_disabled()
             expect(page.get_by_test_id("actor-train-cancel")).to_be_visible()
             training.scroll_into_view_if_needed()
             shots(page, "w11-02-progress")
             page.get_by_test_id("actor-train-cancel").click()
-            expect(page.get_by_test_id("actor-train-download-note")).to_contain_text("Download cancelled")
+            expect(page.get_by_test_id("actor-train-download-note")).to_contain_text("Download cancelled", timeout=UI_MS)
             expect(status).to_have_count(0)
             hub.release.set()
             assert TrainingRows(app.runtime.store).jobs() == []
@@ -161,7 +163,7 @@ def test_a_training_asks_before_it_downloads_its_models(edge, clips, tmp_path, m
             page.get_by_test_id("actor-train-confirm-download").click()
             failed = page.get_by_test_id("actor-train-download-failed")
             expect(failed).to_have_text("The downloaded Dev transformer did not match its pinned checksum, so it was "
-                                        "deleted. Nothing was installed and no training started.")
+                                        "deleted. Nothing was installed and no training started.", timeout=UI_MS)
             expect(failed).to_have_attribute("data-kind", "mismatch")
             expect(page.get_by_test_id("actor-train-confirm-download")).to_be_visible()
             training.scroll_into_view_if_needed()
