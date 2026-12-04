@@ -115,8 +115,8 @@ line when it stops being true, and keep each memory file short enough to read in
 | Live director | `-m director_live <file>` | the real CPU director, no GPU; assert rates, not exact outputs |
 | Page rules | `node_modules/.bin/vitest run` in `web/` | node environment, no jsdom; `react-dom/server` renders components |
 
-- The serial full suite takes about ten minutes. Run nothing else beside it (browser timing tests flake under load),
-  and never edit `src` while it runs.
+- The serial full suite takes about 22 minutes, two thirds of it in the browser contracts; it grows with the tests.
+  Run nothing else beside it (browser timing tests flake under load), and never edit `src` while it runs.
 - `pytest -n auto` is opt-in (pytest-xdist); tests marked `serial` are left out of it and run with `-m serial`.
 - `-n auto` runs at most 4 workers (`tests/conftest.py` `pytest_xdist_auto_num_workers`): each worker holds about 3 GB
   of commit, and `auto` (one per CPU) once exhausted it, so a pwsh child failed with a visible hard-error box. Never run
