@@ -1,11 +1,13 @@
-"""A ``windows_gpu`` pytest run is guarded as the GPU smokes are (``tests/windows_gpu/conftest.py``).
+"""A real-model pytest run (``windows_gpu`` or ``director_live``) is guarded as the GPU smokes are
+(``tests/windows_gpu/run_guard.py``, bound by ``tests/conftest.py``).
 
 Each test runs pytest in a child process on a made-up clone inside a made-up main checkout, both in a temporary folder:
-the clone has byte-for-byte copies of ``tests/windows_gpu/{__init__,conftest,guard,smoke_links}.py``, its own
+the clone has byte-for-byte copies of ``tests/windows_gpu/{__init__,run_guard,guard,smoke_links}.py``, its own
 ``.venv`` made by this checkout's ``tests/checkout_venv.py`` (on the packages of the venv running this test), a stand-in
-``src`` package, and made-up GPU tests that reach the made-up main checkout's ``.local\\cast``. Its root ``conftest.py``
-points the guard's main checkout at the made-up one, because a temporary folder is always inside the real checkout
-whose tests run (the real one stays protected too). No GPU, model or app is used, and no real protected path is named.
+``src`` package, and made-up real-model tests that reach the made-up main checkout's ``.local\\cast``. Its root
+``conftest.py`` binds the run guard's hook as the real one does, and points the guard's main checkout at the made-up
+one, because a temporary folder is always inside the real checkout whose tests run (the real one stays protected too).
+No GPU, model or app is used, and no real protected path is named.
 """
 
 from __future__ import annotations
@@ -23,11 +25,11 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parents[1] / "windows_gpu"
-COPIED = ("__init__.py", "conftest.py", "guard.py", "smoke_links.py")
+COPIED = ("__init__.py", "run_guard.py", "guard.py", "smoke_links.py", "conftest.py")  # conftest.py: trees before #40
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CHILDREN = "IATDN_TEST_PATH_GUARD"
 GPU_TESTS = 9  # the made-up windows_gpu tests below
-LIVE_TESTS = 1  # the made-up director_live test in tests/windows_gpu (another lives outside it)
+LIVE_TESTS = 1  # the made-up director_live test in tests/windows_gpu (another is in tests/contract)
 
 PYPROJECT = """\
 [tool.pytest.ini_options]
@@ -41,6 +43,8 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "windows_gpu"))
 import guard
 guard.MAIN = guard.named({app!r})  # the made-up main checkout (the real one around it stays protected)
+if os.path.isfile(os.path.join(os.path.dirname(__file__), "windows_gpu", "run_guard.py")):
+    from run_guard import pytest_runtestloop  # as tests/conftest.py binds it
 """
 
 FAKE_GPU_TESTS = """\
@@ -145,20 +149,19 @@ def test_a_live_director_test_here_reaches_a_protected_path():
         open(os.path.join(APP, ".local", "cast", "photo.txt")).close()
 """
 
-FAKE_LIVE_ELSEWHERE = """\
+FAKE_CONTRACT_LIVE = """\
 import os
 import pytest
 
-pytestmark = pytest.mark.director_live
+pytestmark = [pytest.mark.director_live, pytest.mark.links("tools")]
 APP, RAN = {app!r}, {ran!r}
 
 
-def test_a_live_director_test_elsewhere_is_not_guarded_by_that_folder():
-    with open(os.path.join(RAN, "live elsewhere"), "w") as fh:
+def test_a_live_director_test_in_the_contracts_reaches_a_protected_path():
+    with open(os.path.join(RAN, "live contract"), "w") as fh:
         fh.write("ran")
-    assert "IATDN_TEST_PATH_GUARD" not in os.environ
-    with open(os.path.join(APP, ".local", "cast", "photo.txt")) as fh:
-        assert fh.read() == "made up"
+    with pytest.raises(PermissionError, match="path guard"):
+        open(os.path.join(APP, ".local", "cast", "photo.txt")).close()
 """
 
 
@@ -233,7 +236,8 @@ def site(tmp_path_factory):
     (tests / "test_fake_gpu.py").write_text(FAKE_GPU_TESTS.format(**fill), encoding="utf-8")
     (tests / "test_fake_plain.py").write_text(FAKE_PLAIN_TESTS.format(**fill), encoding="utf-8")
     (tests / "test_fake_live.py").write_text(FAKE_LIVE_TESTS.format(**fill), encoding="utf-8")
-    (clone / "tests" / "test_fake_live_elsewhere.py").write_text(FAKE_LIVE_ELSEWHERE.format(**fill), encoding="utf-8")
+    (clone / "tests" / "contract").mkdir()
+    (clone / "tests" / "contract" / "test_fake_live.py").write_text(FAKE_CONTRACT_LIVE.format(**fill), encoding="utf-8")
     (clone / "src" / "i_am_the_director_now").mkdir(parents=True)
     (clone / "src" / "i_am_the_director_now" / "__init__.py").write_text("", encoding="utf-8")
     for parts in (("models", "downloaded", "video"), ("tools", "llama"), ("cast",)):
@@ -278,13 +282,24 @@ def test_a_live_director_test_in_the_gpu_folder_is_guarded_as_the_gpu_tests_are(
     assert site.ran_tests() == ["live"]
 
 
-def test_a_live_director_test_outside_the_gpu_folder_is_not_guarded_by_it(site) -> None:
-    """The folder's guard is not installed for a director_live test elsewhere (the contract live tests) alone."""
-    done = site.run("-m", "director_live", "tests", "-k", "elsewhere")
+def test_a_live_director_test_in_the_contracts_is_guarded_when_selected_alone(site) -> None:
+    """#40: the director_live tests in tests/contract run under the guard too, with no GPU test selected."""
+    done = site.run("-m", "director_live", "tests/contract")
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]
-    assert re.fullmatch(rf"1 passed, {GPU_TESTS + LIVE_TESTS + 1} deselected in .*", _summary(done)), _summary(done)
-    assert "path guard" not in done.stdout
-    assert site.ran_tests() == ["live elsewhere"]
+    assert re.fullmatch(r"1 passed in .*", _summary(done)), _summary(done)
+    assert "path guard: on in this process and its Python children" in done.stdout
+    assert "links: models\\downloaded, tools" in done.stdout
+    assert site.ran_tests() == ["live contract"]
+    assert site.secret.read_text(encoding="utf-8") == "made up"
+
+
+def test_the_suites_root_conftest_binds_the_run_guard(request) -> None:
+    """The made-up site binds the hook as tests/conftest.py does; this checks that the real one does."""
+    root = HERE.parent / "conftest.py"
+    plugin = next(p for p in request.config.pluginmanager.get_plugins()
+                  if Path(getattr(p, "__file__", "") or ".").resolve() == root.resolve())  # fmt: skip
+    hook = getattr(plugin, "pytest_runtestloop", None)
+    assert hook is not None and Path(hook.__code__.co_filename).resolve() == (HERE / "run_guard.py").resolve()
 
 
 def test_a_bad_link_layout_stops_a_gpu_test_before_it_starts(site) -> None:

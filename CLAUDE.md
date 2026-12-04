@@ -171,12 +171,13 @@ line when it stops being true, and keep each memory file short enough to read in
   `.local/models` itself or any folder that holds a `trained` folder (LoRAs trained from the user's cast), and never
   copy `model-hashes.json` (the app checks that every path it lists exists, private ones too). Use
   `IATDN_DISABLE_OVERRIDES=1` unless the run is about an override.
-- The smokes and every `windows_gpu` pytest test, and every `director_live` test in `tests/windows_gpu`
-  (`tests/windows_gpu/conftest.py`), install `guard.py` and run `smoke_links.check` before they start: a smoke needs
-  `tools`, a test the folders its `links` marker names, and any other unsafe or unneeded link (`upstream`) is refused. The guard refuses private paths in its process and in every
-  Python child it starts (the clone's `.venv` from `tests/checkout_venv.py` loads it there; another `.venv` stops the
-  run); a native child (llama-server, FFmpeg) is only refused a private path in its command line or working folder.
-  A driver that uses neither has no such checks: set its links up the same way.
+- The smokes and every real-model pytest test (`windows_gpu` or `director_live`, wherever it lives:
+  `tests/windows_gpu/run_guard.py`, bound by `tests/conftest.py`) install `guard.py` and run `smoke_links.check`
+  before they start, so they run only in a clone set up as above: a smoke needs `tools`, a test the folders its
+  `links` marker names, and any other unsafe or unneeded link (`upstream`) is refused. The guard refuses private paths
+  in its process and in every Python child it starts (the clone's `.venv` from `tests/checkout_venv.py` loads it
+  there; another `.venv` stops the run); a native child (llama-server, FFmpeg) is only refused a private path in its
+  command line or working folder. A driver that uses neither has no such checks: set its links up the same way.
 - Remove those links (`cmd /c rmdir`, never a recursive delete) before any other pytest run and before deleting the
   clone.
   While a link exists, run nothing recursive (a search, a listing, a size count, a delete) at or above it. Evidence

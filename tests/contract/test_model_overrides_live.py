@@ -35,7 +35,11 @@ from i_am_the_director_now.models.resolver import BundleUnavailableError, resolv
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import load_settings
 
-pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows app")]
+pytestmark = [
+    pytest.mark.director_live,
+    pytest.mark.links("tools"),  # the director runs from .local\tools\llama (the path guard checks it)
+    pytest.mark.skipif(sys.platform != "win32", reason="Windows app"),
+]
 
 SETTINGS = load_settings(environ={})  # the clone's models and overrides; the app's state is on scratch roots
 REPO = Path(__file__).resolve().parents[2]

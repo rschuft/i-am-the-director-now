@@ -1,5 +1,5 @@
-"""Every ``windows_gpu`` test, and every ``director_live`` test in this folder, runs as the GPU smokes do: under the
-path guard, after the link check.
+"""Every real-model pytest test, ``windows_gpu`` or ``director_live``, runs as the GPU smokes do: under the path guard,
+after the link check (``tests/conftest.py`` binds :func:`pytest_runtestloop`, so it holds wherever such a test lives).
 
 Before the first test of a run that selected any such test, this installs ``guard.py`` in the test process
 and in every Python child it starts (``guard.install``), then checks the clone's links to the main checkout
@@ -18,13 +18,11 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).parent
+REAL_MODELS = ("windows_gpu", "director_live")
 
 
 def _guarded(item: pytest.Item) -> bool:
-    """A real-model test of this folder (a live-director test here starts the whole app), or any ``windows_gpu`` one."""
-    if item.get_closest_marker("windows_gpu") is not None:
-        return True
-    return item.get_closest_marker("director_live") is not None and HERE in Path(item.path).parents
+    return any(item.get_closest_marker(name) is not None for name in REAL_MODELS)
 
 
 def _needs(items: list[pytest.Item]) -> tuple[str, ...]:
