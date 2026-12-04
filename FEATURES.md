@@ -19,7 +19,7 @@ feature is in [USAGE.md](USAGE.md).
 - **Segments as long as their action.** The app predicts each segment's length from its words, up to the longest you
   allow. Slow or travelling actions can be cut short.
 - **Camera moves from a menu**: push in, pull back, pans, tilts, an orbit, follow and more, added as words you can
-  edit. *Handheld* is not confirmed: its shake did not show in its check.
+  edit. *Handheld* does not make the camera shake: none of 16 measured shots with its words shook.
 
 ## One continuous scene
 
