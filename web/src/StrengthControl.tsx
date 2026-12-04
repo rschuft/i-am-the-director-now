@@ -15,9 +15,11 @@ interface Props {
   // W39 (Settings > Models): no source word, no note (the list says it once), Reset only when the value is not the
   // one Reset brings back.
   compact?: boolean;
+  // #76: the note under the field (default: unless compact); false where the panel says it once (Settings > Models).
+  note?: boolean;
 }
 
-export function StrengthInput({ control, testId, name, busy, onSet, compact = false }: Props) {
+export function StrengthInput({ control, testId, name, busy, onSet, compact = false, note = !compact }: Props) {
   const [draft, setDraft] = useState(formatStrength(control.value));
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
@@ -79,7 +81,7 @@ export function StrengthInput({ control, testId, name, busy, onSet, compact = fa
           {problem}
         </span>
       )}
-      {!compact && (
+      {note && (
         <span className="field-note lora-strength-note" data-testid={`${testId}-note`}>
           {control.note}
         </span>

@@ -110,7 +110,12 @@ def test_an_actors_picture_lora_strength_is_set_on_the_card_and_in_settings(edge
         field = pictures.get_by_test_id(f"model-lora:picture:{LORA}-strength-number")
         expect(field).to_have_value("0.65")
         expect(pictures.get_by_test_id(f"model-lora:picture:{LORA}-strength-source")).to_have_text("set here")
-        pictures.scroll_into_view_if_needed()
+        # #76: what a strength change does is said once in the tab (after the picture LoRAs), not again in their rows.
+        expect(pictures.get_by_test_id(f"model-lora:picture:{LORA}-strength-note")).to_have_count(0)
+        expect(section.get_by_text("A change applies from the next image job")).to_have_count(1)
+        expect(section.get_by_test_id("models-group-image-strength-note")).to_have_text(
+            "A change applies from the next image job; a job already running keeps its strength.")
+        section.get_by_test_id("models-group-image-strength-note").scroll_into_view_if_needed()  # the rows above it
         _settled(page)
         player._shot(page, f"w87-04-settings-image-actor-pictures-{width}")
         pictures.get_by_test_id(f"model-lora:picture:{LORA}-strength-reset").click()

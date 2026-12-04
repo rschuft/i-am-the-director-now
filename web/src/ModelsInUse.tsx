@@ -325,12 +325,17 @@ export function ModelGroupView({
                 />
               ))}
             </ul>
+            {video.loras.length === 0 && ( // #76: else the model file's LoRAs above say it, once for the tab
+              <p className="field-note" data-testid="models-video-actor-loras-note">
+                {video.strength_note}
+              </p>
+            )}
           </div>
         )}
         <details className="models-more video-more" data-testid="models-video-more">
           <summary>More</summary>
           <div className="models-more-body">
-            <GroupBody group={rest} saving={saving} onPick={onPick} onStrength={onStrength} hidden={hidden} withApplies={false} />
+            <GroupBody group={rest} saving={saving} onPick={onPick} onStrength={onStrength} hidden={hidden} withApplies={false} note={strengthNote(rest)} />
             {notes}
           </div>
         </details>
@@ -340,10 +345,11 @@ export function ModelGroupView({
   // W87: the actors' picture LoRAs under their own heading in the Image group (each with its actor's strength).
   const pictures = group.actor_pictures ? group.components.filter((c) => c.role === PICTURE_ROLE) : [];
   const body = group.actor_pictures ? { ...group, components: group.components.filter((c) => c.role !== PICTURE_ROLE) } : group;
+  const note = strengthNote(group); // #76: once for the tab, after every strength field (the actors' picture LoRAs too)
   return (
     <div className="models-group" data-testid={`models-group-${group.id}`}>
       {attentionList}
-      <GroupBody group={body} saving={saving} onPick={onPick} onStrength={onStrength} hidden={new Set()} withApplies />
+      <GroupBody group={body} saving={saving} onPick={onPick} onStrength={onStrength} hidden={new Set()} withApplies note={null} />
       {group.actor_pictures && (
         <div className="models-loose" data-testid={`models-group-${group.id}-actor-pictures`}>
           <h4 className="models-sub-title">{group.actor_pictures.title}</h4>
@@ -367,8 +373,17 @@ export function ModelGroupView({
           )}
         </div>
       )}
+      {note && <StrengthNote groupId={group.id} note={note} />}
       {notes}
     </div>
+  );
+}
+
+function StrengthNote({ groupId, note }: { groupId: string; note: string }) {
+  return (
+    <p className="field-note" data-testid={`models-group-${groupId}-strength-note`}>
+      {note}
+    </p>
   );
 }
 
@@ -377,7 +392,7 @@ function strengthNote(group: Pick<ModelGroup, "components">): string | null {
   return group.components.find((c) => c.strength_control)?.strength_control?.note ?? null;
 }
 
-/** A group's status line, model ids, rows (each LoRA under its model) and the strength note once. */
+/** A group's status line, model ids, rows (each LoRA under its model) and, when given, the strength note once. */
 function GroupBody({
   group,
   saving,
@@ -385,6 +400,7 @@ function GroupBody({
   onStrength,
   hidden,
   withApplies,
+  note,
 }: {
   group: ModelGroup;
   saving: boolean;
@@ -392,10 +408,10 @@ function GroupBody({
   onStrength?: OnStrength;
   hidden: Set<string>; // pickers shown above (the Video tab's choices)
   withApplies: boolean;
+  note: string | null; // #76: null where the caller says it once after more rows (the Image tab's actors')
 }) {
   const layout = arrangeGroup(group);
   const hint = groupHint(group);
-  const note = strengthNote(group);
   return (
     <>
       {(hint || (withApplies && group.applies_to) || group.bundle) && (
@@ -442,11 +458,7 @@ function GroupBody({
           </ul>
         </div>
       )}
-      {note && (
-        <p className="field-note" data-testid={`models-group-${group.id}-strength-note`}>
-          {note}
-        </p>
-      )}
+      {note && <StrengthNote groupId={group.id} note={note} />}
     </>
   );
 }
@@ -723,8 +735,9 @@ function LoraRow({
   saving: boolean;
   onPick: OnPick;
   onStrength?: OnStrength;
-  compact?: boolean; // W39: the strength without its source word and note (the panel says it once); actor rows: false
+  compact?: boolean; // W39: the strength without its source word (actor rows: false, they show it)
 }) {
+  // W39, #76: never the strength's note in a row: its panel says it once.
   return (
     <li className={`models-lora state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
       <div className="models-head">
@@ -777,6 +790,7 @@ function LoraRow({
           busy={saving}
           onSet={onStrength}
           compact={compact}
+          note={false}
         />
       )}
       <Attention c={c} />
