@@ -61,7 +61,7 @@ CREATE_NO_WINDOW = 0x08000000
 BOOTSTRAP = r"pwsh -NoProfile -File scripts\bootstrap.ps1"
 LTX_LICENSE_URL = "https://huggingface.co/Lightricks/LTX-2.5"
 HF_LOGIN = r".venv\Scripts\hf.exe auth login"
-DISK_HEADROOM_BYTES = 5 * GIB  # media ceiling (2 GiB), staging, logs and the database
+DISK_HEADROOM_BYTES = 5 * GIB  # at least the room new segments need (free_space.MARGIN_BYTES), logs and the database
 DISK_WARN_BYTES = 20 * GIB
 
 
