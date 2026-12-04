@@ -204,8 +204,8 @@ inputs being unavailable.
 
 **On a larger card klein stays loaded between pictures, and through a segment when the render fits beside it.** Right
 before a render `make_room` keeps it only when the free memory covers the render and the headroom: 8.2 + 1.5 = **9.7
-GiB** for as many pixels as 768x448 or fewer, and 15.3 + 1.5 = **16.8 GiB** for more, each with 2.6 more when no worker
-serves the render's bundle (**12.3** and **19.4**). Otherwise it is released first, and the next picture loads it again.
+GiB** for as many pixels as 768x448 or fewer, and 16.0 + 1.5 = **17.5 GiB** for more, each with 2.6 more when no worker
+serves the render's bundle (**12.3** and **20.1**). Otherwise it is released first, and the next picture loads it again.
 In the uncapped run above klein loaded beside the worker for the edit, and 12.08 GiB was free then. The figure was 11.3
 at the time, so 12.8 was needed and klein was released before the next segment; with 8.2 it stays (*derived, not run
 again*).
@@ -238,8 +238,27 @@ card's use right before the turn:
 8.2 covers all three; the 1.5 GiB headroom is unchanged. klein beside the worker was not run: nothing in the worker
 sizes its work by what is free on the card (upstream's free-memory-sized decode tiling is for a diffusion VAE, and the
 installed VAE is the convolutional one; torch's own free reading leaves other processes out here anyway), so klein does
-not change what the worker takes. Not measured: LoRAs, keyframe guides and smaller sizes. 15.3 was never measured
-beside klein, nor were larger sizes or other LoRAs (longer and larger renders without klein: below).
+not change what the worker takes. Not measured: LoRAs, keyframe guides and smaller sizes (longer and larger renders
+without klein: below).
+
+**The larger sizes' figure, 16.0 GiB (measured on 2026-12-04, replacing 15.3).** 15.3 was derived, not measured: R1's
+1536x896 reservation (12.4) with about 0.9 for the context and the cold margin seen at 768x448 (1.9). It covers every
+size above 768x448, so it was measured at the largest, 1536x896, at the longest length, 20 s (480 frames, predicting
+off), by the same method as 8.2: two runs of three openings from a picture each, the prompts sent direct, official
+files, no LoRA, no keyframe guide, neither klein nor the test cap, other programs using about 1.4 GiB. The peak came in
+the second denoising stage (96-137 s into a turn of 196-238 s), not in the encoding as at 768x448. The two samplers
+agreed to 0.001 GiB, and the two runs gave the same figures:
+
+| The worker at the turn's start | `make_room` counts | Measured, GiB |
+|---|---|---|
+| idle, it has rendered | the figure | 15.92 (4 turns, all equal) |
+| none: the turn starts it | the figure + 2.6 | 15.98 (2 turns) |
+| serving the bundle, not rendered yet (its 0.42-0.44 GiB context only) | the figure | 15.54-15.56 (the same 2 turns) |
+
+The idle worker's own 2.53 GiB is not reused by the next render, so a warm turn rises as much as a cold one. 16.0 covers
+all three, and the need beside klein is 17.5 (20.1 when the turn starts a worker); the 1.5 GiB headroom is unchanged.
+Not measured: 1024x576 and 1280x704 (the same figure covers them), shorter lengths at 1536x896, LoRAs and keyframe
+guides.
 
 **The video renders' memory.** They have no 1.5 GiB headroom, so their check is that the new code leaves at most
 0.1 GiB less free than the old (f5e695f) at each phase's peak. The first comparison missed at every cap, by

@@ -514,7 +514,7 @@ def test_klein_stays_when_the_render_fits_beside_it(tmp_path) -> None:
 
 
 def test_above_768x448_klein_is_released_before_the_render(tmp_path) -> None:
-    """The same klein that stays at 768x448 is released at 1024x576: that render needs 15.3 GiB beside it."""
+    """The same klein that stays at 768x448 is released at 1024x576: that render needs 16.0 GiB beside it."""
     log, recipe_rec, resident = _held_opening(tmp_path, (1024, 576), klein_gib=12.0)
     assert _until_render(log) == ["still", "klein-released", "render-worker-start", "render"]
     room = recipe_rec["gpu_room"]

@@ -142,8 +142,11 @@ LORA_HOST_FACTOR = 2.0
 # most 6.63 GiB; a worker's cold first turn, 8.62 above the card without it (the figure + LTX_WORKER_GIB covers it);
 # a worker serving the bundle that has not rendered yet (only its 0.44 GiB context), 8.18: so 8.2, for every render.
 LTX_RENDER_GIB_768 = 8.2
-LTX_RENDER_GIB_LARGE = 15.3  # sizes above 768x448, not measured beside klein: R1's 1536x896 reserved 12.4 + ~0.9
-#                               context + the cold margin measured at 768x448 (1.9)
+# Sizes above 768x448, by the same method (#127): 1536x896, 20 s (the largest size at the longest length), 6 turns
+# in 2 runs. The peak is in the denoising, not the encoding. Beside an idle worker that has rendered, 15.92 GiB
+# (4 turns, all equal); a cold first turn, 15.98 above the card without the worker; a worker serving the bundle that
+# has not rendered (only its 0.42-0.44 GiB context), 15.54-15.56. So 16.0.
+LTX_RENDER_GIB_LARGE = 16.0
 # The LTX worker's own device memory, counted when no worker runs yet (its CUDA context and idle allocations; the
 # render figures above were measured beside an idle worker): AM M2 measured the idle worker at ~1.8 GiB beside klein;
 # W18's smoke saw 0.45 GiB right after a cold start and ~2.6 GiB idle after its first render (the desktop excluded).
