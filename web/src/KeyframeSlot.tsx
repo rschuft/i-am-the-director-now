@@ -28,6 +28,7 @@ import { isWaiting } from "./downloadRules";
 import { type Attempt, FailureLine, type Failures, useFailures } from "./Failure";
 import {
   editBases,
+  editRunning,
   frameAt,
   type FrameSourceLike,
   frameChoices,
@@ -430,7 +431,7 @@ function EditPanel({
       })
       .catch(() => undefined); // an earlier launch's job: nothing runs
   }, [asked?.job, setJob]); // eslint-disable-line react-hooks/exhaustive-deps
-  const running = job !== null && !jobFinished(job.state);
+  const running = editRunning(job, shown); // #88: its picture shown, it is made (its line and the result never both)
   // Without its model, an edit only asks to download it: the app does that during a pause too.
   const waits = view?.edit.available !== false ? paused : null;
   const use = useUse(failures, onUse);
@@ -497,7 +498,7 @@ function EditPanel({
           Edit
         </button>
       </div>
-      {running && at === "edit" && <JobLine job={job} testId={testId} />}
+      {running && job && at === "edit" && <JobLine job={job} testId={testId} />}
       <FailureLine failures={failures} at="edit" testId={`${testId}-error`} paused={paused} />
       {chosen.base === "frame" && (
         <div className="keyframe-row" data-testid={`${testId}-base-frame`}>
@@ -561,7 +562,7 @@ function EditPanel({
           </div>
         </figure>
       )}
-      {running && at === "redo" && <JobLine job={job} testId={testId} />}
+      {running && job && at === "redo" && <JobLine job={job} testId={testId} />}
       <FailureLine failures={failures} at="redo" testId={`${testId}-error`} paused={paused} />
       <FailureLine failures={failures} at="use" testId={`${testId}-error`} paused={paused} />
     </div>
