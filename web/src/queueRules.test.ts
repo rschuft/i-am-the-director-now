@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { QueueEntry, QueueView } from "./api";
+import type { QueueEntry, QueueView, RevisionView } from "./api";
+import { interruptedNote } from "./crashRules";
 import {
   clearedCurrent,
+  clearedReason,
   clearedText,
   countText,
   entryPart,
@@ -16,6 +18,7 @@ import {
   stopHasWork,
   submittedNote,
 } from "./queueRules";
+import { queueNote } from "./Scenes";
 
 function entry(place: number, patch: Partial<QueueEntry> = {}): QueueEntry {
   return { revision: 10 + place, place, instruction: `direction ${place}`, status: "queued", direct: false, part: null, redo: null, ...patch };
@@ -120,5 +123,30 @@ describe("the direction queue", () => {
     expect(submittedNote(3, false, true, true)).toBe("Queued #3: it waits until the failed direction is retried or removed.");
     expect(queuedNote(1, false, true)).toBe(true);
     expect(queuedNote(1, false, false)).toBe(false);
+  });
+});
+
+// #148: every reason the server clears the queue for (``domain/coordinator_records.py`` CLEAR_REASONS; the page's map
+// is checked against it in ``tests/unit/test_page_rules.py``).
+const SERVER_REASONS = ["stop", "new_scene", "delete", "opening_failed", "other_scene"];
+
+describe("why the queue let directions go", () => {
+  const revision = (queue: RevisionView["queue"]): RevisionView => ({
+    revision: 7, epoch: 1, kind: "continuation", status: "superseded", instruction: "direction 7", resolved_prompt: null,
+    direction_mode: null, director_failure: null, error: null, media: null, queue,
+  });
+
+  it("words every reason the server sends, the same in the notice, the History and a cut-off direction's note", () => {
+    const words = SERVER_REASONS.map(clearedReason);
+    words.forEach((said, i) => expect(said, SERVER_REASONS[i]).not.toBe(SERVER_REASONS[i])); // never the raw reason
+    expect(new Set(words).size).toBe(SERVER_REASONS.length);
+    for (const reason of SERVER_REASONS) {
+      const why = clearedReason(reason);
+      expect(queueNote(revision({ cleared: reason }))).toBe(`Cleared from the queue (${why}) before it was made.`);
+      expect(interruptedNote(revision({ cleared: reason, interrupted: "restart" }))).toContain(`cleared from the queue (${why})`);
+      if (reason !== "opening_failed") {
+        expect(clearedText({ count: 2, reason, label: "the server's label", revisions: [4, 5], seq: 1 })).toBe(`Cleared 2 waiting directions (${why}).`);
+      }
+    }
   });
 });

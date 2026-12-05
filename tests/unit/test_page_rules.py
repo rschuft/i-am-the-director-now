@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from i_am_the_director_now.cast import geometry, triggers
 from i_am_the_director_now.domain import references
+from i_am_the_director_now.domain.coordinator_records import CLEAR_REASONS
 from i_am_the_director_now.server import page_rules
 
 from .test_api import BASE, Rig
@@ -67,3 +68,14 @@ def test_the_server_gives_every_name_of_the_shared_table_its_person_key() -> Non
     assert len(table) >= 10
     for name, key in table:
         assert (name, references.person_key(name)) == (name, key)
+
+
+def test_the_page_words_every_reason_the_server_clears_the_queue_for() -> None:
+    """#148: the page's one map of the queue's clearing reasons (``queueRules.ts``) has every reason the server sends,
+    and only those (``web/src/queueRules.test.ts`` checks the words for each)."""
+    source = (WEB / "queueRules.ts").read_text(encoding="utf-8")
+    (body,) = re.findall(r"^const REASON_TEXT: Record<string, string> = \{\n(.*?)\n\};$", source, re.M | re.S)
+    assert re.findall(r"^  (\w+): ", body, re.M) == list(CLEAR_REASONS)
+    tests = (WEB / "queueRules.test.ts").read_text(encoding="utf-8")
+    (listed,) = re.findall(r"^const SERVER_REASONS = \[(.*?)\];$", tests, re.M)
+    assert re.findall(r'"(\w+)"', listed) == list(CLEAR_REASONS)

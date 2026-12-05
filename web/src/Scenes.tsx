@@ -27,6 +27,7 @@ import { directorNow, useDirectorOn } from "./directorSwitch";
 import { around, focusLost, handOff, takeHandOff, testId, useFocusAfter } from "./focusAfter";
 import { entryDeleteAction } from "./deleteRules";
 import { historyKeyframeText } from "./keyframeRules";
+import { clearedReason } from "./queueRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
 import { historyReferencesText } from "./referenceRules";
 import { lengthText, partLabel } from "./partRules";
@@ -312,21 +313,12 @@ const STATUS_TEXT: Record<string, string> = {
   failed: "failed",
 };
 
-// Why the queue let a waiting direction go (it never rendered).
-const CLEARED_TEXT: Record<string, string> = {
-  stop: "Stop",
-  new_scene: "a new scene started",
-  delete: "the scene was deleted",
-  opening_failed: "the opening failed",
-  other_scene: "you went on with another scene",
-};
-
 /** The history's note on what the queue did with a direction (null: nothing). */
 export function queueNote(r: RevisionView): string | null {
   const q = r.queue;
   if (!q) return null;
   if (q.cleared && q.interrupted) return null; // #42: a cut-off direction's note says it (crashRules.interruptedNote)
-  if (q.cleared) return `Cleared from the queue (${CLEARED_TEXT[q.cleared] ?? q.cleared}) before it was made.`;
+  if (q.cleared) return `Cleared from the queue (${clearedReason(q.cleared)}) before it was made.`;
   if (q.retry_of) return `A retry of #${q.retry_of}.`;
   if (q.rerun_of) return `Made again by itself after #${q.rerun_of} was cut off.`;
   if (q.held && q.retried_by) return `It held the queue until you retried it (#${q.retried_by}).`;
