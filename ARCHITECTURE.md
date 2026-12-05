@@ -152,7 +152,7 @@ places (`media` and `inference`, `models` and `training`). A constant two layers
 | `PauseLine.tsx` | The one line, at the bottom of the window, that says why rendering is paused and to wait; what it must not cover; how a button the app would refuse is greyed out (it keeps the keyboard's focus and does nothing); an error that only said so goes |
 | `directorSwitch.ts` | The director switch's one state for every place it shows: the user's choice, else the server's default, else not known yet |
 | `tipTexts.ts`, `Tip.tsx` | The hint lines, one switch to hide them |
-| `focusAfter.ts` | The keyboard focus after an action whose own control goes away or is greyed out while it runs: held on its container, then moved to the action's next control (never taken back from where the user moved it); also where the History's Delete dialog gives it back |
+| `focusAfter.ts` | The keyboard focus after an action whose own control goes away or is greyed out while it runs: held on its container, then moved to the action's next control (never taken back from where the user moved it), and, for an action whose result may land outside the window, that result brought into it; also where the History's Delete dialog gives it back |
 
 The page owns no scene authority, no model parameter and no file deletion.
 

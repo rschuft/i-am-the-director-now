@@ -13,6 +13,8 @@
 // on Undo, in the deleted beat's place, and Undo back on the beat's Delete; a new take sent from the card's redo form
 // on the next beat's box (as Make the video does), its Cancel on the card's Redo button. The redo form says once that
 // the later segments are not rendered again (the panel's own copy of that line is gone).
+// #151: what More's Duplicate, Earlier, Later and Use these words change is brought into the window, with the focus:
+// the copy's words, the moved beat's button, the new words.
 
 import { type KeyboardEvent, type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { prepareImage, type StateSnapshot } from "./api";
@@ -42,7 +44,7 @@ import { KeyframeSlot } from "./KeyframeSlot";
 import { useModelsGate } from "./ModelsGate";
 import { greyedOut, usePauseRefusal } from "./PauseLine";
 import { FailureLine, type Failures, useFailures } from "./Failure";
-import { focusLost, testId, useFocusAfter } from "./focusAfter";
+import { focusLost, type Reveal, testId, useFocusAfter } from "./focusAfter";
 import { RedoForm } from "./Scenes";
 import {
   beatActions,
@@ -126,7 +128,7 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   const [confirming, setConfirming] = useState<{ from: BeatView | null } | null>(null);
   const [inserting, setInserting] = useState<string | null>(null); // the beat a new one goes after
   const [redoing, setRedoing] = useState<string | null>(null); // the made beat whose segment is being redone
-  const [restored, setRestored] = useState<string | null>(null); // W53: the beat an Undo brings back takes the focus
+  const [arrived, setArrived] = useState<Arrival | null>(null); // W53: the beat an Undo brings back (#151: or a copy) takes the focus
   const board = useRef<HTMLElement>(null);
   // W47s: the control the user just used went away (the queue's Stop, the confirmation's Make the video): the next
   // beat's box takes the focus back, the one obvious next action while drafting.
@@ -237,7 +239,10 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
   const ready = makeVideoReady(view, paused);
   const status = boardStatus(view, snapshot);
   const cards: ReactElement[] = [];
-  const undo = (id: string) => setRestored(id);
+  const undo = (id: string) => setArrived({ beat: id, focus: [testId("beat-delete"), testId("beat-text")] });
+  // #151: the copy sits right after its beat, below that beat's open More, often below the window: it is brought in,
+  // and its words (what a copy is made to change) take the focus.
+  const copied = (id: string) => setArrived({ beat: id, focus: [testId("beat-text"), testId("beat-delete")], reveal: "container" });
   view.beats.forEach((beat, i) => {
     if (view.deleted && view.deleted.index === i + 1) cards.push(<UndoCard key={`undo-${view.deleted.id}`} view={view} busy={busy} run={run} scope={scope} onUndo={undo} failures={failures} paused={paused} />);
     cards.push(
@@ -258,8 +263,9 @@ export function StoryboardPanel({ scope, refreshKey, keyframes, directorOn, segm
         progress={progress}
         snapshot={snapshot}
         redoing={redoing === beat.id}
-        restored={restored === beat.id}
+        arrived={arrived?.beat === beat.id ? arrived : null}
         failures={failures}
+        onCopied={copied}
         onRedo={() => setRedoing((open) => (open === beat.id ? null : beat.id))}
         onInsert={() => setInserting(beat.id)}
         onVideoFrom={() => setConfirming({ from: beat })}
@@ -548,20 +554,38 @@ interface BeatCardProps {
   progress: VideoProgress | null;
   snapshot: StateSnapshot | null;
   redoing: boolean;
-  restored: boolean; // W53: an Undo brought this beat back: its Delete takes the focus
+  arrived: Arrival | null; // W53: an Undo brought this beat back (#151: or it is a new copy): it takes the focus
   failures: Failures; // the panel's: a refusal of this card's action is shown below its buttons
+  onCopied: (id: string) => void; // #151: Duplicate made the beat ``id``
   onRedo: () => void;
   onInsert: () => void;
   onVideoFrom: () => void;
   onPlaced: () => void; // W86: a picture asked from the card joined its pictures: the panel reads them again
 }
 
+/** A beat that came into the storyboard (an Undo, a copy): once its card shows, the first of ``focus`` takes the focus,
+ * when the focus has nowhere else to be; ``reveal``: the card is brought into the window first. */
+interface Arrival {
+  beat: string;
+  focus: string[];
+  reveal?: Reveal;
+}
+
 // W53: where the focus goes once a card's picture action is done (its button is gone while the picture is made).
 const AFTER_PICTURE = [testId("beat-retry"), testId("beat-make"), testId("beat-remake")];
 const EARLIER = testId("beat-history-earlier");
 const LATER = testId("beat-history-later");
+// #151: a moved beat keeps the focus on the button that moved it (the other one once it is first or last).
+const MOVE_EARLIER = testId("beat-earlier");
+const MOVE_LATER = testId("beat-later");
 
-function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, seedCast, progress, snapshot, redoing, restored, failures, onRedo, onInsert, onVideoFrom, onPlaced }: BeatCardProps) {
+/** #151: what the card's More hands back to the card, to put the focus (and the window) on a change's result. */
+interface AfterMore {
+  moving: (delta: -1 | 1) => void; // Earlier or Later was pressed
+  wordsUsed: () => void; // the suggested words were taken
+}
+
+function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, keyframes, segments, seedCast, progress, snapshot, redoing, arrived, failures, onCopied, onRedo, onInsert, onVideoFrom, onPlaced }: BeatCardProps) {
   const can = beatActions(view.beats, i, scope, full);
   const slot = beat.state === "done" ? beatSlot(beat, snapshot?.takes) : null;
   const redoReason = slot ? redoBlocked(snapshot, slot) : null;
@@ -574,8 +598,15 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
   const wordsBox = useRef<HTMLTextAreaElement>(null);
   const { container, hold } = useFocusAfter<HTMLLIElement>();
   useEffect(() => {
-    if (restored && focusLost()) hold([testId("beat-delete"), testId("beat-text")], true);
+    if (arrived && focusLost()) hold(arrived.focus, true, undefined, arrived.reveal);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // #151: the move button is greyed out while the beat moves, and the card itself is moved (Chrome's scroll anchoring
+  // can then scroll the page away from it): the card is brought back into the window. The suggested words show at the
+  // top of the card, far above the button that took them when More is open: they are brought in and take the focus.
+  const afterMore: AfterMore = {
+    moving: (delta) => hold(delta < 0 ? [MOVE_EARLIER, MOVE_LATER] : [MOVE_LATER, MOVE_EARLIER], false, undefined, "container"),
+    wordsUsed: () => hold([testId("beat-text")], false, undefined, "control"),
+  };
   // Where a refusal of this card's action is shown: below its buttons. ``button``: the one pressed; a button that goes
   // away with the action (Save, Make the end picture of an edited Ends on) leaves the card itself.
   const from = (button?: HTMLElement | null): From => ({ at: beat.id, button: button ?? container.current });
@@ -863,6 +894,8 @@ function BeatCard({ view, beat, i, scope, full, busy, run, picture, directorOn, 
           }}
           onVideoFrom={onVideoFrom}
           onPlaced={onPlaced}
+          onCopied={onCopied}
+          after={afterMore}
           paused={paused}
           failures={failures}
         />
@@ -933,6 +966,8 @@ function BeatMore({
   onInsert,
   onVideoFrom,
   onPlaced,
+  onCopied,
+  after,
   paused,
   failures,
 }: {
@@ -949,6 +984,8 @@ function BeatMore({
   onInsert: () => void;
   onVideoFrom: () => void;
   onPlaced: () => void;
+  onCopied: (id: string) => void;
+  after: AfterMore;
   paused: string | null;
   failures: Failures;
 }) {
@@ -958,6 +995,18 @@ function BeatMore({
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [error, setError] = useState<string | null>(null);
   const opening: SceneToBe | null = scope === "new" ? { file: null, frame: null, startImage: null, cast: seedCast ?? [] } : null;
+  // #151: the copy is made right after this beat (the server's place for it): it is told by that place in the answer.
+  const duplicate = (button: HTMLElement) =>
+    run(async () => {
+      const next = await duplicateBeat(scope, beat.id);
+      const copy = next.beats[next.beats.findIndex((b) => b.id === beat.id) + 1];
+      if (copy) onCopied(copy.id);
+      return next;
+    }, false, from(button));
+  const move = (delta: -1 | 1, button: HTMLElement) => {
+    after.moving(delta);
+    void run(() => moveBeat(scope, beat.id, delta), false, from(button));
+  };
   const suggest = async () => {
     setSuggesting(true);
     setError(null);
@@ -974,16 +1023,16 @@ function BeatMore({
     <div className="beat-more" data-testid="beat-more-panel">
       <Tip id="storyboard-length" />
       <div className="beat-actions">
-        <button type="button" className="secondary small" disabled={busy || !can.duplicate} onClick={(e) => run(() => duplicateBeat(scope, beat.id), false, from(e.currentTarget))} data-testid="beat-duplicate">
+        <button type="button" className="secondary small" disabled={busy || !can.duplicate} onClick={(e) => void duplicate(e.currentTarget)} data-testid="beat-duplicate">
           Duplicate
         </button>
         <button type="button" className="secondary small" disabled={busy || view.beats.length >= view.max_beats} onClick={onInsert} data-testid="beat-insert-after">
           Insert a beat after
         </button>
-        <button type="button" className="secondary small" disabled={busy || !can.earlier} onClick={(e) => run(() => moveBeat(scope, beat.id, -1), false, from(e.currentTarget))} aria-label="Move earlier" data-testid="beat-earlier">
+        <button type="button" className="secondary small" disabled={busy || !can.earlier} onClick={(e) => move(-1, e.currentTarget)} aria-label="Move earlier" data-testid="beat-earlier">
           ← Earlier
         </button>
-        <button type="button" className="secondary small" disabled={busy || !can.later} onClick={(e) => run(() => moveBeat(scope, beat.id, 1), false, from(e.currentTarget))} aria-label="Move later" data-testid="beat-later">
+        <button type="button" className="secondary small" disabled={busy || !can.later} onClick={(e) => move(1, e.currentTarget)} aria-label="Move later" data-testid="beat-later">
           Later →
         </button>
         {scope === "scene" && (
@@ -1047,6 +1096,7 @@ function BeatMore({
                     onClick={(e) => {
                       const words = suggestion.text ?? "";
                       const pressed = e.currentTarget.closest<HTMLElement>(".beat-more") ?? e.currentTarget; // it goes
+                      after.wordsUsed();
                       setSuggestion(null);
                       void run(() => patchBeat(scope, beat.id, { text: words }), false, from(pressed)); // the picture stays: the words lead to it
                     }}

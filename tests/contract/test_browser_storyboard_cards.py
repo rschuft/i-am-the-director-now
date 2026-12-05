@@ -7,9 +7,12 @@ first; after it is pressed nothing scrolls, and what it changed is checked to be
 
 - the picture buttons: Upload a picture and the history arrows (the picture and "Picture n of m"), Remake (the new
   picture, the card's line gone), Keep it (the card's line gone, its picture kept), Ends on's Edit (the box) and its
-  button (the new Ends on and its picture), the words' Save (the new words and their picture);
-- the buttons that change the beats: Delete (the line with Undo, in its place), Undo (the beat, back) and Earlier (the
-  beat that moved).
+  button (the new Ends on and its picture), the words' Save (the new words and their picture), and the suggestion's
+  Use these words (the new words, which take the focus);
+- the buttons that change the beats: Delete (the line with Undo, in its place), Undo (the beat, back), Earlier and
+  Later (the beat that moved; the focus stays on the button) and Duplicate (the copy, whose words take the focus).
+
+A button that goes away or is greyed out while its change is made never leaves the focus on the page itself.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
 """
@@ -139,6 +142,18 @@ def test_a_cards_picture_buttons_show_their_result_in_the_window(edge, clips, tm
         expect(third.get_by_test_id("beat-history")).to_contain_text("Picture 3 of 3", timeout=UI_MS)
         _seen(third.get_by_test_id("beat-text"), third.get_by_test_id("beat-thumb"), third.get_by_test_id("beat-history"))
         _shot(page, "save", size)
+
+        # Use these words (beat 2, under More): the suggested words are the beat's words, in the window, with the focus.
+        _press(page, second.get_by_test_id("beat-more"))
+        _press(page, second.get_by_test_id("beat-suggest"))
+        use = second.get_by_test_id("beat-suggestion-use")
+        expect(use).to_be_visible(timeout=UI_MS)
+        _press(page, use)
+        words = second.get_by_test_id("beat-text")
+        expect(words).to_have_text(board.SUGGESTED, timeout=UI_MS)
+        _seen(words)
+        expect(words).to_be_focused()
+        _shot(page, "use-words", size)
         assert app.runtime.faults == []
         page.close()
 
@@ -167,6 +182,24 @@ def test_the_buttons_that_change_the_beats_show_their_result_in_the_window(edge,
         _press(page, card.get_by_test_id("beat-earlier"))
         expect(card).to_have_attribute("data-index", "2", timeout=UI_MS)
         _seen(card.get_by_test_id("beat-text"))
+        expect(card.get_by_test_id("beat-earlier")).to_be_focused()
         _shot(page, "earlier", size)
+
+        # Duplicate (beat 3, now second): the copy, right after it, in the window; its words have the focus.
+        _press(page, card.get_by_test_id("beat-duplicate"))
+        expect(board._cards(page)).to_have_count(4, timeout=UI_MS)
+        copy = board._cards(page).nth(2)
+        expect(copy).not_to_have_attribute("data-beat", beats[2])
+        expect(copy.get_by_test_id("beat-text")).to_have_text(board.WORDS[2])
+        _seen(copy.get_by_test_id("beat-thumb"), copy.get_by_test_id("beat-text"))
+        expect(copy.get_by_test_id("beat-text")).to_be_focused()
+        _shot(page, "duplicate", size)
+
+        # Later (beat 3 again, its More still open): the beat that moved, where it is now; the focus stays on Later.
+        _press(page, card.get_by_test_id("beat-later"))
+        expect(card).to_have_attribute("data-index", "3", timeout=UI_MS)
+        _seen(card.get_by_test_id("beat-text"), card.get_by_test_id("beat-later"))
+        expect(card.get_by_test_id("beat-later")).to_be_focused()
+        _shot(page, "later", size)
         assert app.runtime.faults == []
         page.close()

@@ -9,6 +9,9 @@
 // W54: the History's Delete dialog gives the focus back when it closes: to the entry's Delete button when nothing was
 // deleted; after a delete (the entry is gone once the list is read again) to the nearest entry still listed, else the
 // History's own heading. W59: the scene list's Delete dialog does the same for its scenes.
+//
+// #151: an action whose result may land outside the window (the storyboard's suggested words at the top of a long card,
+// a copy, a moved beat) also brings it in (``reveal``) as the focus moves there.
 
 import { type RefObject, useEffect, useRef } from "react";
 
@@ -51,20 +54,25 @@ export function focusLost(): boolean {
   return !at || at === document.body;
 }
 
+/** What is scrolled into the window (as little as needed) when the focus moves on: the control that takes it, or the
+ * whole container. Without it nothing scrolls. */
+export type Reveal = "control" | "container";
+
 /** The focus after an action: ``hold(selectors)`` when the action starts; the first of ``selectors`` that shows, enabled,
  * in the container gets the focus. ``now``: the controls are already on screen (an effect after a render), so the focus
  * moves at once. ``until`` (W54): the focus waits on the container until it says what the action changed is on screen.
- * The container gets ``tabIndex={-1}`` and the ref. */
+ * ``reveal``: that result is brought into the window as the focus moves there. The container gets ``tabIndex={-1}`` and
+ * the ref. */
 export function useFocusAfter<T extends HTMLElement>(): {
   container: RefObject<T | null>;
-  hold: (selectors: string[], now?: boolean, until?: () => boolean) => void;
+  hold: (selectors: string[], now?: boolean, until?: () => boolean, reveal?: Reveal) => void;
 } {
   const container = useRef<T | null>(null);
-  const wanted = useRef<{ selectors: string[]; until?: () => boolean } | null>(null);
+  const wanted = useRef<{ selectors: string[]; until?: () => boolean; reveal?: Reveal } | null>(null);
   const settle = () => {
     const box = container.current;
     if (!wanted.current || !box) return;
-    const { selectors, until } = wanted.current;
+    const { selectors, until, reveal } = wanted.current;
     const found = selectors.map((s) => box.querySelector<HTMLButtonElement>(s));
     const next = nextFocus(
       placeOf(box),
@@ -73,10 +81,13 @@ export function useFocusAfter<T extends HTMLElement>(): {
     );
     if (next === "wait") return;
     wanted.current = null;
-    if (next !== "drop") found[selectors.indexOf(next)]?.focus({ preventScroll: true });
+    if (next === "drop") return;
+    const control = found[selectors.indexOf(next)];
+    if (reveal) (reveal === "container" ? box : control)?.scrollIntoView({ block: "nearest" });
+    control?.focus({ preventScroll: true });
   };
-  const hold = (selectors: string[], now = false, until?: () => boolean) => {
-    wanted.current = { selectors, until };
+  const hold = (selectors: string[], now = false, until?: () => boolean, reveal?: Reveal) => {
+    wanted.current = { selectors, until, reveal };
     container.current?.focus({ preventScroll: true });
     if (now) settle();
   };
