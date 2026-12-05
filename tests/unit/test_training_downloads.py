@@ -230,6 +230,34 @@ def test_the_download_is_said_to_run_until_the_training_it_was_for_has_started(r
     assert rig.runner.downloads.wait_idle(TIMEOUT) and rig.runner.downloads.view() is None
 
 
+def test_the_busy_reason_names_the_training_a_finished_download_hands_over_to(rig, hub) -> None:
+    """#152: while the verified download hands over to its training, the Cast's busy reason names what the download
+    view says still runs (Ada's training), as it does while the models download."""
+    aid = rig.actor()
+    handing, go = threading.Event(), threading.Event()
+    downloaded = rig.runner._downloaded
+    said = "The models for Ada's training are downloading; one download runs at a time."
+
+    def held(actor_id: str, picture_only: bool = False) -> None:  # the training starts late
+        handing.set()
+        assert go.wait(TIMEOUT)
+        downloaded(actor_id, picture_only)
+
+    rig.runner._downloaded = held
+    view = rig.runner.start(aid, download=True)
+    assert view["download"]["busy"] == said  # while the models download
+    try:
+        assert handing.wait(TIMEOUT)
+        assert not rig.runner.downloads.running
+        download = rig.runner.view()["download"]
+        assert download["running"] is True and download["actor_id"] == aid
+        assert rig.runner.downloads.busy_text() == said and download["busy"] == said
+    finally:
+        go.set()
+    assert rig.wait_job()["state"] == "done"
+    assert rig.runner.downloads.wait_idle(TIMEOUT) and rig.runner.downloads.view() is None
+
+
 def test_progress_names_the_model_and_counts_bytes(rig, hub) -> None:
     hub.hold_after = 1024 * 1024
     aid = rig.actor()

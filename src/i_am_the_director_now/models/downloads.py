@@ -693,8 +693,10 @@ class ModelDownloads:
             return self._live is not None and self._live.request.op == op
 
     def busy_text(self) -> str:
+        """Why another download cannot start, naming the one that runs: as :meth:`view` does, a verified download
+        whose operation is starting still runs (#152)."""
         with self._lock:
-            live = self._live
+            live = self._live or self._handing
         if live is not None and live.request.op == TRAINING:
             who = f"{live.request.who}'s training" if live.request.who else "a training"
             return f"The models for {who} are downloading; one download runs at a time."
