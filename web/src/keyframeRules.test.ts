@@ -100,14 +100,21 @@ describe("the history's keyframe", () => {
   });
 
   it("ends an edit for the panel once its own picture shows, whatever its last polled state (#88)", () => {
-    const waiting = { state: "waiting", seed: 7 };
+    const waiting = { id: "kfjob_b", state: "waiting" };
     expect(editRunning(waiting, null)).toBe(true); // nothing shown yet
-    expect(editRunning(waiting, { made: { seed: 3 } })).toBe(true); // an earlier picture: a Redo still runs
-    expect(editRunning(waiting, { made: { seed: 7 } })).toBe(false); // its own picture, through its place
-    expect(editRunning({ state: "editing", seed: 7 }, { made: { seed: 7 } })).toBe(false);
-    expect(editRunning({ state: "done", seed: 7 }, null)).toBe(false);
-    expect(editRunning({ state: "waiting", seed: null }, { made: {} })).toBe(true); // no seed: it names no picture
-    expect(editRunning(null, { made: { seed: 7 } })).toBe(false);
+    expect(editRunning(waiting, { made: { job: "kfjob_a" } })).toBe(true); // an earlier picture: a Redo still runs
+    expect(editRunning(waiting, { made: { job: "kfjob_b" } })).toBe(false); // its own picture, through its place
+    expect(editRunning({ id: "kfjob_b", state: "editing" }, { made: { job: "kfjob_b" } })).toBe(false);
+    expect(editRunning({ id: "kfjob_b", state: "done" }, null)).toBe(false);
+    expect(editRunning(waiting, { made: {} })).toBe(true); // a picture no edit made (an upload, a frame)
+    expect(editRunning(null, { made: { job: "kfjob_b" } })).toBe(false);
+  });
+
+  it("tells an edit's picture by its job, not by a seed JavaScript rounds (#149)", () => {
+    // Two 63-bit seeds 1 apart are one number in JavaScript: the earlier picture is not the Redo's.
+    const earlier = { made: { job: "kfjob_a", seed: 2 ** 62 } };
+    expect(2 ** 62 + 1).toBe(2 ** 62);
+    expect(editRunning({ id: "kfjob_b", state: "editing" }, earlier)).toBe(true);
   });
 
   it("says a running job's step, and that an edit on a small card takes longer", () => {

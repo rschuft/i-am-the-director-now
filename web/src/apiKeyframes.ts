@@ -14,8 +14,9 @@ export interface KeyframeView {
   height: number;
   url: string;
   made: {
+    job?: string; // #149: the edit's job that made it (an edit's picture only)
     description?: string;
-    seed?: number;
+    seed?: number; // rounded in JavaScript (63 bits): shown, never compared
     base?: { kind: string; label?: string };
     segment?: string;
     preview?: string;

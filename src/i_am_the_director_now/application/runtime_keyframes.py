@@ -679,8 +679,10 @@ class KeyframesMixin:
                 raise RuntimeError("the image model wrote no picture")
             base = {"kind": job.base, "sha256": job.base_sha256, "label": BASE_LABELS.get(str(job.base))}
             place = job.place or self._place_for(job.opening, None, None if job.opening else job.epoch)
+            # #149: "job" says which edit made it: the page tells its edit's picture by it (a 63-bit seed is rounded in
+            # JavaScript, so two seeds can look the same there).
             result = self._new_draft(Path(out), job.width, job.height, kf.EDIT, place=place, role="result", made={
-                "description": job.description, "seed": job.seed, "base": base, "model": made.model,
+                "job": job.id, "description": job.description, "seed": job.seed, "base": base, "model": made.model,
                 "loras": list(made.loras), **({"triggers": made.triggers} if made.triggers else {}),
                 "residency": made.residency, "seconds": made.seconds,
                 "load_s": made.load_s,

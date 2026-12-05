@@ -16,9 +16,13 @@ observer in the page records every moment the line and the same edit's picture s
 import importlib.util
 import os
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from i_am_the_director_now.application import runtime_keyframes
 
 HERE = Path(__file__).resolve().parent
 
@@ -151,3 +155,92 @@ def test_the_edit_line_goes_when_its_picture_shows(edge, clips, tmp_path, width)
         assert len(app.stills.jobs) == 2
         player._quiet_log(page)
         page.close()
+
+
+# #149: two 63-bit seeds that are one number in JavaScript (2^62 + 1 rounds to 2^62).
+SEEDS = (2**62, 2**62 + 1)
+
+# From the Redo on: each moment the edit's line or its picture changes (whether the line shows, the picture's address).
+FOLLOW = """() => {
+  window.__moments = [];
+  const note = () => {
+    const line = document.querySelector('[data-testid="seed-keyframe-job"]');
+    const picture = document.querySelector('[data-testid="seed-keyframe-result"]');
+    const now = [line !== null, picture ? picture.getAttribute("src") : null];
+    const last = window.__moments[window.__moments.length - 1];
+    if (!last || last[0] !== now[0] || last[1] !== now[1]) window.__moments.push(now);
+  };
+  note();
+  new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+}"""
+
+
+class HeldEditor(pictures.Editor):
+    """The pictures rig's editor; with ``hold`` set, an edit waits there (``entered`` says it is being made)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold: threading.Event | None = None
+        self.entered = threading.Event()
+
+    def make(self, job, *, keep_resident, exclusive=False):  # noqa: ANN001, ANN201
+        if self.hold is not None:
+            self.entered.set()
+            assert self.hold.wait(player.TIMEOUT)
+        return super().make(job, keep_resident=keep_resident, exclusive=exclusive)
+
+
+class HeldApp(pictures.App):
+    def __init__(self, root: Path, clips_: list[Path]) -> None:
+        super().__init__(root, clips_)
+        self.stills = HeldEditor()
+
+
+def test_a_redo_whose_seed_rounds_to_the_earlier_ones_keeps_its_line_until_its_picture_shows(edge, clips, tmp_path, monkeypatch) -> None:  # noqa: ANN001, E501
+    seeds = iter(SEEDS)
+    monkeypatch.setattr(runtime_keyframes, "secrets", SimpleNamespace(randbits=lambda bits: next(seeds)))
+    with HeldApp(tmp_path / "app", clips) as app:
+        try:
+            page = edge.new_page()
+            page.set_viewport_size({"width": 1280, "height": 1000})
+            page.goto(app.base + "/")
+            page.get_by_test_id("seed-file").set_input_files(str(player.IMAGE))
+            page.get_by_test_id("seed-prompt").fill(pictures.OPENING)
+            page.get_by_test_id("seed-keyframe-add").click()
+            page.get_by_test_id("seed-keyframe-source-edit").click()
+            page.get_by_test_id("seed-keyframe-description").fill(ENDS_ON)
+            page.get_by_test_id("seed-keyframe-edit-go").click()
+            result, line = page.get_by_test_id("seed-keyframe-result"), page.get_by_test_id("seed-keyframe-job")
+            expect(result).to_be_visible(timeout=UI_MS)
+            expect(line).to_have_count(0)
+            first = result.get_attribute("src")
+
+            # The Redo (seed 2^62 + 1) is held while it is made: beside the earlier picture (seed 2^62) its line stays,
+            # through the page's polls of its job, and Use waits.
+            app.stills.hold = threading.Event()
+            page.evaluate(FOLLOW)
+            page.get_by_test_id("seed-keyframe-redo").click()
+            assert app.stills.entered.wait(player.TIMEOUT)
+            expect(line).to_be_visible(timeout=UI_MS)
+            for _ in range(2):
+                with page.expect_response(lambda r: "/api/keyframes/jobs/" in r.url, timeout=UI_MS):
+                    pass
+            expect(line).to_be_visible()
+            expect(result).to_have_attribute("src", first)
+            expect(page.get_by_test_id("seed-keyframe-use")).to_be_disabled()
+            _shot(page, "i149-1280-redo-running")
+
+            # Made: the Redo's own picture, and then the line goes.
+            app.stills.hold.set()
+            expect(result).not_to_have_attribute("src", first, timeout=UI_MS)
+            expect(line).to_have_count(0, timeout=UI_MS)
+            expect(page.get_by_test_id("seed-keyframe-use")).to_be_enabled()
+            moments = page.evaluate("() => window.__moments")
+            shown = next(i for i, (on, _) in enumerate(moments) if on)
+            assert all(on for on, src in moments[shown:] if src == first), moments  # never gone before its picture
+            assert [job.seed for job in app.stills.jobs] == list(SEEDS)
+            player._quiet_log(page)
+            page.close()
+        finally:
+            if app.stills.hold is not None:
+                app.stills.hold.set()  # a failed check never leaves the edit waiting
