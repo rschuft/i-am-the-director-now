@@ -9,6 +9,9 @@ import type { QueueCleared, QueueEntry, QueueView, QueueWait } from "./api";
 
 export type EntryState = "next" | "directing" | "ready" | "waiting";
 
+// Why the queue let waiting directions go (it never rendered them), for every reason the server sends
+// (``domain/coordinator_records.py`` CLEAR_REASONS): the page's one wording of them (#148), in the queue's notice, the
+// History's notes and a cut-off direction's note.
 const REASON_TEXT: Record<string, string> = {
   stop: "Stop",
   new_scene: "a new scene started",
