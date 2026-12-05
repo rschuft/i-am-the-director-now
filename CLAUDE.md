@@ -110,14 +110,18 @@ line when it stops being true, and keep each memory file short enough to read in
 
 | Tier | Command (from the clone) | Notes |
 |---|---|---|
-| Default (unit + contract) | `.venv\Scripts\python.exe -I -m pytest -q --basetemp <slice tmp>` | serial is the reference run; a single `-q` keeps the count line |
+| Default (unit + contract) | `.venv\Scripts\python.exe -I -m pytest -q --basetemp <slice tmp> --numprocesses=4`, then the same with `-m "serial and not windows_gpu and not director_live"` in place of `--numprocesses=4` | a batch's full run (below); with neither, the serial reference run; a single `-q` keeps the count line |
 | Real GPU | `-m windows_gpu <file>` | only after inference or weight changes; see "GPU runs" |
 | Live director | `-m director_live <file>` | the real CPU director, no GPU; assert rates, not exact outputs |
 | Page rules | `node_modules/.bin/vitest run` in `web/` | node environment, no jsdom; `react-dom/server` renders components |
 
-- The serial full suite takes about 22 minutes, two thirds of it in the browser contracts; it grows with the tests.
-  Run nothing else beside it (browser timing tests flake under load), and never edit `src` while it runs.
-- `pytest -n auto` is opt-in (pytest-xdist); tests marked `serial` are left out of it and run with `-m serial`.
+- A batch's full run is parallel: `--numprocesses=4` (after checking free commit), then the tests marked `serial`
+  (left out of every `-n` run) with `-m "serial and not windows_gpu and not director_live"` (a bare `-m serial`
+  replaces the default addopts' marker filter). Run the two one after the other and nothing else beside either
+  (browser timing tests flake under load), and never edit `src` while they run. They take about 15 minutes together.
+- The serial full run (no `-n`, no `-m`; about 22 minutes, two thirds of it in the browser contracts, and it grows with
+  the tests) stays the reference run: run it before a release candidate or a release is cut, and after any change to
+  the test setup (a conftest, the xdist settings, the markers, `pyproject.toml`'s pytest section).
 - `-n auto` runs at most 4 workers (`tests/conftest.py` `pytest_xdist_auto_num_workers`): each worker holds about 3 GB
   of commit, and `auto` (one per CPU) once exhausted it, so a pwsh child failed with a visible hard-error box. Never run
   more than 4, and check free commit before any parallel run.
@@ -128,7 +132,9 @@ line when it stops being true, and keep each memory file short enough to read in
 - Test an ordering between threads with events or barriers at the exact step, never with sleeps or luck; run it
   repeatedly before trusting it.
 - Counting a full run: the default addopts deselect 30 tests (the `windows_gpu` and `director_live` markers); report
-  "N passed, S skipped, 30 deselected" and compare against a baseline counted the same way. Every other test runs
+  a serial run as "N passed, S skipped, 30 deselected", and a batch's run as the parallel run's count plus the
+  serial-marked run's (passed and skipped each; each run's own deselected count also holds the other run's tests), and
+  compare against a baseline counted the same way. Every other test runs
   inside the normal basetemp (the repo-root settings test fakes the folders above its temp folder, so a basetemp
   inside a checkout is fine). Compare the skip count too: an FFmpeg that was not found, or a copy of the
   face-detector model in the clone, changes it.
