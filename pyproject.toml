@@ -1,6 +1,6 @@
 [project]
 name = "i-am-the-director-now"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local Windows continuously steerable image-grounded video director."
 readme = "README.md"
 license = "MIT"
